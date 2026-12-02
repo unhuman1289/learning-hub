@@ -12,16 +12,14 @@ type Fetcher = typeof fetch;
 /** Permission is checked at creation and again immediately before every model call. */
 export async function tutorEligible(db:EvidenceDb, id:string, env:Bindings) {
   if (env.OPENAI_ENABLED !== 'true') return false;
-  const row = await db.prepare(`SELECT l.subject_id,coalesce(s.role,'adult') AS role,l.completed_at,coalesce(s.tutor_enabled,1) AS enabled,i.flag,coalesce(c.openai_enabled,1) AS openai_enabled
+  const row = await db.prepare(`SELECT l.completed_at,coalesce(s.tutor_enabled,1) AS enabled,i.flag
     FROM tutor_turns t JOIN learning_lessons l ON l.id=t.lesson_id AND l.user_id=t.learner_id
     JOIN lesson_items i ON i.lesson_id=t.lesson_id AND i.item_id=t.item_id AND i.learner_id=t.learner_id
     JOIN subjects sub ON sub.id=l.subject_id
-    LEFT JOIN learner_settings s ON s.user_id=t.learner_id
-    LEFT JOIN ai_subject_controls c ON c.subject_id=sub.id WHERE t.id=?`).bind(id)
-    .first<{subject_id:string;role:string;completed_at:string|null;enabled:number;flag:string|null;openai_enabled:number}>();
-  if (!row || row.completed_at || !row.enabled || row.flag === 'item_void') return false;
+    LEFT JOIN learner_settings s ON s.user_id=t.learner_id WHERE t.id=?`).bind(id)
+    .first<{completed_at:string|null;enabled:number;flag:string|null}>();
   // Children are included (owner decision 17/11/2026); they are sent by nickname only and guardians read every turn.
-  return row.openai_enabled === 1;
+  return !!row && !row.completed_at && !!row.enabled && row.flag !== 'item_void';
 }
 
 export async function dispatchTutor(env:Bindings, id:string) {
@@ -116,7 +114,7 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
     if (!stillEligible) throw new Error('Ineligible');
     if (!env.OPENAI_API_KEY || Date.now()-started>=timeoutMs) throw new Error('Unavailable');
     phase=Date.now();
-    const counted=await db.prepare("UPDATE tutor_turns SET openai_calls=openai_calls+1 WHERE id=? AND status='streaming' AND attempt_token=? AND openai_calls<2 AND EXISTS(SELECT 1 FROM learning_lessons l LEFT JOIN ai_subject_controls c ON c.subject_id=l.subject_id WHERE l.id=tutor_turns.lesson_id AND coalesce(c.openai_enabled,1)=1)").bind(id,token).run();
+    const counted=await db.prepare("UPDATE tutor_turns SET openai_calls=openai_calls+1 WHERE id=? AND status='streaming' AND attempt_token=? AND openai_calls<2 AND EXISTS(SELECT 1 FROM learning_lessons l WHERE l.id=tutor_turns.lesson_id)").bind(id,token).run();
     timing.count_ms=Date.now()-phase;
     if (!counted.meta.changes) throw new Error('Call limit');
     const openaiStarted=Date.now();
@@ -172,7 +170,7 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
     const saved=await db.prepare(`UPDATE tutor_turns SET status='answered',answer=?,off_topic=?,leak_blocked=max(leak_blocked,?),first_token_ms=?,input_tokens=?,output_tokens=?,cached_tokens=?,answered_at=?,attempt_token=NULL,lease_expires_at=NULL
       WHERE id=? AND status='streaming' AND attempt_token=? AND EXISTS(SELECT 1 FROM learning_lessons l LEFT JOIN learner_settings s ON s.user_id=l.user_id
         JOIN lesson_items i ON i.lesson_id=l.id AND i.item_id=tutor_turns.item_id WHERE l.id=tutor_turns.lesson_id AND l.completed_at IS NULL AND coalesce(s.tutor_enabled,1)=1 AND i.flag IS NOT 'item_void'
-        AND NOT EXISTS(SELECT 1 FROM ai_subject_controls c WHERE c.subject_id=l.subject_id AND c.openai_enabled=0) AND ?=1)`)
+        AND ?=1)`)
       .bind(parsed.data,Number(offTopic),Number(leakBlocked),firstMs,inputTokens,outputTokens,cachedTokens ?? null,new Date().toISOString(),id,token,Number(env.OPENAI_ENABLED==='true')).run();
     if (!saved.meta.changes) {
       await db.prepare("UPDATE tutor_turns SET status='blocked',attempt_token=NULL,lease_expires_at=NULL WHERE id=? AND status='streaming' AND attempt_token=?").bind(id,token).run();

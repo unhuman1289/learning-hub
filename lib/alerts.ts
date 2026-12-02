@@ -1,8 +1,9 @@
 import type { EvidenceDb } from './evidence/submit.ts';
-import { berlinDay } from './daily-policy.ts';
+import { berlinDay, cutoffFor } from './daily-policy.ts';
 import { sendAuthEmail, type ResendBindings } from './auth/email.ts';
 import { sha256Hex } from './auth/automation.ts';
-export type AlertBindings = ResendBindings & { AI_COST_ALERT_USD?: string; ENVIRONMENT?: string };
+import { dailySubjectEligibleSql } from './ai-jobs/daily-eligibility.ts';
+export type AlertBindings = ResendBindings & { AI_COST_ALERT_USD?: string; ADAPTIVE_PILOT_SUBJECT_ID?: string; ENVIRONMENT?: string };
 export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now = new Date()) {
   const day = berlinDay(now),
     conditions: { code: string; message: string }[] = [];
@@ -10,9 +11,11 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
   if (hour >= '06') {
     const rows = await db
       .prepare(
-        "SELECT count(*) AS n FROM subjects s JOIN user u ON u.id=s.learner_id WHERE u.status='active' AND s.status='active' AND s.ai_enabled=1 AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=s.learner_id AND (j.subject_id=s.id OR j.subject_id IS NULL) AND j.learning_day=? AND j.kind='plan' AND j.purpose='daily' AND j.status='succeeded')",
+        `SELECT count(*) AS n FROM subjects s JOIN user u ON u.id=s.learner_id
+         WHERE ${dailySubjectEligibleSql} AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=s.learner_id
+           AND (j.subject_id=s.id OR j.subject_id IS NULL) AND j.learning_day=? AND j.kind='plan' AND j.purpose='daily' AND j.status='succeeded')`,
       )
-      .bind(day)
+      .bind(bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day), day)
       .first<{ n: number }>();
     if (rows?.n)
       conditions.push({ code: 'nightly-plan-missing', message: 'Có ' + rows.n + ' sổ chưa được soạn bài đêm qua. Bài đang học được giữ nguyên.' });

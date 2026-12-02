@@ -20,9 +20,9 @@ async function setup(t) {
     INSERT INTO subjects(id,learner_id,title,template,status,created_by,created_at,updated_at) VALUES('${subjectId}','child','Deutsch','skill','active','child','t','t');`);
   const lessonId=await insertLessonV2(db,{learnerId:'child',subjectId,day:'2026-11-15',lesson:fixture});
   const queue=[];
-  const ask=({user=learner,query='',referer=origin,fetcher=fakeTutorOpenAi,...data}={})=>postTutor(new Request(origin+'/api/tutor'+query,{method:'POST',headers:{Origin:referer},body:JSON.stringify({lessonId,itemId:'i1',question:'Em nên bắt đầu thế nào?',...data})}),user,()=>db,
-    {env:{ENVIRONMENT:'local',APP_ENV:'local',OPENAI_ENABLED:'true',OPENAI_SUBJECT_IDS:subjectId,OPENAI_API_KEY:'fixture',AI_QUEUE:{send:async body=>queue.push(body)}},prompt:'fixture',fetcher});
-  const history=(viewer=learner,query='')=>getTutor(new Request(origin+'/api/lessons/'+lessonId+'/tutor'+query),viewer,()=>db,lessonId);
+  const ask=({user=learner,query='',referer=origin,fetcher=fakeTutorOpenAi,globalEnabled='true',...data}={})=>postTutor(new Request(origin+'/api/tutor'+query,{method:'POST',headers:{Origin:referer},body:JSON.stringify({lessonId,itemId:'i1',question:'Em nên bắt đầu thế nào?',...data})}),user,()=>db,
+    {env:{ENVIRONMENT:'local',APP_ENV:'local',OPENAI_ENABLED:globalEnabled,OPENAI_SUBJECT_IDS:subjectId,OPENAI_API_KEY:'fixture',AI_QUEUE:{send:async body=>queue.push(body)}},prompt:'fixture',fetcher});
+  const history=(viewer=learner,query='',enabled=true)=>getTutor(new Request(origin+'/api/lessons/'+lessonId+'/tutor'+query),viewer,()=>db,lessonId,enabled);
   return {db,ask,history,lessonId,queue};
 }
 test('authorization, lesson eligibility and question limits remain enforced',async t=>{
@@ -58,11 +58,16 @@ test('the 21st turn in a lesson works alongside profile and guardian controls',a
  for(let n=0;n<21;n++) assert.match(await (await ask()).text(),/event: done/);
  assert.equal((await lessonSummary(db,'child',lessonId)).tutorTurns.length,21);
 });
-test('child can ask by default and a disabled notebook returns 403',async t=>{
- const {db,ask}=await setup(t);
+test('a child can use the tutor with the legacy flag off and history stays readable when OpenAI is off',async t=>{
+ const {db,ask,history}=await setup(t);
  assert.match(await (await ask()).text(),/event: done/);
  await setAiControls(db,{OPENAI_ENABLED:'true'},subjectId,{openaiEnabled:false,ttsEnabled:true},'admin');
- assert.equal((await ask()).status,403);
+ assert.match(await (await ask()).text(),/event: done/);
+ assert.equal((await ask({globalEnabled:'false',fetcher:()=>assert.fail('OpenAI is off')})).status,403);
+ assert.equal((await (await history()).json()).enabled,true);
+ const disabled=await (await history(learner,'',false)).json();
+ assert.equal(disabled.enabled,false);
+ assert.equal(disabled.turns.length,2);
 });
 test('backup restores tutor turns with usage and older snapshots with defaults',async t=>{
  const {db,ask}=await setup(t);await (await ask()).text();

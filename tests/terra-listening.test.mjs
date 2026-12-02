@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { consumeOpenAi } from '../build/openai-queue.ts';
 import { speech } from '../build/openai-tts.ts';
-import { initializeAiControls } from '../lib/ai-controls.ts';
+import { initializeAiControls, setAiControls } from '../lib/ai-controls.ts';
 import { OPENAI_VOICE_PREFIX } from '../lib/audio/openai-voices.ts';
 import { playAudio } from '../lib/audio/playback.ts';
 import { readLessonV2 } from '../lib/lesson-v2/store.ts';
@@ -152,6 +152,7 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry } = {}) {
 
 test('Terra API fixture and Queue delivery replay save a Deutsch lesson with four playable AAC files', async t => {
   const { raw, db, subject, learner, job, objects, env, voicesByText, run, counts } = await setupTerraFixture(t);
+  await setAiControls(db,env,subject.id,{openaiEnabled:false,ttsEnabled:true},'admin');
   await run();
   const saved = await readJob(db, job.job_id);
   assert.equal(saved.status, 'succeeded', saved.error);
@@ -275,6 +276,36 @@ test('two repair calls in one delivery exhaust the job and further deliveries ma
   await run();await run();assert.equal(counts().terraCalls,2);
 });
 
+
+test('Queue never calls the model or Speech while OpenAI is globally off', async t => {
+  const {db,env,job,objects,run,counts}=await setupTerraFixture(t);
+  env.OPENAI_ENABLED='false';
+  await run();
+  assert.deepEqual(counts(),{terraCalls:0,acks:1});
+  assert.equal(objects.size,0);
+  assert.equal((await readJob(db,job.job_id)).status,'queued');
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM ai_speech_calls').get().n,0);
+});
+
+test('Queue rechecks the global switch between model output and Speech', async t => {
+  const {db,env,job,objects,run,counts}=await setupTerraFixture(t, {
+    mutate() { env.OPENAI_ENABLED='false'; },
+  });
+  await run();
+  assert.equal(counts().terraCalls,1);
+  assert.equal(objects.size,0);
+  assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(job.job_id).speech_calls,0);
+});
+
+test('the per-notebook TTS switch is rechecked before spending a Speech call', async t => {
+  const {db,env,subject,job}=await setupTerraFixture(t);
+  db.sqlite.prepare("UPDATE ai_jobs SET status='leased' WHERE id=?").run(job.job_id);
+  await setAiControls(db,env,subject.id,{openaiEnabled:false,ttsEnabled:false},'admin');
+  const audio={lang:'de-DE',rate:0.8,lines:[{speaker:'a',text:'Guten Tag'}]};
+  await assert.rejects(speech(audio,audio.lines[0],OPENAI_VOICE_PREFIX+'marin','fake',async()=>assert.fail('TTS is off'),
+    AbortSignal.timeout(1000),{path:'/fixture',variant:'f'},db,job.job_id),error=>error.diagnostic?.code==='speech_job_limit');
+  assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(job.job_id).speech_calls,0);
+});
 
 test('Speech permits at most two fetches for the same sentence and voice',async t=>{
   const {db,env,job}=await setupTerraFixture(t);

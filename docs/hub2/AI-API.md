@@ -513,8 +513,8 @@ Cookie Better Auth, kiểm tra origin như `/api/study`, JSON, `no-store`. Quy�
 | Method và đường dẫn | Việc |
 | --- | --- |
 | `GET /api/today` | Hàng đợi hôm nay (D3), kèm phút đã học và mục tiêu |
-| `GET /api/subjects` · `POST /api/subjects` | Danh sách sổ; mở sổ mới (`status = setup`, tạo plan `initial`) |
-| `GET /api/subjects/{id}` · `PATCH /api/subjects/{id}` | Chi tiết (kỹ năng, trạng thái, mẫu lỗi, bài, nhận xét); sửa mục tiêu, trình độ, chương trình, giới hạn, ưu tiên, trạng thái, `ai_enabled` |
+| `GET /api/subjects` · `POST /api/subjects` | Danh sách sổ; mở sổ theo chủ đề (`status = setup`, tự tạo plan `initial`) |
+| `GET /api/subjects/{id}` · `PATCH /api/subjects/{id}` | Chi tiết (kỹ năng, trạng thái, mẫu lỗi, bài, nhận xét); sửa mục tiêu, trình độ, chương trình, giới hạn, ưu tiên, trạng thái. `aiEnabled` được giữ để tương thích. |
 | `PATCH /api/skills/{id}` | Người lớn hoặc phụ huynh: đổi thứ tự, tên, đặt tay mức thành thạo kèm ghi chú |
 | `GET /api/lessons/{id}` | Bài, câu (đã cắt key, gợi ý, lời giải chưa mở), nháp, attempts, grades |
 | `PUT /api/lessons/{id}/draft` | `{revision, answers:{itemId:{answer, attachmentIds}}}`; 409 khi lệch revision |
@@ -530,9 +530,20 @@ Cookie Better Auth, kiểm tra origin như `/api/study`, JSON, `no-store`. Quy�
 | `GET /api/requests` · `POST /api/requests` | `{kind, subjectId?, text, urgency}` |
 | `GET` · `PATCH /api/learners/{id}/settings` | Phụ huynh hoặc chính người lớn: phút, biệt danh, ngân sách, sở thích |
 | `GET /api/admin/ai-jobs` · `POST /api/admin/ai-jobs` · `POST /api/admin/ai-jobs/{id}/cancel` | Xem, tạo plan thủ công, huỷ |
+| `GET` · `PUT /api/admin/ai-controls` | Quản trị cấu hình giọng đọc TTS theo sổ. PUT nhận `{subjectId, ttsEnabled}` và chấp nhận `openaiEnabled` cũ. |
 | `GET /api/admin/quality` | Chỉ số chấm theo người và theo sổ |
 
+Khi Hub 2 bật, lượt mở sổ theo chủ đề tạo tối đa một job `initial` theo ID sổ. Nếu sổ lưu được trước khi tạo job, cron 5 phút xét lại tối đa 5 sổ `setup` đang thiếu cả bài chính lẫn job `initial`. Lượt đã có tiếp tục dùng lease, retry và hạn 36 giờ hiện hành. Sổ mẫu có sẵn giữ luồng legacy. Daily lúc 00:00 Berlin xét sổ `active` theo điều kiện bài chính và cutoff. Sổ hệ thống Khám phá dành cho bài thêm.
+
+`aiEnabled` trong API sổ và `openaiEnabled` trong API quản trị đã deprecated. Các client cũ vẫn có thể ghi và đọc lại giá trị qua `aiEnabled` và `openai_enabled`. Hai giá trị được giữ trong dữ liệu và backup để tương thích. `OPENAI_ENABLED` điều khiển các lượt gọi OpenAI của Hub. Công tắc `ttsEnabled` theo sổ vẫn điều khiển việc tạo giọng đọc.
+
+### Khôi phục phiên bản trước khi bỏ hai công tắc
+
+Có thể khôi phục code trước thay đổi với cùng schema và dữ liệu. Trên bản sao dữ liệu, nhận diện các job mới bằng `ai_jobs.created_at` kể từ thời điểm triển khai và đối chiếu hai giá trị cũ qua `subject_id`. Giữ các job cùng trạng thái, lease, kết quả và lịch sử bài. Phiên bản trước đọc lại cờ đã lưu. Job có OpenAI theo sổ tắt có thể chờ đến khi hết hạn hoặc cần runner tương thích theo chính sách cũ. Lịch cũ bỏ qua sổ đã tắt cờ lịch.
+
 ## Quyết định thay luồng model ngày 14/10/2026
+
+Đây là quyết định lịch sử, đã được thay thế bởi quyết định OpenAI API sau đó; xem [LGTK](../plan/LGTK.md).
 
 Không dùng Anthropic/OpenAI API. Các mô tả Worker gọi model/key/chi phí/SLA cũ trong tài liệu này là thiết kế đã bị thay thế. Runner là ChatGPT thuê bao qua direct MCP, scope riêng hub:assess; xem docs/ops/AI-RUNNERS.md. Hợp đồng assess-result/1 và server atomic writer vẫn dùng; usage subscription-unmetered không phải telemetry.
 

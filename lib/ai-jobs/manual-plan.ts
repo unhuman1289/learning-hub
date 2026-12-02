@@ -10,10 +10,10 @@ export async function createManualPlan(db:EvidenceDb,bindings:QueueBindings,lear
  const saved=await readManualPlan(db,learnerId,requestId);if(saved)return {...saved,created:false};
  let selected=subjectId;
  if(selected){
-  if(!await db.prepare("SELECT id FROM subjects WHERE id=? AND learner_id=? AND status='active' AND ai_enabled=1").bind(selected,learnerId).first())throw new ApiError(404,'Không tìm thấy sổ đang bật soạn bài.');
+  if(!await db.prepare("SELECT id FROM subjects WHERE id=? AND learner_id=? AND status='active' AND system_kind IS NOT 'explore'").bind(selected,learnerId).first())throw new ApiError(404,'Không tìm thấy sổ đủ điều kiện soạn bài.');
  }else{
-  const {results=[]}=await db.prepare("SELECT id FROM subjects WHERE learner_id=? AND status='active' AND ai_enabled=1 ORDER BY id LIMIT 2").bind(learnerId).all<{id:string}>();
-  if(results.length!==1)throw new ApiError(400,results.length?'Cần chọn sổ khi người học có nhiều sổ đang bật soạn bài.':'Người học chưa có sổ đang bật soạn bài.');
+  const {results=[]}=await db.prepare("SELECT id FROM subjects WHERE learner_id=? AND status='active' AND system_kind IS NOT 'explore' ORDER BY id LIMIT 2").bind(learnerId).all<{id:string}>();
+  if(results.length!==1)throw new ApiError(400,results.length?'Cần chọn sổ khi người học có nhiều sổ đủ điều kiện soạn bài.':'Người học chưa có sổ đủ điều kiện soạn bài.');
   selected=results[0].id;
  }
  return enqueue(db,bindings,{learnerId,subjectId:selected,kind:'plan',purpose:'daily',manualRunId:requestId},now);

@@ -1,5 +1,7 @@
 # Learning Hub
 
+> Các mục có ngày tháng bên dưới là ghi chép lịch sử, không mô tả chắc chắn môi trường đang chạy. Xem [quyết định và trạng thái gần đây](docs/plan/LGTK.md) và [nhật ký phát hành](docs/plan/HUB-NEXT-STATUS.md); xác minh môi trường trước khi vận hành.
+
 Source riêng tư: https://github.com/unhuman1289/learning-hub
 
 Phòng học của cả nhà tại **[learn.unhuman.cc](https://learn.unhuman.cc)**: mỗi chủ đề là một cuốn sổ trên tủ sách; mở sổ để đọc bài, làm bài tập, lưu bài làm và theo dõi thời gian học. Bài được giao theo từng tài khoản; ghi chú và mốc dự án hiện còn dùng chung.

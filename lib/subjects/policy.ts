@@ -98,13 +98,3 @@ export function parseSubjectPatch(body: unknown): SubjectPatch {
   if (Object.keys(patch).length === 1) throw bad('Không có gì để sửa.');
   return patch;
 }
-
-/**
- * A new notebook stays in `setup` until it has a skill map (from the AI `initial` job) or an adult
- * activates it by hand; AI may only be enabled on an active notebook.
- */
-export function checkTransition(current: { status: SubjectStatus; ai_enabled: number }, patch: SubjectPatch) {
-  const status = patch.status ?? current.status;
-  const aiEnabled = patch.aiEnabled ?? current.ai_enabled === 1;
-  if (aiEnabled && status !== 'active') throw bad('Chỉ bật AI cho sổ đang hoạt động.');
-}

@@ -157,8 +157,8 @@ export async function prepareExplorations(
       statements.push(
         db
           .prepare(
-            `INSERT OR IGNORE INTO subjects(id,learner_id,title,template,sensitivity,goal,level,curriculum,limits,weight,status,ai_enabled,system_kind,created_by,created_at,updated_at)
-             SELECT ?,?,'Khám phá','reading','normal','Trả lời câu hỏi của người học','','',?,1,'active',0,'explore','system',?,? WHERE ${gate}`,
+            `INSERT OR IGNORE INTO subjects(id,learner_id,title,template,sensitivity,goal,level,curriculum,limits,weight,status,system_kind,created_by,created_at,updated_at)
+             SELECT ?,?,'Khám phá','reading','normal','Trả lời câu hỏi của người học','','',?,1,'active','explore','system',?,? WHERE ${gate}`,
           )
           .bind(targetId, job.learner_id, JSON.stringify(DEFAULT_LIMITS), stamp, stamp, ...args),
       );
