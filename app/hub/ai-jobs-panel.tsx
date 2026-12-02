@@ -5,7 +5,7 @@ import { buttonClass } from "./ui";
 import { apiJson } from "./api";
 type ApiBody = { error?: string; jobs: Job[]; tutorTurns: TutorTurn[]; learners: { id: string; name: string }[]; job: unknown };
 type TutorTurn = {id:string;status:string;openai_calls:number;created_at:string;learner_name:string};
-type PlanNotebook = { id: string; title: string; aiEnabled: boolean; status: string };
+type PlanNotebook = { id: string; title: string; systemKind?: string | null; status: string };
 type Job = {
   id: string;
   learner_id: string;
@@ -91,7 +91,7 @@ export function AiJobsPanel({ active = true }: { active?: boolean }) {
     let alive = true;
     apiJson<{ subjects: PlanNotebook[] }>("/api/subjects?" + new URLSearchParams({ learner }))
       .then(({ subjects }) => {
-        if (alive) setPlanShelf({ learner, notebooks: subjects.filter(subject => subject.status === "active" && subject.aiEnabled) });
+        if (alive) setPlanShelf({ learner, notebooks: subjects.filter(subject => subject.status === "active" && subject.systemKind !== "explore") });
       })
       .catch((cause: Error) => { if (alive) setError(cause.message); });
     return () => { alive = false; };

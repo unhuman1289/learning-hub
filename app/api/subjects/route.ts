@@ -1,11 +1,10 @@
 import {env} from 'cloudflare:workers';
-import {enqueue} from '../../../lib/ai-jobs/queue';
 import { getHubUser } from '../../../lib/auth/session';
 import { storage } from '../../../db/storage';
 import { apiFailure } from '../../../lib/api-error';
 import { learnerFacts, resolveLearner } from '../../../lib/access';
 import { parseSubjectInput } from '../../../lib/subjects/policy';
-import { createSubject, listSubjects } from '../../../lib/subjects/service';
+import { listSubjects, openNotebook } from '../../../lib/subjects/service';
 import { DEFAULT_LIMITS } from '../../../lib/subjects/sql';
 
 export const dynamic = 'force-dynamic';
@@ -45,13 +44,7 @@ export async function POST(req: Request) {
     }
     if (input.limits.itemKinds && user.role !== 'admin')
       return Response.json({ error: 'Chỉ quản trị viên có thể đổi dạng câu.' }, { status: 403, headers });
-    const subject = await createSubject(db, learnerId, user.id, input);
-    // The notebook is saved; if the initial plan job cannot be queued, an adult can still activate it by hand.
-    if (subject.status === 'setup' && env.HUB2_ENABLED === 'true') {
-      await enqueue(db, env, { learnerId, kind: 'plan', purpose: 'initial', subjectId: subject.id }).catch((error) =>
-        console.error('Initial plan job not queued:', error instanceof Error ? error.message : error),
-      );
-    }
+    const subject = await openNotebook(db, env, learnerId, user.id, input);
     return Response.json({ subject }, { status: 201, headers });
   } catch (error) {
     return apiFailure(error, 'Chưa mở được sổ mới.', headers);

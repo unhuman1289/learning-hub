@@ -38,7 +38,7 @@ export async function checkCoverage(db:EvidenceDb,learnerId:string,subjectId:str
 export async function checkNightlyCoverage(db:EvidenceDb,day:string){
  // A bounded rotation preserves the D1 subrequest budget on the Free Worker.
  const {results=[]}=await db.prepare(`SELECT DISTINCT s.id,s.learner_id FROM subjects s JOIN roadmap_steps r ON r.subject_id=s.id AND r.learner_id=s.learner_id
-  WHERE s.status='active' AND s.ai_enabled=1 AND r.status IN ('planned','open','practising')
+  WHERE s.status='active' AND s.system_kind IS NOT 'explore' AND r.status IN ('planned','open','practising')
   ORDER BY s.id`).bind().all<{id:string;learner_id:string}>();
  if(!results.length)return;
  const start=(Math.floor(Date.parse(day)/86400000)*3)%results.length;

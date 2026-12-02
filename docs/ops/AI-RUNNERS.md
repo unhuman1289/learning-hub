@@ -1,5 +1,7 @@
 # AI runners — ChatGPT thuê bao, không dùng model API
 
+> Tài liệu lịch sử về quyết định ngày 14/10/2026. Quyết định sau đó chuyển các luồng AI sang OpenAI API; xem [LGTK](../plan/LGTK.md) và [nhật ký phát hành](../plan/HUB-NEXT-STATUS.md) trước khi vận hành.
+
 Quyết định 14/10/2026: cả soạn và chấm dùng ChatGPT qua direct MCP. Hub chỉ lưu hàng đợi/context/kết quả trong D1. Không yêu cầu Anthropic/OpenAI key, không có SDK model API trong build. Gói thuê bao không được coi là endpoint có thể gọi từ Worker.
 
 ## Cấp quyền chấm

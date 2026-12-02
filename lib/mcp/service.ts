@@ -45,12 +45,12 @@ export async function callPlannerTool(db:EvidenceDb,client:AutomationClient,name
  if(name==='hub2_schema')return {contracts:{'plan-context/1':z.toJSONSchema(planContext),'plan-result/1':z.toJSONSchema(planResult),'lesson-package/3':z.toJSONSchema(lessonPackageV3),'assess-context/1':z.toJSONSchema(assessContext),'assess-result/1':z.toJSONSchema(assessResult)}};
  if(name==='hub2_lease_assess'){
   if(!client.scopes.includes('jobs:assess'))throw new ApiError(403,'Cần cấp quyền hub:assess để chấm.');
-  const {results=[]}=await db.prepare("SELECT s.id FROM subjects s JOIN user u ON u.id=s.learner_id WHERE u.id=? AND lower(u.name)='unhuman' AND s.title='Deutsch' AND s.sensitivity='normal' AND s.status='active' AND s.ai_enabled=1").bind(client.learnerIds![0]).all<{id:string}>();
+  const {results=[]}=await db.prepare("SELECT s.id FROM subjects s JOIN user u ON u.id=s.learner_id WHERE u.id=? AND lower(u.name)='unhuman' AND s.title='Deutsch' AND s.sensitivity='normal' AND s.status='active'").bind(client.learnerIds![0]).all<{id:string}>();
   return {jobs:await leaseJobs(db,client,{kinds:['assess'],capabilities:['lesson-v3'],textOnly:true,subjectIds:results.map(s=>s.id),max:1,runner:{name:'chatgpt-direct-mcp',version:'2',model:'subscription-unmetered'}},environment,now)};
  }
  const existing=parsed.jobId?await readJob(db,parsed.jobId):null;
  if(existing?.kind==='assess'){
-  const subject=await db.prepare("SELECT s.id FROM subjects s JOIN user u ON u.id=s.learner_id WHERE u.id=? AND lower(u.name)='unhuman' AND s.id=? AND s.title='Deutsch' AND s.sensitivity='normal' AND s.status='active' AND s.ai_enabled=1").bind(client.learnerIds![0],existing.subject_id).first();
+  const subject=await db.prepare("SELECT s.id FROM subjects s JOIN user u ON u.id=s.learner_id WHERE u.id=? AND lower(u.name)='unhuman' AND s.id=? AND s.title='Deutsch' AND s.sensitivity='normal' AND s.status='active'").bind(client.learnerIds![0],existing.subject_id).first();
   if(!subject)throw new ApiError(403,'Pilot chỉ chấm Deutsch của unhuman.');
   const context=existing.context_snapshot?JSON.parse(existing.context_snapshot):null;
   if(context?.attempts?.some((a:{attachments:unknown[]})=>a.attachments?.length))throw new ApiError(403,'Pilot MCP hiện chỉ chấm câu chữ, chưa hỗ trợ ảnh.');

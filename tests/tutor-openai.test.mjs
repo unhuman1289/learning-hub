@@ -116,19 +116,31 @@ test('replayed tutor deliveries stop after two actual calls',async t=>{
   assert.deepEqual({...db.sqlite.prepare('SELECT status,openai_calls FROM tutor_turns WHERE id=?').get(turn.id)},{status:'failed',openai_calls:2});
 });
 
-test('queued child tutor turn is redispatched while its notebook is enabled',async t=>{
+test('queued child tutor turn is redispatched regardless of the legacy flag while OpenAI is on',async t=>{
   const {db,env,create}=await setup(t); const turn=await create(new Date('2026-11-17T10:00:00Z'));
   const sent=[]; const dispatchEnv={...env,DB:db,AI_QUEUE:{send:async body=>sent.push(body)}};
   await redispatchOpenAi(dispatchEnv,new Date('2026-11-17T10:03:00Z'));
   assert.deepEqual(sent,[{tutorTurnId:turn.id}]);
   db.sqlite.prepare("INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at) VALUES(?,0,1,'admin','t')").run(subject);
   sent.length=0; await redispatchOpenAi(dispatchEnv,new Date('2026-11-17T10:04:00Z'));
+  assert.deepEqual(sent,[{tutorTurnId:turn.id}]);
+  sent.length=0; await redispatchOpenAi({...dispatchEnv,OPENAI_ENABLED:'false'},new Date('2026-11-17T10:05:00Z'));
   assert.deepEqual(sent,[]);
 });
 
-test('disabling notebook AI while a child receives an answer prevents saving',async t=>{
+test('Queue acknowledges a tutor turn without claiming or calling a model while OpenAI is off', async t => {
+  const {db,env,create}=await setup(t);
+  const turn=await create();
+  let acked=0;
+  const message={body:{tutorTurnId:turn.id},ack:()=>acked++,retry:()=>assert.fail('unexpected retry')};
+  await consumeOpenAi({messages:[message]}, {...env,DB:db,OPENAI_ENABLED:'false'}, ()=>'', async()=>assert.fail('OpenAI is off'), 'prompt');
+  assert.equal(acked,1);
+  assert.deepEqual({...db.sqlite.prepare('SELECT status,openai_calls FROM tutor_turns WHERE id=?').get(turn.id)}, {status:'queued',openai_calls:0});
+});
+
+test('disabling OpenAI globally while a child receives an answer prevents saving',async t=>{
   const {db,env,create}=await setup(t); const turn=await create();
-  const fetcher=async()=>{db.sqlite.prepare("INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at) VALUES(?,0,1,'admin','t')").run(subject);return fakeTutorOpenAi();};
+  const fetcher=async()=>{env.OPENAI_ENABLED='false';return fakeTutorOpenAi();};
   assert.equal(await answerTutor(db,env,turn.id,'',()=>{},fetcher),'ineligible');
   assert.equal(db.sqlite.prepare('SELECT status FROM tutor_turns WHERE id=?').get(turn.id).status,'blocked');
 });
@@ -160,12 +172,12 @@ test('first-token timing log contains only durations and the opaque turn id',asy
   assert.doesNotMatch(JSON.stringify(entry),/secret prompt|Private Name|private@example\.test|Ếch/);
 });
 
-test('eligibility uses one read and respects the global and per-notebook AI switches',async t=>{
+test('eligibility uses one read and respects the global switch with a disabled legacy flag',async t=>{
   const {db,env,create}=await setup(t);const turn=await create();let statements=0;
   const tracked={...db,prepare(sql){statements++;return db.prepare(sql)}};
   assert.equal(await tutorEligible(tracked,turn.id,env),true);assert.equal(statements,1);
   db.sqlite.prepare("INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at) VALUES(?,0,1,'admin','t')").run(subject);
-  statements=0;assert.equal(await tutorEligible(tracked,turn.id,env),false);assert.equal(statements,1);
+  statements=0;assert.equal(await tutorEligible(tracked,turn.id,env),true);assert.equal(statements,1);
   statements=0;assert.equal(await tutorEligible(tracked,turn.id,{...env,OPENAI_ENABLED:'false'}),false);assert.equal(statements,0);
 });
 

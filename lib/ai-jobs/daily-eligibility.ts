@@ -16,3 +16,8 @@ export function primaryBlocksDailySql(useSubmission: boolean) {
       AND p.slot='primary' AND p.package_version IN ('2','3') ORDER BY p.assigned_date DESC,p.updated DESC,p.id DESC LIMIT 1)
     AND (l.assigned_date>=? OR coalesce((${wholeLessonSubmissionSql}), '9999')>=?)`;
 }
+
+export const dailySubjectEligibleSql = `s.status='active' AND s.system_kind IS NOT 'explore' AND u.status='active' AND NOT EXISTS(
+  SELECT 1 FROM learning_lessons l WHERE l.subject_id=s.id AND l.user_id=s.learner_id AND l.package_version IN ('2','3')
+  AND CASE WHEN s.legacy_track IS NULL OR s.id=? THEN l.slot='primary' AND (${primaryBlocksDailySql(true)})
+    ELSE l.completed_at IS NULL END)`;

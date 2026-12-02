@@ -15,7 +15,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
   const { results: subjects = [] } = await db
     .prepare(
       // Daily jobs carry one notebook; jobs queued before that change still cover every active notebook.
-      `SELECT * FROM subjects WHERE learner_id=? AND (?='daily' AND status='active' AND ai_enabled=1 AND (? IS NULL OR id=?)
+      `SELECT * FROM subjects WHERE learner_id=? AND (?='daily' AND status='active' AND system_kind IS NOT 'explore' AND (? IS NULL OR id=?)
          OR ?<>'daily' AND id=? AND status IN ('setup','active')) ORDER BY weight DESC,id LIMIT 30`,
     )
     .bind(job.learner_id, job.purpose, job.subject_id, job.subject_id, job.purpose, job.subject_id)

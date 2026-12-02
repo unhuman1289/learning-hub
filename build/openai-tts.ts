@@ -49,9 +49,9 @@ export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number],
       WHERE id=? AND status='leased' AND speech_calls<?
       AND EXISTS(SELECT 1 FROM ai_speech_calls WHERE hash=? AND openai_calls<2)
       AND NOT EXISTS(SELECT 1 FROM ai_subject_controls WHERE subject_id=ai_jobs.subject_id
-        AND (openai_enabled=0 OR tts_enabled=0))`).bind(jobId, maxPerJob, hash).run();
+        AND tts_enabled=0)`).bind(jobId, maxPerJob, hash).run();
     if (!reserved.meta.changes) throw speechError('speech_job_limit');
-    const count = await db.prepare("UPDATE ai_speech_calls SET openai_calls=openai_calls+1 WHERE hash=? AND openai_calls<2 AND EXISTS(SELECT 1 FROM ai_jobs j LEFT JOIN ai_subject_controls c ON c.subject_id=j.subject_id WHERE j.id=? AND j.status='leased' AND coalesce(c.openai_enabled,1)=1 AND coalesce(c.tts_enabled,1)=1)").bind(hash,jobId).run();
+    const count = await db.prepare("UPDATE ai_speech_calls SET openai_calls=openai_calls+1 WHERE hash=? AND openai_calls<2 AND EXISTS(SELECT 1 FROM ai_jobs j LEFT JOIN ai_subject_controls c ON c.subject_id=j.subject_id WHERE j.id=? AND j.status='leased' AND coalesce(c.tts_enabled,1)=1)").bind(hash,jobId).run();
     if (!count.meta.changes) throw speechError('speech_call_limit');
   }
   let response;
