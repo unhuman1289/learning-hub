@@ -21,7 +21,6 @@ type BookNavigation = { id: string; page: BookPage | "lesson" } | { track: Track
 const legacyTabs = [
   { page: "muc-luc", label: words.place.contents, color: "bg-postit-yellow" },
   { page: "bai", label: "Bài học", color: "bg-postit-mint" },
-  { page: "tai-lieu", label: "Tài liệu", color: "bg-postit-rose" },
 ] as const;
 
 export function Book({ title, go, children, paged = false, focusedLesson = false, compactNotebook = false, ...current }: {

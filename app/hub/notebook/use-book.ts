@@ -17,7 +17,7 @@ type Overview = NotebookOverview & { report: NotebookReport };
 
 type BookData = { subject: SubjectView; child: boolean; overview: Overview; book: BookLessons; history: Pick<BookLessons, "lessons" | "nextOffset">; requests: Awaited<ReturnType<typeof listRequests>> };
 
-export function useBook(subjectId: string, learner: string | null, enabled: boolean) {
+export function useBook(subjectId: string, learner: string | null) {
   const [data, setData] = useState<BookData | null>(null);
   const book = data?.book;
   const [older, setOlder] = useState<BookLessons | null>(null);
@@ -27,7 +27,6 @@ export function useBook(subjectId: string, learner: string | null, enabled: bool
   const subjectUrl = "/api/subjects/" + subjectId;
   const params = learner ? "&learner=" + encodeURIComponent(learner) : "";
   const refresh = useCallback(async () => {
-    if (!enabled) return;
     inFlight.current?.abort();
     const request = new AbortController();
     inFlight.current = request;
@@ -39,7 +38,7 @@ export function useBook(subjectId: string, learner: string | null, enabled: bool
     } catch {
       if (!request.signal.aborted) setError(true);
     }
-  }, [enabled, params, subjectUrl]);
+  }, [params, subjectUrl]);
 
   useEffect(() => {
     const visible = () => { if (!document.hidden) void refresh(); };
@@ -62,7 +61,7 @@ export function useBook(subjectId: string, learner: string | null, enabled: bool
     const status = await apiJson<Pick<BookLessons, "initial" | "nightly" | "setup">>(subjectUrl + "/lessons?view=status" + params);
     if (status.setup !== book?.setup || status.initial?.status !== book?.initial?.status ||
         status.nightly?.status !== book?.nightly?.status) await refresh();
-  }, enabled && pending, 5000);
+  }, pending, 5000);
   const nextOffset = older ? older.nextOffset : data?.history.nextOffset;
   const rows = [...new Map([...(older?.lessons ?? []), ...(data?.history.lessons ?? [])].map(row => [row.id, row])).values()];
   async function loadMore() {

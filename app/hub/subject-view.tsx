@@ -13,23 +13,23 @@ import { pencilLink } from "./paper-bits";
 
 const Settings = lazy(() => import("./notebook/subject-settings").then(module => ({ default: module.SubjectSettings })));
 
-export function SubjectView(props: { id: string; page?: BookPage; shelf: ShelfApi; canEdit: boolean; canDelete?: boolean; canManage: boolean; go: (route: Route) => void; hub2?: boolean }) {
+export function SubjectView(props: { id: string; page?: BookPage; shelf: ShelfApi; canEdit: boolean; canDelete?: boolean; canManage: boolean; go: (route: Route) => void }) {
   return <SubjectBook key={props.id + ":" + (props.shelf.learner ?? "self")} {...props} />;
 }
 
-function SubjectBook({ id, page = "hom-nay", shelf, canEdit, canDelete = false, canManage, go, hub2 = false }: Parameters<typeof SubjectView>[0]) {
-  const data = useBook(id, shelf.learner, hub2);
-  const subject = hub2 ? data.subject : shelf.subjects?.find(item => item.id === id);
+function SubjectBook({ id, page = "hom-nay", shelf, canEdit, canDelete = false, canManage, go }: Parameters<typeof SubjectView>[0]) {
+  const data = useBook(id, shelf.learner);
+  const subject = data.subject;
   const child = data.child ?? false;
-  const editable = hub2 && !shelf.learner ? !child : canEdit;
+  const editable = !shelf.learner ? !child : canEdit;
   const [historyOpen, setHistoryOpen] = useState(page === "muc-luc");
   const closeSettings = useCallback(() => go({ view: "book", id, page: "hom-nay" }), [go, id]);
   if (!subject) return data.error
     ? <p role="alert" className="mx-auto max-w-4xl">Chưa mở được sổ. <button className={pencilLink} onClick={() => void data.refresh()}>Thử lại</button></p>
-    : <p className="mx-auto max-w-4xl text-muted">{!hub2 && shelf.subjects ? "Không tìm thấy sổ này." : shelf.error || "Đang mở sổ…"}</p>;
+    : <p className="mx-auto max-w-4xl text-muted">{shelf.error || "Đang mở sổ…"}</p>;
   const practice = () => document.getElementById("notebook-today")?.scrollIntoView({ block: "start" });
-  return <Book id={id} title={subject.title} page={page} go={go} paged={hub2} compactNotebook={hub2}>
-    {hub2 && <div className="notebook-u3">
+  return <Book id={id} title={subject.title} page={page} go={go} paged compactNotebook>
+    <div className="notebook-u3">
       <RuledPage as="aside" className="notebook-u3-today">
         <h1 className="mb-4 break-words font-print text-4xl leading-tight lg:hidden">{subject.title}</h1>
         {data.book ? <NotebookToday subject={subject} book={data.book} learner={shelf.learner} go={go} refresh={data.refresh} requests={data.requests} />
@@ -52,9 +52,9 @@ function SubjectBook({ id, page = "hom-nay", shelf, canEdit, canDelete = false, 
           {(historyOpen || page === "muc-luc") && <NotebookHistory data={data} subjectId={id} learner={shelf.learner} child={child} go={go} />}
         </details>
       </RuledPage>
-    </div>}
+    </div>
     {page === "cai-dat" && <Suspense fallback={<p role="status">Đang mở cài đặt…</p>}>
-      <Settings subject={subject} shelf={shelf} hub2={hub2} canEdit={editable} canDelete={canDelete}
+      <Settings subject={subject} shelf={shelf} canEdit={editable} canDelete={canDelete}
         canManage={canManage} onClose={() => { void data.refresh(); closeSettings(); }} onDeleted={() => go({ view: "desk" })} />
     </Suspense>}
   </Book>;

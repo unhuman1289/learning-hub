@@ -23,14 +23,15 @@ test("a desk correction link opens the lesson in correction mode", () => {
   assert.deepEqual(parseRoute(routeHref(route).slice(1)), route);
 });
 
-test("an old notebook address opens the book of the same track, except documents and single v1 lessons", async () => {
+test("an old notebook address opens the book of the same track, except single old lessons", async () => {
   const { bookForLegacy } = await import("../app/hub/legacy-route.ts");
   const subjects = [{ id, legacyTrack: "Deutsch" }, { id: "sub_other00000000000000", legacyTrack: null }];
   const old = (tab, page) => ({ view: "notebook", track: "Deutsch", tab, page });
   assert.deepEqual(bookForLegacy(old("bai"), subjects), { view: "book", id, page: "hom-nay" });
   assert.deepEqual(bookForLegacy(old("muc-luc"), subjects), { view: "book", id, page: "muc-luc" });
   assert.deepEqual(bookForLegacy(old("muc-tieu"), subjects), { view: "book", id, page: "cai-dat" });
-  assert.equal(bookForLegacy(old("tai-lieu"), subjects), null);
+  // The retired Tài liệu tab reads as the lesson tab, so it opens the book too.
+  assert.deepEqual(bookForLegacy(parseRoute("?so=Deutsch&tab=tai-lieu"), subjects), { view: "book", id, page: "hom-nay" });
   assert.equal(bookForLegacy(old("bai", "some-v1-lesson"), subjects), null);
   assert.equal(bookForLegacy({ view: "notebook", track: "AI", tab: "bai" }, subjects), null);
   assert.equal(bookForLegacy(old("bai"), null), null);

@@ -18,6 +18,6 @@ export async function GET(req:Request){
    readCurrentV2(db, learnerId),
    admin ? readBackupStatus(db) : { lastCreatedAt: null, due: false },
   ]);
-  return Response.json({ v2Active, backup, active: [], history: [] }, { headers });
+  return Response.json({ v2Active, backup }, { headers });
  }catch(e){console.error(e);return Response.json({error:'Không tải được bài học. Hãy thử lại.'},{status:503,headers});}
 }

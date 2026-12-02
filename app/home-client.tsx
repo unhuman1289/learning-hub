@@ -7,22 +7,19 @@ import { ProfileControls } from "../components/profile-controls";
 import { Beam, HouseLogo } from "../components/notebook/house";
 import { cx } from "../components/notebook/paper";
 import { Desk } from "./hub/desk";
-import type { FormRequest } from "./hub/document-form";
 import type { Drafts } from "./hub/lesson-page";
 
 import { StudyMeter } from "./hub/study-meter";
 import type { StudyDay } from "../lib/study-sql";
 import { useStudyClock } from "./hub/use-study-clock";
-import { RouteLink, buttonClass } from "./hub/ui";
+import { RouteLink } from "./hub/ui";
 import { useDaily } from "./hub/use-daily";
 import { routeHref, useRoute, type Route } from "./hub/use-route";
 import { bookForLegacy } from "./hub/legacy-route";
 
-import { useWorkspace, type WorkspaceApi } from "./hub/use-workspace";
 import { useShelf } from "./hub/use-shelf";
 import { isTrack, trackInfo } from "./hub/model";
 
-const DocumentForm = lazy(() => import("./hub/document-form").then(module => ({ default: module.DocumentForm })));
 const NewNotebookDialog = lazy(() => import("./hub/new-notebook").then(module => ({ default: module.NewNotebookDialog })));
 const AuthControls = lazy(() => import("../components/auth-controls"));
 const NotebookView = lazy(() => import("./hub/notebook-view").then(module => ({ default: module.NotebookView })));
@@ -30,19 +27,18 @@ const LessonReader = lazy(() => import("./hub/lesson-v2/reader").then(module => 
 const SubjectView = lazy(() => import("./hub/subject-view").then(module => ({ default: module.SubjectView })));
 const AdminView = lazy(() => import("./hub/pages").then(module => ({ default: module.AdminView })));
 
-export default function Home({ userId, userEmail, userName, userRole,hub2Enabled=false,profileMode=false,profileAvatar="" }: { userId: string; userEmail: string; userName: string; userRole: string;hub2Enabled?:boolean;profileMode?:boolean;profileAvatar?:string }) {
+export default function Home({ userId, userEmail, userName, userRole,profileMode=false,profileAvatar="" }: { userId: string; userEmail: string; userName: string; userRole: string;profileMode?:boolean;profileAvatar?:string }) {
   const isAdmin = userRole === "admin";
   const ReadyLessonReader = typeof window !== "undefined" && window.__lhLessonReader ? window.__lhLessonReader : LessonReader;
   useEffect(() => { if (profileMode && !localStorage.getItem("lh-offline-profile")) void changeOfflineProfile(userId).catch(() => {}); }, [profileMode, userId]);
   const { route: requested, go, ready: routeReady } = useRoute();
-  const workspace = useWorkspace(!hub2Enabled);
-  const daily = useDaily(null, !hub2Enabled || requested.view === "admin" || requested.view === "notebook");
+  // Only the admin page reads /api/daily, for the backup status.
+  const daily = useDaily(requested.view === "admin");
   // Whose shelf the desk shows: the signed-in account, or (guardian/admin) another learner, read-only.
   const [viewingId, setViewingId] = useState<string | null>(null);
-  const viewedDaily = useDaily(viewingId, !hub2Enabled && viewingId !== null);
-  const shelf = useShelf(viewingId, hub2Enabled && requested.view === "desk", routeReady && (!hub2Enabled || requested.view === "desk" || requested.view === "notebook"), userId);
+  const shelf = useShelf(viewingId, requested.view === "desk", routeReady && (requested.view === "desk" || requested.view === "notebook"), userId);
   // An old notebook address shows the same notebook's book; the address bar follows without adding history.
-  const route = (hub2Enabled ? bookForLegacy(requested, shelf.subjects) : null) ?? requested;
+  const route = bookForLegacy(requested, shelf.subjects) ?? requested;
   useEffect(() => {
     if (route !== requested && route.view === "book") window.history.replaceState({}, "", routeHref(route));
   }, [route, requested]);
@@ -52,7 +48,6 @@ export default function Home({ userId, userEmail, userName, userRole,hub2Enabled
   // Everyone opens notebooks on their own shelf (children included); on another shelf, an adult who manages it.
   const canOpenNotebook = viewingId === null || viewedRole !== undefined || shelf.self?.role !== "child";
   const canEditNotebook = viewingId === null ? shelf.self?.role !== "child" && !!shelf.self : canOpenNotebook;
-  const [form, setForm] = useState<FormRequest | null>(null);
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const drafts: Drafts = {
     values: draftValues,
@@ -63,8 +58,7 @@ export default function Home({ userId, userEmail, userName, userRole,hub2Enabled
       return next;
     }), []),
   };
-  const closeForm = useCallback(() => setForm(null), []);
-  const unsaved = Object.keys(draftValues).length > 0 || workspace.dirty;
+  const unsaved = Object.keys(draftValues).length > 0;
 
   // Drafts survive moving between notebooks; only leaving the site asks first.
   useEffect(() => {
@@ -77,11 +71,10 @@ export default function Home({ userId, userEmail, userName, userRole,hub2Enabled
     return () => window.removeEventListener("beforeunload", leave);
   }, [unsaved]);
 
-  useWebMcp(workspace, !hub2Enabled);
   // Time with a notebook open counts as study time; nothing has to be logged by hand.
   const [lessonClock,setLessonClock]=useState<{id:string;subjectId:string;study:StudyDay}|null>(null);
   const onLessonLoaded=useCallback((id:string,subjectId:string,study:StudyDay)=>setLessonClock({id,subjectId,study}),[]);
-  const deskStudy = hub2Enabled && route.view === "desk";
+  const deskStudy = route.view === "desk";
   const clock = useStudyClock(
     viewingId === null && route.view === "lesson" && lessonClock?.id === route.id
       ? lessonClock.subjectId
@@ -119,7 +112,6 @@ export default function Home({ userId, userEmail, userName, userRole,hub2Enabled
             ))}
           </nav>}
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
-            {!hub2Enabled && <SaveIndicator workspace={workspace} />}
             {route.view !== "admin" && <StudyMeter clock={clock} labelFor={labelFor} />}
             {profileMode ? <ProfileControls name={name} manage={isAdmin} initialAvatar={profileAvatar} settingsLearner={userId} /> : <Suspense fallback={null}><AuthControls name={name} email={userEmail} /></Suspense>}
           </div>
@@ -134,23 +126,19 @@ export default function Home({ userId, userEmail, userName, userRole,hub2Enabled
             name={name}
             ownerId={userId}
             go={go}
-            daily={viewingId ? viewedDaily : daily}
             shelf={shelf}
             viewing={{ learners: shelf.learners, id: viewingId, set: setViewingId }}
             canOpenNotebook={canOpenNotebook}
             onNewNotebook={() => setNewNotebook(true)}
-            hub2={hub2Enabled}
           />
         )}
         <Suspense fallback={<p role="status">Đang mở sổ…</p>}>
-          {hub2Enabled&&route.view==="lesson"&&<ReadyLessonReader key={route.id+String(viewingId)+String(route.correction)} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} onLoaded={onLessonLoaded}/>}
-          {route.view === "book" && <SubjectView id={route.id} page={route.page} shelf={shelf} canEdit={canEditNotebook} canDelete={canOpenNotebook} canManage={isAdmin} go={go} hub2={hub2Enabled} />}
-          {route.view === "notebook" && <NotebookView track={route.track} tab={route.tab} pageId={route.page} go={go} daily={daily} workspace={workspace} drafts={drafts} openForm={setForm} shelf={shelf} />}
+          {route.view==="lesson"&&<ReadyLessonReader key={route.id+String(viewingId)+String(route.correction)} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} onLoaded={onLessonLoaded}/>}
+          {route.view === "book" && <SubjectView id={route.id} page={route.page} shelf={shelf} canEdit={canEditNotebook} canDelete={canOpenNotebook} canManage={isAdmin} go={go} />}
+          {route.view === "notebook" && <NotebookView track={route.track} tab={route.tab} pageId={route.page} go={go} />}
         </Suspense>
-        {route.view === "admin" && (isAdmin ? <Suspense fallback={<p role="status">Đang mở Quản trị…</p>}><AdminView daily={daily} workspace={workspace} hub2={hub2Enabled} profileMode={profileMode} /></Suspense> : <p className="mx-auto max-w-4xl text-muted">Trang này chỉ dành cho quản trị viên.</p>)}
+        {route.view === "admin" && (isAdmin ? <Suspense fallback={<p role="status">Đang mở Quản trị…</p>}><AdminView daily={daily} profileMode={profileMode} /></Suspense> : <p className="mx-auto max-w-4xl text-muted">Trang này chỉ dành cho quản trị viên.</p>)}
       </main>
-
-      {!hub2Enabled && <SaveProblem workspace={workspace} />}
 
       {nav.length >= 2 && <nav aria-label="Điều hướng chính" style={{ viewTransitionName: "site-nav" }} className="bg-oak fixed inset-x-0 bottom-0 z-20 flex justify-around border-t-4 border-oak-dark px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-2 text-oak-ink shadow-[0_-6px_12px_-6px_rgb(40_24_8/0.4)] lg:hidden">
         {nav.map(({ route: target, label, icon, on }) => (
@@ -161,7 +149,6 @@ export default function Home({ userId, userEmail, userName, userRole,hub2Enabled
         ))}
       </nav>}
 
-      {form && <Suspense fallback={null}><DocumentForm request={form} workspace={workspace} onClose={closeForm} /></Suspense>}
       {newNotebook && <Suspense fallback={<p role="status">Đang mở…</p>}>
         <NewNotebookDialog
           shelf={shelf}
@@ -170,72 +157,10 @@ export default function Home({ userId, userEmail, userName, userRole,hub2Enabled
           onCreated={(subject) => {
             setNewNotebook(false);
             if (viewingId) return;
-            go(hub2Enabled || !subject.legacyTrack ? { view: "book", id: subject.id } : { view: "notebook", track: subject.legacyTrack, tab: "bai" });
+            go({ view: "book", id: subject.id });
           }}
         />
       </Suspense>}
     </div>
   );
-}
-
-function SaveIndicator({ workspace }: { workspace: WorkspaceApi }) {
-  const text = !workspace.loaded && !workspace.error ? "Đang mở…" : workspace.saving ? "Đang lưu…" : "";
-  return text ? <span role="status" className="hidden text-sm opacity-80 sm:inline">{text}</span> : null;
-}
-
-/** Visible until shared notes are confirmed saved; nothing is shown as saved before the server answers. */
-function SaveProblem({ workspace }: { workspace: WorkspaceApi }) {
-  if (!workspace.error && !(workspace.dirty && !workspace.saving)) return null;
-  const notLoaded = !workspace.loaded;
-  return (
-    <div role="alert" className="fixed inset-x-3 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-30 mx-auto flex max-w-xl flex-wrap items-center gap-3 rounded-md border border-accent bg-paper px-4 py-3 text-sm text-ink-paper shadow-page lg:bottom-6">
-      <span className="min-w-0 flex-1">
-        {notLoaded ? `Chưa tải được dữ liệu sổ: ${workspace.error}` : workspace.error ? `Chưa lưu được thay đổi: ${workspace.error}` : "Có thay đổi chưa lưu."}
-      </span>
-      {!notLoaded && <button type="button" onClick={() => void workspace.save()} className={buttonClass("primary", "min-h-11 px-3")}>Lưu lại</button>}
-      <button type="button" onClick={() => void workspace.load()} className={buttonClass("ghost", "min-h-11")}>{notLoaded ? "Thử lại" : "Mở bản đã lưu"}</button>
-    </div>
-  );
-}
-
-/** Browser agent tools (WebMCP). Staged changes still need a visible save. */
-function useWebMcp(workspace: WorkspaceApi, enabled: boolean) {
-  const { latest, loaded, commit } = workspace;
-  useEffect(() => {
-    if (!enabled) return;
-    const ctx = (document as Document & { modelContext?: { registerTool: (tool: unknown, opts: { signal: AbortSignal }) => unknown } }).modelContext;
-    if (!ctx?.registerTool) return;
-    const lifecycle = new AbortController();
-    const tools = [
-      {
-        name: "read_learning_state",
-        description: "Read current learning progress and draft status.",
-        inputSchema: { type: "object", properties: {}, additionalProperties: false },
-        annotations: { readOnlyHint: true, untrustedContentHint: true },
-        execute: () => ({ loaded, done: latest.current.done, notes: latest.current.notes.length, logs: latest.current.logs.length }),
-      },
-      {
-        name: "stage_completed_tasks",
-        description: "Mark known learning task IDs complete in the visible draft. Use the save button in the interface to persist.",
-        inputSchema: { type: "object", properties: { ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 8 } }, required: ["ids"], additionalProperties: false },
-        annotations: { readOnlyHint: false, untrustedContentHint: false },
-        execute: async (input: unknown) => {
-          const ids = (input as { ids?: unknown })?.ids;
-          const { tasks } = await import("./content");
-          if (!Array.isArray(ids) || !ids.length || ids.length > 8 || !ids.every((id) => typeof id === "string" && tasks.some((task) => task.id === id))) throw Error("Invalid task IDs");
-          if (!loaded) throw Error("Workspace not loaded");
-          await commit((current) => ({ ...current, done: [...new Set([...current.done, ...ids])] }), false);
-          return { completed: ids, persisted: false };
-        },
-      },
-    ];
-    for (const tool of tools) {
-      try {
-        Promise.resolve(ctx.registerTool(tool, { signal: lifecycle.signal })).catch(console.error);
-      } catch (cause) {
-        console.error(cause);
-      }
-    }
-    return () => lifecycle.abort();
-  }, [latest, loaded, commit, enabled]);
 }
