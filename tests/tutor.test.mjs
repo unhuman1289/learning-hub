@@ -61,7 +61,7 @@ test('the 21st turn in a lesson works alongside profile and guardian controls',a
 test('a child can use the tutor with the legacy flag off and history stays readable when OpenAI is off',async t=>{
  const {db,ask,history}=await setup(t);
  assert.match(await (await ask()).text(),/event: done/);
- await setAiControls(db,{OPENAI_ENABLED:'true'},subjectId,{openaiEnabled:false,ttsEnabled:true},'admin');
+ await setAiControls(db,{OPENAI_ENABLED:'true'},subjectId,{ttsEnabled:true},'admin');
  assert.match(await (await ask()).text(),/event: done/);
  assert.equal((await ask({globalEnabled:'false',fetcher:()=>assert.fail('OpenAI is off')})).status,403);
  assert.equal((await (await history()).json()).enabled,true);

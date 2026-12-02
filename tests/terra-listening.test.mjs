@@ -152,7 +152,7 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry } = {}) {
 
 test('Terra API fixture and Queue delivery replay save a Deutsch lesson with four playable AAC files', async t => {
   const { raw, db, subject, learner, job, objects, env, voicesByText, run, counts } = await setupTerraFixture(t);
-  await setAiControls(db,env,subject.id,{openaiEnabled:false,ttsEnabled:true},'admin');
+  await setAiControls(db,env,subject.id,{ttsEnabled:true},'admin');
   await run();
   const saved = await readJob(db, job.job_id);
   assert.equal(saved.status, 'succeeded', saved.error);
@@ -300,7 +300,7 @@ test('Queue rechecks the global switch between model output and Speech', async t
 test('the per-notebook TTS switch is rechecked before spending a Speech call', async t => {
   const {db,env,subject,job}=await setupTerraFixture(t);
   db.sqlite.prepare("UPDATE ai_jobs SET status='leased' WHERE id=?").run(job.job_id);
-  await setAiControls(db,env,subject.id,{openaiEnabled:false,ttsEnabled:false},'admin');
+  await setAiControls(db,env,subject.id,{ttsEnabled:false},'admin');
   const audio={lang:'de-DE',rate:0.8,lines:[{speaker:'a',text:'Guten Tag'}]};
   await assert.rejects(speech(audio,audio.lines[0],OPENAI_VOICE_PREFIX+'marin','fake',async()=>assert.fail('TTS is off'),
     AbortSignal.timeout(1000),{path:'/fixture',variant:'f'},db,job.job_id),error=>error.diagnostic?.code==='speech_job_limit');
