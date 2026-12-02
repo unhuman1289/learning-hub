@@ -53,6 +53,7 @@ Khung staging F4b/F4+F7 đã đóng lúc 12:40 Europe/Berlin ngày 18/11.
 Khung staging W7b đã đóng lúc 11:25 Europe/Berlin ngày 20/11 ([#251](https://github.com/unhuman1289/learning-hub/pull/251), không có migration; deploy `bb39d99`, health 200).
 Khung staging simplify đã đóng lúc 13:04 Europe/Berlin ngày 02/12 ([#253](https://github.com/unhuman1289/learning-hub/pull/253), [#254](https://github.com/unhuman1289/learning-hub/pull/254), không có migration; deploy `dd5301a`, health 200).
 Khung staging legacy-daily đã đóng lúc 15:52 Europe/Berlin ngày 02/12 ([#256](https://github.com/unhuman1289/learning-hub/pull/256), không có migration; deploy `00dc11c`, health 200).
+staging: drop-openai-switch, đến 19:34 Europe/Berlin
 Chỉ deploy staging từ `codex/hub-next-wip`. Trước khi deploy, ghi một dòng theo mẫu `staging: <luồng>, đến <giờ> Europe/Berlin`. Trong khung đã ghi, luồng khác hỏi chủ dự án trước khi deploy.
 
 | | Đang chạy | Ghi chú |
