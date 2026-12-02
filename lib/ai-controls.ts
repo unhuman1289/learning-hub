@@ -25,21 +25,17 @@ export async function aiSubjectEnabled(db: EvidenceDb, env: AiControlBindings, s
   return !!row;
 }
 
-export async function setAiControls(db: EvidenceDb, env: AiControlBindings, subjectId: string, values: {openaiEnabled?: boolean; ttsEnabled: boolean}, actor: string) {
+export async function setAiControls(db: EvidenceDb, env: AiControlBindings, subjectId: string, values: {ttsEnabled: boolean}, actor: string) {
   await initializeAiControls(db, env);
-  const now = new Date().toISOString();
-  const log = (field: 'openai_enabled' | 'tts_enabled', value: boolean) => db.prepare(`INSERT INTO ai_control_log(id,subject_id,field,old_value,new_value,changed_by,changed_at)
-    SELECT lower(hex(randomblob(16))), s.id, ?, coalesce(c.${field},1), ?, ?, ? FROM subjects s
-    LEFT JOIN ai_subject_controls c ON c.subject_id=s.id WHERE s.id=? AND coalesce(c.${field},1)<>?`)
-    .bind(field, Number(value), actor, now, subjectId, Number(value));
-  const legacyOpenAi = values.openaiEnabled === undefined ? null : Number(values.openaiEnabled);
+  const now = new Date().toISOString(), value = Number(values.ttsEnabled);
   await db.batch([
-    ...(values.openaiEnabled === undefined ? [] : [log('openai_enabled', values.openaiEnabled)]),
-    log('tts_enabled', values.ttsEnabled),
+    db.prepare(`INSERT INTO ai_control_log(id,subject_id,field,old_value,new_value,changed_by,changed_at)
+      SELECT lower(hex(randomblob(16))), s.id, 'tts_enabled', coalesce(c.tts_enabled,1), ?, ?, ? FROM subjects s
+      LEFT JOIN ai_subject_controls c ON c.subject_id=s.id WHERE s.id=? AND coalesce(c.tts_enabled,1)<>?`)
+      .bind(value, actor, now, subjectId, value),
     db.prepare(`INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at)
-      SELECT id,coalesce(?,1),?,?,? FROM subjects WHERE id=?
-      ON CONFLICT(subject_id) DO UPDATE SET openai_enabled=coalesce(?,ai_subject_controls.openai_enabled),
-      tts_enabled=excluded.tts_enabled,updated_by=excluded.updated_by,updated_at=excluded.updated_at`)
-      .bind(legacyOpenAi,Number(values.ttsEnabled),actor,now,subjectId,legacyOpenAi),
+      SELECT id,1,?,?,? FROM subjects WHERE id=?
+      ON CONFLICT(subject_id) DO UPDATE SET tts_enabled=excluded.tts_enabled,updated_by=excluded.updated_by,updated_at=excluded.updated_at`)
+      .bind(value, actor, now, subjectId),
   ]);
 }

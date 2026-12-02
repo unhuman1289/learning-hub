@@ -14,7 +14,7 @@ async function access() {
 async function read() {
   const db=storage();
   await initializeAiControls(db,env);
-  const {results: controls=[]}=await db.prepare(`SELECT s.id,s.title,u.name AS learner_name,coalesce(c.openai_enabled,1) AS openai_enabled,
+  const {results: controls=[]}=await db.prepare(`SELECT s.id,s.title,u.name AS learner_name,
     coalesce(c.tts_enabled,1) AS tts_enabled,c.updated_by,c.updated_at FROM subjects s JOIN user u ON u.id=s.learner_id
     LEFT JOIN ai_subject_controls c ON c.subject_id=s.id WHERE s.status<>'archived' ORDER BY u.name,s.title,s.id`).all();
   const {results: log=[]}=await db.prepare('SELECT * FROM ai_control_log ORDER BY changed_at DESC,id DESC LIMIT 200').all();
@@ -29,11 +29,11 @@ export async function PUT(req:Request) {
   if (req.headers.get('origin')!==new URL(req.url).origin) return Response.json({error:'Origin rejected'},{status:403,headers});
   try {
     const body=await req.json() as Record<string,unknown>;
-    if (!body || Object.keys(body).some(k=>!['subjectId','openaiEnabled','ttsEnabled'].includes(k)) || typeof body.subjectId!=='string' ||
-      ('openaiEnabled' in body && typeof body.openaiEnabled!=='boolean') || typeof body.ttsEnabled!=='boolean') throw new ApiError(400,'Dữ liệu không hợp lệ.');
+    if (!body || Object.keys(body).some(k=>!['subjectId','ttsEnabled'].includes(k)) || typeof body.subjectId!=='string' ||
+      typeof body.ttsEnabled!=='boolean') throw new ApiError(400,'Dữ liệu không hợp lệ.');
     const db=storage();
     if (!await db.prepare('SELECT id FROM subjects WHERE id=?').bind(body.subjectId).first()) throw new ApiError(404,'Không tìm thấy sổ.');
-    await setAiControls(db,env,body.subjectId,{openaiEnabled:typeof body.openaiEnabled==='boolean' ? body.openaiEnabled : undefined,ttsEnabled:body.ttsEnabled},auth.user.id);
+    await setAiControls(db,env,body.subjectId,{ttsEnabled:body.ttsEnabled},auth.user.id);
     return Response.json(await read(),{headers});
   } catch(e) { return apiFailure(e,'Chưa lưu được cài đặt AI.',headers); }
 }
