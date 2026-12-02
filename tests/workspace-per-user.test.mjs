@@ -43,11 +43,3 @@ test('0008 leaves data untouched when there is no admin yet', () => {
   assert.deepEqual(rows(db), [{ owner: SHARED, payload: 'null', revision: 0 }]);
   db.close();
 });
-
-test('workspace route reads through lib/access and writes only the signed-in account', () => {
-  const route = readFileSync(new URL('../app/api/state/route.ts', import.meta.url), 'utf8');
-  assert.doesNotMatch(route, /__shared_family_workspace__/);
-  assert.match(route, /resolveLearner\(db,u,req,'read_work'\)/);
-  assert.match(route, /WHERE owner = \? AND revision = \?'\)\.bind\(JSON\.stringify\(body\.data\),new Date\(\)\.toISOString\(\),u\.id,body\.revision\)/);
-  assert.match(route, /if\(owner===u\.id\)await ensureWorkspace/);
-});

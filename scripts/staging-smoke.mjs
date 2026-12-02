@@ -27,7 +27,7 @@ if (oldRunGet.status !== 410 || oldRunPost.status !== 410) throw new Error('The 
 if (locked) {
   const home = await request('/');
   const body = await home.text();
-  const state = await request('/api/state');
+  const state = await request('/api/daily');
   const asset = await request('/_next/static/vinext-client-entry-manifest.json');
   if (home.status !== 200 || !body.includes('The learning app stays private until sign-in is ready.')) throw new Error('Locked staging page was not served.');
   if (state.status !== 404 || asset.status !== 404) throw new Error('Locked staging exposed a private route or app assets.');

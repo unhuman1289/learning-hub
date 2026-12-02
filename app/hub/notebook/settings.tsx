@@ -52,8 +52,8 @@ const itemLabels: Record<ItemKind, string> = {
   order: "Sắp xếp", code: "Viết mã", table: "Điền bảng", label: "Gắn nhãn", match: "Nối cặp",
 };
 
-export function SubjectForm({ subject, shelf, hub2 = false, canManage = false }: {
-  subject: ShelfSubject; shelf: ShelfApi; hub2?: boolean; canManage?: boolean;
+export function SubjectForm({ subject, shelf, canManage = false }: {
+  subject: ShelfSubject; shelf: ShelfApi; canManage?: boolean;
 }) {
   type Draft = Partial<Pick<ShelfSubject, "goal" | "level" | "curriculum" | "instructions">>;
   const [draft, setDraft] = useState<Draft>({});
@@ -101,23 +101,21 @@ export function SubjectForm({ subject, shelf, hub2 = false, canManage = false }:
       <label className={labelClass}>Chương trình
         <input value={draft.curriculum ?? subject.curriculum} maxLength={500} onChange={(event) => edit({ curriculum: event.target.value })} className={fieldClass} />
       </label>
-      {hub2 && <label className={labelClass}>Chuẩn học
+      <label className={labelClass}>Chuẩn học
         <select value={framework} className={fieldClass} onChange={event => { setFramework(event.target.value as typeof framework); setState("idle"); }}>
           {frameworks.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
           <option value="custom">Yêu cầu riêng</option>
         </select>
         {frameworkChanged && <span className="text-sm font-normal text-muted">Các bước chưa học sẽ được soạn lại ở lượt kế tiếp.</span>}
-      </label>}
-      {hub2 && framework === "custom" && <label className={labelClass}>Tên chuẩn học
+      </label>
+      {framework === "custom" && <label className={labelClass}>Tên chuẩn học
         <input required value={custom} maxLength={80} className={fieldClass} onChange={event => { setCustom(event.target.value); setState("idle"); }} />
       </label>}
-      {hub2 && (
-        <label className={labelClass}>Lời dặn
-          <span className="block text-sm font-normal text-muted">Điều bạn muốn cô soạn và sửa bài lưu ý.</span>
-          <textarea value={draft.instructions ?? subject.instructions} maxLength={4000} rows={6} onChange={(event) => edit({ instructions: event.target.value })} className={fieldClass} />
-        </label>
-      )}
-      {hub2 && canManage && <fieldset className="grid gap-1" disabled={state === "saving"}>
+      <label className={labelClass}>Lời dặn
+        <span className="block text-sm font-normal text-muted">Điều bạn muốn cô soạn và sửa bài lưu ý.</span>
+        <textarea value={draft.instructions ?? subject.instructions} maxLength={4000} rows={6} onChange={(event) => edit({ instructions: event.target.value })} className={fieldClass} />
+      </label>
+      {canManage && <fieldset className="grid gap-1" disabled={state === "saving"}>
         <legend className={labelClass}>Dạng câu trong bài mới</legend>
         {availableKinds.map(kind => <label key={kind} className="flex min-h-9 items-center gap-3 text-sm">
           <input type="checkbox" checked={kinds.includes(kind)} onChange={event => {

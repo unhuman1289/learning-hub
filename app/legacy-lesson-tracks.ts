@@ -1,4 +1,4 @@
-import type { Track } from "./content.ts";
+import type { LearningTrack as Track } from "../lib/daily-policy.ts";
 
 export const legacyLessonTracks: Readonly<Record<string, Track>> = {
   "swarm": "AI",

@@ -1,19 +1,17 @@
 "use client";
 import { PostIt } from "../../components/notebook/post-it";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { words } from "./words";
 import type { TodayItem } from "../../lib/today";
 import { apiJson } from "./api";
 import { buttonClass, RouteLink } from "./ui";
 import type { Route } from "./use-route";
 
-export function TodayBoard({ learner, go, notes, items, loading, emptyShelf, adaptiveSubjects, preparing, loadError, reload, animate }: {
+export function TodayBoard({ learner, go, items, loading, adaptiveSubjects, preparing, loadError, reload, animate }: {
   learner: string | null;
   go: (route: Route) => void;
-  notes: (highlightFirst: boolean) => ReactNode[];
   items: TodayItem[];
   loading: boolean;
-  emptyShelf: boolean;
   adaptiveSubjects: string[];
   preparing: { subjectId: string; title: string; writing: boolean }[];
   loadError: string;
@@ -60,9 +58,6 @@ export function TodayBoard({ learner, go, notes, items, loading, emptyShelf, ada
   }
 
   const waiting = preparing.filter(job => !firstBySubject.has(job.subjectId));
-  const message = loading ? "Đang mở các sổ…"
-    : emptyShelf ? learner ? "Chưa có sổ nào." : "Chưa có sổ nào. Mở sổ đầu tiên để bắt đầu."
-    : "Chọn một cuốn sổ để xin bài mới.";
 
   return (
     <section aria-label="Bài tiếp theo" aria-busy={loading}>
@@ -94,17 +89,11 @@ export function TodayBoard({ learner, go, notes, items, loading, emptyShelf, ada
             </div>
           </PostIt>
         ))}
-        {notes(firstBySubject.size === 0)}
         {waiting.map(({ subjectId, title, writing }, index) => (
           <PostIt key={subjectId} color="bg-postit-yellow" index={firstBySubject.size + index} compact>
             <p className="font-hand text-xl" role="status">{writing ? "Đang soạn bài" : "Đang chờ soạn bài"} · {title}</p>
           </PostIt>
         ))}
-        {!firstBySubject.size && !notes.length && !waiting.length && !loadError && (
-          <PostIt color="bg-postit-yellow" index={0} compact>
-            <p role="status" className="font-hand text-xl leading-6">{message}</p>
-          </PostIt>
-        )}
       </ul>
     </section>
   );

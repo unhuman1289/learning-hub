@@ -7,7 +7,7 @@ import { listeningIssues, validateLessonPackage } from '../../lesson-v2/validate
 import { newLessonId, promptHash } from '../../lesson-v2/store.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { containsContactDetails } from '../../automation/privacy.ts';
-import { sha256Hex } from '../../auth/automation.ts';
+import { skillIdForKey, sha256Hex } from '../../hash.ts';
 import { DEFAULT_LIMITS } from '../../subjects/sql.ts';
 import type { Job } from '../context/common.ts';
 
@@ -131,7 +131,7 @@ export async function prepareExplorations(
         issue(path + '/lesson', 'unknown_reference', 'Bài tham chiếu kỹ năng ngoài sổ.');
         continue;
       }
-      const id = 'sk_' + (await sha256Hex(targetId + ':key:' + ref.slice(4))).slice(0, 20);
+      const id = await skillIdForKey(targetId, ref.slice(4));
       skillIds.set(ref, id);
       created.push({ id, key: ref.slice(4) });
     }

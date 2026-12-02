@@ -1,3 +1,4 @@
+import { randomId, sha256Hex } from '../hash.ts';
 import type { LessonAudio } from '../audio/lesson.ts';
 import {cutoffFor} from '../daily-policy.ts';
 import { ApiError } from '../api-error.ts';
@@ -16,13 +17,11 @@ export const lessonVersion = (lesson: LessonPackage) => lesson.contract === 'les
 /** "  Sửa câu:  Lena KANN … " and "sửa câu: lena kann …" hash the same; used to refuse repeated prompts (H5.5). */
 export async function promptHash(prompt: string) {
   const normalized = prompt.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalized));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return sha256Hex(normalized);
 }
 
 export function newLessonId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(10));
-  return 'les_' + Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return randomId('les_');
 }
 
 /**

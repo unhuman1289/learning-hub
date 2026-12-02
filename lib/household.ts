@@ -36,9 +36,12 @@ const b64url = (bytes: ArrayBuffer) =>
     .replaceAll('/', '_')
     .replace(/=+$/, '');
 
+// A request checks up to three cookies with the same secret; import the key once per isolate.
+const macKeys = new Map<string, Promise<CryptoKey>>();
 async function mac(secret: string, value: string) {
-  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return b64url(await crypto.subtle.sign('HMAC', key, encoder.encode(value)));
+  let key = macKeys.get(secret);
+  if (!key) macKeys.set(secret, key = crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']));
+  return b64url(await crypto.subtle.sign('HMAC', await key, encoder.encode(value)));
 }
 function sameText(a: string, b: string) {
   if (a.length !== b.length) return false;

@@ -1,3 +1,4 @@
+import { sha256Hex } from '../hash.ts';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 
 export type AutomationScope = 'runs:create' | 'context:read' | 'result:write' | 'jobs:plan' | 'jobs:assess' | 'attachments:read' | 'history:read' | 'knowledge:write';
@@ -85,10 +86,7 @@ function equalHash(expected: string, actual: string): boolean {
   return mismatch === 0;
 }
 
-export async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
+export { sha256Hex };
 
 function accessKeySet(issuer: string) {
   let keySet = jwksByIssuer.get(issuer);

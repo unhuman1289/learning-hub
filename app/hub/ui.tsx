@@ -33,6 +33,3 @@ export function PageLabel({ children, className }: { children: ReactNode; classN
   return <h3 className={cx("text-xs font-semibold uppercase leading-7 tracking-[0.14em] text-muted", className)}>{children}</h3>;
 }
 
-export function HandNote({ children, className }: { children: ReactNode; className?: string }) {
-  return <p className={cx("font-hand text-lg leading-7 text-accent", className)}>{children}</p>;
-}

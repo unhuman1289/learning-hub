@@ -11,7 +11,7 @@ import {
   type Mastery,
 } from './rules.ts';
 import { skillEvidence } from './recompute.ts';
-import { sha256Hex } from '../auth/automation.ts';
+import { errorPatternId, sha256Hex } from '../hash.ts';
 import type { Job } from '../ai-jobs/context/common.ts';
 import { berlinDay } from '../daily-policy.ts';
 export async function prepareJobStates(db: EvidenceDb, job: Job, context: AssessContext, result: AssessResult, token: string, now: Date) {
@@ -160,7 +160,7 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
         .bind(now.toISOString(), id, job.learner_id, job.id, token),
     );
     for (const error of state.errors) {
-      const patternId = 'err_' + (await sha256Hex(id + ':' + error.labelNorm)).slice(0, 20);
+      const patternId = await errorPatternId(id, error.labelNorm);
       const update = result.errorPatternUpdates.find((p) => p.patternId === patternId);
       if (update?.action === 'resolve' && canResolveError(error, evidence, update.evidenceAttemptIds, now)) {
         error.status = 'resolved';

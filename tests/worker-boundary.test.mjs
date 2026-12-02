@@ -13,7 +13,7 @@ test('standalone Workers never expose the Sites-scheduled learning endpoint',()=
 test('staging exposes only health and a neutral probe page',async()=>{
  const env={ENVIRONMENT:'staging',STAGING_SPIKE_LOCKDOWN:'true'};
  assert.equal(standaloneRequestGuard(new Request('https://example.test/api/health'),env),null);
- assert.equal(standaloneRequestGuard(new Request('https://example.test/api/state'),env)?.status,404);
+ assert.equal(standaloneRequestGuard(new Request('https://example.test/api/daily'),env)?.status,404);
  assert.equal(standaloneRequestGuard(new Request('https://example.test/api/auth/session'),env)?.status,404);
  const page=standaloneRequestGuard(new Request('https://example.test/'),env);
  assert.equal(page?.status,200);
@@ -26,7 +26,15 @@ test('staging exposes only health and a neutral probe page',async()=>{
 test('staging lockdown is scoped to staging environment',()=>{
  const production={ENVIRONMENT:'production'};
  assert.equal(standaloneRequestGuard(new Request('https://example.test/'),production),null);
- assert.equal(standaloneRequestGuard(new Request('https://example.test/api/state'),production),null);
+ assert.equal(standaloneRequestGuard(new Request('https://example.test/api/daily'),production),null);
+});
+
+test('retired v1 routes answer 410 in every environment',()=>{
+ for(const env of [{},{ENVIRONMENT:'production'},{ENVIRONMENT:'staging',STAGING_SPIKE_LOCKDOWN:'true'}]){
+  for(const [path,method] of [['/api/state','GET'],['/api/state','PUT'],['/api/daily','POST'],['/api/automation/v1','GET'],['/api/automation/v1/runs','POST'],['/api/learning-run','GET']])
+   assert.equal(standaloneRequestGuard(new Request('https://example.test'+path,{method}),env)?.status,410,`${method} ${path}`);
+ }
+ assert.equal(standaloneRequestGuard(new Request('https://example.test/api/automation/v2/jobs'),{ENVIRONMENT:'production'}),null);
 });
 
 test('Hub 2 APIs do not exist while Hub 2 is switched off', async () => {

@@ -1,3 +1,4 @@
+import { sha256Hex } from '../hash.ts';
 import { ApiError } from '../api-error.ts';
 import type { EvidenceDb as Db } from '../evidence/submit.ts';
 import { parse, requirePublicText, sourceInput, text, validateSource } from './policy.ts';
@@ -43,8 +44,7 @@ async function ownedStage(db: Db, principal: KnowledgePrincipal, id: string) {
 }
 
 async function replay(db: Db, principal: KnowledgePrincipal, key: string, value: unknown) {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
-  const hash = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+  const hash = await sha256Hex(JSON.stringify(value));
   const row = await db.prepare('SELECT target_id,request_hash FROM knowledge_changes WHERE client_id=? AND client_change_id=?')
     .bind(principal.clientId, key).first<{target_id: string; request_hash: string}>();
   if (row && row.request_hash !== hash) throw conflict('Mã thay đổi đã được dùng cho dữ liệu khác.');
@@ -314,8 +314,7 @@ async function prepareGap(db:Db,input:GapInput,applyToken?:string) {
   if(input.stepId&&!(await db.prepare('SELECT 1 FROM roadmap_steps WHERE id=? AND subject_id=?')
     .bind(input.stepId,input.subjectId).first())) throw new ApiError(422,'Bước học ngoài sổ.');
   const topic=subject?.topic_key??null;
-  const key=await crypto.subtle.digest('SHA-256',new TextEncoder().encode((topic??input.subjectId)+'\n'+normalized));
-  const hash=Array.from(new Uint8Array(key),x=>x.toString(16).padStart(2,'0')).join('');
+  const hash=await sha256Hex((topic??input.subjectId)+'\n'+normalized);
   const statement=db.prepare(`INSERT INTO knowledge_gaps
     (id,subject_id,question,why_missing,origin,job_id,priority,status,dedupe_hash,created_at,topic_key,step_id)
     SELECT ?,?,?,?,?,?,?,'open',?,?,?,? WHERE (? IS NULL OR EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?))

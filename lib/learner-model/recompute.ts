@@ -3,7 +3,7 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 import {berlinDay} from '../daily-policy.ts';
 import {addDays} from './rules.ts';
 import { ApiError } from '../api-error.ts';
-import { sha256Hex } from '../auth/automation.ts';
+import { errorPatternId, sha256Hex } from '../hash.ts';
 import { clampMastery, computeListening, computeSkillState, evidenceFingerprint, type Evidence, type ErrorCategory, type Mastery } from './rules.ts';
 
 export async function skillEvidence(db: EvidenceDb, learnerId: string, skillId: string) {
@@ -182,7 +182,7 @@ export async function recomputeSkill(db: EvidenceDb, learnerId: string, skillId:
         db.prepare(`UPDATE error_patterns SET status='resolved',resolved_at=? WHERE skill_id=? AND ${gate}`).bind(stamp, skillId, skillId, token),
       );
     for (const p of unchanged ? [] : state.errors) {
-      const id = 'err_' + (await sha256Hex(skillId + ':' + p.labelNorm)).slice(0, 20);
+      const id = await errorPatternId(skillId, p.labelNorm);
       statements.push(
         db
           .prepare(

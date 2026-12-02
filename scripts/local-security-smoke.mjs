@@ -35,7 +35,10 @@ const checks = [
 const status = {};
 for (const [label, path, options] of checks) {
   const response = await request(path, options);
-  if (response.status !== 401) throw new Error(`${label} returned ${response.status}; expected 401.`);
+  // The v1 workspace and daily write routes are retired and answer 410 before any identity check.
+  const retired = path === '/api/state' || (path === '/api/daily' && options.method === 'POST');
+  const expected = retired ? 410 : 401;
+  if (response.status !== expected) throw new Error(`${label} returned ${response.status}; expected ${expected}.`);
   status[label] = response.status;
 }
 for (const method of ['GET', 'POST']) {
@@ -65,20 +68,13 @@ function cookie(response) {
 const signup = await auth('sign-up/email', { email, name: 'Local smoke', password, callbackURL: '/' });
 if (signup.status !== 200) throw new Error(`Local allowed sign-up failed (${signup.status}).`);
 let sessionCookie = cookie(signup);
-const initialState = await request('/api/state', { headers: { cookie: sessionCookie } });
-if (initialState.status !== 200) throw new Error(`Signed-in D1 state read failed (${initialState.status}).`);
-const initial = await initialState.json();
-const progress = { done: ['smoke-task'], notes: [], logs: [], starts: {}, daily: 240 };
-const saved = await request('/api/state', {
-  method: 'PUT', headers: { cookie: sessionCookie, origin, 'Content-Type': 'application/json' },
-  body: JSON.stringify({ revision: initial.revision, data: progress }),
-});
-if (saved.status !== 200) throw new Error(`Signed-in D1 progress save failed (${saved.status}).`);
+const signedIn = await request('/api/daily', { headers: { cookie: sessionCookie } });
+if (signedIn.status !== 200) throw new Error(`Signed-in D1 read failed (${signedIn.status}).`);
 
 const logout = await auth('sign-out', {}, sessionCookie);
 if (logout.status !== 200) throw new Error(`Local sign-out failed (${logout.status}).`);
-const loggedOutState = await request('/api/state', { headers: { cookie: sessionCookie } });
-if (loggedOutState.status !== 401) throw new Error(`Signed-out session still read progress (${loggedOutState.status}).`);
+const loggedOut = await request('/api/daily', { headers: { cookie: sessionCookie } });
+if (loggedOut.status !== 401) throw new Error(`Signed-out session still read lessons (${loggedOut.status}).`);
 
 const signin = await auth('sign-in/email', { email, password, callbackURL: '/' });
 if (signin.status !== 200) throw new Error(`Local sign-in failed (${signin.status}).`);
@@ -91,11 +87,8 @@ const crossOriginApproval = await request('/api/admin/users', {
   body: JSON.stringify({ userId: 'open-smoke' }),
 });
 if (crossOriginApproval.status !== 403) throw new Error(`Cross-origin approval returned ${crossOriginApproval.status}; expected 403.`);
-const readback = await request('/api/state', { headers: { cookie: sessionCookie } });
-const savedState = await readback.json();
-if (readback.status !== 200 || savedState.data?.done?.[0] !== 'smoke-task' || savedState.revision !== 1) {
-  throw new Error('Progress did not survive logout/sign-in in the local D1 database.');
-}
+const readback = await request('/api/daily', { headers: { cookie: sessionCookie } });
+if (readback.status !== 200) throw new Error(`Signed-in D1 read after sign-in failed (${readback.status}).`);
 const finalLogout = await auth('sign-out', {}, sessionCookie);
 if (finalLogout.status !== 200) throw new Error(`Final local sign-out failed (${finalLogout.status}).`);
 
@@ -103,5 +96,5 @@ console.log(JSON.stringify({
   health: health.status, d1: body.d1, publicAccountPages: 4, anonymousHome: home.status,
   forgedHeaderApiStatus: status, learningRun: 410, publicSignup: publicSignup.status,
   adminPendingUsers: adminUsers.status, crossOriginApproval: crossOriginApproval.status,
-  localAuth: { signup: signup.status, saveProgress: saved.status, logout: logout.status, signin: signin.status, readback: readback.status, revision: savedState.revision },
+  localAuth: { signup: signup.status, read: signedIn.status, logout: logout.status, loggedOut: loggedOut.status, signin: signin.status, readback: readback.status },
 }));

@@ -599,24 +599,11 @@ html[data-spread-turn="back"]::view-transition-new(spread-single) {
   .approval-refresh { min-height: 44px; padding: 8px 16px; border-radius: 3px; background-color: var(--color-stone); color: var(--color-stone-ink); box-shadow: 0 0 0 2px var(--color-mortar), inset 0 -2px 0 rgb(0 0 0 / 0.15); }
 
   .run-status { font-size: 15px; display: grid; gap: 12px; }
-  .run-warning { display: flex; gap: 12px; background: var(--color-rose-soft); border-radius: 6px; padding: 14px 16px; }
-  .run-warning > svg { flex-shrink: 0; margin-top: 3px; }
-  .run-warning p { margin-top: 4px; line-height: 1.6; }
   .run-overview { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
   .run-overview .muted { margin-top: 4px; }
   .backup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .backup-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 14px; border-radius: 3px; background-color: var(--color-stone); color: var(--color-stone-ink); box-shadow: 0 0 0 2px var(--color-mortar), inset 0 -2px 0 rgb(0 0 0 / 0.15); font-size: 14px; }
   .backup-help { color: var(--color-muted); font-size: 14px; }
-  .run-history > summary, .run-entry summary { cursor: pointer; min-height: 44px; padding: 10px 0; color: var(--color-accent-hover); }
-  .run-entry { padding: 16px 0; border-top: 1px solid var(--color-line); }
-  .run-entry-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
-  .run-entry time, .run-entry > p { font-size: 14px; color: var(--color-muted); }
-  .run-entry .run-error { color: var(--color-accent-hover); font-weight: 600; }
-  .run-entry > ul { margin-top: 12px; display: grid; gap: 12px; }
-  .run-entry li > div { display: flex; gap: 12px; flex-wrap: wrap; }
-  .run-entry li span { color: var(--color-accent-hover); }
-  .run-entry li p { margin: 4px 0; overflow-wrap: anywhere; }
-  .run-entry details ul { padding-left: 20px; list-style: disc; }
   @media (max-width: 640px) {
     .backup-actions { flex-direction: column; width: 100%; }
     .backup-button { width: 100%; }

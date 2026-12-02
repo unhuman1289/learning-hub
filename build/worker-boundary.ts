@@ -8,7 +8,7 @@ export function hub2Guard(request: Request, env: { HUB2_ENABLED?: string }): Res
   return Response.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
 }
 
-export function standaloneRequestGuard(request: Request, env: Pick<Cloudflare.Env, "ENVIRONMENT" | "STAGING_SPIKE_LOCKDOWN" | "HUB2_ENABLED">): Response | null {
+export function standaloneRequestGuard(request: Request, env: Pick<Cloudflare.Env, "ENVIRONMENT" | "STAGING_SPIKE_LOCKDOWN">): Response | null {
   const { pathname } = new URL(request.url);
 
   // The old scheduled endpoint relies on Sites' dispatch boundary. It must
@@ -20,9 +20,10 @@ export function standaloneRequestGuard(request: Request, env: Pick<Cloudflare.En
     );
   }
 
+  // Retired v1 routes no longer exist; they answer 410 so old clients stop instead of retrying.
   const legacyAutomation = pathname === "/api/automation/v1" || pathname.startsWith("/api/automation/v1/");
   const legacyWrite = pathname === "/api/daily" && request.method === "POST";
-  if (env.HUB2_ENABLED === "true" && (legacyAutomation || legacyWrite || pathname === "/api/state")) {
+  if (legacyAutomation || legacyWrite || pathname === "/api/state") {
     return Response.json({ error: "Tính năng v1 đã ngừng." }, {
       status: 410, headers: { "Cache-Control": "no-store" },
     });

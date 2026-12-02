@@ -1,5 +1,5 @@
 import type { EvidenceDb } from '../../evidence/submit.ts';
-import { sha256Hex } from '../../auth/automation.ts';
+import { sha256Hex } from '../../hash.ts';
 import { safeText } from '../../automation/privacy.ts';
 import { readSubjectSkills } from '../../learner-model/recompute.ts';
 import { canAdvance, cutoffFor } from '../../daily-policy.ts';

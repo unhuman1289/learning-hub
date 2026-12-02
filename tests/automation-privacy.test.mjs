@@ -1,9 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { memoryDb } from './d1-adapter.mjs';
-import { containsContactDetails, containsPossibleClinicalIdentifier, redactContactDetails } from '../lib/automation/privacy.ts';
-import { createAutomationRun, serveAutomationContext, acceptAutomationResult } from '../lib/automation/state.ts';
-import { startRunSchema, resultSchema } from '../lib/automation/schema.ts';
+import { containsContactDetails, containsPossibleClinicalIdentifier, lessonTextFields, redactContactDetails } from '../lib/automation/privacy.ts';
 
 test('B1: dates, year ranges, ISBNs and DOIs are not phone numbers', () => {
   for (const text of [
@@ -55,8 +52,6 @@ test('B2: identifying clinical details are still blocked', () => {
   }
 });
 
-const now = new Date('2026-10-09T05:00:00.000Z');
-const runner = { contractVersion: '1', trigger: 'manual', runner: { name: 'test-runner', version: '0.1.0', model: 'none' } };
 const mtbLesson = {
   title: 'Tumor purity and VAF', objective: 'Interpret VAF in a simulated case', minutes: 30, level: 'Grundlagen',
   sections: [
@@ -70,34 +65,17 @@ const mtbLesson = {
   nextTopic: 'Copy-number and ploidy',
 };
 
-test('a realistic MTB lesson with dates and a simulated case is accepted', async () => {
-  const db = memoryDb({ through: "0025" });
-  db.sqlite.prepare('INSERT INTO "user" (id,name,email,email_verified,created_at,updated_at,role,status) VALUES(?,?,?,?,?,?,?,?)').run('admin', 'Private Name', 'owner@example.test', 1, 1, 1, 'admin', 'active');
-  const run = await createAutomationRun(db, 'test-runner', startRunSchema.parse(runner), null, now);
-  const context = await serveAutomationContext(db, run.runId, 'test-runner', now);
-  const target = context.targets.find((item) => item.track === 'MTB');
-  const result = resultSchema.parse({ contractVersion: '1', contextHash: context.contextHash, summary: 'One MTB lesson.', items: [{ targetId: target.targetId, action: 'assign', expectedCurrentLessonId: null, lesson: mtbLesson }] });
-  const saved = await acceptAutomationResult(db, run.runId, 'test-runner', result, now);
-  assert.equal(saved.items.find((item) => item.targetId === target.targetId).outcome, 'assigned');
-  db.sqlite.close();
+test('a realistic MTB lesson with dates and a simulated case is accepted', () => {
+  const text = lessonTextFields(mtbLesson);
+  assert.match(text, /Simulated case: 58-year-old patient/);
+  assert.equal(containsContactDetails(text), false);
+  assert.equal(containsPossibleClinicalIdentifier(text, 'clinical'), false);
 });
 
-test('H1.7: the notebook sensitivity, not the track name, picks the filter', async () => {
+test('H1.7: the notebook sensitivity, not the track name, picks the filter', () => {
   for (const sensitivity of ['clinical', 'child_dev']) assert.equal(containsPossibleClinicalIdentifier('Frau Schneider kam heute.', sensitivity), true, sensitivity);
   assert.equal(containsPossibleClinicalIdentifier('Frau Schneider kam heute.', 'normal'), false);
-
-  const db = memoryDb({ through: "0025" });
-  db.sqlite.prepare('INSERT INTO "user" (id,name,email,email_verified,created_at,updated_at,role,status) VALUES(?,?,?,?,?,?,?,?)').run('admin', 'Private Name', 'owner@example.test', 1, 1, 1, 'admin', 'active');
-  const notebook = db.sqlite.prepare("INSERT INTO subjects(id,learner_id,title,template,sensitivity,legacy_track,status,created_by,created_at,updated_at) VALUES(?, 'admin', ?, 'reading', ?, ?, 'active', 'test', 't', 't')");
-  notebook.run('sub_00000000000000000001', 'Deutsch', 'clinical', 'Deutsch');
-  notebook.run('sub_00000000000000000002', 'MTB', 'normal', 'MTB');
-  const named = { ...mtbLesson, sections: [mtbLesson.sections[0], { heading: 'Dialog', text: 'Frau Schneider fragt nach dem Weg.' }] };
-  const run = await createAutomationRun(db, 'test-runner', startRunSchema.parse(runner), null, now);
-  const context = await serveAutomationContext(db, run.runId, 'test-runner', now);
-  const target = (track) => context.targets.find((item) => item.track === track);
-  const assign = (track) => resultSchema.parse({ contractVersion: '1', contextHash: context.contextHash, summary: 'x', items: [{ targetId: target(track).targetId, action: 'assign', expectedCurrentLessonId: null, lesson: named }] });
-  await assert.rejects(acceptAutomationResult(db, run.runId, 'test-runner', assign('Deutsch'), now), (error) => error.status === 400, 'Deutsch notebook marked clinical blocks a titled name');
-  const saved = await acceptAutomationResult(db, run.runId, 'test-runner', assign('MTB'), now);
-  assert.equal(saved.items.find((item) => item.targetId === target('MTB').targetId).outcome, 'assigned', 'MTB notebook marked normal allows it');
-  db.sqlite.close();
+  const named = lessonTextFields({ ...mtbLesson, sections: [mtbLesson.sections[0], { heading: 'Dialog', text: 'Frau Schneider fragt nach dem Weg.' }] });
+  assert.equal(containsPossibleClinicalIdentifier(named, 'clinical'), true, 'a notebook marked clinical blocks a titled name');
+  assert.equal(containsPossibleClinicalIdentifier(named, 'normal'), false, 'a notebook marked normal allows it');
 });
