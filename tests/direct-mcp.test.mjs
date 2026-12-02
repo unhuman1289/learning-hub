@@ -56,7 +56,7 @@ async function ownAssessment(){
  const db=seed();const subject='sub_'+'a'.repeat(20);
  db.sqlite.prepare("UPDATE user SET name='unhuman' WHERE id='owner'").run();
  db.sqlite.prepare(`UPDATE oauthConsent SET scopes='["hub:plan","hub:assess"]'`).run();
- db.sqlite.prepare("INSERT INTO subjects(id,learner_id,title,template,status,ai_enabled,goal,level,created_by,created_at,updated_at) VALUES(?,'owner','Deutsch','skill','active',1,'A2','A2','owner','t','t')").run(subject);
+ db.sqlite.prepare("INSERT INTO subjects(id,learner_id,title,template,status,ai_enabled,goal,level,created_by,created_at,updated_at) VALUES(?,'owner','Deutsch','skill','active',0,'A2','A2','owner','t','t')").run(subject);
  const principal=await plannerPrincipal(db,'owner','chatgpt-qa',['hub:plan','hub:assess']);
  await enqueue(db,{}, {learnerId:'owner',kind:'plan',purpose:'daily'},at);
  const plan=(await callPlannerTool(db,principal,'hub2_lease_plan',{},'test',at)).jobs[0];

@@ -9,7 +9,7 @@ import { applyResult } from '../lib/ai-jobs/result.ts';
 import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, DailyContextChanged, dailyContextChangedMessage, finishStaleDailyLease } from '../lib/ai-jobs/daily-context.ts';
 import { ApiError } from '../lib/api-error.ts';
 import { failLeasedJob, heartbeat, leasedJob, leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
-import { aiSubjects } from '../lib/ai-controls.ts';
+import { aiSubjectEnabled, aiSubjects } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
 
 const client: AutomationClient = {
@@ -84,7 +84,6 @@ export async function failExpiredOpenAiJobs(db: NonNullable<Cloudflare.Env['DB']
 
 export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorTurnId?: string; calibrationJobId?: string }>, env: Cloudflare.Env, getPrompt: (kind: string, purpose: string) => string, fetcher = fetch, tutorPrompt = '') {
   const { DB: db, OPENAI_API_KEY: apiKey, UPLOADS: bucket } = env;
-  const subjectIds = db ? await aiSubjects(db, env) : [];
   const ttsSubjectIds = db && apiKey && bucket ? await aiSubjects(db, env, true) : [];
   for (const message of batch.messages) {
     const calibrationId = message.body?.calibrationJobId;
@@ -108,13 +107,13 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       continue;
     }
     const id = message.body?.jobId;
-    if (!db || !id || !/^job_[0-9a-f]{20}$/.test(id) || !subjectIds.length) {
+    if (!db || !id || !/^job_[0-9a-f]{20}$/.test(id) || env.OPENAI_ENABLED !== 'true') {
       message.ack();
       continue;
     }
     const job = await readJob(db, id);
-    if (!job?.subject_id || !subjectIds.includes(job.subject_id) ||
-      !['queued', 'leased'].includes(job.status)) {
+    if (!job?.subject_id ||
+      !['queued', 'leased'].includes(job.status) || !await aiSubjectEnabled(db, env, job.subject_id)) {
       message.ack();
       continue;
     }
@@ -150,9 +149,9 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       }));
       const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, beforeFetch: async () => {
         const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1 WHERE id=? AND openai_calls<2
-          AND status='leased' AND lease_token_sha256=? AND NOT EXISTS(SELECT 1 FROM ai_subject_controls WHERE subject_id=ai_jobs.subject_id AND openai_enabled=0)
+          AND status='leased' AND lease_token_sha256=? AND ?=1
           ${checkPlan ? 'AND ' + dailyContextMatchesSql : ''}`)
-          .bind(id, active.lease_token_sha256, ...(checkPlan ? dailyContextBindings(active.learning_day) : [])).run();
+          .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...(checkPlan ? dailyContextBindings(active.learning_day) : [])).run();
         if (!counted.meta.changes) {
           await checkPlan?.();
           throw new Error('Đã hết giới hạn 2 lần gọi hoặc quyền sử dụng đã thay đổi.');
@@ -220,7 +219,10 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
               const verify = () => leasedJob(db, client, id, token);
               return uploadAudio(db, bucket, request, await verify(), hash, verify);
             }, uploaded, entry => console.info(JSON.stringify({ component: 'openai-queue-tts', jobId: id, ...entry })),
-            fetcher, db, id, speechJobLimit(env.OPENAI_SPEECH_MAX_PER_JOB), checkPlan);
+            fetcher, db, id, speechJobLimit(env.OPENAI_SPEECH_MAX_PER_JOB), async () => {
+              if (env.OPENAI_ENABLED !== 'true') throw new Error('OpenAI hiện đã tắt.');
+              await checkPlan?.();
+            });
           } catch (error) {
             if (error instanceof DailyContextChanged) throw error;
             if (error instanceof QueueAudioError && ['speech_call_limit', 'speech_job_limit'].includes(error.diagnostic.code)) speechLimit = true;
@@ -292,23 +294,21 @@ export async function redispatchOpenAi(env: Cloudflare.Env, now: Date) {
   if (!env.DB) return;
   await failExpiredOpenAiJobs(env.DB, now);
   await recoverCalibrationJobs(env.DB, env, now);
-  if (!env.AI_QUEUE || !env.OPENAI_API_KEY) return;
-  const subjectIds = await aiSubjects(env.DB, env);
-  if (!subjectIds.length) return;
+  if (!env.AI_QUEUE || !env.OPENAI_API_KEY || env.OPENAI_ENABLED !== 'true') return;
   const { results } = await env.DB.prepare(
     `SELECT id FROM ai_jobs
-      WHERE subject_id IN (SELECT value FROM json_each(?))
+      WHERE EXISTS(SELECT 1 FROM subjects WHERE id=ai_jobs.subject_id)
       AND expires_at>? AND updated_at<=?
       AND (status='queued' OR (status='leased' AND lease_client_id=? AND lease_expires_at<=? AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)))
-      AND (trigger<>'deferred' OR purpose IN ('submission','recheck'))
+      AND (trigger<>'deferred' OR purpose IN ('initial','submission','recheck'))
       ORDER BY priority DESC, created_at, id LIMIT 10`,
-  ).bind(JSON.stringify(subjectIds), now.toISOString(), new Date(now.getTime() - 120000).toISOString(),
+  ).bind(now.toISOString(), new Date(now.getTime() - 120000).toISOString(),
     client.id, now.toISOString()).all<{ id: string }>();
   for (const job of results) await env.AI_QUEUE.send({ jobId: job.id });
   const {results:turns}=await env.DB.prepare(`SELECT t.id FROM tutor_turns t JOIN learning_lessons l ON l.id=t.lesson_id
     JOIN learner_settings s ON s.user_id=t.learner_id JOIN lesson_items i ON i.lesson_id=t.lesson_id AND i.item_id=t.item_id
-    WHERE l.subject_id IN (SELECT value FROM json_each(?)) AND s.tutor_enabled=1 AND l.completed_at IS NULL
+    WHERE EXISTS(SELECT 1 FROM subjects WHERE id=l.subject_id) AND s.tutor_enabled=1 AND l.completed_at IS NULL
     AND i.flag IS NOT 'item_void' AND ((t.status='queued' AND t.created_at<=?) OR (t.status='streaming' AND t.lease_expires_at<=?))
-    ORDER BY t.created_at LIMIT 10`).bind(JSON.stringify(subjectIds),new Date(now.getTime()-120000).toISOString(),now.toISOString()).all<{id:string}>();
+    ORDER BY t.created_at LIMIT 10`).bind(new Date(now.getTime()-120000).toISOString(),now.toISOString()).all<{id:string}>();
   for (const turn of turns) await env.AI_QUEUE.send({tutorTurnId:turn.id});
 }

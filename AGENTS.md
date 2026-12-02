@@ -19,7 +19,8 @@ Follow the release order in the approved HUB-NEXT plan (PR #143). Develop with d
 
 - Schedule daily at 00:00 **Europe/Berlin**, including DST. A task is not a successful run until the actual saved lesson IDs and unchanged tracks are verified.
 - Read the current server state before generating replacements. Use only eligible tracks.
-- At 00:00 Berlin, each scheduled custom notebook queues at most one primary lesson for the day if the preceding primary was completed before cutoff. The first saved lesson enables the schedule, which the learner can turn off. Extra lessons never block that schedule. Học mới, Luyện tập and Cá nhân hóa create extra lessons with independent request IDs. Legacy notebooks retain their existing policy.
+- At 00:00 Berlin, each eligible active notebook can queue at most one primary lesson for the day if the preceding primary meets that notebook's cutoff policy. A new custom notebook queues its first lesson while in setup. The five-minute recovery sweep retries openings that have neither a primary nor an initial job. Extra lessons never block the custom notebook schedule. Học mới, Luyện tập and Cá nhân hóa create extra lessons with independent request IDs. Legacy notebooks retain their completion policy. The Khám phá notebook is for extra lessons.
+- Use `OPENAI_ENABLED` for the system-wide OpenAI gate. The notebook-level TTS control governs speech generation.
 - Never replace an unfinished lesson, its exercises or saved answers. Never auto-complete a lesson.
 - Preserve history. New assignments use current expectedId and server-side eligibility checks; at most one per track per Berlin day.
 - Completion at or after today's 00:00 cutoff waits until the next day. Undoing completion must be respected by the database writer.

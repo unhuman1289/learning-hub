@@ -79,7 +79,6 @@ export async function GET(req: Request, context: Context) {
   }
 }
 
-/** Edits goal, level, curriculum, limits, weight, status or ai_enabled; requires the current revision. */
 export async function PATCH(req: Request, context: Context) {
   const user = await getHubUser();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers });
@@ -91,7 +90,7 @@ export async function PATCH(req: Request, context: Context) {
     const patch = parseSubjectPatch(await req.json());
     // Deleting a notebook is open to the learner (a child included); every other change stays with a guardian.
     const deleting = patch.status === 'archived' && Object.keys(patch).every(key => ['revision', 'status', 'aiEnabled'].includes(key));
-    if (deleting) patch.aiEnabled = false;
+    if (deleting && patch.aiEnabled !== undefined) patch.aiEnabled = false;
     const learnerId = await resolveLearner(db, user, req, deleting ? 'manage_notebooks' : 'edit_goals');
     if (learnerId instanceof Response) return learnerId;
     if (patch.limits) {

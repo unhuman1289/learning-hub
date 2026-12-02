@@ -50,9 +50,9 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       continue;
     }
     const current = await db
-      .prepare('SELECT revision,status,ai_enabled,framework,legacy_track FROM subjects WHERE id=? AND learner_id=?')
+      .prepare('SELECT revision,status,system_kind,framework,legacy_track FROM subjects WHERE id=? AND learner_id=?')
       .bind(s.subjectId, job.learner_id)
-      .first<{ revision: number; status: string; ai_enabled: number; framework: string | null; legacy_track: string | null }>();
+      .first<{ revision: number; status: string; system_kind: string | null; framework: string | null; legacy_track: string | null }>();
     const useSubmission = job.purpose === 'daily' && (current?.legacy_track === null || !!job.adaptive);
     const snapshotSql = primarySnapshotSql(useSubmission);
     const slot = await db.prepare(snapshotSql).bind(job.learner_id, s.subjectId).first<{ id: string }>();
@@ -77,7 +77,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     if (context.adaptive) {
       if (s.roadmap || s.reviewSet || s.requestsHandled.length) issue(path, 'schema', 'Giữ lộ trình và chỉ giao đúng bài của lượt này.');
       if (s.primaryLesson) {
-        const kinds = job.purpose === 'daily' && current.ai_enabled && current.status === 'active'
+        const kinds = job.purpose === 'daily' && current.status === 'active' && current.system_kind !== 'explore'
           ? adaptivePrimaryKinds(context.adaptive.mode) : [];
         if (!kinds.includes(s.primaryLesson.kind))
           issue(path + '/primaryLesson/kind', 'schema', kinds.length ? `Bài chính cần kind ${kinds.join(' hoặc ')}.` : 'Lượt này không giao bài chính.');
@@ -126,8 +126,8 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     ].join('\n');
     if (containsContactDetails(text) || containsPossibleClinicalIdentifier(text, c.sensitivity))
       issue(path, 'privacy', 'Nội dung có thể chứa định danh.');
-    if (job.purpose === 'daily' && (current.status !== 'active' || current.ai_enabled !== 1))
-      issue(path, 'not_eligible', 'Sổ không bật cập nhật hàng ngày.');
+    if (job.purpose === 'daily' && (current.status !== 'active' || current.system_kind === 'explore'))
+      issue(path, 'not_eligible', 'Sổ không đủ điều kiện cập nhật hằng ngày.');
     if (!['setup', 'active'].includes(current.status)) issue(path, 'not_eligible', 'Sổ đã tạm dừng hoặc lưu trữ.');
     const skillMap = new Map(c.skills.map((sk) => [sk.skillId, sk])),
       keyMap = new Map(c.skills.map((sk) => [sk.key, sk.skillId]));
@@ -195,7 +195,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     statements.push(
       db
         .prepare(
-          `UPDATE subjects SET revision=revision+1,progress_summary=?,progress_updated_at=?,updated_at=?,status=CASE WHEN status='setup' THEN 'active' ELSE status END WHERE id=? AND learner_id=? AND revision=? ${context.adaptive && s.primaryLesson ? "AND status='active' AND ai_enabled=1" : ''} AND coalesce((${snapshotSql}),'')=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?) ${sqlEligibility}`,
+          `UPDATE subjects SET revision=revision+1,progress_summary=?,progress_updated_at=?,updated_at=?,status=CASE WHEN status='setup' THEN 'active' ELSE status END WHERE id=? AND learner_id=? AND revision=? ${context.adaptive && s.primaryLesson ? "AND status='active' AND system_kind IS NOT 'explore'" : ''} AND coalesce((${snapshotSql}),'')=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?) ${sqlEligibility}`,
         )
         .bind(
           s.progressSummary,
@@ -453,8 +453,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     }
     if (job.purpose === 'initial' && current.status === 'setup' && s.primaryLesson) {
       statements.push(db.prepare(
-        `UPDATE subjects SET ai_enabled=CASE WHEN legacy_track IS NULL THEN 1 ELSE ai_enabled END,
-           template=coalesce(?,template),
+        `UPDATE subjects SET template=coalesce(?,template),
            goal=CASE WHEN goal=opening_brief THEN coalesce(nullif(?,''),goal) ELSE goal END,
            level=coalesce(nullif(level,''),?,level), curriculum=coalesce(nullif(curriculum,''),?,curriculum),
            instructions=coalesce(nullif(instructions,''),?,instructions)

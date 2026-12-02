@@ -44,6 +44,15 @@ test('Quản trị tắt gia sư, trẻ em hỏi qua SSE và người giám hộ
   expect(saved.status()).toBe(200);
   expect((await saved.json()).controls.find(x=>x.id===before.id).openai_enabled).toBe(Number(!before.openai_enabled));
   expect((await update(!!before.openai_enabled, !!before.tts_enabled)).status()).toBe(200);
+  await expect(page.getByRole('checkbox', { name: 'OpenAI', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: 'Giọng đọc TTS' }).first()).toBeVisible();
+  const ttsOnly = ttsEnabled => page.request.put('/api/admin/ai-controls', {headers, data:{subjectId:before.id,ttsEnabled}});
+  const ttsSaved = await ttsOnly(!before.tts_enabled);
+  expect(ttsSaved.status()).toBe(200);
+  expect((await ttsSaved.json()).controls.find(x=>x.id===before.id)).toMatchObject({
+    openai_enabled: before.openai_enabled, tts_enabled: Number(!before.tts_enabled),
+  });
+  expect((await ttsOnly(!!before.tts_enabled)).status()).toBe(200);
   await page.getByRole('button', { name: 'Gia đình', exact: true }).tap();
   const member = page.getByRole('listitem').filter({ hasText: 'demo-ech@example.test' });
   const checkbox = member.getByRole('checkbox', { name: 'Cho phép dùng gia sư' });

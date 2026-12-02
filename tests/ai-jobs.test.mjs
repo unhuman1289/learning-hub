@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { memoryDb } from './d1-adapter.mjs';
-import { enqueue, queueSubmission, queueDaily, dispatchJob, queuePreparedDaily } from '../lib/ai-jobs/queue.ts';
+import { enqueue, queueSubmission, queueDaily, dispatchJob, queuePreparedDaily, recoverInitialPlans } from '../lib/ai-jobs/queue.ts';
 import { refreshSkills } from '../lib/learner-model/nightly.ts';
 import { skillEvidence } from '../lib/learner-model/recompute.ts';
 import { createDispute, escalateDispute, resolveDispute, listDisputes, listDisputesNeedingHuman } from '../lib/disputes/service.ts';
@@ -19,7 +19,7 @@ import { readLessonSubmissions, submitLesson } from '../lib/evidence/submit.ts';
 import { authorizeAutomation, sha256Hex } from '../lib/auth/automation.ts';
 import { canonical, contextHash } from '../lib/ai-jobs/context/common.ts';
 import { sendAlertDigest } from '../lib/alerts.ts';
-import { createSubject, updateSubject } from '../lib/subjects/service.ts';
+import { createSubject, openNotebook, updateSubject } from '../lib/subjects/service.ts';
 import { parseSubjectInput, parseSubjectPatch } from '../lib/subjects/policy.ts';
 const now = new Date('2026-10-13T07:30:00Z'),
   subject = 'sub_aaaaaaaaaaaaaaaaaaaa',
@@ -1090,6 +1090,9 @@ test('a question goes to its own plan job and becomes an exploration lesson in "
   const done = db.sqlite.prepare('SELECT status, result_lesson_id FROM learner_requests WHERE id=?').get(request.id);
   assert.equal(done.status, 'done');
   assert(done.result_lesson_id);
+  db.sqlite.prepare("UPDATE subjects SET ai_enabled=1 WHERE system_kind='explore'").run();
+  assert.deepEqual(await queueDaily(db, {}, now), { subjects: 1, failed: 0 });
+  assert.equal(db.sqlite.prepare("SELECT subject_id FROM ai_jobs WHERE purpose='daily'").get().subject_id, subject);
   db.sqlite.close();
 });
 
@@ -1205,13 +1208,16 @@ test('each custom notebook has its own nightly job key, with no pilot ID', async
   for (const title of ['Tiếng Việt', 'Toán 7']) {
     const custom = await createSubject(db, learner, learner, parseSubjectInput({ title }), now);
     ids.push(custom.id);
-    db.sqlite.prepare("UPDATE subjects SET status='active',ai_enabled=1 WHERE id=?").run(custom.id);
+    db.sqlite.prepare("UPDATE subjects SET status='active' WHERE id=?").run(custom.id);
   }
-  await queueDaily(db, {}, new Date('2026-10-24T22:00:00.000Z'));
-  await queueDaily(db, {}, new Date('2026-10-24T22:00:20.000Z'));
+  ids.push(subject);
+  await Promise.all([
+    queueDaily(db, {}, new Date('2026-10-24T22:00:00.000Z')),
+    queueDaily(db, {}, new Date('2026-10-24T22:00:20.000Z')),
+  ]);
   const rows = db.sqlite.prepare('SELECT subject_id, adaptive, learning_day FROM ai_jobs ORDER BY subject_id').all();
   assert.deepEqual(rows.map(row => ({ ...row })), ids.sort().map(subjectId => ({
-    subject_id: subjectId, adaptive: 1, learning_day: '2026-10-25',
+    subject_id: subjectId, adaptive: Number(subjectId !== subject), learning_day: '2026-10-25',
   })));
 });
 
@@ -1272,7 +1278,7 @@ test('manual Học mới advances the same roadmap that the nightly planner read
 
 test('the first saved lesson activates a new notebook and its nightly schedule', async () => {
   const db = seed();
-  const subject = (await createSubject(db, learner, learner, parseSubjectInput({
+  const subject = (await openNotebook(db, { HUB2_ENABLED: 'true' }, learner, learner, parseSubjectInput({
     title: 'Toán 7', goal: 'Ôn phân số để thi, thích bài tập ngắn', curriculum: 'Sách đã chọn',
   }), now)).id;
   db.sqlite.prepare("INSERT INTO subjects(id,learner_id,title,template,status,created_by,created_at,updated_at) VALUES('sub_bbbbbbbbbbbbbbbbbbbb','other','Rust','skill','active','other','t','t')").run();
@@ -1281,7 +1287,9 @@ test('the first saved lesson activates a new notebook and its nightly schedule',
   const setupRequest = parseRequest({ subjectId: subject, mode: 'learn', clientRequestId: crypto.randomUUID() });
   await assert.rejects(createRequest(db, {}, learner, learner, setupRequest, now), { status: 409 });
   assert.equal(db.sqlite.prepare('SELECT ai_enabled FROM subjects WHERE id=?').get(subject).ai_enabled, 0);
-  const job = await enqueue(db, {}, { learnerId: learner, kind: 'plan', purpose: 'initial', subjectId: subject }, now);
+  const jobs = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE purpose='initial' AND subject_id=?").all(subject);
+  assert.equal(jobs.length, 1);
+  const [job] = jobs;
   const [lease] = await leaseJobs(db, client, input, 'test', now);
   assert.equal(lease.jobId, job.id);
   const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
@@ -1302,12 +1310,11 @@ test('the first saved lesson activates a new notebook and its nightly schedule',
   const notebook = db.sqlite.prepare('SELECT template,goal,opening_brief,level,curriculum,instructions,roadmap,status,ai_enabled FROM subjects WHERE id=?').get(subject);
   assert.deepEqual({ ...notebook, roadmap: JSON.parse(notebook.roadmap).length }, {
     template: 'reading', goal: 'Ôn phân số để thi', opening_brief: 'Ôn phân số để thi, thích bài tập ngắn', level: 'Chưa đánh giá',
-    curriculum: 'Sách đã chọn', instructions: 'Ưu tiên bài tập ngắn.', roadmap: 5, status: 'active', ai_enabled: 1,
+    curriculum: 'Sách đã chọn', instructions: 'Ưu tiên bài tập ngắn.', roadmap: 5, status: 'active', ai_enabled: 0,
   });
   const midnight = new Date('2026-10-13T22:00:00Z');
-  db.sqlite.prepare('UPDATE subjects SET ai_enabled=0 WHERE legacy_track IS NOT NULL').run();
   await queueDaily(db, {}, midnight);
-  assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM ai_jobs WHERE purpose='daily'").get().n, 0);
+  assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM ai_jobs WHERE purpose='daily' AND subject_id=?").get(subject).n, 0);
   await submitWhole(db, db.sqlite.prepare('SELECT id FROM learning_lessons WHERE subject_id=?').get(subject).id, now);
   await queueDaily(db, {}, midnight);
   assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM ai_jobs WHERE purpose='daily' AND subject_id=? AND adaptive=1").get(subject).n, 1);
@@ -1472,6 +1479,106 @@ test('a Deutsch notebook with TTS disabled saves its roadmap and places from tex
   db.sqlite.close();
 });
 
+test('daily scheduling and OpenAI dispatch ignore both stored notebook switches', async t => {
+  const { redispatchOpenAi } = await import('../build/openai-queue.ts');
+  for (const [schedule, openai] of [[0, 0], [0, 1], [1, 0], [1, 1]]) {
+    await t.test(`ai_enabled=${schedule}, openai_enabled=${openai}`, async t => {
+      const db = seed();
+      t.after(() => db.sqlite.close());
+      db.sqlite.prepare('UPDATE subjects SET ai_enabled=?,legacy_track=NULL WHERE id=?').run(schedule, subject);
+      const sent = [];
+      const env = { DB: db, OPENAI_ENABLED: 'true', OPENAI_API_KEY: 'fixture', AI_QUEUE: { send: async body => sent.push(body) } };
+      await setAiControls(db, env, subject, { openaiEnabled: !!openai, ttsEnabled: false }, 'admin');
+
+      assert.deepEqual(await aiSubjects(db, env), [subject]);
+      assert.deepEqual(await aiSubjects(db, env, true), []);
+      assert.deepEqual(await queueDaily(db, env, now), { subjects: 1, failed: 0 });
+      const jobs = db.sqlite.prepare("SELECT id,status FROM ai_jobs WHERE subject_id=? AND kind='plan' AND purpose='daily'").all(subject);
+      assert.deepEqual(jobs.map(job => job.status), ['queued']);
+      assert.deepEqual(sent, [{ jobId: jobs[0].id }]);
+
+      const later = new Date(now.getTime() + 180_000);
+      sent.length = 0;
+      await redispatchOpenAi({ ...env, OPENAI_ENABLED: 'false' }, later);
+      assert.deepEqual(sent, []);
+      await redispatchOpenAi(env, later);
+      assert.deepEqual(sent, [{ jobId: jobs[0].id }]);
+      await queueDaily(db, env, later);
+      const job = await readJob(db, jobs[0].id);
+      assert.equal(job.status, 'queued');
+      assert.equal(job.lease_count, 0);
+      assert.equal(job.openai_calls, 0);
+      assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM ai_jobs WHERE subject_id=? AND purpose='daily'").get(subject).n, 1);
+      await maintainJobs(db, new Date(job.expires_at));
+      assert.equal((await readJob(db, job.id)).status, 'expired');
+    });
+  }
+});
+
+test('first-lesson recovery retries an unqueued setup, respects budget and redrives deferred jobs only when OpenAI is on', async t => {
+  const { consumeOpenAi, redispatchOpenAi } = await import('../build/openai-queue.ts');
+  const db = seed();
+  t.after(() => db.sqlite.close());
+  const current = new Date();
+  const earlier = new Date(current.getTime() - 3_600_000);
+  const sent = [];
+  const env = { DB: db, HUB2_ENABLED: 'true', OPENAI_ENABLED: 'false', OPENAI_API_KEY: 'fixture',
+    AI_QUEUE: { send: async body => sent.push(body) } };
+  const broken = { ...db, prepare(sql) {
+    if (sql.includes('INSERT OR IGNORE INTO ai_jobs')) throw new Error('test: transient write failure');
+    return db.prepare(sql);
+  } };
+  const notebook = await openNotebook(broken, env, learner, learner, parseSubjectInput({title:'Sổ cần phục hồi'}), earlier);
+  assert.equal(notebook.status, 'setup');
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM ai_jobs').get().n, 0);
+  const legacySetup = await createSubject(db, learner, learner, parseSubjectInput({title:'Sổ cũ đang thiết lập'}), earlier);
+  const paused = await createSubject(db, learner, learner, parseSubjectInput({title:'Sổ đã tạm dừng'}), earlier);
+  await updateSubject(db, learner, paused.id, parseSubjectPatch({revision:0, status:'paused', aiEnabled:true}), earlier);
+  await setAiControls(db, env, notebook.id, {openaiEnabled:false, ttsEnabled:true}, 'admin');
+
+  await queueDaily(db, env, earlier);
+  const jobs = () => db.sqlite.prepare("SELECT id,subject_id,status,trigger FROM ai_jobs WHERE purpose='initial' ORDER BY subject_id").all();
+  await recoverInitialPlans(db, { ...env, AI_JOBS_DAILY_CAP:'1' }, earlier);
+  assert.deepEqual(jobs(), []);
+  const recoveryAt = new Date(earlier.getTime() + 1000);
+  await Promise.all([recoverInitialPlans(db, env, recoveryAt), recoverInitialPlans(db, env, recoveryAt)]);
+  assert.deepEqual(jobs().map(j => j.subject_id), [notebook.id, legacySetup.id].sort());
+  const job = jobs().find(j => j.subject_id === notebook.id);
+  let acks = 0;
+  const message = { body:{jobId:job.id}, ack:()=>acks++, retry:()=>assert.fail('unexpected retry') };
+  await consumeOpenAi({messages:[message]}, env, ()=>'fixture', async ()=>assert.fail('OpenAI is off'));
+  assert.equal(acks,1);
+  assert.equal((await readJob(db,job.id)).lease_count,0);
+  await maintainJobs(db, new Date(current.getTime() - 180_000));
+  assert.equal((await readJob(db,job.id)).trigger,'deferred');
+  sent.length = 0;
+  await redispatchOpenAi(env,current);
+  assert.deepEqual(sent,[]);
+  const enabled = {...env, OPENAI_ENABLED:'true'};
+  await redispatchOpenAi(enabled,current);
+  assert(sent.some(body => body.jobId === job.id));
+  let modelCalls = 0;
+  const unavailable = async () => { modelCalls++; return Response.json({error:{}},{status:503}); };
+  await consumeOpenAi({messages:[message,message]}, enabled, ()=>'fixture', unavailable);
+  assert.equal(acks,3);
+  assert.equal(modelCalls,2);
+  const completed = await readJob(db,job.id);
+  assert.equal(completed.status,'failed');
+  assert.equal(completed.lease_count,1);
+  assert.equal(completed.openai_calls,2);
+  await recoverInitialPlans(db,env,current);
+  assert.equal(jobs().length,2);
+});
+
+test('first-lesson recovery leaves a setup notebook with an existing primary untouched', async t => {
+  const {db, lesson} = await assigned();
+  t.after(() => db.sqlite.close());
+  db.sqlite.prepare("UPDATE subjects SET status='setup',legacy_track=NULL WHERE id=?").run(subject);
+  await recoverInitialPlans(db, {}, now);
+  assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM ai_jobs WHERE purpose='initial'").get().n, 0);
+  assert.equal(db.sqlite.prepare("SELECT id FROM learning_lessons WHERE subject_id=? AND slot='primary'").get(subject).id, lesson);
+});
+
 test('staging OpenAI dispatch and claim are scoped to the selected notebook and exact queued job', async () => {
   const db = seed();
   const sent = [];
@@ -1489,9 +1596,9 @@ test('staging OpenAI dispatch and claim are scoped to the selected notebook and 
   assert.deepEqual(await leaseJobs(db, client, { ...input, jobId: scheduled.id, subjectIds: [subject] }, 'staging', now), []);
 });
 
-test('Queue sends a child photo as private image data and stops if the photo is gone or the notebook is disabled', async t => {
+test('Queue sends a child photo as private image data and stops for deleted photos or when OpenAI is globally off', async t => {
   const { consumeOpenAi } = await import('../build/openai-queue.ts');
-  for (const mode of ['child', 'deleted', 'disabled', 'limit']) {
+  for (const mode of ['child', 'deleted', 'global-off', 'limit']) {
     const {db, lesson} = await assigned();
     t.after(() => db.sqlite.close());
     db.sqlite.prepare("UPDATE learner_settings SET role='child',display_name='Học thử' WHERE user_id=?").run(learner);
@@ -1503,7 +1610,8 @@ test('Queue sends a child photo as private image data and stops if the photo is 
     const sub=await submitLesson(db,learner,lesson,{clientSubmissionId:crypto.randomUUID(),draftRevision:1,stage:'guided',itemIds:['i3']},now);
     if (mode==='deleted') db.sqlite.prepare("UPDATE attachments SET deleted_at='2026-11-01' WHERE id=?").run(photo);
     const env={DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'fake',AI_QUEUE:{send:async()=>{}},UPLOADS:{get:async()=>({size:4,arrayBuffer:async()=>new Uint8Array([1,2,3,4]).buffer})}};
-    if(mode==='disabled') await setAiControls(db,env,subject,{openaiEnabled:false,ttsEnabled:true},'admin');
+    await setAiControls(db,env,subject,{openaiEnabled:false,ttsEnabled:true},'admin');
+    if (mode === 'global-off') env.OPENAI_ENABLED = 'false';
     const job=await queueSubmission(db,env,learner,sub.id,new Date());
     let calls=0,acks=0,captured;
     const batch={messages:[{body:{jobId:job.id},ack:()=>acks++,retry:()=>assert.fail('unexpected retry')}]};
@@ -1541,7 +1649,7 @@ test('Queue sends a child photo as private image data and stops if the photo is 
       assert.equal(JSON.parse(grade.errors)[0].unverified,true);
     }
     if(mode==='deleted') { assert.equal(saved.status,'failed'); assert.match(saved.error,/xoá|hết hạn/); }
-    if(mode==='disabled') assert.equal(saved.status,'queued');
+    if(mode==='global-off') { assert.equal(saved.status,'queued'); assert.equal(saved.openai_calls,0); }
   }
 });
 

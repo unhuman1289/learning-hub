@@ -55,7 +55,7 @@ const itemLabels: Record<ItemKind, string> = {
 export function SubjectForm({ subject, shelf, hub2 = false, canManage = false }: {
   subject: ShelfSubject; shelf: ShelfApi; hub2?: boolean; canManage?: boolean;
 }) {
-  type Draft = Partial<Pick<ShelfSubject, "goal" | "level" | "curriculum" | "instructions" | "aiEnabled">>;
+  type Draft = Partial<Pick<ShelfSubject, "goal" | "level" | "curriculum" | "instructions">>;
   const [draft, setDraft] = useState<Draft>({});
   const [framework, setFramework] = useState(subject.framework.key);
   const [custom, setCustom] = useState(subject.framework.custom ?? "");
@@ -117,7 +117,6 @@ export function SubjectForm({ subject, shelf, hub2 = false, canManage = false }:
           <textarea value={draft.instructions ?? subject.instructions} maxLength={4000} rows={6} onChange={(event) => edit({ instructions: event.target.value })} className={fieldClass} />
         </label>
       )}
-      {hub2 && <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={draft.aiEnabled ?? subject.aiEnabled} disabled={subject.status!=="active"} onChange={e => edit({ aiEnabled: e.target.checked })}/> Mỗi sáng có bài mới khi bạn đã xong bài hôm trước.</label>}
       {hub2 && canManage && <fieldset className="grid gap-1" disabled={state === "saving"}>
         <legend className={labelClass}>Dạng câu trong bài mới</legend>
         {availableKinds.map(kind => <label key={kind} className="flex min-h-9 items-center gap-3 text-sm">

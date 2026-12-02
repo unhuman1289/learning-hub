@@ -1,5 +1,7 @@
 # Learning Hub 2.0 — kiến trúc và kế hoạch triển khai
 
+> Đây là bản thiết kế lịch sử tháng 10/2026; một số trạng thái và lựa chọn đã được thay thế. Đối chiếu [quyết định gần đây](../plan/LGTK.md) và code trước khi vận hành.
+
 Bản thiết kế để review, cập nhật 12/10/2026. **Chưa có code.** Dựa trên bản mô tả sản phẩm "Learning Hub 2.0" và các quyết định ngày 11–12/10/2026. Hiện trạng hệ thống: [../FEATURES.md](../FEATURES.md), [../ARCHITECTURE.md](../ARCHITECTURE.md).
 
 | Tài liệu | Nội dung |
