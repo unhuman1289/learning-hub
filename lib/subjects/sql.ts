@@ -1,3 +1,4 @@
+import { randomId } from '../hash.ts';
 import type { ItemKind } from './item-kinds.ts';
 import type { LearningTrack } from '../daily-policy.ts';
 
@@ -9,7 +10,7 @@ export type SubjectLimits = { maxDifficulty: number; allowNewTopics: boolean; ma
 export type SubjectRow = {
   id: string; learner_id: string; title: string; template: SubjectTemplate; sensitivity: SubjectSensitivity;
   goal: string; opening_brief: string | null; level: string; curriculum: string; instructions?: string; limits: string; weight: number; status: SubjectStatus;
-  ai_enabled: number; legacy_track: LearningTrack | null; progress_summary: string; roadmap?: string; framework?:string|null; topic_key?:string|null; progress_updated_at: string | null;
+  ai_enabled: number; system_kind: string | null; legacy_track: LearningTrack | null; progress_summary: string; roadmap?: string; framework?:string|null; topic_key?:string|null; progress_updated_at: string | null;
   revision: number; created_by: string; created_at: string; updated_at: string;
 };
 
@@ -30,8 +31,7 @@ export const legacyTrackDefaults: Record<LearningTrack, { template: SubjectTempl
 };
 
 export function newSubjectId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(10));
-  return 'sub_' + Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return randomId('sub_');
 }
 
 export const listSubjectsSql = `SELECT * FROM subjects WHERE learner_id = ? AND status <> 'archived' ORDER BY weight DESC, created_at, title`;
@@ -39,5 +39,3 @@ export const readSubjectSql = 'SELECT * FROM subjects WHERE id = ? AND learner_i
 export const insertSubjectSql = `INSERT INTO subjects
  (id, learner_id, title, template, sensitivity, goal, level, curriculum, limits, weight, status, ai_enabled, legacy_track, created_by, created_at, updated_at, opening_brief)
  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`;
-export const readGuardianSql = 'SELECT 1 AS ok FROM guardians WHERE guardian_id = ? AND learner_id = ?';
-export const listWardsSql = 'SELECT learner_id FROM guardians WHERE guardian_id = ? ORDER BY learner_id';

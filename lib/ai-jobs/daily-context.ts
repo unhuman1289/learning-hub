@@ -29,7 +29,7 @@ export const dailyContextMatchesSql = `ai_jobs.context_snapshot IS NOT NULL
   AND NOT EXISTS (
     SELECT 1 FROM json_each(ai_jobs.context_snapshot,'$.subjects') c
     LEFT JOIN subjects s ON s.id=json_extract(c.value,'$.subjectId') AND s.learner_id=ai_jobs.learner_id
-    WHERE s.id IS NULL OR s.status<>'active' OR s.ai_enabled<>1
+    WHERE s.id IS NULL OR s.status<>'active' OR s.system_kind='explore'
       OR s.revision<>json_extract(c.value,'$.revision')
       OR (CASE WHEN s.legacy_track IS NULL OR ai_jobs.adaptive=1
         THEN (${primarySnapshotSql(true, 's.learner_id', 's.id')})

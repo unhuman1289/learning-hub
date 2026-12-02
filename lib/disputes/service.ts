@@ -1,3 +1,4 @@
+import { randomId } from '../hash.ts';
 import { ApiError } from '../api-error.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { enqueue, type QueueBindings } from '../ai-jobs/queue.ts';
@@ -16,7 +17,7 @@ const reasons = new Set(['answer_correct', 'feedback_wrong', 'item_wrong', 'othe
 const OPEN = "('open','rechecking','needs_human')";
 const bad = (message: string) => new ApiError(400, message);
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-const makeId = (prefix: string) => prefix + Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => b.toString(16).padStart(2, '0')).join('');
+const makeId = randomId;
 
 export function parseDispute(body: unknown): DisputeInput {
   if (!isRecord(body) || Object.keys(body).some((key) => !['reason', 'message', 'recheck'].includes(key))) throw bad('Phản đối không hợp lệ.');

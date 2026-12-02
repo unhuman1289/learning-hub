@@ -65,7 +65,7 @@ Quy ước: id có tiền tố (`sub_`, `sk_`, `les_`, `subm_`, `att_`, `gr_`, `
 | `limits` | text JSON | `{"maxDifficulty":1–5,"allowNewTopics":bool,"maxNewSkillsPerWeek":0–10}` |
 | `weight` | integer | 1–5, ưu tiên khi xếp hàng đợi |
 | `status` | text | `setup` \| `active` \| `paused` \| `archived` |
-| `ai_enabled` | integer | 0/1. Cờ bật AI cho từng sổ, dùng trong pilot. |
+| `ai_enabled` | integer | 0/1. Giá trị lịch cũ giữ cho API và backup. Lịch dùng trạng thái sổ, loại sổ và điều kiện bài chính. |
 | `legacy_track` | text, null | `Deutsch` \| `AI` \| `MTB` \| `Cardio` \| `Bột` với sổ chuyển từ 5 mảng cũ |
 | `system_kind` | text, null | `explore` (sổ Khám phá) \| `connect` (Sổ kết nối); mỗi người tối đa một sổ mỗi loại, server tự tạo |
 | `progress_summary` | text | ≤3000, planner viết |
@@ -467,7 +467,7 @@ Kiểm bằng code ở server, có test SQLite. Không dựa vào lời dặn tr
 2. Mỗi sổ mỗi ngày Berlin tối đa một bài `primary` và một bộ ôn; DB đã chặn bằng chỉ mục duy nhất. Mỗi sổ có tối đa một bộ ôn đang mở.
 3. Bài `extra` (khám phá, xin thêm bài) không quá ngân sách ngày (AI-API §7).
 4. Tổng `est_minutes` của các bài đang mở cộng bài mới không vượt 1,5 × `daily_target_minutes`; bài vượt bị từ chối với mã `over_budget`.
-5. Sổ `paused`, `archived`, `setup`, hoặc có `ai_enabled = 0` không nhận bài từ plan `daily`.
+5. Plan `daily` xét sổ `active` đủ điều kiện. Sổ hệ thống Khám phá dành cho bài thêm.
    - **5a. Bài kết nối và tổng hợp** (từ H9):
      - `connect`: mọi kỹ năng được nối có `application` ≥ 2.
      - `synthesis`: mọi kỹ năng thành phần có `application` ≥ 2, và khái niệm có `transfer_level` ≥ 1.

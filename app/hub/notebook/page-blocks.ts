@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 type Text = { value: string; handwriting?: boolean };
 export type PageBlock = {
   id: string;
@@ -8,6 +10,8 @@ export type PageBlock = {
   extraLine?: boolean;
   breakBefore?: boolean;
 };
+
+export type SpreadBlock = PageBlock & { node: ReactNode; label?: string };
 
 export function pageGeometry(width: number, availableHeight: number, child: boolean, measuredWidth?: number) {
   const double = width >= 1024;

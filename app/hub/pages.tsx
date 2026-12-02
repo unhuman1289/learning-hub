@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { KnowledgePanel } from "../admin/knowledge-panel";
 import { WindowPreview } from "./lubeck/preview";
-import { Download } from "lucide-react";
 import { WoodFrame } from "../../components/notebook/house";
 import { RuledPage } from "../../components/notebook/paper";
 import PendingApprovals from "../../components/pending-approvals";
@@ -14,19 +13,17 @@ import { AdminAttention, AdminGradingQuality, type ReadLearnerNames } from "./ad
 import { AiControls } from "./ai-controls";
 import { FamilyAdmin } from "./family-admin";
 import { PerfTable } from "./perf-table";
-import { buttonClass } from "./ui";
 import { apiJson } from "./api";
 import type { LearnerSummary } from "../../lib/learners/list";
 import type { DailyApi } from "./use-daily";
-import type { WorkspaceApi } from "./use-workspace";
 
 const sections = { attention: "Cần xem", family: "Gia đình", books: "Sổ", knowledge: "Knowledge", system: "Hệ thống" } as const;
 type Section = keyof typeof sections;
 
-export function AdminView({ daily, workspace, hub2 = false, profileMode = false }: {
-  daily: DailyApi; workspace: WorkspaceApi; hub2?: boolean; profileMode?: boolean;
+export function AdminView({ daily, profileMode = false }: {
+  daily: DailyApi; profileMode?: boolean;
 }) {
-  const [selection, setSelection] = useState<Section>(hub2 ? "attention" : "family");
+  const [selection, setSelection] = useState<Section>("attention");
   const [opened, setOpened] = useState(() => new Set<Section>([selection]));
   const heading = useRef<HTMLHeadingElement>(null);
   const focusPanel = useRef(false);
@@ -55,21 +52,11 @@ export function AdminView({ daily, workspace, hub2 = false, profileMode = false 
     heading.current?.focus({ preventScroll: true });
   }, [selection]);
 
-  function exportWorkspace() {
-    const blob = new Blob([JSON.stringify({ exported: new Date().toISOString(), ...workspace.latest.current }, null, 2)], { type: "application/json" });
-    const anchor = document.createElement("a");
-    anchor.href = URL.createObjectURL(blob);
-    anchor.download = "learning-hub-workspace.json";
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
-  }
-
-  const visibleSections: Section[] = hub2 ? ["attention", "family", "books", "knowledge", "system"] : ["family", "system"];
   return (
     <div className="admin-notebook mx-auto w-full max-w-4xl">
       <h1 className="mb-4 font-print text-4xl font-medium">Quản trị</h1>
       <nav aria-label="Khu quản trị" className="flex flex-wrap gap-1 pb-1">
-        {visibleSections.map(section => <button key={section} type="button" aria-pressed={selection === section} aria-controls="admin-current"
+        {(Object.keys(sections) as Section[]).map(section => <button key={section} type="button" aria-pressed={selection === section} aria-controls="admin-current"
           onClick={() => select(section)} className="notebook-button notebook-choice admin-section-button px-3">
           {sections[section]}
         </button>)}
@@ -78,37 +65,31 @@ export function AdminView({ daily, workspace, hub2 = false, profileMode = false 
         <div id="admin-current" aria-labelledby="admin-panel-heading">
           <h2 id="admin-panel-heading" ref={heading} tabIndex={-1} className="mb-4 font-print text-3xl">{sections[selection]}</h2>
 
-          {hub2 && opened.has("attention") && <div hidden={selection !== "attention"}>
+          {opened.has("attention") && <div hidden={selection !== "attention"}>
             <AdminAttention readNames={readNames} onSystem={() => select("system")} />
           </div>}
 
           {(opened.has("family") || selection === "family") && <div hidden={selection !== "family"} className="grid gap-6">
             {!profileMode && <PendingApprovals isAdmin />}
             <FamilyAdmin />
-            {hub2 && <AdminDetails title="Nhập bài đã duyệt"><ImportPanel /></AdminDetails>}
+            <AdminDetails title="Nhập bài đã duyệt"><ImportPanel /></AdminDetails>
           </div>}
 
-          {hub2 && opened.has("books") && <div hidden={selection !== "books"}><AiControls /></div>}
+          {opened.has("books") && <div hidden={selection !== "books"}><AiControls /></div>}
 
-          {hub2 && opened.has("knowledge") && <div hidden={selection !== "knowledge"}>
+          {opened.has("knowledge") && <div hidden={selection !== "knowledge"}>
             <KnowledgePanel />
           </div>}
 
           {opened.has("system") && <div hidden={selection !== "system"} className="grid min-w-0 gap-5">
             <PerfTable active={selection === "system"} />
-            {hub2 && <>
-              <AdminDetails title="Lượt soạn và chấm"><AiJobsPanel active={selection === "system"} /></AdminDetails>
-              <AdminDetails title="Chất lượng chấm"><AdminGradingQuality readNames={readNames} /></AdminDetails>
-            </>}
+            <AdminDetails title="Lượt soạn và chấm"><AiJobsPanel active={selection === "system"} /></AdminDetails>
+            <AdminDetails title="Chất lượng chấm"><AdminGradingQuality readNames={readNames} /></AdminDetails>
             <AdminDetails title="Cập nhật bài và sao lưu">
-              {daily.data ? <RunStatus data={daily.data} isAdmin onBackup={daily.setBackup} />
+              {daily.data ? <RunStatus backup={daily.data.backup} isAdmin onBackup={daily.setBackup} />
                 : <p role={daily.error ? "alert" : "status"} className="text-muted-paper">{daily.error || "Đang tải…"}</p>}
             </AdminDetails>
             <AdminDetails title="Xem thử cửa sổ"><WoodFrame label="Xem thử cửa sổ"><WindowPreview /></WoodFrame></AdminDetails>
-            {!hub2 && <AdminDetails title="Dữ liệu lưu trữ">
-              <p className="mb-2 text-sm text-muted-paper">Tải bản sao dữ liệu workspace cũ dưới dạng JSON.</p>
-              <button type="button" onClick={exportWorkspace} className={buttonClass("secondary")}><Download size={16} aria-hidden="true" /> Tải bản sao</button>
-            </AdminDetails>}
           </div>}
         </div>
       </RuledPage>

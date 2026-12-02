@@ -1,5 +1,13 @@
 import { backupColumns } from './backup-contract.mjs';
-import type { JournalDb } from './run-journal.ts';
+
+type Statement = {
+  bind(...values: unknown[]): Statement;
+  run(): Promise<unknown>;
+  first<T>(): Promise<T | null>;
+  all<T>(): Promise<{ results: T[] }>;
+};
+/** The D1 surface the backup needs; tests pass an in-memory adapter. */
+type BackupDb = { prepare(sql: string): Statement; batch(statements: Statement[]): Promise<unknown[]> };
 
 export type LearningBackup = {
   format: 4;
@@ -12,7 +20,7 @@ export type LearningBackup = {
 const tableNames = Object.keys(backupColumns);
 const backupPrefix = (environment: string) => `learning-hub/${environment}/backups/`;
 
-async function snapshotQueries(db: JournalDb) {
+async function snapshotQueries(db: BackupDb) {
   // Old backup formats retain empty entries after a legacy table is retired.
   const catalog = await db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all<{ name: string }>();
   const present = new Set((catalog.results ?? []).map(row => row.name));
@@ -29,7 +37,7 @@ async function snapshotQueries(db: JournalDb) {
 }
 
 async function readConsistentSnapshot(
-  db: JournalDb,
+  db: BackupDb,
   deploymentId: string,
   now: Date,
   backupId = crypto.randomUUID(),
@@ -54,7 +62,7 @@ async function readConsistentSnapshot(
 
 /** Admin download; preserves the existing one-batch audit record behavior. */
 export async function createBackup(
-  db: JournalDb,
+  db: BackupDb,
   userId: string,
   now = new Date(),
   deploymentId = 'learning-hub',
@@ -114,7 +122,7 @@ export async function getLatestStoredBackup(bucket: R2Bucket, environment: strin
 
 /** Write a verified D1 snapshot to R2, then record success in D1. */
 export async function createStoredBackup(
-  db: JournalDb,
+  db: BackupDb,
   bucket: R2Bucket,
   options: {
     environment: string;
@@ -147,7 +155,7 @@ export async function createStoredBackup(
   return { backupId, createdAt: snapshot.exportedAt, key, retentionWarning };
 }
 
-export async function readBackupStatus(db: JournalDb, now = new Date()) {
+export async function readBackupStatus(db: BackupDb, now = new Date()) {
   const row = await db.prepare("SELECT created_at FROM backup_events WHERE created_by NOT LIKE 'system:sites-import:%' ORDER BY created_at DESC LIMIT 1").first<{ created_at: string }>();
   return { lastCreatedAt: row?.created_at ?? null, due: !row || now.getTime() - Date.parse(row.created_at) > 7 * 86400000 };
 }

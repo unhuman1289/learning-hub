@@ -1,11 +1,9 @@
-import { tracks } from "../content.ts";
-import type { lessons, projects } from "../legacy-content.ts";
+import type { lessons } from "../legacy-content.ts";
 import { legacyLessonTracks } from "../legacy-lesson-tracks.ts";
 import { learningTracks, type LearningTrack } from "../../lib/daily-policy.ts";
 
 export type TrackId = LearningTrack;
 export type StaticLesson = (typeof lessons)[number];
-export type Project = (typeof projects)[number];
 
 export const trackIds = learningTracks;
 
@@ -25,6 +23,14 @@ export const coverTransition: Record<TrackId, string> = {
   Deutsch: "cover-deutsch",
   "Bột": "cover-bot",
 };
+
+const tracks: { id: TrackId; title: string; sub: string }[] = [
+  { id: "AI", title: "AI & Engineering", sub: "Từ hệ thống chạy được đến nghiên cứu đáng tin" },
+  { id: "MTB", title: "Medical Systems Biology", sub: "Oncology · sequencing · pharmacogenomics" },
+  { id: "Cardio", title: "Cardio & nghiên cứu", sub: "Van hai lá · cấu trúc tim · ICU" },
+  { id: "Deutsch", title: "Deutsch", sub: "A2 → B2 cho công việc → C2 dài hạn" },
+  { id: "Bột", title: "Bột & gia đình", sub: "Ăn, ngủ, vận động và lớn lên tự tin" },
+];
 
 export function trackInfo(id: TrackId) {
   return tracks.find((track) => track.id === id)!;

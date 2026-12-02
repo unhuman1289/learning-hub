@@ -1,8 +1,10 @@
 import { itemPolicy } from './item-kinds.ts';
 import {frameworkFor,inferFramework} from '../roadmap/frameworks.ts';
 import {listSteps} from '../roadmap/store.ts';
+import type { EvidenceDb } from '../evidence/submit.ts';
+import { queueInitialPlan, type QueueBindings } from '../ai-jobs/queue.ts';
 import { ApiError } from '../api-error.ts';
-import { checkTransition, type SubjectInput, type SubjectPatch } from './policy.ts';
+import type { SubjectInput, SubjectPatch } from './policy.ts';
 import { insertSubjectSql, listSubjectsSql, newSubjectId, readSubjectSql, type SubjectLimits, type SubjectRow } from './sql.ts';
 
 type Stmt = { bind(...values: unknown[]): Stmt; first<T = Record<string, unknown>>(): Promise<T | null>; all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>; run(): Promise<{ meta: { changes?: number } }> };
@@ -10,7 +12,7 @@ export type Db = { prepare(sql: string): Stmt };
 
 export type SubjectView = {
   id: string; title: string; template: SubjectRow['template']; sensitivity: SubjectRow['sensitivity']; goal: string; level: string;
-  curriculum: string; instructions: string; openingBrief: string | null; limits: SubjectLimits; weight: number; status: SubjectRow['status']; aiEnabled: boolean;
+  curriculum: string; instructions: string; openingBrief: string | null; limits: SubjectLimits; weight: number; status: SubjectRow['status']; systemKind: SubjectRow['system_kind']; aiEnabled: boolean;
   legacyTrack: SubjectRow['legacy_track']; progressSummary: string; progressUpdatedAt: string | null; revision: number;
   roadmap?: {title:string;objective:string;situation:string;skills:string[];mode:string}[];
   framework: ReturnType<typeof frameworkFor>;
@@ -22,7 +24,7 @@ export function toView(row: SubjectRow & { skill_count?: number }): SubjectView 
   const { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, itemKinds } = JSON.parse(row.limits) as SubjectLimits;
   return {
     id: row.id, title: row.title, template: row.template, sensitivity: row.sensitivity, goal: row.goal, level: row.level,
-    curriculum: row.curriculum, openingBrief: row.opening_brief, instructions: row.instructions ?? '', limits: { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, ...(itemKinds ? { itemKinds } : {}) }, weight: row.weight, status: row.status,
+    curriculum: row.curriculum, openingBrief: row.opening_brief, instructions: row.instructions ?? '', limits: { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, ...(itemKinds ? { itemKinds } : {}) }, weight: row.weight, status: row.status, systemKind: row.system_kind ?? null,
     roadmap: JSON.parse(row.roadmap ?? '[]'),
     framework,
     aiEnabled: row.ai_enabled === 1, legacyTrack: row.legacy_track, progressSummary: row.progress_summary,
@@ -66,6 +68,16 @@ export async function createSubject(db: Db, learnerId: string, createdBy: string
   return toView(await getSubject(db, learnerId, id));
 }
 
+export async function openNotebook(db: EvidenceDb, bindings: QueueBindings, learnerId: string, createdBy: string, input: SubjectInput, now = new Date()) {
+  const subject = await createSubject(db, learnerId, createdBy, input, now);
+  if (subject.status === 'setup' && bindings.HUB2_ENABLED === 'true') {
+    await queueInitialPlan(db, bindings, learnerId, subject.id, now).catch((error) =>
+      console.error('Initial plan job not queued:', error instanceof Error ? error.message : error),
+    );
+  }
+  return subject;
+}
+
 const columns: Record<string, string> = {
   title: 'title', template: 'template', sensitivity: 'sensitivity', goal: 'goal', level: 'level', curriculum: 'curriculum', instructions: 'instructions',
   limits: 'limits', weight: 'weight', status: 'status', aiEnabled: 'ai_enabled',
@@ -75,7 +87,6 @@ const columns: Record<string, string> = {
 export async function updateSubject(db: Db, learnerId: string, id: string, patch: SubjectPatch, now = new Date()) {
   const current = await getSubject(db, learnerId, id);
   if (current.revision !== patch.revision) throw new ApiError(409, 'Sổ đã thay đổi ở nơi khác. Tải lại rồi sửa tiếp.');
-  checkTransition(current, patch);
   const view = toView(current);
   const framework = patch.framework
     ? frameworkFor(patch.framework, current.title, current.opening_brief ?? current.goal, patch.curriculum ?? current.curriculum)

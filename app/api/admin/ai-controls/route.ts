@@ -30,10 +30,10 @@ export async function PUT(req:Request) {
   try {
     const body=await req.json() as Record<string,unknown>;
     if (!body || Object.keys(body).some(k=>!['subjectId','openaiEnabled','ttsEnabled'].includes(k)) || typeof body.subjectId!=='string' ||
-      typeof body.openaiEnabled!=='boolean' || typeof body.ttsEnabled!=='boolean') throw new ApiError(400,'Dữ liệu không hợp lệ.');
+      ('openaiEnabled' in body && typeof body.openaiEnabled!=='boolean') || typeof body.ttsEnabled!=='boolean') throw new ApiError(400,'Dữ liệu không hợp lệ.');
     const db=storage();
     if (!await db.prepare('SELECT id FROM subjects WHERE id=?').bind(body.subjectId).first()) throw new ApiError(404,'Không tìm thấy sổ.');
-    await setAiControls(db,env,body.subjectId,{openaiEnabled:body.openaiEnabled,ttsEnabled:body.ttsEnabled},auth.user.id);
+    await setAiControls(db,env,body.subjectId,{openaiEnabled:typeof body.openaiEnabled==='boolean' ? body.openaiEnabled : undefined,ttsEnabled:body.ttsEnabled},auth.user.id);
     return Response.json(await read(),{headers});
   } catch(e) { return apiFailure(e,'Chưa lưu được cài đặt AI.',headers); }
 }

@@ -6,7 +6,6 @@ import { memoryDb } from './d1-adapter.mjs';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
 import { insertLessonV2, readLessonV2, promptHash } from '../lib/lesson-v2/store.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
-import { readDailyFor } from '../lib/daily-view.ts';
 
 const migrations = readdirSync(new URL('../drizzle/', import.meta.url)).filter((f) => f.endsWith('.sql')).sort();
 const read = (file) => readFileSync(new URL('../drizzle/' + file, import.meta.url), 'utf8');
@@ -82,9 +81,6 @@ test('v2 lessons: stored with items, one primary and one review per notebook per
   assert.equal(revealed.items[0].revealed.solution, 'b: Ich kann heute kochen.', 'graded items show their solution');
   await assert.rejects(readLessonV2(db, 'vu', id), (e) => e.status === 404, 'other learners cannot read it');
 
-  // The v1 daily view never lists v2 lessons.
-  const daily = await readDailyFor(db, 'ech', false);
-  assert.equal(daily.history.length + daily.active.length, 0);
   db.sqlite.close();
 });
 

@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { observeInp, startRumNavigation } from "./rum.ts";
 import { findStaticTrack, isTrack, type TrackId } from "./model.ts";
 
-export type NotebookTab = "bai" | "muc-luc" | "muc-tieu" | "tai-lieu";
+export type NotebookTab = "bai" | "muc-luc" | "muc-tieu";
 export type BookPage = "muc-luc" | "hom-nay" | "tien-do" | "cai-dat";
 export type Route =
   | { view: "desk" }
@@ -14,7 +14,7 @@ export type Route =
   | { view: "book"; id: string; page?: BookPage }
   | { view: "lesson"; id: string; correction?: true };
 
-const tabs: NotebookTab[] = ["bai", "muc-luc", "muc-tieu", "tai-lieu"];
+const tabs: NotebookTab[] = ["bai", "muc-luc", "muc-tieu"];
 
 export function parseRoute(search: string): Route {
   const params = new URLSearchParams(search);

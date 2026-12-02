@@ -1,3 +1,4 @@
+import { sha256Hex } from '../hash.ts';
 import { ApiError } from '../api-error.ts';
 import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { validateLessonPackage } from './validate.ts';
@@ -53,8 +54,7 @@ export async function importLesson(db: EvidenceDb, input: unknown, now = new Dat
         refs.set(ref, found.id);
         continue;
       }
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(x.subjectId + ':' + ref));
-      refs.set(ref, 'sk_' + Array.from(new Uint8Array(digest).slice(0, 10), (b) => b.toString(16).padStart(2, '0')).join(''));
+      refs.set(ref, 'sk_' + (await sha256Hex(x.subjectId + ':' + ref)).slice(0, 20));
     }
   }
   const resolveItem = <T extends LessonItemAny>(i: T): T => ({

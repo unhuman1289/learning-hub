@@ -7,7 +7,7 @@ import { listeningIssues, validateLessonPackage } from '../../lesson-v2/validate
 import { newLessonId, promptHash } from '../../lesson-v2/store.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { containsContactDetails } from '../../automation/privacy.ts';
-import { sha256Hex } from '../../auth/automation.ts';
+import { skillIdForKey, sha256Hex } from '../../hash.ts';
 import { DEFAULT_LIMITS } from '../../subjects/sql.ts';
 import type { Job } from '../context/common.ts';
 
@@ -131,7 +131,7 @@ export async function prepareExplorations(
         issue(path + '/lesson', 'unknown_reference', 'Bài tham chiếu kỹ năng ngoài sổ.');
         continue;
       }
-      const id = 'sk_' + (await sha256Hex(targetId + ':key:' + ref.slice(4))).slice(0, 20);
+      const id = await skillIdForKey(targetId, ref.slice(4));
       skillIds.set(ref, id);
       created.push({ id, key: ref.slice(4) });
     }
@@ -157,8 +157,8 @@ export async function prepareExplorations(
       statements.push(
         db
           .prepare(
-            `INSERT OR IGNORE INTO subjects(id,learner_id,title,template,sensitivity,goal,level,curriculum,limits,weight,status,ai_enabled,system_kind,created_by,created_at,updated_at)
-             SELECT ?,?,'Khám phá','reading','normal','Trả lời câu hỏi của người học','','',?,1,'active',0,'explore','system',?,? WHERE ${gate}`,
+            `INSERT OR IGNORE INTO subjects(id,learner_id,title,template,sensitivity,goal,level,curriculum,limits,weight,status,system_kind,created_by,created_at,updated_at)
+             SELECT ?,?,'Khám phá','reading','normal','Trả lời câu hỏi của người học','','',?,1,'active','explore','system',?,? WHERE ${gate}`,
           )
           .bind(targetId, job.learner_id, JSON.stringify(DEFAULT_LIMITS), stamp, stamp, ...args),
       );

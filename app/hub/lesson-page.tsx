@@ -1,16 +1,16 @@
 "use client";
 
-import { staticSources, type Page } from "./legacy-pages";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { SketchIcon } from "./sketch-icons";
-import { MarginDate, RuledPage, Stamp, StickyNote, cx } from "../../components/notebook/paper";
-import type { LessonSource } from "../lesson-content";
-import { berlinKey, dateTimeOf, shortDate } from "./model";
+import { RuledPage, StickyNote } from "../../components/notebook/paper";
+import type { LessonDetail, LessonSource } from "../lesson-content";
+import type { StaticLesson, TrackId } from "./model";
 import { buttonClass, PageLabel } from "./ui";
-import type { DailyApi } from "./use-daily";
-import type { WorkspaceApi } from "./use-workspace";
 
 export type Drafts = { values: Record<string, string>; set: (key: string, value: string | undefined) => void };
+
+/** One prepared foundation lesson of an old notebook; it is read, not answered. */
+export type FoundationPage = { id: string; track: TrackId; title: string; lesson: StaticLesson; detail: LessonDetail | null };
 
 type Body = {
   objective: string;
@@ -25,103 +25,24 @@ type Body = {
   note?: string;
 };
 
-export function LessonPage({ page, number, daily, workspace, drafts, readOnly = false }: { page: Page; number: number; daily: DailyApi; workspace: WorkspaceApi; drafts: Drafts; readOnly?: boolean }) {
-  return page.kind === "daily"
-    ? <DailyLessonPage page={page} number={number} daily={daily} drafts={drafts} readOnly={readOnly} />
-    : <StaticLessonPage page={page} workspace={workspace} drafts={drafts} readOnly={readOnly} />;
+function staticSources(lesson: StaticLesson, detail: LessonDetail | null): LessonSource[] {
+  if (detail?.sources.length) return detail.sources;
+  return lesson.source ? [{
+    title: lesson.sourceName,
+    url: lesson.source,
+    readScope: "Liên kết có trong bản xuất hiện tại; phạm vi đọc chưa được ghi nhận trong bài này.",
+    retrievedAt: "",
+    publishedAt: null,
+  }] : [];
 }
 
-function DailyLessonPage({ page, number, daily, drafts, readOnly }: { page: Extract<Page, { kind: "daily" }>; number: number; daily: DailyApi; drafts: Drafts; readOnly: boolean }) {
-  const { lesson, archived } = page;
-  const key = `d:${lesson.id}`;
-  const value = readOnly ? lesson.response : drafts.values[key] ?? lesson.response;
-  const unsaved = drafts.values[key] !== undefined && drafts.values[key] !== lesson.response;
-  const busy = daily.busyId === lesson.id;
-  const completed = !!lesson.completedAt;
-  const [justCompleted, setJustCompleted] = useState(false);
-
-  async function save(complete: boolean) {
-    const ok = await daily.save(lesson, value, complete);
-    if (ok) drafts.set(key, undefined);
-    setJustCompleted(ok && complete && !completed);
-  }
-
-  const content = lesson.content;
-  return (
-    <LessonSheet
-      key={lesson.id}
-      meta={`Bài ${number} · ${content.level} · ${content.minutes} phút`}
-      date={shortDate(lesson.assignedDate)}
-      title={content.title}
-      stamp={completed ? shortDate(berlinKey(lesson.completedAt!)) : null}
-      stampPressed={justCompleted}
-      body={{
-        objective: content.objective,
-        prerequisites: [],
-        sections: content.sections,
-        diagram: content.diagram,
-        exercise: content.exercise,
-        deliverable: content.deliverable,
-        questions: content.questions.map((item) => ({ question: item.question, rubric: item.answer })),
-        sources: content.sources,
-        nextTopic: content.nextTopic,
-      }}
-      answer={
-        <AnswerField
-          id={key}
-          label="Bài làm"
-          hint="Viết câu trả lời, đầu ra và điều còn vướng bằng lời của bạn."
-          value={value}
-          readOnly={archived || readOnly}
-          onChange={(next) => drafts.set(key, next)}
-        />
-      }
-      actions={readOnly ? null : archived ? (
-        <p className="leading-7 text-muted">Bài này đã được thay bằng bài mới và giữ lại trong sổ để ôn.</p>
-      ) : (
-        <ActionBar
-          status={busy ? "Đang lưu…" : unsaved ? "Có thay đổi chưa lưu" : lesson.response ? `Đã lưu ${dateTimeOf(lesson.updated)}` : ""}
-          error={daily.error}
-        >
-          <button type="button" disabled={busy || !unsaved} onClick={() => void save(completed)} className={buttonClass("secondary")}>Lưu bài làm</button>
-          <button type="button" disabled={busy} onClick={() => void save(!completed)} className={buttonClass(completed ? "ghost" : "primary")}>
-            {completed ? "Bỏ dấu đã học" : <><SketchIcon name="check" size={16} /> Đã học xong</>}
-          </button>
-        </ActionBar>
-      )}
-      after={completed && !archived ? <p className="font-hand text-lg leading-7 text-ok">Đã học xong. Bài tiếp theo của sổ này sẽ có sau 3 giờ sáng.</p> : null}
-    />
-  );
-}
-
-function StaticLessonPage({ page, workspace, drafts, readOnly }: { page: Extract<Page, { kind: "static" }>; workspace: WorkspaceApi; drafts: Drafts; readOnly: boolean }) {
+export function LessonPage({ page }: { page: FoundationPage }) {
   const { lesson, detail } = page;
-  const key = `n:${lesson.id}`;
-  const value = drafts.values[key] ?? "";
-  const completed = workspace.data.done.includes(lesson.id);
-  const [message, setMessage] = useState("");
-  const [justCompleted, setJustCompleted] = useState(false);
-  const saved = workspace.data.logs.filter((log) => log.kind === "Câu trả lời bài học" && log.body.startsWith(`${lesson.title}\n\n`));
-
-  async function saveAnswer() {
-    if (!value.trim()) return;
-    const ok = await workspace.commit((current) => ({
-      ...current,
-      logs: [{ id: crypto.randomUUID(), kind: "Câu trả lời bài học", track: lesson.track, date: new Date().toISOString(), body: `${lesson.title}\n\n${value.trim()}` }, ...current.logs],
-    }));
-    if (ok) {
-      drafts.set(key, undefined);
-      setMessage("Đã lưu vào Ghi chú của sổ.");
-    }
-  }
-
   return (
     <LessonSheet
       key={lesson.id}
       meta={`Bài nền · ${lesson.level} · ${lesson.time} phút`}
       title={lesson.title}
-      stamp={completed && !readOnly ? "" : null}
-      stampPressed={justCompleted}
       body={{
         objective: detail?.objective ?? lesson.body,
         prerequisites: detail?.prerequisites ?? [],
@@ -137,55 +58,19 @@ function StaticLessonPage({ page, workspace, drafts, readOnly }: { page: Extract
         nextTopic: detail?.nextTopic,
         note: detail?.note,
       }}
-      answer={readOnly ? null : (
-        <>
-          {saved.length > 0 && (
-            <div className="mb-7">
-              <PageLabel>Bài làm đã lưu ({saved.length})</PageLabel>
-              {saved.map((log) => (
-                <div key={log.id} className="relative border-l-2 border-rose-soft pl-3">
-                  <MarginDate>{shortDate(berlinKey(log.date))}</MarginDate>
-                  <p className="whitespace-pre-wrap break-words leading-7">{log.body.slice(lesson.title.length + 2)}</p>
-                </div>
-              ))}
-            </div>
-          )}
-          <AnswerField id={key} label="Bài làm mới" hint="Mỗi lần lưu thêm một mục vào Ghi chú của sổ." value={value} onChange={(next) => { drafts.set(key, next || undefined); setMessage(""); }} />
-        </>
-      )}
-      actions={readOnly ? null : (
-        <ActionBar status={workspace.saving ? "Đang lưu…" : message || (value.trim() ? "Có bài làm chưa lưu" : "")} error={workspace.error}>
-          <button type="button" disabled={!workspace.loaded || workspace.saving || !value.trim()} onClick={() => void saveAnswer()} className={buttonClass("secondary")}>Lưu bài làm</button>
-          <button type="button" disabled={!workspace.loaded || workspace.saving} onClick={async () => { const ok = await workspace.toggleDone(lesson.id); setJustCompleted(ok && !completed); }} className={buttonClass(completed ? "ghost" : "primary")}>
-            {completed ? "Bỏ dấu đã học" : <><SketchIcon name="check" size={16} /> Đã học xong</>}
-          </button>
-        </ActionBar>
-      )}
     />
   );
 }
 
-function LessonSheet({ meta, date, title, stamp, stampPressed = false, body, answer, actions, after }: {
-  meta: string;
-  date?: string;
-  title: string;
-  stamp: string | null;
-  stampPressed?: boolean;
-  body: Body;
-  answer: ReactNode;
-  actions: ReactNode;
-  after?: ReactNode;
-}) {
+function LessonSheet({ meta, title, body }: { meta: string; title: string; body: Body }) {
   const [revealed, setRevealed] = useState<Record<number, boolean>>({});
   return (
     <div style={{ viewTransitionName: "lesson-page" }}>
     <RuledPage as="article" className="min-h-[70vh] pb-14 sm:pr-10">
-      {stamp !== null && <Stamp date={stamp || undefined} pressed={stampPressed} className="absolute right-3 top-5 sm:right-8 sm:top-7" />}
       <div className="relative">
-        {date && <MarginDate>{date}</MarginDate>}
         <p className="text-xs font-semibold uppercase leading-7 tracking-[0.12em] text-muted">{meta}</p>
       </div>
-      <h1 className={cx("relative pt-7 font-print text-[1.375rem] font-medium leading-7 sm:top-2.5 sm:pt-0 sm:text-[2rem] sm:leading-[3.5rem]", stamp !== null && "pr-20 sm:pr-24")}>{title}</h1>
+      <h1 className="relative pt-7 font-print text-[1.375rem] font-medium leading-7 sm:top-2.5 sm:pt-0 sm:text-[2rem] sm:leading-[3.5rem]">{title}</h1>
 
       <PageLabel className="mt-7">Mục tiêu</PageLabel>
       <p className="max-w-[68ch] leading-7">{body.objective}</p>
@@ -248,12 +133,6 @@ function LessonSheet({ meta, date, title, stamp, stampPressed = false, body, ans
         </ol>
       </section>
 
-      <section className="mt-14 max-w-[68ch]">
-        {answer}
-        {actions}
-        {after}
-      </section>
-
       {body.sources.length > 0 && (
         <section className="mt-14 max-w-[68ch]">
           <h2 className="flex items-center gap-2 font-hand text-[28px] leading-[3.5rem] relative top-2.5 text-accent"><SketchIcon name="clip" size={20} /> Kẹp tài liệu</h2>
@@ -283,39 +162,6 @@ function LessonSheet({ meta, date, title, stamp, stampPressed = false, body, ans
       )}
       {body.note && <p className="mt-7 max-w-[68ch] text-sm leading-7 text-muted">{body.note}</p>}
     </RuledPage>
-    </div>
-  );
-}
-
-function AnswerField({ id, label, hint, value, readOnly, onChange }: { id: string; label: string; hint: string; value: string; readOnly?: boolean; onChange: (value: string) => void }) {
-  const field = `answer-${id.replace(/[^a-zA-Z0-9-]/g, "-")}`;
-  return (
-    <div>
-      <label htmlFor={field} className="block font-hand text-[28px] leading-[3.5rem] relative top-2.5 text-accent">{label}</label>
-      <p id={`${field}-hint`} className="text-sm leading-7 text-muted">{hint}</p>
-      <textarea
-        id={field}
-        aria-describedby={`${field}-hint`}
-        value={value}
-        readOnly={readOnly}
-        maxLength={18000}
-        rows={8}
-        placeholder={readOnly ? "" : "Viết ở đây…"}
-        onChange={(event) => onChange(event.target.value)}
-        className="bg-lines mt-0 block min-h-56 w-full resize-y rounded-none border-0 border-l-2 border-rose-soft px-3 text-base text-ink placeholder:font-hand placeholder:text-lg placeholder:text-muted read-only:text-muted focus:border-accent"
-      />
-    </div>
-  );
-}
-
-function ActionBar({ status, error, children }: { status: string; error: string; children: ReactNode }) {
-  return (
-    <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 -mx-3 mt-7 rounded-md border border-line bg-paper/95 px-3 py-3 shadow-page backdrop-blur-sm lg:bottom-4">
-      <div className="flex flex-wrap items-center gap-3">
-        {children}
-        <span role="status" className="text-sm text-muted">{status}</span>
-      </div>
-      {error && <p role="alert" className="mt-2 text-sm text-accent-hover">{error}</p>}
     </div>
   );
 }

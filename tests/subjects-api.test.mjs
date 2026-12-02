@@ -82,7 +82,7 @@ test('patch accepts only editable fields and needs a revision', () => {
   }
 });
 
-test('create, list, update with optimistic concurrency and AI only on active notebooks', async () => {
+test('create, list, update with optimistic concurrency and deprecated AI field round trips independent of status', async () => {
   const db = memoryDb();
   const now = new Date('2026-10-12T10:00:00Z');
   const created = await createSubject(db, 'ech', 'ly', parseSubjectInput({ title: 'Toán 7' }), now);
@@ -97,30 +97,25 @@ test('create, list, update with optimistic concurrency and AI only on active not
     ['Toán 7'],
   );
 
-  assert.equal(
-    await statusAsync(updateSubject(db, 'ech', created.id, parseSubjectPatch({ revision: 0, aiEnabled: true }), now)),
-    400,
-    'AI needs an active notebook',
-  );
-  const active = await updateSubject(db, 'ech', created.id, parseSubjectPatch({ revision: 0, status: 'active', goal: 'Nắm chắc tỉ lệ thức' }), now);
-  assert.equal(active.revision, 1);
+  const savedFlag = await updateSubject(db, 'ech', created.id, parseSubjectPatch({ revision: 0, aiEnabled: true }), now);
+  assert.equal(savedFlag.aiEnabled, true);
+  assert.equal(savedFlag.status, 'setup');
+  const active = await updateSubject(db, 'ech', created.id, parseSubjectPatch({ revision: 1, status: 'active', goal: 'Nắm chắc tỉ lệ thức' }), now);
+  assert.equal(active.revision, 2);
   assert.equal(active.goal, 'Nắm chắc tỉ lệ thức');
   assert.equal(await statusAsync(updateSubject(db, 'ech', created.id, parseSubjectPatch({ revision: 0, weight: 5 }), now)), 409, 'stale revision');
-  const ai = await updateSubject(db, 'ech', created.id, parseSubjectPatch({ revision: 1, aiEnabled: true, limits: { maxDifficulty: 2 } }), now);
+  const ai = await updateSubject(db, 'ech', created.id, parseSubjectPatch({ revision: 2, aiEnabled: true, limits: { maxDifficulty: 2 } }), now);
   assert.equal(ai.aiEnabled, true);
   assert.deepEqual(ai.limits, { maxDifficulty: 2, allowNewTopics: true, maxNewSkillsPerWeek: 5 });
-  assert.equal(
-    await statusAsync(updateSubject(db, 'ech', created.id, parseSubjectPatch({ revision: 2, status: 'paused' }), now)),
-    400,
-    'pausing with AI on must turn AI off too',
-  );
-  assert.equal(
-    (await updateSubject(db, 'ech', created.id, parseSubjectPatch({ revision: 2, status: 'paused', aiEnabled: false }), now)).status,
-    'paused',
-  );
+  const paused = await updateSubject(db, 'ech', created.id, parseSubjectPatch({ revision: 3, status: 'paused' }), now);
+  assert.equal(paused.status, 'paused');
+  assert.equal(paused.aiEnabled, true);
+  const updatedFlag = await updateSubject(db, 'ech', created.id, parseSubjectPatch({ revision: 4, aiEnabled: false }), now);
+  assert.equal(updatedFlag.aiEnabled, false);
+  assert.equal(updatedFlag.status, 'paused');
 
   assert.equal(await statusAsync(getSubject(db, 'vu', created.id)), 404, 'another learner cannot reach the notebook by id');
-  assert.equal(await statusAsync(updateSubject(db, 'vu', created.id, parseSubjectPatch({ revision: 3, goal: 'x' }), now)), 404);
+  assert.equal(await statusAsync(updateSubject(db, 'vu', created.id, parseSubjectPatch({ revision: 5, goal: 'x' }), now)), 404);
   db.sqlite.prepare("UPDATE subjects SET status='archived' WHERE id=?").run(created.id);
   assert.equal((await listSubjects(db, 'ech')).length, 0, 'archived notebooks leave the shelf');
   db.sqlite.close();
