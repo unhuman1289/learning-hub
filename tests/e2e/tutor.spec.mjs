@@ -28,7 +28,7 @@ test('Quản trị tắt gia sư, trẻ em hỏi qua SSE và người giám hộ
   await childProfile.tap();
   await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
   expect((await page.request.get('/api/admin/ai-controls')).status()).toBe(403);
-  expect((await page.request.put('/api/admin/ai-controls', {headers, data:{subjectId:'sub_11111111111111111111',openaiEnabled:true,ttsEnabled:true}})).status()).toBe(403);
+  expect((await page.request.put('/api/admin/ai-controls', {headers, data:{subjectId:'sub_11111111111111111111',ttsEnabled:true}})).status()).toBe(403);
   expect((await toggle(false)).status()).toBe(403);
   expect((await address({ self: 'em' })).status()).toBe(403);
 
@@ -39,18 +39,15 @@ test('Quản trị tắt gia sư, trẻ em hỏi qua SSE và người giám hộ
   const controlResponse = await page.request.get('/api/admin/ai-controls');
   expect(controlResponse.status()).toBe(200);
   const before = (await controlResponse.json()).controls[0];
-  const update = (openaiEnabled, ttsEnabled) => page.request.put('/api/admin/ai-controls', {headers, data:{subjectId:before.id,openaiEnabled,ttsEnabled}});
-  const saved = await update(!before.openai_enabled, !!before.tts_enabled);
-  expect(saved.status()).toBe(200);
-  expect((await saved.json()).controls.find(x=>x.id===before.id).openai_enabled).toBe(Number(!before.openai_enabled));
-  expect((await update(!!before.openai_enabled, !!before.tts_enabled)).status()).toBe(200);
+  expect(before).not.toHaveProperty('openai_enabled');
+  expect((await page.request.put('/api/admin/ai-controls', {headers, data:{subjectId:before.id,openaiEnabled:false,ttsEnabled:!!before.tts_enabled}})).status()).toBe(400);
   await expect(page.getByRole('checkbox', { name: 'OpenAI', exact: true })).toHaveCount(0);
   await expect(page.getByRole('checkbox', { name: 'Giọng đọc TTS' }).first()).toBeVisible();
   const ttsOnly = ttsEnabled => page.request.put('/api/admin/ai-controls', {headers, data:{subjectId:before.id,ttsEnabled}});
   const ttsSaved = await ttsOnly(!before.tts_enabled);
   expect(ttsSaved.status()).toBe(200);
   expect((await ttsSaved.json()).controls.find(x=>x.id===before.id)).toMatchObject({
-    openai_enabled: before.openai_enabled, tts_enabled: Number(!before.tts_enabled),
+    tts_enabled: Number(!before.tts_enabled),
   });
   expect((await ttsOnly(!!before.tts_enabled)).status()).toBe(200);
   await page.getByRole('button', { name: 'Gia đình', exact: true }).tap();

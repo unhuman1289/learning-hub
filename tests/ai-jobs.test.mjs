@@ -1377,7 +1377,7 @@ test('a Deutsch notebook with TTS disabled saves its roadmap and places from tex
   }), now);
   const job = await enqueue(db, {}, { learnerId: learner, kind: 'plan', purpose: 'initial', subjectId: notebook.id }, now);
   const bucket = { head: async () => null };
-  await setAiControls(db,{OPENAI_ENABLED:'true'},notebook.id,{openaiEnabled:true,ttsEnabled:false},'admin');
+  await setAiControls(db,{OPENAI_ENABLED:'true'},notebook.id,{ttsEnabled:false},'admin');
   const ttsSubjectIds = await aiSubjects(db, { OPENAI_ENABLED:'true', ENVIRONMENT: 'staging', UPLOADS: bucket, OPENAI_API_KEY: 'fixture-key',
     OPENAI_SUBJECT_IDS: notebook.id + ',' + subject, OPENAI_TTS_SUBJECT_IDS: subject }, true);
   assert.deepEqual(ttsSubjectIds, [subject]);
@@ -1498,7 +1498,8 @@ test('daily scheduling and OpenAI dispatch ignore both stored notebook switches'
       db.sqlite.prepare('UPDATE subjects SET ai_enabled=?,legacy_track=NULL WHERE id=?').run(schedule, subject);
       const sent = [];
       const env = { DB: db, OPENAI_ENABLED: 'true', OPENAI_API_KEY: 'fixture', AI_QUEUE: { send: async body => sent.push(body) } };
-      await setAiControls(db, env, subject, { openaiEnabled: !!openai, ttsEnabled: false }, 'admin');
+      await setAiControls(db, env, subject, { ttsEnabled: false }, 'admin');
+      db.sqlite.prepare('UPDATE ai_subject_controls SET openai_enabled=? WHERE subject_id=?').run(openai, subject);
 
       assert.deepEqual(await aiSubjects(db, env), [subject]);
       assert.deepEqual(await aiSubjects(db, env, true), []);
@@ -1544,7 +1545,7 @@ test('first-lesson recovery retries an unqueued setup, respects budget and redri
   const legacySetup = await createSubject(db, learner, learner, parseSubjectInput({title:'Sổ cũ đang thiết lập'}), earlier);
   const paused = await createSubject(db, learner, learner, parseSubjectInput({title:'Sổ đã tạm dừng'}), earlier);
   await updateSubject(db, learner, paused.id, parseSubjectPatch({revision:0, status:'paused', aiEnabled:true}), earlier);
-  await setAiControls(db, env, notebook.id, {openaiEnabled:false, ttsEnabled:true}, 'admin');
+  await setAiControls(db, env, notebook.id, {ttsEnabled:true}, 'admin');
 
   await queueDaily(db, env, earlier);
   const jobs = () => db.sqlite.prepare("SELECT id,subject_id,status,trigger FROM ai_jobs WHERE purpose='initial' ORDER BY subject_id").all();
@@ -1620,7 +1621,7 @@ test('Queue sends a child photo as private image data and stops for deleted phot
     const sub=await submitLesson(db,learner,lesson,{clientSubmissionId:crypto.randomUUID(),draftRevision:1,stage:'guided',itemIds:['i3']},now);
     if (mode==='deleted') db.sqlite.prepare("UPDATE attachments SET deleted_at='2026-11-01' WHERE id=?").run(photo);
     const env={DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'fake',AI_QUEUE:{send:async()=>{}},UPLOADS:{get:async()=>({size:4,arrayBuffer:async()=>new Uint8Array([1,2,3,4]).buffer})}};
-    await setAiControls(db,env,subject,{openaiEnabled:false,ttsEnabled:true},'admin');
+    await setAiControls(db,env,subject,{ttsEnabled:true},'admin');
     if (mode === 'global-off') env.OPENAI_ENABLED = 'false';
     const job=await queueSubmission(db,env,learner,sub.id,new Date());
     let calls=0,acks=0,captured;
