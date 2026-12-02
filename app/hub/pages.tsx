@@ -101,7 +101,7 @@ export function AdminView({ daily, workspace, hub2 = false, profileMode = false 
               <AdminDetails title="Chất lượng chấm"><AdminGradingQuality readNames={readNames} /></AdminDetails>
             </>}
             <AdminDetails title="Cập nhật bài và sao lưu">
-              {daily.data ? <RunStatus data={daily.data} isAdmin onBackup={daily.setBackup} />
+              {daily.data ? <RunStatus backup={daily.data.backup} isAdmin onBackup={daily.setBackup} />
                 : <p role={daily.error ? "alert" : "status"} className="text-muted-paper">{daily.error || "Đang tải…"}</p>}
             </AdminDetails>
             <AdminDetails title="Xem thử cửa sổ"><WoodFrame label="Xem thử cửa sổ"><WindowPreview /></WoodFrame></AdminDetails>

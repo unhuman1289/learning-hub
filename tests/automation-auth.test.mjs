@@ -45,22 +45,22 @@ test('automation credentials require both the scoped bearer key and matching Acc
   const env = {
     ACCESS_TEAM_DOMAIN: issuer,
     AUTOMATION_ACCESS_AUD: audience,
-    AUTOMATION_CLIENTS: JSON.stringify([{ id: 'test-runner', keySha256: await sha256Hex(secret), scopes: ['runs:create', 'context:read'], accessClientId }]),
+    AUTOMATION_CLIENTS: JSON.stringify([{ id: 'test-runner', keySha256: await sha256Hex(secret), scopes: ['jobs:plan', 'history:read'], accessClientId }]),
   };
   const assertion = await sign();
-  const request = (bearer = `Bearer lhk_test-runner_${secret}`, jwt = assertion) => new Request('https://learn-staging.unhuman.cc/api/automation/v1/runs', {
+  const request = (bearer = `Bearer lhk_test-runner_${secret}`, jwt = assertion) => new Request('https://learn-staging.unhuman.cc/api/automation/v2/jobs/lease', {
     method: 'POST', headers: { authorization: bearer, 'cf-access-jwt-assertion': jwt },
   });
 
-  const allowed = await authorizeAutomation(request(), env, 'runs:create', keyResolver);
+  const allowed = await authorizeAutomation(request(), env, 'jobs:plan', keyResolver);
   assert.equal('client' in allowed && allowed.client.id, 'test-runner');
-  const missingScope = await authorizeAutomation(request(), env, 'result:write', keyResolver);
+  const missingScope = await authorizeAutomation(request(), env, 'jobs:assess', keyResolver);
   assert.equal('response' in missingScope && missingScope.response.status, 403);
-  const badBearer = await authorizeAutomation(request('Bearer lhk_test-runner_wrong-key-0000000000000000000000000000'), env, 'runs:create', keyResolver);
+  const badBearer = await authorizeAutomation(request('Bearer lhk_test-runner_wrong-key-0000000000000000000000000000'), env, 'jobs:plan', keyResolver);
   assert.equal('response' in badBearer && badBearer.response.status, 401);
-  const missingAccess = await authorizeAutomation(request(`Bearer lhk_test-runner_${secret}`, ''), env, 'runs:create', keyResolver);
+  const missingAccess = await authorizeAutomation(request(`Bearer lhk_test-runner_${secret}`, ''), env, 'jobs:plan', keyResolver);
   assert.equal('response' in missingAccess && missingAccess.response.status, 401);
-  const unconfigured = await authorizeAutomation(request(), { ...env, AUTOMATION_CLIENTS: undefined }, 'runs:create', keyResolver);
+  const unconfigured = await authorizeAutomation(request(), { ...env, AUTOMATION_CLIENTS: undefined }, 'jobs:plan', keyResolver);
   assert.equal('response' in unconfigured && unconfigured.response.status, 503);
 });
 
