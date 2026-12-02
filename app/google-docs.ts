@@ -1,4 +1,3 @@
-export const googleDocsFolder = "https://drive.google.com/drive/folders/1p-l5F5MSZfW6bgqHGtRKPBPIRJgHf7Qo";
 export const googleDocs = [
   {
     "id": "1v8CApSJXDtyRxAGuRx9bdQa_ZmnN2_X9AXW5mHcBtx0",

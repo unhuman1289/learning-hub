@@ -1,7 +1,8 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { renderEmphasis } from '../inline-emphasis';
-import { TUTOR_DAY_LIMIT, type TutorTurn } from '../../../lib/contracts/tutor';
+import { TUTOR_DAY_LIMIT } from '../../../lib/contracts/tutor-limits';
+import type { TutorTurn } from '../../../lib/contracts/tutor';
 import { capitalize, tutorGreeting, type TutorAddress } from '../../../lib/tutor/address';
 import { TutorPet, type TutorPetState } from './tutor-pet';
 import './tutor.css';

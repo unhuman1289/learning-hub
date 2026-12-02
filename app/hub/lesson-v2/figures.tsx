@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
 import type { LessonPackageV3 } from "../../../lib/contracts/lesson-package-v3";
 import { CodeLines } from "./inputs/code-lines";
-import type { SpreadBlock } from "../notebook/spread";
+import type { SpreadBlock } from "../notebook/page-blocks";
 
 type Knowledge = LessonPackageV3["knowledge"][number];
 const DrawnFigure = lazy(() => import("./drawn-figure").then(module => ({ default: module.DrawnFigure })));

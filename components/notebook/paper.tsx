@@ -58,36 +58,4 @@ export function Stamp({ date, className, pressed = false, label }: { label?: str
   );
 }
 
-const statusTone = {
-  doing: "bg-rose-soft text-accent-hover",
-  done: "bg-ok-soft text-ok",
-  idle: "border border-line bg-paper-2 text-muted",
-  warn: "bg-warn-soft text-warn",
-} as const;
-
-export function StatusChip({ tone, children }: { tone: keyof typeof statusTone; children: ReactNode }) {
-  return <span className={cx("inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold leading-5", statusTone[tone])}>{children}</span>;
-}
-
-/** Wooden-ruler style progress for minutes studied today. */
-export function Ruler({ value, max }: { value: number; max: number }) {
-  const percent = Math.min(100, (value / max) * 100);
-  const marks = [0, 60, 120, 180, 240].filter((mark) => mark <= max);
-  return (
-    <div>
-      <div
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuemax={max}
-        aria-valuenow={Math.min(value, max)}
-        aria-label={`Đã học ${value} trên ${max} phút`}
-        className="relative h-9 overflow-hidden rounded-[3px] border border-line bg-paper-2 [background-image:repeating-linear-gradient(to_right,var(--color-muted)_0_1px,transparent_1px_calc(100%/8)),repeating-linear-gradient(to_right,var(--color-line)_0_1px,transparent_1px_calc(100%/48))] [background-position:0_100%,0_100%] [background-repeat:no-repeat] [background-size:100%_12px,100%_7px]"
-      >
-        <div className="absolute inset-y-0 left-0 origin-left animate-ruler border-r-2 border-accent bg-rose-soft/80" style={{ width: `${percent}%` }} />
-      </div>
-      <div className="mt-1 flex justify-between text-[11px] tabular-nums text-muted">{marks.map((mark) => <span key={mark}>{mark}</span>)}</div>
-    </div>
-  );
-}
-
 export { cx };

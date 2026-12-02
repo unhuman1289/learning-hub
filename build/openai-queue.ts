@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { consumeCalibration, recoverCalibrationJobs } from './calibration-queue.ts';
 import { answerTutor } from '../lib/tutor/openai.ts';
 import { QueueAudioError, speechJobLimit, uploadOpenAiPlanAudio } from './openai-tts.ts';
@@ -184,8 +185,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         if (!bytes.length || bytes.length > 3000000) { photoError = 'Ảnh rỗng hoặc quá lớn; không thể chấm bài.'; break; }
         totalBytes += bytes.length;
         if (totalBytes > 8000000) { photoError = 'Tổng kích thước ảnh vượt 8 MB; không thể chấm bài.'; break; }
-        let binary = ''; for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-        photoData.set(photo.attachmentId, {mime: row.mime, base64: btoa(binary)});
+        photoData.set(photo.attachmentId, {mime: row.mime, base64: Buffer.from(bytes).toString('base64')});
       }
       if (photoError) {
         await failLeasedJob(db, active, false);

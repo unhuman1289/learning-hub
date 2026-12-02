@@ -1,5 +1,5 @@
 import type { LessonPackageV2 } from "../../../lib/contracts/lesson-items";
-import type { SpreadBlock } from "../notebook/spread";
+import type { SpreadBlock } from "../notebook/page-blocks";
 
 /** Keep whole words together while giving long explanations breakpoints between pages. */
 export function splitPaperText(value: string) {

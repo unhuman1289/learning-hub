@@ -1,3 +1,4 @@
+import { randomId } from '../hash.ts';
 import { ApiError } from '../api-error.ts';
 import type { Db } from '../subjects/service.ts';
 import { sniffImage } from './image.ts';
@@ -12,8 +13,7 @@ const RATE_LIMIT = 20;
 type Bucket = Pick<R2Bucket, 'put' | 'get'>;
 
 export function newAttachmentId() {
-  const bytes = crypto.getRandomValues(new Uint8Array(10));
-  return 'img_' + Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return randomId('img_');
 }
 
 /** Stores a learner's photo after checking its real type, size and metadata. Returns the attachment id. */

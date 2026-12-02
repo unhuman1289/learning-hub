@@ -1,3 +1,4 @@
+import { randomId, sha256Hex } from '../hash.ts';
 import { parseDraft } from '../lesson-v2/actions.ts';
 import {roadmapProgressWrite} from '../roadmap/progress.ts';
 import { recomputeSubmission } from '../learner-model/recompute.ts';
@@ -13,7 +14,7 @@ import { evidenceStrength } from './strength.ts';
 export type EvidenceDb = Db & { batch(statements: unknown[]): Promise<unknown> };
 export type SubmissionInput = { clientSubmissionId: string; draftRevision: number; stage: string | null; itemIds: string[] | null; answers?: DraftAnswers };
 const stages = ['retrieval', 'guided', 'independent', 'analyze', 'output', 'check'];
-const makeId = (prefix: string) => prefix + Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => b.toString(16).padStart(2, '0')).join('');
+const makeId = randomId;
 export function parseSubmission(value: unknown): SubmissionInput {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ApiError(400, 'Dữ liệu nộp bài không hợp lệ.');
   const x = value as Record<string, unknown>;
@@ -45,10 +46,7 @@ export function parseSubmission(value: unknown): SubmissionInput {
     ...(x.answers === undefined ? {} : { answers: parseDraft({ revision: x.draftRevision, answers: x.answers }).answers }),
   };
 }
-async function requestHash(input: SubmissionInput) {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(input)));
-  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
-}
+const requestHash = (input: SubmissionInput) => sha256Hex(JSON.stringify(input));
 /**
  * Two-step correction (docs/plan/LOCAL-GRADER.md D21): after a first wrong answer the learner sees where the problem is,
  * not the fixed answer. The correction appears once a retry is still not right or the solution was opened (support=solution).

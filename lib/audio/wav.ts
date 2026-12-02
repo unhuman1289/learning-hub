@@ -32,10 +32,3 @@ function wavHeader(length: number) {
   return bytes;
 }
 
-export function wavDurationMs(data: ArrayBuffer) {
-  if (data.byteLength <= headerSize || (data.byteLength - headerSize) % 2) return null;
-  const expected = wavHeader(data.byteLength - headerSize);
-  const header = new Uint8Array(data, 0, headerSize);
-  if (!expected.every((value, index) => value === header[index])) return null;
-  return Math.round((data.byteLength - headerSize) / bytesPerSecond * 1000) || null;
-}

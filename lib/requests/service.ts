@@ -1,3 +1,4 @@
+import { randomId, sha256Hex } from '../hash.ts';
 import { ApiError } from '../api-error.ts';
 import { usesAdaptivePlan } from '../subjects/sql.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
@@ -18,7 +19,7 @@ export type RequestInput = { kind: RequestKind; subjectId: string | null; text: 
 export const REQUESTS_PER_HOUR = 10;
 const kinds = new Set(['explore', 'extra_practice', 'school_topic', 'note']);
 const bad = (message: string) => new ApiError(400, message);
-const makeId = () => 'req_' + Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => b.toString(16).padStart(2, '0')).join('');
+const makeId = () => randomId('req_');
 
 /** Planner instructions (school topics, notes) are set by adults: a child sends questions and practice requests. */
 export const needsGoalAccess = (kind: RequestKind) => kind === 'school_topic' || kind === 'note';
@@ -108,8 +109,7 @@ export async function createRequest(db: EvidenceDb, bindings: QueueBindings, lea
 async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings, learnerId: string, createdBy: string, input: RequestInput, metadata: NonNullable<RequestInput['adaptive']>, now: Date) {
   if(metadata.stepId&&!(await db.prepare("SELECT id FROM roadmap_steps WHERE id=? AND subject_id=? AND learner_id=? AND status IN ('practising','passed','placed')")
    .bind(metadata.stepId,input.subjectId,learnerId).first()))throw bad('Bước học không còn phù hợp.');
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(learnerId + ':' + metadata.clientRequestId));
-  const id = 'req_' + Array.from(new Uint8Array(digest).slice(0, 10), b => b.toString(16).padStart(2, '0')).join('');
+  const id = 'req_' + (await sha256Hex(learnerId + ':' + metadata.clientRequestId)).slice(0, 20);
   const encoded = JSON.stringify(metadata);
   const existing = () => db.prepare('SELECT * FROM learner_requests WHERE id=? AND learner_id=?').bind(id, learnerId).first<Record<string, unknown>>();
   let row = await existing();

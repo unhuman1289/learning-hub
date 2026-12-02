@@ -1,3 +1,4 @@
+import { skillIdForKey } from '../../hash.ts';
 import { openAiGermanVoices } from '../../audio/openai-voices.ts';
 import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
 import {applyRoadmapChanges,listSteps} from '../../roadmap/store.ts';
@@ -12,7 +13,6 @@ import { promptHash, newLessonId } from '../../lesson-v2/store.ts';
 import { cutoffFor } from '../../daily-policy.ts';
 import { addDays, clampMastery } from '../../learner-model/rules.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../../automation/privacy.ts';
-import { sha256Hex } from '../../auth/automation.ts';
 import type { Job } from '../context/common.ts';
 import { prepareExplorations } from './explorations.ts';
 import { primaryBlocksDailySql, primarySnapshotSql } from '../daily-eligibility.ts';
@@ -145,7 +145,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       if (a.op !== 'add') continue;
       if (keyMap.has(a.key) || seenKeys.has(a.key)) issue(path + '/skillChanges', 'skill_graph', 'Kỹ năng trùng key.');
       seenKeys.add(a.key);
-      const id = 'sk_' + (await sha256Hex(s.subjectId + ':key:' + a.key)).slice(0, 20);
+      const id = await skillIdForKey(s.subjectId, a.key);
       keyMap.set(a.key, id);
       skillMap.set(id, {
         skillId: id,
