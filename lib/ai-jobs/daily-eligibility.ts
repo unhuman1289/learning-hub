@@ -17,7 +17,10 @@ export function primaryBlocksDailySql(useSubmission: boolean) {
     AND (l.assigned_date>=? OR coalesce((${wholeLessonSubmissionSql}), '9999')>=?)`;
 }
 
-export const dailySubjectEligibleSql = `s.status='active' AND s.system_kind IS NOT 'explore' AND u.status='active' AND NOT EXISTS(
+// Custom notebooks no longer have a schedule switch. Legacy notebooks keep their existing policy: they join the
+// nightly schedule only where ai_enabled was turned on, then use their completion rule. Bindings: pilot id, day, cutoff.
+export const dailySubjectEligibleSql = `s.status='active' AND s.system_kind IS NOT 'explore' AND u.status='active'
+  AND (s.legacy_track IS NULL OR s.ai_enabled=1) AND NOT EXISTS(
   SELECT 1 FROM learning_lessons l WHERE l.subject_id=s.id AND l.user_id=s.learner_id AND l.package_version IN ('2','3')
   AND CASE WHEN s.legacy_track IS NULL OR s.id=? THEN l.slot='primary' AND (${primaryBlocksDailySql(true)})
     ELSE l.completed_at IS NULL END)`;

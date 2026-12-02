@@ -1201,7 +1201,7 @@ test('adaptive requests deduplicate concurrently and legacy clients cannot lease
   assert.equal(JSON.parse(job.context_snapshot).adaptive.mode, 'personal');
 });
 
-test('each custom notebook has its own nightly job key, with no pilot ID', async () => {
+test('each custom notebook has its own nightly job key; the legacy notebook is left out', async () => {
   const db = seed();
   db.sqlite.prepare('UPDATE subjects SET ai_enabled=0 WHERE id=?').run(subject);
   const ids = [];
@@ -1210,15 +1210,25 @@ test('each custom notebook has its own nightly job key, with no pilot ID', async
     ids.push(custom.id);
     db.sqlite.prepare("UPDATE subjects SET status='active' WHERE id=?").run(custom.id);
   }
-  ids.push(subject);
   await Promise.all([
     queueDaily(db, {}, new Date('2026-10-24T22:00:00.000Z')),
     queueDaily(db, {}, new Date('2026-10-24T22:00:20.000Z')),
   ]);
   const rows = db.sqlite.prepare('SELECT subject_id, adaptive, learning_day FROM ai_jobs ORDER BY subject_id').all();
   assert.deepEqual(rows.map(row => ({ ...row })), ids.sort().map(subjectId => ({
-    subject_id: subjectId, adaptive: Number(subjectId !== subject), learning_day: '2026-10-25',
+    subject_id: subjectId, adaptive: 1, learning_day: '2026-10-25',
   })));
+});
+
+test('a legacy notebook keeps its existing policy: no Hub 2 nightly job unless ai_enabled was on', async () => {
+  const db = seed();
+  db.sqlite.prepare("UPDATE subjects SET status='active', ai_enabled=0 WHERE id=?").run(subject);
+  assert.ok(db.sqlite.prepare('SELECT legacy_track FROM subjects WHERE id=?').get(subject).legacy_track);
+  assert.deepEqual(await queueDaily(db, {}, new Date('2026-10-24T22:00:00.000Z')), { subjects: 0, failed: 0 });
+  assert.deepEqual(await queueDaily(db, { ADAPTIVE_PILOT_SUBJECT_ID: subject }, new Date('2026-10-24T22:00:00.000Z')), { subjects: 0, failed: 0 });
+  db.sqlite.prepare('UPDATE subjects SET ai_enabled=1 WHERE id=?').run(subject);
+  assert.deepEqual(await queueDaily(db, {}, new Date('2026-10-24T22:00:00.000Z')), { subjects: 1, failed: 0 });
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM ai_jobs WHERE subject_id=?').get(subject).n, 1);
 });
 
 test('adaptive personal request saves a one-item lesson and does not block the nightly job', async () => {
