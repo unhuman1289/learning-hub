@@ -203,7 +203,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         },
         state: async () => {
           const current = await readJob(db, id);
-          return { status: current?.status, outcome: current?.outcome ? JSON.parse(current.outcome) : null };
+          return { status: current?.status, outcome: current?.outcome ? JSON.parse(current.outcome) : null, resultHash:current?.prepared_result_hash ?? current?.result_hash };
         },
         fail: async (_lease: unknown, reason: string, retryable: boolean) => {
           if (checkPlan && reason === dailyContextChangedMessage) return finishStaleDailyLease(db, active);
@@ -249,7 +249,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         },
       });
       const current = await readJob(db, id);
-      if (current?.status === 'failed') {
+      if (current?.status === 'failed' && !(current.result_hash && current.outcome)) {
         const counter = await db.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').bind(id).first<{openai_calls:number}>();
         if (speechLimit) await db.prepare("UPDATE ai_jobs SET error='Chưa tạo được âm thanh: đã hết giới hạn lượt gọi hoặc quyền sử dụng đã thay đổi.' WHERE id=? AND status='failed'").bind(id).run();
         else if (job.kind === 'assess' && assessDiagnostic) await db.prepare("UPDATE ai_jobs SET error=? WHERE id=? AND status='failed'").bind(assessDiagnostic, id).run();

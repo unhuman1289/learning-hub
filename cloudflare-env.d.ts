@@ -3,8 +3,6 @@ declare namespace Cloudflare {
     APP_ENV?:string;
     AI_JOBS_DAILY_CAP?:string;
     ADAPTIVE_PILOT_SUBJECT_ID?:string;
-    AI_DISPATCH_URL?:string;
-    AI_DISPATCH_SECRET?:string;
     AI_COST_ALERT_USD?:string;
     AI_PRICE_TABLE?:string;
     AI_QUEUE?:Queue;
@@ -12,8 +10,6 @@ declare namespace Cloudflare {
     OPENAI_SPEECH_MAX_PER_JOB?: string;
     HOUSEHOLD_LIMITER?: RateLimit;
     OPENAI_ENABLED?: string;
-    OPENAI_SUBJECT_IDS?: string;
-    OPENAI_TTS_SUBJECT_IDS?: string;
     ASSETS?: Fetcher;
     DB?: D1Database;
     BUCKET?: R2Bucket;
@@ -25,9 +21,7 @@ declare namespace Cloudflare {
     DEPLOYMENT_ID?: string;
     ENVIRONMENT?: string;
     STAGING_SPIKE_LOCKDOWN?: string;
-    HUB2_ENABLED?:string;
     MCP_ENABLED?:string;
-    MCP_EVENTS_ENABLED?:string;
     BETTER_AUTH_SECRET?: string;
     BOOTSTRAP_ADMIN_EMAIL?: string;
     RESEND_API_KEY?: string;
@@ -40,6 +34,5 @@ declare namespace Cloudflare {
     ACCESS_TEAM_DOMAIN?: string;
     AUTOMATION_ACCESS_AUD?: string;
     AUTOMATION_CLIENTS?: string;
-    ASSESSOR_CLIENT?: string;
   }
 }

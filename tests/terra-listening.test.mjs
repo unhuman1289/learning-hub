@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { consumeOpenAi } from '../build/openai-queue.ts';
 import { speech } from '../build/openai-tts.ts';
-import { initializeAiControls, setAiControls } from '../lib/ai-controls.ts';
+import { setAiControls } from '../lib/ai-controls.ts';
 import { OPENAI_VOICE_PREFIX } from '../lib/audio/openai-voices.ts';
 import { playAudio } from '../lib/audio/playback.ts';
 import { readLessonV2 } from '../lib/lesson-v2/store.ts';
@@ -308,8 +308,7 @@ test('the per-notebook TTS switch is rechecked before spending a Speech call', a
 });
 
 test('Speech permits at most two fetches for the same sentence and voice',async t=>{
-  const {db,env,job}=await setupTerraFixture(t);
-  await initializeAiControls(db,env);
+  const {db,job}=await setupTerraFixture(t);
   db.sqlite.prepare("UPDATE ai_jobs SET status='leased' WHERE id=?").run(job.job_id);
   let calls=0;const fetcher=async()=>{calls++;return new Response(null,{status:503});};
   const audio={lang:'de-DE',rate:0.8,lines:[{speaker:'a',text:'Guten Tag'}]};
@@ -319,8 +318,7 @@ test('Speech permits at most two fetches for the same sentence and voice',async 
 });
 
 test('concurrent Speech turns reserve at most the job budget across deliveries', async t => {
-  const { db, env, job } = await setupTerraFixture(t);
-  await initializeAiControls(db, env);
+  const { db, job } = await setupTerraFixture(t);
   db.sqlite.prepare("UPDATE ai_jobs SET status='leased' WHERE id=?").run(job.job_id);
   let calls = 0;
   const fetcher = async () => { calls++; await new Promise(resolve => setTimeout(resolve, 5)); return new Response(aac); };
@@ -359,8 +357,7 @@ test('Speech job limit defaults to 12 and rejects invalid configuration', async 
 });
 
 test('concurrent attempts for the same sentence keep the per-file limit', async t => {
-  const { db, env, job } = await setupTerraFixture(t);
-  await initializeAiControls(db, env);
+  const { db, job } = await setupTerraFixture(t);
   db.sqlite.prepare("UPDATE ai_jobs SET status='leased' WHERE id=?").run(job.job_id);
   const audio = { lang: 'de-DE', rate: 0.8, lines: [{ speaker: 'a', text: 'Guten Tag' }] };
   let calls = 0;
@@ -410,9 +407,8 @@ test('a committed result survives a lost D1 response after audio upload', async 
 });
 
 test('scheduled sweep fails only expired exhausted OpenAI leases', async t => {
-  const { db, env, job } = await setupTerraFixture(t);
+  const { db, job } = await setupTerraFixture(t);
   const { failExpiredOpenAiJobs } = await import('../build/openai-queue.ts');
-  await initializeAiControls(db, env);
   db.sqlite.prepare("UPDATE ai_jobs SET status='leased',lease_client_id='openai-staging',lease_token_sha256='old',lease_expires_at='2026-11-17T00:00:00.000Z',openai_calls=2 WHERE id=?").run(job.job_id);
   await failExpiredOpenAiJobs(db, new Date('2026-11-17T01:00:00.000Z'));
   const row = db.sqlite.prepare('SELECT status,error,lease_token_sha256 FROM ai_jobs WHERE id=?').get(job.job_id);

@@ -206,10 +206,10 @@ Hỏng thì lùi lại:
    - giữ nguyên domain.
 2. Trong ChatGPT: làm mới plugin Learning Hub, rồi kiểm tra đã thấy `hub2_status` và `hub2_lease_plan`.
 3. **Project "Deutsch":**
-   - thay toàn bộ hướng dẫn bằng phần dưới dòng `---` của `integrations/runner-prompts/deutsch-project-v7.md`;
+   - thay toàn bộ hướng dẫn bằng phần dưới dòng `---` của `integrations/runner-prompts/archive/deutsch-project-v7.md`;
    - thêm vào memory: `profileId của tôi trên Learning Hub là <OWNER>`;
    - gõ `Status` → phải gọi `hub2_status` và trả lời tối đa 5 dòng.
-4. **Tác vụ định kỳ:** hằng ngày 03:30 giờ Europe/Berlin, với prompt D trong `integrations/runner-prompts/deutsch-unhuman.md`. Bấm chạy thử một lần, rồi mở Hub xem bài mới.
+4. **Tác vụ định kỳ:** hằng ngày 03:30 giờ Europe/Berlin, với prompt D trong `integrations/runner-prompts/archive/deutsch-unhuman.md`. Bấm chạy thử một lần, rồi mở Hub xem bài mới.
 
 ## Bước 10 — Dữ liệu và máy (cần điều khiển máy)
 

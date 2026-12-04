@@ -1,5 +1,7 @@
 # MCP Events — staging Deutsch unhuman
 
+> Tài liệu lịch sử về thử nghiệm MCP Events; không dùng làm hướng dẫn vận hành hiện tại. Xem [AI-API](../hub2/AI-API.md) và [kiến trúc](../ARCHITECTURE.md).
+
 Thử nghiệm cho Work Cloud của chủ dự án; email ChatGPT không được dùng để thay đổi email Hub hay chuyển learner. Kết nối OAuth vẫn đăng nhập Hub unhuman hiện tại. Không dùng model API/key, không đổi production.
 
 ## Thiết kế

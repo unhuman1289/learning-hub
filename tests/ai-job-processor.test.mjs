@@ -105,7 +105,7 @@ function memoryHub(db, { failAfterApply = false } = {}) {
       return { status: r.status, body: r };
     },
     fail: async (lease, error, retryable) => (calls.push({ fail: error, retryable }), {}),
-    state: async (id) => ({ status: (await readJob(db, id)).status }),
+    state: async (id) => {const job=await readJob(db,id);return {status:job.status,outcome:job.outcome?JSON.parse(job.outcome):null,resultHash:job.prepared_result_hash??job.result_hash};},
   };
 }
 
@@ -179,7 +179,7 @@ test('a 422 from the dry run goes back to the engine once with the error codes',
   db.sqlite.close();
 });
 
-test('a rejected lesson goes back to the model with the draft and exact question path', async () => {
+test('a rejected lesson retries with the exact question path without resending the draft', async () => {
   const context = {
     contract: 'plan-context/1', contextHash: 'sha256:' + '0'.repeat(64), purpose: 'daily', subjects: [],
   };
@@ -191,7 +191,7 @@ test('a rejected lesson goes back to the model with the draft and exact question
   };
   const fixed = structuredClone(draft);
   fixed.explorations[0].lesson.items[1].prompt = 'Nói một câu về việc dời lịch khám.';
-  const qwen = fakeEngine('qwen', [() => draft, () => ({ fixes: [{ path: '/explorations/0/lesson/items/1', item: fixed.explorations[0].lesson.items[1] }] })]);
+  const qwen = fakeEngine('qwen', [() => draft, () => fixed]);
   const calls = [];
   const path = '/explorations/0/lesson/items/1/prompt';
   const hub = {
@@ -206,11 +206,10 @@ test('a rejected lesson goes back to the model with the draft and exact question
     fail: async () => assert.fail('Expected the fixed draft to be saved'),
   };
   assert.equal((await processJob(hub, { kind: 'plan', jobId: 'job_plan' }, qwen)).status, 'succeeded');
-  // Round two resends only the broken item, not the whole rejected draft.
+  // Round two regenerates the whole lesson using the validation errors.
   assert.match(qwen.seen[1].user, new RegExp(path));
   assert.doesNotMatch(qwen.seen[1].user, /rejected_draft/);
   assert.ok(qwen.seen[1].user.length < qwen.seen[0].user.length + JSON.stringify(lesson.items[1]).length * 4 + 4000);
-  assert.deepEqual(qwen.seen[1].schema.properties.fixes.items.properties.path.enum, ['/explorations/0/lesson/items/1']);
   assert.deepEqual(calls.map(call => call.dryRun), [true, true, false]);
   assert.deepEqual(calls[2].body.explorations[0].lesson.items[0], calls[0].body.explorations[0].lesson.items[0]);
 });
@@ -258,7 +257,8 @@ test('a duplicate found before validation is repaired before the Hub sees the dr
     usage: { model: 'test', inputTokens: 0, outputTokens: 0, ms: 0 },
   };
   const fixedItem = { ...lesson.items[1], prompt: 'Viết một câu mới về việc hẹn lịch khám với bác sĩ.' };
-  const qwen = fakeEngine('qwen', [() => draft, () => ({ fixes: [{ path: '/explorations/0/lesson/items/1', item: fixedItem }] })]);
+  const fixed = structuredClone(draft); fixed.explorations[0].lesson.items[1] = fixedItem;
+  const qwen = fakeEngine('qwen', [() => draft, () => fixed]);
   const dry = [];
   const hub = {
     context: async () => context,
@@ -282,15 +282,15 @@ test('plan context stays under its byte budget', () => {
   assert.ok(compact.subjects[0].recentLessons.every(l => l.items.every(item => item.prompt.length <= 80)));
 });
 
-test('a model without vision leaves photos with the Hub', async () => {
+test('the text-only OpenAI pilot leaves photos with the Hub', async () => {
   let failed;
   const hub = {
-    context: async () => ({ attempts: [{ attachments: [{ expired: false }] }] }),
+    context: async () => ({ learner: { role: 'adult' }, subjects: [], attempts: [{ attachments: [{ expired: false }] }] }),
     fail: async (lease, reason) => { failed = reason; },
   };
-  const result = await processJob(hub, { jobId: 'job_photo' }, { vision: false });
+  const result = await processJob(hub, { jobId: 'job_photo' }, { name: 'openai', vision: false });
   assert.equal(result.status, 'returned');
-  assert.match(failed, /chưa hỗ trợ chấm ảnh/);
+  assert.match(failed, /chỉ nhận văn bản/);
 });
 
 test('an uncertain network failure after saving is verified, not resent with other data', async () => {
@@ -301,6 +301,16 @@ test('an uncertain network failure after saving is verified, not resent with oth
   assert.equal(out.status, 'succeeded');
   assert.equal(hub.calls.filter((c) => c.dryRun === false).length, 1);
   assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM grades WHERE grader='ai'").get().n, 1);
+  db.sqlite.close();
+});
+test('a lost response cannot confirm another payload saved by a competing writer', async () => {
+  const {db}=await openSubmission();
+  const hub=memoryHub(db,{failAfterApply:true});
+  const state=hub.state;
+  hub.state=async id=>({...await state(id),resultHash:'different-payload-hash'});
+  const [lease]=await hub.lease({kinds:['assess'],max:1,runner,capabilities:['lesson-v3']});
+  await assert.rejects(processJob(hub,lease,fakeEngine('qwen',[(c)=>grade(c)])),/Không xác nhận được kết quả/);
+  assert.equal(hub.calls.filter(c=>c.dryRun===false).length,1);
   db.sqlite.close();
 });
 
@@ -622,7 +632,7 @@ test('listening quota and quoted grading evidence are enforced through lease, up
   assert.equal(accepted.status, 200, JSON.stringify(accepted));
 });
 
-test('OpenAI daily plans save 18 timed rubric questions and keep the previous lesson', async t => {
+for (const retry of ['timing', 'duplicate dry-run rejection']) test('OpenAI daily plans retry '+retry+' and preserve the previous lesson', async t => {
   const { db } = await openSubmission();
   t.after(() => db.sqlite.close());
   db.sqlite.prepare('UPDATE learning_lessons SET completed_at=?').run('2026-11-11T08:00:00.000Z');
@@ -686,13 +696,20 @@ test('OpenAI daily plans save 18 timed rubric questions and keep the previous le
     assert.match(request.instructions, /15 phút, 6–8 câu/);
     assert.match(request.instructions, /chỉ gõ chữ/);
     assert.equal(request.max_output_tokens, 16_000);
-    const draft = calls++ ? result : mismatched;
-    if (draft === result) assert.match(request.input, /tổng số phút/);
+    calls++;
+    if (calls === 2) assert.match(request.input, retry === 'timing' ? /tổng số phút/ : /duplicate_item/);
+    const draft = retry === 'timing' && calls === 1 ? mismatched : result;
     return Response.json({
       status: 'completed', usage: { input_tokens: 0, output_tokens: 0 },
       output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(draft) }] }],
     });
   } });
+  const originalResult = hub.result.bind(hub);
+  let rejectOnce = true;
+  hub.result = async (leaseArg, body, dryRun) => {
+    if (retry === 'duplicate dry-run rejection' && dryRun && rejectOnce) { rejectOnce = false; return {status:422, body:{errors:[{path:'/subjects/0/primaryLesson/items/0/prompt',code:'duplicate_item',message:'Câu trùng.'}]}}; }
+    return originalResult(leaseArg, body, dryRun);
+  };
   const output = await processJob(hub, { ...lease, purpose: 'daily' }, engine);
   assert.equal(output.status, 'succeeded', JSON.stringify(hub.calls));
   assert.equal(calls, 2);

@@ -1,5 +1,7 @@
 # ChatGPT → Cloudflare trực tiếp (staging)
 
+> Tài liệu lịch sử: luồng MCP planner/assessor đã ngừng. Xem [kiến trúc hiện tại](../ARCHITECTURE.md) và [AI API](../hub2/AI-API.md).
+
 Ngày 13/10/2026. Đây là đầu nối MCP riêng, không đi qua ChatGPT Sites. Hub production, DNS và cầu nối Sites hiện có được giữ nguyên. Đã thử bằng client QA tự động; việc kết nối và ghi từ tài khoản ChatGPT thật vẫn cần nghiệm thu.
 
 ## Nối trong ChatGPT
@@ -16,7 +18,7 @@ Nếu UI bắt buộc Client ID/secret thay vì đăng ký tự động, hoặc 
 
 - Mở [Hub staging](https://learning-hub-staging.tranvu-812.workers.dev/), vào sổ Deutsch của cùng tài khoản. Điền mục tiêu **A2 → B2 trong một năm, ưu tiên viết và nói phục vụ công việc** và trình độ hiện tại. Chưa đưa Cardio vào lượt soạn này.
 - Bật chuẩn bị bài mới lúc 03:00 nếu muốn dùng hàng đợi hằng ngày. Nếu cần thử ngay, admin tạo lượt soạn trong Quản trị → Lượt soạn và chấm. Không có job thì MCP không tự tạo bài.
-- Trong ChatGPT, chọn app **Learning Hub Direct — staging** rồi dùng prompt D trong [deutsch-unhuman.md](../../integrations/runner-prompts/deutsch-unhuman.md). Yêu cầu bài Deutsch 20–30 phút với 4–8 câu: giải thích dễ hiểu, mẫu email ngắn, thực hành đổi lịch hẹn, tiêu chí sửa lỗi. Mở nguồn chính thức và ghi phạm vi/thời điểm thực sự đã đọc; không bịa việc truy cập.
+- Trong ChatGPT, chọn app **Learning Hub Direct — staging** rồi dùng prompt D trong [deutsch-unhuman.md](../../integrations/runner-prompts/archive/deutsch-unhuman.md). Yêu cầu bài Deutsch 20–30 phút với 4–8 câu: giải thích dễ hiểu, mẫu email ngắn, thực hành đổi lịch hẹn, tiêu chí sửa lỗi. Mở nguồn chính thức và ghi phạm vi/thời điểm thực sự đã đọc; không bịa việc truy cập.
 - ChatGPT phải kiểm tra kết quả trước khi lưu và đọc lại **cùng jobId** sau lưu. Thành công phải có trạng thái `succeeded` và ID bài đã lưu; lời nhắn “đã soạn” không đủ.
 - Đăng nhập lại Hub staging để đọc bài và kiểm tra lịch sử. Bài chưa hoàn thành phải giữ nguyên. Nếu lỗi mạng khi ghi, chỉ đọc lại `hub2_job`, không gửi lại mù.
 
@@ -42,6 +44,6 @@ Access token hết hạn sau 15 phút, refresh token tối đa 30 ngày. Chỉ c
 
 `npm run test`, `npm run typecheck`, `npm run lint`, `npm run contracts:check`, `npm run build`.
 
-`node scripts/direct-mcp-migration-drill.mjs <private-before.sql>` chỉ bản sao SQLite. `scripts/e2e-direct-mcp.mjs` chỉ nhận manifest QA giả/local hoặc đúng Worker MCP staging, kiểm tra OAuth → lưu bài → đọc lại → refresh → thu hồi. `scripts/reset-direct-mcp-qa.mjs` chỉ thu hồi/dọn đúng ID QA staging trong manifest; không hỗ trợ production. Không đưa manifest/mật khẩu QA vào Git.
+`node scripts/direct-mcp-migration-drill.mjs <private-before.sql>` chỉ bản sao SQLite. Kiểm thử planner MCP cũ đã được gỡ cùng planner; kiểm thử Knowledge hiện nằm trong `tests/direct-mcp.test.mjs`. `scripts/reset-direct-mcp-qa.mjs` chỉ thu hồi/dọn đúng ID QA staging trong manifest; không hỗ trợ production. Không đưa manifest/mật khẩu QA vào Git.
 
 Từ 14/10, schema có thêm assess-context/1 và assess-result/1. Các context/check/submit/job/fail dùng chung cho job chấm nhưng kiểm scope và notebook server-side. Token chỉ hub:plan không chấm được. Xem AI-RUNNERS.md và prompt assess.md.

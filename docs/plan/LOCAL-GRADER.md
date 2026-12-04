@@ -530,7 +530,7 @@ Quy ước như [PLAN §4](PLAN.md#4-cách-làm-việc): mỗi task là một PR
 ### L6 — ChatGPT Project v7
 
 #### L6.1 Hướng dẫn Project v7
-- **Việc:** viết `integrations/runner-prompts/deutsch-project-v7.md` thay v6.1:
+- **Việc:** viết `integrations/runner-prompts/archive/deutsch-project-v7.md` thay v6.1:
   - bỏ toàn bộ phần SINGLE SOURCE OF TRUTH, SCHEMA, REPORT và việc ghi Sheets;
   - giữ FAST, Explain, Word, Voice, Check, ghi rõ là không lưu;
   - Status đọc từ Hub (L6.2);

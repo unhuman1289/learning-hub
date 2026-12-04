@@ -4,7 +4,8 @@
 
 - Staging dùng bucket riêng `learning-hub-backups-staging`; bucket không public và chỉ Worker có binding `BUCKET` truy cập.
 - Mỗi bản sao chứa bài học, câu trả lời, ghi chú, tiến độ và nhật ký trong D1. Không xuất bảng tài khoản, password hash, session hay token xác minh.
-- Worker chạy cron UTC `01:00` và `02:00`; chỉ lần mà thời gian là `03:00 Europe/Berlin` mới tạo bản sao. Cặp giờ UTC giữ lịch đúng qua DST và tạo đúng một bản mỗi ngày.
+- Worker chạy cron UTC `0 1-5,22,23 * * *`; chỉ lượt ứng với `03:00 Europe/Berlin` mới tạo bản sao, giữ lịch qua DST.
+- Bảng journal `daily_cron_runs` từ migration 0043 được đưa vào backup; bản cũ không có bảng này vẫn khôi phục được. Khi khôi phục bản có journal, dùng công cụ restore và schema từ bản hỗ trợ 0043.
 - R2 giữ 30 object mới nhất trong prefix của đúng môi trường. Việc dọn bản cũ không chạm object ngoài prefix đó.
 
 ## Tạo và tải bản sao

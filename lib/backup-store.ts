@@ -25,6 +25,7 @@ async function snapshotQueries(db: BackupDb) {
   const catalog = await db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all<{ name: string }>();
   const present = new Set((catalog.results ?? []).map(row => row.name));
   const retired = new Set([
+    'daily_cron_runs', // Additive table may be absent on the previous schema.
     'learning_workspace', 'learning_slots', 'learning_runs', 'runs', 'legacy_run_items',
     'automation_runs', 'run_targets', 'run_items', 'run_events',
     'mcp_event_subscriptions', 'mcp_event_deliveries',

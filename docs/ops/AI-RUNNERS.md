@@ -12,7 +12,7 @@ Pilot chấm chỉ unhuman, sổ Deutsch active/normal và bật AI, câu chữ.
 
 ## Chạy thủ công
 
-Nộp câu mở trên Hub staging, rồi trong ChatGPT chọn app và dùng prompt `integrations/runner-prompts/assess.md`: schema → lease_assess → context → check → submit một lần → job. Không có job thì báo không có lượt; không tự tạo câu trả lời. Nếu lỗi ghi không rõ, đọc lại cùng jobId, không lease lượt mới hay gửi lại mù. Báo grade IDs thực sự đã lưu. Không auto-complete bài.
+Nộp câu mở trên Hub staging, rồi trong ChatGPT chọn app và dùng prompt `integrations/runner-prompts/archive/assess.md`: schema → lease_assess → context → check → submit một lần → job. Không có job thì báo không có lượt; không tự tạo câu trả lời. Nếu lỗi ghi không rõ, đọc lại cùng jobId, không lease lượt mới hay gửi lại mù. Báo grade IDs thực sự đã lưu. Không auto-complete bài.
 
 Usage `subscription-unmetered` dùng số 0 làm placeholder schema: không phải đo token/thời gian/chi phí. Không báo “API miễn phí”.
 

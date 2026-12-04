@@ -9,7 +9,6 @@ import {readRoadmapProgress} from '../../../../../lib/roadmap/report';
 const headers={'Cache-Control':'private, no-store'};
 export const dynamic='force-dynamic';
 export async function POST(req:Request,{params}:{params:Promise<{id:string}>}){
- if(env.HUB2_ENABLED!=='true')return Response.json({error:'Không tìm thấy.'},{status:404,headers});
  const user=await getHubUser();
  if(!user||req.headers.get('origin')!==new URL(req.url).origin)return Response.json({error:'Cần đăng nhập.'},{status:403,headers});
  try{

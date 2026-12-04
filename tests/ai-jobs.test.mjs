@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { memoryDb } from './d1-adapter.mjs';
-import { enqueue, queueSubmission, queueDaily, dispatchJob, queuePreparedDaily, recoverInitialPlans } from '../lib/ai-jobs/queue.ts';
+import { enqueue, queueSubmission, queueDaily, dispatchJob, queuePreparedDaily, recoverInitialPlans, recoverFailedPreparedDaily, recoverDailyFromSnapshot } from '../lib/ai-jobs/queue.ts';
+import { beginDailyCron, finishDailyCron, reconcileDailyCron, canRecoverDaily } from '../lib/ai-jobs/daily-journal.ts';
 import { refreshSkills } from '../lib/learner-model/nightly.ts';
 import { skillEvidence } from '../lib/learner-model/recompute.ts';
 import { createDispute, escalateDispute, resolveDispute, listDisputes, listDisputesNeedingHuman } from '../lib/disputes/service.ts';
@@ -18,7 +19,7 @@ import { completeLesson, saveDraft } from '../lib/lesson-v2/actions.ts';
 import { readLessonSubmissions, submitLesson } from '../lib/evidence/submit.ts';
 import { authorizeAutomation, sha256Hex } from '../lib/auth/automation.ts';
 import { canonical, contextHash } from '../lib/ai-jobs/context/common.ts';
-import { sendAlertDigest } from '../lib/alerts.ts';
+import { collectAlerts, sendAlertDigest } from '../lib/alerts.ts';
 import { createSubject, openNotebook, updateSubject } from '../lib/subjects/service.ts';
 import { parseSubjectInput, parseSubjectPatch } from '../lib/subjects/policy.ts';
 const now = new Date('2026-10-13T07:30:00Z'),
@@ -54,6 +55,123 @@ function seed() {
   return db;
 }
 const input = { kinds: ['plan'], capabilities: ['lesson-v3'], max: 1, runner: { name: 'fake', version: '1', model: 'none' } };
+test('daily cron snapshot is durable, idempotent and keeps failure visible',async t=>{
+  const db=seed();t.after(()=>db.sqlite.close());
+  const midnight=new Date('2026-10-12T22:00:00Z');
+  const recovery=new Date('2026-10-12T22:05:00Z');
+  await beginDailyCron(db,{},midnight);
+  assert.equal(await canRecoverDaily(db,recovery,recovery),true);
+  assert.equal(await canRecoverDaily(db,new Date('2026-10-12T21:55:00Z'),recovery),false);
+  const initial=db.sqlite.prepare('SELECT * FROM daily_cron_runs').get();
+  assert.equal(initial.learning_day,'2026-10-13');
+  assert.deepEqual(JSON.parse(initial.snapshot),[{subjectId:subject,learnerId:learner,eligible:true,previousPrimaryId:null}]);
+  db.sqlite.prepare("UPDATE subjects SET status='archived' WHERE id=?").run(subject);
+  await beginDailyCron(db,{},midnight);
+  assert.equal(db.sqlite.prepare('SELECT snapshot FROM daily_cron_runs').get().snapshot,initial.snapshot);
+  await finishDailyCron(db,midnight,true);
+  assert.equal(db.sqlite.prepare('SELECT status FROM daily_cron_runs').get().status,'failed');
+});
+test('a missing midnight snapshot is recorded as unknown before recovery and never becomes no-work',async t=>{
+  const db=seed();t.after(()=>db.sqlite.close());
+  const midnight=new Date('2026-10-12T22:00:00Z'), recovery=new Date('2026-10-12T22:05:00Z');
+  assert.equal(await canRecoverDaily(db,recovery,recovery),true);
+  await beginDailyCron(db,{},midnight);
+  await finishDailyCron(db,midnight,false);
+  await reconcileDailyCron(db,recovery);
+  const row=db.sqlite.prepare('SELECT status,outcome FROM daily_cron_runs').get();
+  assert.equal(row.status,'failed');assert.equal(JSON.parse(row.outcome).baselineMissing,true);
+  const alerts=await collectAlerts(db,{},new Date('2026-10-13T04:00:00Z'));
+  assert(alerts.some(a=>a.code==='nightly-check-missing'));
+  assert(alerts.some(a=>a.code==='nightly-plan-missing'));
+});
+test('recovery queues only notebooks eligible in the midnight snapshot and does not duplicate jobs',async t=>{
+  const db=seed();t.after(()=>db.sqlite.close());
+  const midnight=new Date('2026-10-12T22:00:00Z');
+  await beginDailyCron(db,{},midnight);
+  db.sqlite.prepare("INSERT INTO subjects(id,learner_id,title,template,status,created_by,created_at,updated_at) VALUES('sub_cccccccccccccccccccc',?,'Other','skill','active',?,'t','t')").run(learner,learner);
+  await recoverDailyFromSnapshot(db,{},new Date(midnight.getTime()+5*60000));
+  await recoverDailyFromSnapshot(db,{},new Date(midnight.getTime()+10*60000));
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM ai_jobs WHERE subject_id=?').get(subject).n,1);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE subject_id='sub_cccccccccccccccccccc'").get().n,0);
+});
+test('snapshot recovery does not replace an already failed source job',async t=>{
+  const db=seed();t.after(()=>db.sqlite.close());
+  const midnight=new Date('2026-10-12T22:00:00Z');
+  await beginDailyCron(db,{},midnight);
+  const q=await enqueue(db,{}, {learnerId:learner,subjectId:subject,kind:'plan',purpose:'daily',scheduledDaily:null},now);
+  const [lease]=await leaseJobs(db,client,input,'test',now);
+  const context=JSON.parse((await readJob(db,q.id)).context_snapshot);
+  const result=plan(context,null);result.subjects[0].action='issue';
+  await applyResult(db,client,lease.jobId,lease.leaseToken,result,false,now);
+  assert.equal((await readJob(db,q.id)).status,'failed');
+  await recoverDailyFromSnapshot(db,{},now);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM ai_jobs WHERE subject_id=?').get(subject).n,1);
+});
+test('daily cron verifies no work only after checking skipped lessons',async t=>{
+  const {db,lesson}=await assigned(); t.after(()=>db.sqlite.close());
+  const midnight=new Date('2026-10-13T22:00:00Z');
+  await beginDailyCron(db,{},midnight); await finishDailyCron(db,midnight,false);
+  await reconcileDailyCron(db,midnight);
+  const row=db.sqlite.prepare('SELECT * FROM daily_cron_runs').get();
+  assert.equal(row.status,'no_work');
+  assert.deepEqual(JSON.parse(row.outcome).subjects,[{subjectId:subject,status:'unchanged',lessonId:lesson}]);
+  assert.equal(db.sqlite.prepare('SELECT id FROM learning_lessons').get().id,lesson);
+});
+test('daily cron does not verify a saved lesson absent from its outcome',async t=>{
+  const db=seed();t.after(()=>db.sqlite.close());
+  const midnight=new Date('2026-10-12T22:00:00Z');
+  await beginDailyCron(db,{},midnight);
+  const {lease,context}=await leasePlan(db);
+  await applyResult(db,client,lease.jobId,lease.leaseToken,plan(context),false,now);
+  db.sqlite.prepare("UPDATE ai_jobs SET outcome=json_object('subjects',json('[]')) WHERE id=?").run(lease.jobId);
+  await finishDailyCron(db,midnight,false); await reconcileDailyCron(db,midnight);
+  assert.equal(db.sqlite.prepare('SELECT status FROM daily_cron_runs').get().status,'pending');
+});
+test('a 06:00 alert call reconciles a completed pending run before warning',async t=>{
+  const db=seed();t.after(()=>db.sqlite.close());
+  const midnight=new Date('2026-10-12T22:00:00Z');
+  await beginDailyCron(db,{},midnight);await finishDailyCron(db,midnight,false);
+  const {lease,context}=await leasePlan(db);
+  await applyResult(db,client,lease.jobId,lease.leaseToken,plan(context),false,now);
+  const alerts=await collectAlerts(db,{},now);
+  assert(!alerts.some(alert=>alert.code==='nightly-check-missing'||alert.code==='nightly-plan-missing'));
+  assert.equal(db.sqlite.prepare('SELECT status FROM daily_cron_runs').get().status,'verified');
+});
+test('a scheduled lesson already present in the baseline is not mistaken for a replacement',async t=>{
+  const {db,lesson}=await assigned();t.after(()=>db.sqlite.close());
+  const midnight=new Date('2026-10-12T22:00:00Z');
+  await beginDailyCron(db,{},midnight);await finishDailyCron(db,midnight,false);await reconcileDailyCron(db,midnight);
+  const row=db.sqlite.prepare('SELECT status,outcome FROM daily_cron_runs').get();
+  assert.equal(row.status,'no_work');
+  assert.equal(JSON.parse(row.outcome).subjects[0].lessonId,lesson);
+});
+test('legacy review-only counts when the captured context blocks the primary slot',async t=>{
+  const {db,lesson,lease}=await assigned();t.after(()=>db.sqlite.close());
+  const midnight=new Date('2026-10-13T22:00:00Z');
+  db.sqlite.prepare('UPDATE learning_lessons SET completed_at=? WHERE id=?').run(midnight.toISOString(),lesson);
+  await beginDailyCron(db,{},midnight);await finishDailyCron(db,midnight,false);
+  const snapshot=JSON.parse(db.sqlite.prepare('SELECT snapshot FROM daily_cron_runs').get().snapshot);
+  assert.equal(snapshot[0].eligible,true);
+  db.sqlite.prepare("INSERT INTO learning_lessons(id,user_id,subject_id,track,payload,assigned_date,updated,package_version,slot,origin_job_id) SELECT 'les_reviewfixture',user_id,subject_id,track,payload,'2026-10-14',updated,package_version,'review',? FROM learning_lessons WHERE id=?").run(lease.jobId,lesson);
+  const context={subjects:[{subjectId:subject,slot:{eligibleForPrimary:false}}]};
+  const outcome={subjects:[{subjectId:subject,status:'applied',lessonIds:['les_reviewfixture']}]};
+  db.sqlite.prepare("UPDATE ai_jobs SET learning_day='2026-10-14',context_snapshot=?,outcome=? WHERE id=?").run(JSON.stringify(context),JSON.stringify(outcome),lease.jobId);
+  await reconcileDailyCron(db,midnight);
+  assert.equal(db.sqlite.prepare('SELECT status FROM daily_cron_runs').get().status,'verified');
+  context.subjects[0].slot.eligibleForPrimary=true;
+  db.sqlite.prepare('UPDATE ai_jobs SET context_snapshot=? WHERE id=?').run(JSON.stringify(context),lease.jobId);
+  await reconcileDailyCron(db,midnight);
+  assert.equal(db.sqlite.prepare('SELECT status FROM daily_cron_runs').get().status,'pending');
+  context.subjects[0].slot.eligibleForPrimary=false;
+  outcome.subjects[0]={subjectId:subject,status:'no_action',lessonIds:[]};
+  db.sqlite.prepare("UPDATE ai_jobs SET context_snapshot=?,outcome=?,status='cancelled' WHERE id=?").run(JSON.stringify(context),JSON.stringify(outcome),lease.jobId);
+  await reconcileDailyCron(db,midnight);
+  assert.equal(db.sqlite.prepare('SELECT status FROM daily_cron_runs').get().status,'verified');
+  assert(!(await collectAlerts(db,{},new Date('2026-10-14T05:00:00Z'))).some(a=>a.code==='nightly-plan-missing'));
+  db.sqlite.prepare("UPDATE ai_jobs SET status='succeeded' WHERE id=?").run(lease.jobId);
+  await reconcileDailyCron(db,midnight);
+  assert.equal(db.sqlite.prepare('SELECT status FROM daily_cron_runs').get().status,'verified');
+});
 async function leasePlan(db) {
   const q = await enqueue(db, {}, { learnerId: learner, kind: 'plan', purpose: 'daily' }, now);
   const [lease] = await leaseJobs(db, client, input, 'test', now);
@@ -270,9 +388,98 @@ test('no_action keeps unfinished work and clears the old job error', async () =>
   db.sqlite.prepare("UPDATE ai_jobs SET error='Runner báo thất bại' WHERE id=?").run(lease.jobId);
   const r = await applyResult(db, client, lease.jobId, lease.leaseToken, plan(context, null), false, next);
   assert.equal(r.outcome.subjects[0].status, 'no_action');
+  assert.equal((await readJob(db,lease.jobId)).status,'cancelled');
+  assert.equal((await applyResult(db,client,lease.jobId,lease.leaseToken,plan(context,null),false,next)).replayed,true);
   assert.equal(db.sqlite.prepare('SELECT error FROM ai_jobs WHERE id=?').get(lease.jobId).error, null, 'a success clears the old failure text');
   assert.equal(db.sqlite.prepare('SELECT id FROM learning_lessons').get().id, lesson);
   db.sqlite.close();
+});
+test('daily source issue never reports success without a saved lesson and replays its outcome', async () => {
+  const db = seed();
+  const {lease,context} = await leasePlan(db);
+  const result = plan(context, null);
+  result.subjects[0].action = 'issue';
+  result.subjects[0].reason = 'Nguồn chưa sẵn sàng.';
+  const applied = await applyResult(db, client, lease.jobId, lease.leaseToken, result, false, now);
+  assert.equal(applied.outcome.subjects[0].status, 'rejected');
+  assert.equal((await readJob(db, lease.jobId)).status, 'failed');
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons').get().n, 0);
+  const replay = await applyResult(db, client, lease.jobId, lease.leaseToken, result, false, now);
+  assert.equal(replay.replayed, true);
+  assert.deepEqual(replay.outcome, applied.outcome);
+  db.sqlite.close();
+});
+test('a concurrent notebook change cannot be mistaken for an accepted daily no-op', async t => {
+  const {db} = await assigned(); t.after(()=>db.sqlite.close());
+  const next = new Date('2026-10-14T07:30:00Z');
+  const q = await enqueue(db,{}, {learnerId:learner,kind:'plan',purpose:'daily'},next);
+  const [lease] = await leaseJobs(db,client,input,'test',next);
+  const context = JSON.parse((await readJob(db,q.id)).context_snapshot);
+  const batch = db.batch.bind(db); let changed=false;
+  db.batch=async statements=>{
+    if (!changed && statements.some(s=>s.sql.includes('UPDATE ai_jobs SET apply_token='))) {
+      changed=true;
+      db.sqlite.prepare('UPDATE subjects SET revision=revision+1,updated_at=? WHERE id=?').run(next.toISOString(),subject);
+    }
+    return batch(statements);
+  };
+  await assert.rejects(applyResult(db,client,lease.jobId,lease.leaseToken,plan(context,null),false,next),{status:409});
+  assert.equal(changed,true);
+  assert.equal((await readJob(db,q.id)).status,'leased');
+});
+test('a concurrent identical result replays after the winning writer saved its prompts', async t => {
+  const db=seed(); t.after(()=>db.sqlite.close());
+  const {lease,context}=await leasePlan(db), result=plan(context);
+  const prepare=db.prepare.bind(db);
+  let release, reached;
+  const waiting=new Promise(resolve=>{reached=resolve;});
+  const resume=new Promise(resolve=>{release=resolve;});
+  let intercepted=false;
+  db.prepare=sql=>{
+    const statement=prepare(sql);
+    if (!intercepted && sql.includes('SELECT DISTINCT prompt_hash FROM lesson_items')) {
+      intercepted=true;
+      const all=statement.all.bind(statement);
+      statement.all=async()=>{reached();await resume;return all();};
+    }
+    return statement;
+  };
+  const loser=applyResult(db,client,lease.jobId,lease.leaseToken,result,false,now);
+  await waiting;
+  const winner=await applyResult(db,client,lease.jobId,lease.leaseToken,result,false,now);
+  release();
+  const replay=await loser;
+  assert.equal(winner.replayed,false);
+  assert.equal(replay.replayed,true);
+  assert.deepEqual(replay.outcome,winner.outcome);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons').get().n,1);
+});
+test('invalid concurrent submission cannot overwrite a result saved before its failure update', async t => {
+  const db=seed(); t.after(()=>db.sqlite.close());
+  const {lease,context}=await leasePlan(db), result=plan(context);
+  const prepare=db.prepare.bind(db);
+  let release, reached;
+  const waiting=new Promise(resolve=>{reached=resolve;});
+  const resume=new Promise(resolve=>{release=resolve;});
+  let intercepted=false;
+  db.prepare=sql=>{
+    const statement=prepare(sql);
+    if (!intercepted && sql.includes('UPDATE ai_jobs SET validation_failures=validation_failures+1')) {
+      intercepted=true;
+      const run=statement.run.bind(statement);
+      statement.run=async()=>{reached();await resume;return run();};
+    }
+    return statement;
+  };
+  const loser=applyResult(db,client,lease.jobId,lease.leaseToken,{},false,now);
+  await waiting;
+  const winner=await applyResult(db,client,lease.jobId,lease.leaseToken,result,false,now);
+  release();
+  await assert.rejects(loser,{status:409});
+  assert.equal(winner.replayed,false);
+  const job=await readJob(db,lease.jobId);
+  assert.equal(job.status,'succeeded');
+  assert.equal(job.validation_failures,0);
 });
 test('normal local bypass still needs bearer and never applies to remote staging/production', async () => {
   const secret = 'a'.repeat(40),
@@ -294,8 +501,8 @@ test('normal local bypass still needs bearer and never applies to remote staging
     );
   assert.equal((await authorizeAutomation(new Request('http://localhost/api/automation/v2/schema'), bindings, 'jobs:plan')).response.status, 401);
 });
-test('dispatch is authenticated with HMAC and includes only job metadata', async () => {
-  let sent, queued;
+test('dispatch sends only job metadata to the queue', async () => {
+  let queued;
   await dispatchJob(
     {
       AI_QUEUE: {
@@ -303,25 +510,23 @@ test('dispatch is authenticated with HMAC and includes only job metadata', async
           queued = x;
         },
       },
-      AI_DISPATCH_URL: 'https://runner.example.test/wake',
-      AI_DISPATCH_SECRET: 'test-secret',
     },
     { id: 'job_test', kind: 'assess', purpose: 'submission', priority: 80 },
-    now,
-    async (url, init) => {
-      sent = { url: String(url), ...init };
-      return new Response('{}');
-    },
   );
   assert.deepEqual(queued, { jobId: 'job_test', kind: 'assess', purpose: 'submission' });
-  assert.match(sent.headers['X-LH-Signature'], /^sha256:[a-f0-9]{64}$|^sha256=[a-f0-9]{64}$/);
-  assert(!sent.body.includes(learner));
 });
 test('jobs remain queued for API clients when no dispatch is configured', async () => {
   const db = seed();
   const job = await enqueue(db, {}, { learnerId: learner, kind: 'plan', purpose: 'initial', subjectId: subject }, now);
   assert.equal(job.status, 'queued');
   assert.equal((await readJob(db, job.id)).status, 'queued');
+});
+test('a failed queue send leaves the job queued for recovery', async () => {
+  const db = seed();
+  const bindings = { OPENAI_ENABLED:'true', AI_QUEUE:{send:async()=>{throw new Error('fixture unavailable');}} };
+  const job = await enqueue(db, bindings, { learnerId:learner, kind:'plan', purpose:'initial', subjectId:subject }, now);
+  assert.equal((await readJob(db, job.id)).status, 'queued');
+  db.sqlite.close();
 });
 
 test('closed-only one wrong submission skips AI; open answers queue assess', async () => {
@@ -548,6 +753,27 @@ test('admin alert emails are claimed once and include no learner answers', async
   assert.equal(sent, 1);
   db.sqlite.close();
 });
+test('an alert inserted after the digest read is not marked sent without being emailed', async t=>{
+  const db=seed();t.after(()=>db.sqlite.close());
+  db.sqlite.prepare("UPDATE user SET role='admin'").run();
+  db.sqlite.prepare("INSERT INTO alert_events(id,learning_day,code,message,created_at) VALUES('a1','2026-10-13','fixture-one','First','t')").run();
+  const prepare=db.prepare.bind(db);let inserted=false,body='';
+  db.prepare=sql=>{
+    const statement=prepare(sql);
+    if(!inserted && sql.includes("SET email_state='sending'") && sql.includes('RETURNING id,message')) {
+      inserted=true;
+      const all=statement.all.bind(statement);
+      statement.all=async()=>{
+        db.sqlite.prepare("INSERT INTO alert_events(id,learning_day,code,message,created_at) VALUES('a2','2026-10-13','fixture-two','Second','t')").run();
+        return all();
+      };
+    }
+    return statement;
+  };
+  await sendAlertDigest(db,{RESEND_API_KEY:'test',EMAIL_FROM:'test@example.test'},new Date('2026-10-13T01:10:00Z'),async(_url,init)=>{body=String(init.body);return new Response('{}');});
+  assert.match(body,/First/);assert.doesNotMatch(body,/Second/);
+  assert.equal(db.sqlite.prepare("SELECT email_state FROM alert_events WHERE id='a2'").get().email_state,'pending');
+});
 
 test('06:00 missing-plan email is independent of an earlier daily digest, even if cron never created a job', async () => {
   const db = seed();
@@ -571,6 +797,16 @@ test('06:00 missing-plan email is independent of an earlier daily digest, even i
   assert.equal(sent, 2);
   assert.equal(db.sqlite.prepare("SELECT email_state FROM alert_events WHERE code='nightly-plan-missing'").get().email_state, 'sent');
   db.sqlite.close();
+});
+test('a historical succeeded job without a saved lesson does not suppress the missing-plan alert', async t => {
+  const db = seed(); t.after(() => db.sqlite.close());
+  const {lease,context} = await leasePlan(db);
+  const result = plan(context,null);
+  result.subjects[0].action = 'issue';
+  await applyResult(db,client,lease.jobId,lease.leaseToken,result,false,now);
+  db.sqlite.prepare("UPDATE ai_jobs SET status='succeeded' WHERE id=?").run(lease.jobId);
+  const alerts = await collectAlerts(db,{},now);
+  assert(alerts.some(alert => alert.code === 'nightly-plan-missing'));
 });
 test('uncertain email transmission is not retried, including new alerts later the same day', async () => {
   const db = seed();
@@ -1288,7 +1524,7 @@ test('manual Học mới advances the same roadmap that the nightly planner read
 
 test('the first saved lesson activates a new notebook and its nightly schedule', async () => {
   const db = seed();
-  const subject = (await openNotebook(db, { HUB2_ENABLED: 'true' }, learner, learner, parseSubjectInput({
+  const subject = (await openNotebook(db, {}, learner, learner, parseSubjectInput({
     title: 'Toán 7', goal: 'Ôn phân số để thi, thích bài tập ngắn', curriculum: 'Sách đã chọn',
   }), now)).id;
   db.sqlite.prepare("INSERT INTO subjects(id,learner_id,title,template,status,created_by,created_at,updated_at) VALUES('sub_bbbbbbbbbbbbbbbbbbbb','other','Rust','skill','active','other','t','t')").run();
@@ -1844,21 +2080,97 @@ test('F4b stores a validated plan without learning writes and cron discards a st
   assert.equal((await readJob(db,q.id)).learning_day,'2026-10-25');
   const [lease] = await leaseJobs(db, client, {...input,capabilities:['lesson-v3','adaptive-plan']}, 'test', before);
   const context=JSON.parse((await readJob(db,q.id)).context_snapshot);
+  const leasedSnapshot=await readJob(db,q.id);
   const result=plan(context,null);
   const r=await applyResult(db,client,q.id,lease.leaseToken,result,false,before);
   assert.equal(r.status,200,JSON.stringify(r));
   assert.equal(r.outcome.prepared,true);
   assert.equal((await readJob(db,q.id)).status,'prepared');
+  await assert.rejects(failLeasedJob(db,leasedSnapshot,true,before),{status:409});
+  assert.equal((await readJob(db,q.id)).status,'prepared');
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons').get().n,1);
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM prepared_daily_plans').get().n,1);
-  db.sqlite.prepare('UPDATE subjects SET revision=revision+1 WHERE id=?').run(subject);
+  const originalBatch=db.batch.bind(db);
+  let changedDuringApply=false;
+  db.batch=async statements=>{
+    if (!changedDuringApply && statements.some(statement=>statement.sql.includes('UPDATE ai_jobs SET apply_token='))) {
+      changedDuringApply=true;
+      db.sqlite.prepare('UPDATE subjects SET revision=revision+1 WHERE id=?').run(subject);
+    }
+    return originalBatch(statements);
+  };
   const midnight=new Date('2026-10-24T22:00:00Z');
   await applyPreparedDaily(db,midnight);
-  assert.equal((await readJob(db,q.id)).status,'cancelled');
+  assert.equal(changedDuringApply,true);
+  assert.equal((await readJob(db,q.id)).status,'failed');
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM prepared_daily_plans WHERE job_id=?').get(q.id).n,0);
   await queueDaily(db,{},midnight); await queueDaily(db,{},midnight);
-  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE subject_id=? AND purpose='daily' AND learning_day='2026-10-25'").get(subject).n,1);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE subject_id=? AND purpose='daily' AND learning_day='2026-10-25'").get(subject).n,2);
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons').get().n,1);
   db.sqlite.close();
+});
+
+test('invalid prepared result with prior failures reaches a replayable terminal state', async t => {
+  const {db,lesson}=await assigned(); t.after(()=>db.sqlite.close());
+  db.sqlite.prepare('UPDATE subjects SET legacy_track=NULL WHERE id=?').run(subject);
+  const before=new Date('2026-10-24T21:59:00Z');
+  await submitWhole(db,lesson,before);
+  db.sqlite.prepare('UPDATE learning_lessons SET completed_at=?,updated=? WHERE id=?').run(before.toISOString(),before.toISOString(),lesson);
+  const q=await queuePreparedDaily(db,{},learner,lesson,before);
+  const [lease]=await leaseJobs(db,client,{...input,capabilities:['lesson-v3','adaptive-plan']},'test',before);
+  const context=JSON.parse((await readJob(db,q.id)).context_snapshot);
+  await applyResult(db,client,q.id,lease.leaseToken,plan(context,null),false,before);
+  const invalid={}, hash=await sha256Hex(canonical(invalid));
+  db.sqlite.prepare('UPDATE prepared_daily_plans SET result=?,result_hash=? WHERE job_id=?').run(JSON.stringify(invalid),hash,q.id);
+  db.sqlite.prepare('UPDATE ai_jobs SET validation_failures=2 WHERE id=?').run(q.id);
+  const midnight=new Date('2026-10-24T22:00:00Z');
+  await applyPreparedDaily(db,midnight);
+  const saved=await readJob(db,q.id);
+  assert.equal(saved.status,'failed'); assert.equal(saved.result_hash,hash);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM prepared_daily_plans WHERE job_id=?').get(q.id).n,0);
+  assert.equal((await applyResult(db,client,q.id,lease.leaseToken,invalid,false,midnight)).replayed,true);
+  db.sqlite.prepare("INSERT INTO subjects(id,learner_id,title,template,status,ai_enabled,created_by,created_at,updated_at) VALUES('sub_cccccccccccccccccccc',?,'Other','skill','active',1,?,'t','t')").run(learner,learner);
+  const prepare=db.prepare.bind(db);let failOnce=true;
+  db.prepare=sql=>{
+    if(failOnce && sql.includes('SELECT s.id,s.learner_id,j.id AS prior_id')) {failOnce=false;throw new Error('fixture queue unavailable');}
+    return prepare(sql);
+  };
+  await assert.rejects(recoverFailedPreparedDaily(db,{},midnight),/fixture queue unavailable/);
+  await recoverFailedPreparedDaily(db,{},new Date(midnight.getTime()+5*60000));
+  await recoverFailedPreparedDaily(db,{},new Date(midnight.getTime()+10*60000));
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE subject_id=? AND dedupe_key LIKE '%:r1'").get(subject).n,1);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE subject_id='sub_cccccccccccccccccccc'").get().n,0);
+});
+
+test('identical submissions straddling midnight replay the saved outcome',async t=>{
+  const {db,lesson}=await assigned();t.after(()=>db.sqlite.close());
+  const skill=db.sqlite.prepare('SELECT id FROM skills WHERE subject_id=?').get(subject).id;
+  db.sqlite.prepare('UPDATE subjects SET legacy_track=NULL,roadmap=? WHERE id=?').run(JSON.stringify([{title:'Luyện tiếp',objective:'Viết câu',situation:'Công việc',skills:[skill],mode:'new'}]),subject);
+  const before=new Date('2026-10-13T21:59:00Z'), midnight=new Date('2026-10-13T22:00:00Z');
+  await submitWhole(db,lesson,before);
+  const q=await queuePreparedDaily(db,{},learner,lesson,before);
+  const [lease]=await leaseJobs(db,client,{...input,capabilities:['lesson-v3','adaptive-plan']},'test',before);
+  const context=JSON.parse((await readJob(db,q.id)).context_snapshot);
+  const next=structuredClone(fixture);next.estMinutes=45;next.kind=context.adaptive.mode==='learn'?'new':'remediation';
+  next.items.forEach((item,i)=>item.prompt+=' Tình huống mới '+i);
+  const result=plan(context,next);result.subjects[0].skillChanges=[];
+  const prepare=db.prepare.bind(db);let release,reached,intercepted=false;
+  const waiting=new Promise(resolve=>{reached=resolve;});const resume=new Promise(resolve=>{release=resolve;});
+  db.prepare=sql=>{
+    const statement=prepare(sql);
+    if(!intercepted && sql.includes('SELECT revision,status,system_kind,framework,legacy_track FROM subjects')) {
+      intercepted=true;const first=statement.first.bind(statement);
+      statement.first=async()=>{reached();await resume;return first();};
+    }
+    return statement;
+  };
+  const earlier=applyResult(db,client,q.id,lease.leaseToken,result,false,before);
+  await waiting;
+  const later=await applyResult(db,client,q.id,lease.leaseToken,result,false,midnight);
+  release();const replay=await earlier;
+  assert.equal(later.replayed,false);assert.equal(replay.replayed,true);
+  assert.deepEqual(replay.outcome,later.outcome);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(q.id).n,1);
 });
 
 test('F4b queues tomorrow across Berlin DST and respects independent notebooks', async () => {
@@ -1904,7 +2216,7 @@ test('F4b undoes completion before midnight and discards expired prepared jobs',
 });
 
 
-for (const change of ['none','undo','revision']) test('F4b primary at midnight: '+change, async () => {
+for (const change of ['none','undo','revision','temporary-error']) test('F4b primary at midnight: '+change, async () => {
   const {db,lesson}=await assigned();
   const skill=db.sqlite.prepare('SELECT id FROM skills WHERE subject_id=?').get(subject).id;
   db.sqlite.prepare('UPDATE subjects SET legacy_track=NULL,roadmap=? WHERE id=?').run(JSON.stringify([{title:'Luyện tiếp',objective:'Viết câu',situation:'Công việc',skills:[skill],mode:'new'}]),subject);
@@ -1924,7 +2236,26 @@ for (const change of ['none','undo','revision']) test('F4b primary at midnight: 
   if(change==='undo') await completeLesson(db,learner,lesson,false,at.toISOString(),new Date('2026-10-13T21:59:30Z'));
   if(change==='revision') db.sqlite.prepare('UPDATE subjects SET revision=revision+1 WHERE id=?').run(subject);
   const midnight=new Date('2026-10-13T22:00:00Z');
-  await applyPreparedDaily(db,midnight); await applyPreparedDaily(db,midnight);
+  if(change==='temporary-error') {
+    await beginDailyCron(db,{},midnight);
+    const batch=db.batch.bind(db);let failed=false;
+    db.batch=async statements=>{
+      if(!failed && statements.some(s=>s.sql.includes('UPDATE ai_jobs SET apply_token='))) {failed=true;throw new Error('fixture transient');}
+      return batch(statements);
+    };
+    assert.equal((await applyPreparedDaily(db,midnight)).failed,1);
+    await finishDailyCron(db,midnight,true);
+    assert.equal((await readJob(db,q.id)).status,'prepared');
+  } else await applyPreparedDaily(db,midnight);
+  await applyPreparedDaily(db,new Date(midnight.getTime()+5*60000));
+  if(change==='temporary-error') {
+    await reconcileDailyCron(db,new Date(midnight.getTime()+5*60000));
+    const journal=db.sqlite.prepare('SELECT status,outcome FROM daily_cron_runs').get();
+    assert.equal(journal.status,'verified');
+    assert.equal(JSON.parse(journal.outcome).hadPhaseFailure,true);
+    const alerts=await collectAlerts(db,{},new Date('2026-10-14T04:00:00Z'));
+    assert(!alerts.some(a=>a.code==='nightly-check-missing'||a.code==='nightly-plan-missing'));
+  }
   assert.equal((await readJob(db,q.id)).status,change==='revision'?'failed':'succeeded');
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(q.id).n,change==='revision'?0:1);
   assert.equal(db.sqlite.prepare('SELECT completed_at FROM learning_lessons WHERE id=?').get(lesson).completed_at,null);

@@ -70,7 +70,7 @@ export async function createSubject(db: Db, learnerId: string, createdBy: string
 
 export async function openNotebook(db: EvidenceDb, bindings: QueueBindings, learnerId: string, createdBy: string, input: SubjectInput, now = new Date()) {
   const subject = await createSubject(db, learnerId, createdBy, input, now);
-  if (subject.status === 'setup' && bindings.HUB2_ENABLED === 'true') {
+  if (subject.status === 'setup') {
     await queueInitialPlan(db, bindings, learnerId, subject.id, now).catch((error) =>
       console.error('Initial plan job not queued:', error instanceof Error ? error.message : error),
     );

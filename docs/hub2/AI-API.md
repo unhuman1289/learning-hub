@@ -11,7 +11,7 @@ Có hai loại job, tương ứng hai lượt AI:
 | **plan** | `daily`: cron 00:00 Berlin. `initial`: khi mở sổ mới. `request`: câu hỏi khám phá hoặc xin thêm bài, loại "ngay". | plan-context/1 (§6.2) | Kỹ năng thêm/sửa, bài chính, bộ ôn, bài khám phá, đề xuất thành thạo, nhận xét tiến bộ (§6.3) |
 | **assess** | `submission`: khi nộp mà có câu cần AI chấm. `recheck`: khi phản đối kèm yêu cầu chấm lại. | assess-context/1 (§6.4) | Điểm và lời phê từng câu, chẩn đoán lỗi, câu kiểm tra lại, đề xuất thành thạo và lịch ôn (§6.5) |
 
-**Hub kéo, không đẩy dữ liệu.** Khi có job theo yêu cầu, Hub chỉ báo `jobId`: qua Queue cho Worker chấm bài, hoặc qua webhook cho runner ngoài (§5). Runner tự **lease** job qua API rồi đọc context. Dữ liệu chỉ đi một đường, và có kiểm soát bằng lease.
+**Hub kéo, không đẩy dữ liệu.** Khi có job theo yêu cầu, Hub chỉ gửi mã job qua Queue cho Worker (§5). Client được cấp quyền tự **lease** job qua API rồi đọc context.
 
 ```mermaid
 sequenceDiagram
@@ -92,11 +92,11 @@ stateDiagram-v2
 4. Mọi id tham chiếu nằm trong context.
 5. Luật và bất biến ([DATA-MODEL §4](DATA-MODEL.md#4-bất-biến)).
 
-Sau đó áp dụng trong một batch, lưu `result_hash` và `outcome`, và chuyển job sang `succeeded`.
+Sau đó áp dụng trong một batch và lưu `result_hash` cùng `outcome`. Job daily chỉ `succeeded` khi có bài hợp lệ đã lưu; nếu xác nhận không cần giao bài, job là `cancelled`; nếu không lưu được bài cần giao, job là `failed`. Dùng `GET /jobs/{id}` để xem trạng thái và kết quả đã lưu.
 
 - **`dryRun`:** gửi `?dryRun=1` thì chạy đủ bước 1–5 nhưng không ghi. Runner nên dùng cho plan để sửa lỗi trước khi gửi thật.
 - **Lỗi 422** không làm mất lease. Runner sửa rồi gửi lại; lần 422 thứ 3 thì job `failed`.
-- **Phát lại:** gửi lại đúng `result_hash` của job đã `succeeded` trả 200 cùng `outcome`. Gửi kết quả khác trả 409.
+- **Phát lại:** gửi lại đúng kết quả của job đã hoàn tất có hash và outcome trả 200 cùng `outcome`, kể cả `cancelled` hoặc `failed`; gửi kết quả khác trả 409. HTTP 200 xác nhận đã nhận kết quả, không thay thế việc đọc trạng thái job.
 
 ## 4. Endpoint (`/api/automation/v2`)
 
@@ -106,7 +106,7 @@ Mọi response có `Cache-Control: no-store`. Body là JSON, tối đa 512 KB.
 | --- | --- | --- | --- |
 | `GET /schema` | bất kỳ | | JSON Schema của mọi hợp đồng ở §6, kèm phiên bản |
 | `POST /jobs/lease` | `jobs:plan` / `jobs:assess` | `{"kinds":["assess"],"purposes"?:[…],"triggers"?:[…],"max":1–5,"runner":{"name","version","model"}}`; bộ lọc bị giao với danh sách được phép của client | `200 {"jobs":[{"jobId","kind","purpose","trigger","leaseToken","leaseExpiresAt","contextUrl"}]}`; danh sách rỗng nếu không có việc |
-| `GET /jobs/{id}` | theo kind | | `{"status","outcome","finishedAt","error"}`, không cần lease; dùng sau một lần ghi không chắc chắn |
+| `GET /jobs/{id}` | theo kind | | `{"status","outcome","resultHash","finishedAt","error"}`, không cần lease; dùng sau một lần ghi không chắc chắn và so hash với kết quả đã gửi |
 | `GET /jobs/{id}/context` | theo kind | `X-Lease-Token` | context (§6.2 hoặc §6.4) |
 | `GET /jobs/{id}/attachments/{imgId}` | `attachments:read` | `X-Lease-Token` | bytes ảnh; chỉ ảnh có trong context |
 | `POST /jobs/{id}/heartbeat` | theo kind | `X-Lease-Token` | `{"leaseExpiresAt"}` |
@@ -138,22 +138,9 @@ Mỗi lỗi có `path` (JSON pointer) và `message`.
 
 Báo việc chỉ để giảm độ trễ; job vẫn nằm trong D1, và runner luôn có thể lease mà không cần được báo.
 
-**Queue (Worker chấm bài).** Hub có producer binding `AI_QUEUE` tới Cloudflare Queue `learning-hub-ai-<env>`. Mỗi job `on_demand` mới gửi `{"jobId","kind","purpose"}` vào Queue. Worker chấm bài là consumer, không có route công khai nào.
+**Queue (Worker chấm bài).** Hub có producer binding `AI_QUEUE` tới Cloudflare Queue `learning-hub-ai-<env>`. Job OpenAI được báo qua Queue bằng `jobId`; một số lượt có thêm `kind` và `purpose`. Worker chấm bài là consumer, không có route công khai nào.
 
-**Webhook (runner ngoài, tuỳ chọn).** Khi `AI_DISPATCH_URL` và `AI_DISPATCH_SECRET` có giá trị, mỗi job `on_demand` mới gửi:
-
-```http
-POST <AI_DISPATCH_URL>
-Content-Type: application/json
-X-LH-Timestamp: 1791712345
-X-LH-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>
-
-{"event":"job.queued","jobId":"job_…","kind":"assess","purpose":"submission","priority":80}
-```
-
-- Cả hai đều không chứa dữ liệu người học.
-- Webhook gửi bằng `ctx.waitUntil`, không thử lại; lỗi chỉ ghi log. Người nhận phải kiểm chữ ký và lệch giờ tối đa 5 phút, rồi tự lease.
-- Lưới an toàn: Worker staging kiểm tra và gửi lại việc OpenAI còn sót theo cron 5 phút. Job `on_demand` chờ quá 15 phút thành `deferred`.
+Thông báo Queue chỉ chứa mã job và loại công việc, không chứa nội dung người học. Nếu gửi thất bại, job vẫn nằm trong D1; Worker kiểm tra và gửi lại việc OpenAI còn chờ theo lịch 5 phút. Job `on_demand` chờ quá lâu có thể chuyển thành `deferred`. Trạng thái thành công phải được xác nhận bằng kết quả đã lưu của chính job.
 
 ## 6. Hợp đồng
 
@@ -530,12 +517,12 @@ Cookie Better Auth, kiểm tra origin như `/api/study`, JSON, `no-store`. Quy�
 | `GET /api/requests` · `POST /api/requests` | `{kind, subjectId?, text, urgency}` |
 | `GET` · `PATCH /api/learners/{id}/settings` | Phụ huynh hoặc chính người lớn: phút, biệt danh, ngân sách, sở thích |
 | `GET /api/admin/ai-jobs` · `POST /api/admin/ai-jobs` · `POST /api/admin/ai-jobs/{id}/cancel` | Xem, tạo plan thủ công, huỷ |
-| `GET` · `PUT /api/admin/ai-controls` | Quản trị cấu hình giọng đọc TTS theo sổ. PUT nhận `{subjectId, ttsEnabled}` và chấp nhận `openaiEnabled` cũ. |
+| `GET` · `PUT /api/admin/ai-controls` | Quản trị cấu hình giọng đọc TTS theo sổ. PUT nhận `{subjectId, ttsEnabled}`. |
 | `GET /api/admin/quality` | Chỉ số chấm theo người và theo sổ |
 
-Khi Hub 2 bật, lượt mở sổ theo chủ đề tạo tối đa một job `initial` theo ID sổ. Nếu sổ lưu được trước khi tạo job, cron 5 phút xét lại tối đa 5 sổ `setup` đang thiếu cả bài chính lẫn job `initial`. Lượt đã có tiếp tục dùng lease, retry và hạn 36 giờ hiện hành. Sổ mẫu có sẵn giữ luồng legacy. Daily lúc 00:00 Berlin xét sổ `active` theo điều kiện bài chính và cutoff. Sổ hệ thống Khám phá dành cho bài thêm.
+Lượt mở sổ theo chủ đề tạo tối đa một job `initial` theo ID sổ. Nếu sổ lưu được trước khi tạo job, cron 5 phút xét lại tối đa 5 sổ `setup` đang thiếu cả bài chính lẫn job `initial`. Lượt đã có tiếp tục dùng lease, retry và hạn 36 giờ hiện hành. Sổ mẫu có sẵn giữ luồng legacy. Daily lúc 00:00 Berlin xét sổ `active` theo điều kiện bài chính và cutoff. Sổ hệ thống Khám phá dành cho bài thêm.
 
-`aiEnabled` trong API sổ và `openaiEnabled` trong API quản trị đã deprecated. Các client cũ vẫn có thể ghi và đọc lại giá trị qua `aiEnabled` và `openai_enabled`. Hai giá trị được giữ trong dữ liệu và backup để tương thích. `OPENAI_ENABLED` điều khiển các lượt gọi OpenAI của Hub. Công tắc `ttsEnabled` theo sổ vẫn điều khiển việc tạo giọng đọc.
+`openaiEnabled` không còn là công tắc quản trị theo sổ. Các giá trị cũ được giữ trong dữ liệu và backup để tương thích. `OPENAI_ENABLED` điều khiển các lượt gọi OpenAI của Hub; `ttsEnabled` theo sổ vẫn điều khiển việc tạo giọng đọc. Sổ legacy vẫn giữ chính sách lịch riêng theo `aiEnabled`.
 
 ### Khôi phục phiên bản trước khi bỏ hai công tắc
 

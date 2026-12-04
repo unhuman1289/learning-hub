@@ -1,13 +1,13 @@
 import {mcpScopes} from './metadata';
-import {knowledgePrincipal,knowledgeTools,callKnowledgeTool} from '../knowledge/tools';
-import {createMcpHandler,McpServer} from '@modelcontextprotocol/server';
+import {knowledgePrincipal} from '../knowledge/tools';
+import {knowledgeServer} from './knowledge-server';
+import {createMcpHandler} from '@modelcontextprotocol/server';
 import {createLocalJWKSet,jwtVerify} from 'jose';
 import {createHubAuth,type HubAuthBindings} from '../auth/create';
-import {ApiError} from '../api-error';
 import {readBoundedText} from './body';
 
 export async function mcpRequest(request:Request,env:HubAuthBindings){
- if(env.MCP_ENABLED!=='true'||env.HUB2_ENABLED!=='true')return Response.json({error:'Not found'},{status:404});
+ if(env.MCP_ENABLED!=='true')return Response.json({error:'Not found'},{status:404});
  const origin=env.APP_ORIGIN!;
  const allowedScopes=mcpScopes.filter(scope=>scope.startsWith('hub:'));
  const advertisedScope='hub:knowledge';
@@ -29,22 +29,7 @@ export async function mcpRequest(request:Request,env:HubAuthBindings){
   const knowledge=await knowledgePrincipal(env.DB,claims.sub,claims.client_id,scopes).catch(()=>null);
   if(!knowledge)return Response.json({error:'Quyền kết nối không còn hiệu lực.'},{status:403});
   if(req.method==='POST'&&await readBoundedText(req.clone(),512*1024)===null)return Response.json({error:'Payload too large'},{status:413});
-  const handler=createMcpHandler(()=>{
-   const server=new McpServer({name:'Learning Hub — Cloudflare',version:'1.1.0'});
-   for(const name of Object.keys(knowledgeTools) as (keyof typeof knowledgeTools)[]){
-    const {schema,description,read}=knowledgeTools[name];
-    server.registerTool('hub2_kb_'+name,{description,inputSchema:schema,annotations:{readOnlyHint:read,destructiveHint:!read,idempotentHint:read,openWorldHint:false}},async(args:unknown)=>{
-     try {
-      const result=await callKnowledgeTool(env.DB,knowledge,name,args);
-      return {content:[{type:'text' as const,text:JSON.stringify(result)}],structuredContent:result};
-     } catch(error) {
-      const result={status:error instanceof ApiError?error.status:500,error:error instanceof ApiError?error.message:'Đọc lại lịch sử trước khi thử lại.'};
-      return {content:[{type:'text' as const,text:JSON.stringify(result)}],structuredContent:result,isError:true};
-     }
-    });
-   }
-   return server;
-  },{legacy:'stateless'});
+  const handler=createMcpHandler(()=>knowledgeServer(env.DB,knowledge),{legacy:'stateless'});
   return handler.fetch(req);
 
 }

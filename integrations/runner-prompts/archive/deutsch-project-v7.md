@@ -1,6 +1,6 @@
 # DEUTSCH AI — PROJECT INSTRUCTIONS v7 (Learning Hub)
 
-Thay v6.1 ([docs/plan/LOCAL-GRADER.md](../../docs/plan/LOCAL-GRADER.md) L6.1). Dán phần dưới dòng `---` vào hướng dẫn của ChatGPT Project. Learning Hub là nơi lưu duy nhất; Google Sheet cũ chỉ còn để đọc.
+Thay v6.1 ([docs/plan/LOCAL-GRADER.md](../../../docs/plan/LOCAL-GRADER.md) L6.1). Dán phần dưới dòng `---` vào hướng dẫn của ChatGPT Project. Learning Hub là nơi lưu duy nhất; Google Sheet cũ chỉ còn để đọc.
 
 ---
 

@@ -4,7 +4,7 @@
 
 A calm working surface for learning: show what to study now, what has been done, and the next concrete output. Paper and plaster provide the reading surface; pink marks the pen, the margin and links, and a yellow highlighter marks the main action.
 
-Shipped on `learn.unhuman.cc` on 10/10/2026 (`main`, `bd4cddc`). What exists today is listed in [docs/FEATURES.md](docs/FEATURES.md); the sections below are the design rules.
+Current product capabilities are described in [docs/FEATURES.md](docs/FEATURES.md); the sections below are the design rules.
 
 ## Notebook interface (Sổ Học)
 

@@ -20,45 +20,16 @@ const replaceableDailySql = `j.status IN ('failed','expired') AND j.dedupe_key N
 export type QueueBindings = {
   ENVIRONMENT?: string;
   OPENAI_ENABLED?: string;
-  OPENAI_SUBJECT_IDS?: string;
-  OPENAI_TTS_SUBJECT_IDS?: string;
   ADAPTIVE_PILOT_SUBJECT_ID?: string;
   AI_JOBS_DAILY_CAP?: string;
   AI_QUEUE?: { send(body: unknown): Promise<unknown> };
-  AI_DISPATCH_URL?: string;
-  AI_DISPATCH_SECRET?: string;
-  HUB2_ENABLED?: string;
 };
 
 export async function dispatchJob(
   bindings: QueueBindings,
   job: { id: string; kind: string; purpose: string; priority: number },
-  now = new Date(),
-  fetcher: typeof fetch = fetch,
 ) {
   if (bindings.AI_QUEUE) await bindings.AI_QUEUE.send({ jobId: job.id, kind: job.kind, purpose: job.purpose });
-  if (bindings.AI_DISPATCH_URL && bindings.AI_DISPATCH_SECRET) {
-    const url = new URL(bindings.AI_DISPATCH_URL);
-    if (url.protocol !== 'https:') throw new Error('Webhook must use HTTPS.');
-    const stamp = String(Math.floor(now.getTime() / 1000)),
-      body = JSON.stringify({ event: 'job.queued', jobId: job.id, kind: job.kind, purpose: job.purpose, priority: job.priority });
-    const key = await crypto.subtle.importKey(
-      'raw',
-      new TextEncoder().encode(bindings.AI_DISPATCH_SECRET),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign'],
-    );
-    const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(stamp + '.' + body));
-    const hex = Array.from(new Uint8Array(signature), (b) => b.toString(16).padStart(2, '0')).join('');
-    const response = await fetcher(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-LH-Timestamp': stamp, 'X-LH-Signature': 'sha256=' + hex },
-      body,
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) throw new Error('Dispatch failed; job remains queued.');
-  }
 }
 export async function enqueue(
   db: EvidenceDb,
@@ -220,7 +191,7 @@ export async function enqueue(
     await bindings.AI_QUEUE?.send({ jobId: saved.id }).catch(() => console.error('OpenAI dispatch unavailable; queued job retained.'));
   } else if (created && !adaptive) {
     if (saved.trigger === 'on_demand')
-      await dispatchJob(bindings, saved, now).catch(() => console.error('Dispatch unavailable; queued job retained.'));
+      await dispatchJob(bindings, saved).catch(() => console.error('Dispatch unavailable; queued job retained.'));
   }
   return { ...saved, created };
 }
@@ -259,7 +230,7 @@ export async function queueSubmission(db: EvidenceDb, bindings: QueueBindings, l
   await db.prepare('UPDATE submissions SET ai_job_id=? WHERE id=? AND learner_id=? AND ai_job_id IS NULL').bind(job.id, id, learnerId).run();
   return job;
 }
-export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: Date) {
+export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: Date, onlySubjects?: readonly string[], onlyMissing=false) {
   const day = berlinDay(now);
   // One plan job per notebook keeps each lease, context and apply within the Free CPU and D1 query budget.
   const { results = [] } = await db
@@ -277,7 +248,8 @@ export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: D
     .all<{ id: string; learner_id: string; prior_id: string | null; prior_key: string | null }>();
   // One notebook's failure (daily cap, D1 hiccup) must not stop the others.
   let failed = 0;
-  for (const r of results) {
+  const selected=results.filter(r=>(!onlySubjects || onlySubjects.includes(r.id)) && (!onlyMissing || !r.prior_id));
+  for (const r of selected) {
     try {
       await enqueue(db, bindings, {
         learnerId: r.learner_id, kind: 'plan', purpose: 'daily', subjectId: r.id, dailyRunId: now.toISOString(),
@@ -288,7 +260,29 @@ export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: D
       console.error('Daily plan job not queued:', error instanceof Error ? error.message : error);
     }
   }
-  return { subjects: results.length, failed };
+  return { subjects: selected.length, failed };
+}
+
+/** Recover the durable handoff after a prepared plan was rejected on its learning day. */
+export async function recoverFailedPreparedDaily(db: EvidenceDb, bindings: QueueBindings, now: Date) {
+  const {results=[]}=await db.prepare(`SELECT DISTINCT subject_id FROM ai_jobs
+    WHERE learning_day=? AND kind='plan' AND purpose='daily' AND trigger='scheduled'
+      AND status='failed' AND subject_id IS NOT NULL AND result_hash IS NOT NULL
+      AND json_extract(outcome,'$.reason') IN ('prepared_invalid','daily_context_changed')`)
+    .bind(berlinDay(now)).all<{subject_id:string}>();
+  if(!results.length) return {subjects:0,failed:0};
+  return queueDaily(db,bindings,now,results.map(row=>row.subject_id));
+}
+
+/** Recover missing scheduled jobs only for notebooks captured as eligible at midnight. */
+export async function recoverDailyFromSnapshot(db: EvidenceDb, bindings: QueueBindings, now: Date) {
+  const {results=[]}=await db.prepare(`SELECT json_extract(s.value,'$.subjectId') AS subject_id
+    FROM daily_cron_runs j, json_each(j.snapshot) s
+    WHERE j.learning_day=? AND json_extract(s.value,'$.eligible')=1 AND EXISTS(SELECT 1 FROM subjects current
+      WHERE current.id=json_extract(s.value,'$.subjectId') AND current.learner_id=json_extract(s.value,'$.learnerId'))`)
+    .bind(berlinDay(now)).all<{subject_id:string}>();
+  if(!results.length) return {subjects:0,failed:0};
+  return queueDaily(db,bindings,now,results.map(row=>row.subject_id),true);
 }
 
 /** Prepare the next Berlin day after a whole-lesson submission in a scheduled custom notebook. */

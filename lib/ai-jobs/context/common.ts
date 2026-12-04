@@ -23,6 +23,7 @@ export type Job = {
   context_hash: string | null;
   context_snapshot: string | null;
   result_hash: string | null;
+  prepared_result_hash?: string | null;
   outcome: string | null;
   created_at: string;
   expires_at: string;

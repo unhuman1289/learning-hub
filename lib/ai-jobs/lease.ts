@@ -9,7 +9,7 @@ import { buildAssessContext } from './context/assess.ts';
 import type { Job } from './context/common.ts';
 import { pendingPrimaryAssessmentSql } from './daily-context.ts';
 export async function readJob(db: EvidenceDb, id: string) {
-  return db.prepare("SELECT j.*, CASE WHEN EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=j.id) THEN 'prepared' ELSE j.status END AS status FROM ai_jobs j WHERE id=?").bind(id).first<Job>();
+  return db.prepare("SELECT j.*, CASE WHEN EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=j.id) THEN 'prepared' ELSE j.status END AS status, (SELECT p.result_hash FROM prepared_daily_plans p WHERE p.job_id=j.id) AS prepared_result_hash FROM ai_jobs j WHERE id=?").bind(id).first<Job>();
 }
 export function permits(client: AutomationClient, job: Pick<Job, 'kind' | 'purpose' | 'trigger' | 'learner_id'>) {
   return (
@@ -139,7 +139,7 @@ export async function leasedJob(db: EvidenceDb, client: AutomationClient, id: st
   const job = await readJob(db, id);
   if (!job || job.lease_client_id !== client.id || !permits(client, job)) throw new ApiError(404, 'Không tìm thấy công việc.');
   if (!token || (await sha256Hex(token)) !== job.lease_token_sha256) throw new ApiError(401, 'Lease token không hợp lệ.');
-  if (allowFinished && (job.status === 'succeeded' || await db.prepare('SELECT 1 FROM prepared_daily_plans WHERE job_id=?').bind(id).first())) return job;
+  if (allowFinished && (job.result_hash && job.outcome && ['succeeded','failed','cancelled'].includes(job.status) || job.prepared_result_hash)) return job;
   if (job.status !== 'leased' || !job.lease_expires_at || job.lease_expires_at <= now.toISOString() || job.expires_at <= now.toISOString())
     throw new ApiError(410, 'Lease đã hết hạn. Đọc lại trạng thái công việc.');
   return job;
@@ -176,7 +176,7 @@ export async function failLeasedJob(db: EvidenceDb, job: Job, retryable: boolean
   // Runner text may contain answers or credentials.
   const update = db
     .prepare(
-      "UPDATE ai_jobs SET status=?,error='Runner báo thất bại',updated_at=?,finished_at=?,lease_token_sha256=NULL,lease_expires_at=NULL WHERE id=? AND status='leased' AND lease_token_sha256=? AND apply_token IS NULL",
+      "UPDATE ai_jobs SET status=?,error='Runner báo thất bại',updated_at=?,finished_at=?,lease_token_sha256=NULL,lease_expires_at=NULL WHERE id=? AND status='leased' AND lease_token_sha256=? AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)",
     )
     .bind(status, stamp, status === 'failed' ? stamp : null, job.id, job.lease_token_sha256);
   const changed = status === 'failed' && job.purpose === 'recheck'

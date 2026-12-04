@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { memoryDb } from './d1-adapter.mjs';
 import { createStoredBackup, getLatestStoredBackup, readBackupStatus } from '../lib/backup-store.ts';
+import { buildRestoreSql } from '../lib/backup-contract.mjs';
 
 function memoryBucket() {
   const objects = new Map();
@@ -25,6 +26,27 @@ function memoryBucket() {
     },
   };
 }
+
+test('daily cron journal survives backup and older schemas remain readable',async t=>{
+  for (const through of ['0042','0043']) {
+    const db=memoryDb({through}); t.after(()=>db.sqlite.close());
+    if(through==='0043') db.sqlite.prepare("INSERT INTO daily_cron_runs VALUES('2026-10-13','t','t','verified','[]','{}','done')").run();
+    const bucket=memoryBucket();
+    const stored=await createStoredBackup(db,bucket,{environment:'local',createdBy:'fixture',now:new Date('2026-10-13T00:00:00Z'),backupId:'fixture'});
+    const snapshot=JSON.parse(bucket.objects.get(stored.key).value);
+    const restored=memoryDb(); t.after(()=>restored.sqlite.close());
+    restored.sqlite.exec(buildRestoreSql(snapshot));
+    const rows=restored.sqlite.prepare('SELECT * FROM daily_cron_runs').all();
+    assert.equal(rows.length,through==='0043'?1:0);
+    if(rows.length) assert.deepEqual({...rows[0]},{learning_day:'2026-10-13',scheduled_at:'t',captured_at:'t',status:'verified',snapshot:'[]',outcome:'{}',finished_at:'done'});
+    if(through==='0042') {
+      delete snapshot.tables.daily_cron_runs;
+      const oldFormat=memoryDb();t.after(()=>oldFormat.sqlite.close());
+      oldFormat.sqlite.exec(buildRestoreSql(snapshot));
+      assert.equal(oldFormat.sqlite.prepare('SELECT count(*) n FROM daily_cron_runs').get().n,0);
+    }
+  }
+});
 
 test('R2 backup stores one D1 snapshot and records completion only after object write', async () => {
   const db = memoryDb();

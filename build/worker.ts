@@ -6,16 +6,17 @@ import { consumeOpenAi, redispatchOpenAi } from './openai-queue';
 import { checkNightlyCoverage } from '../lib/roadmap/coverage';
 import { berlinDay } from '../lib/daily-policy';
 import handler from "vinext/server/fetch-handler";
-import { hub2Guard, standaloneRequestGuard } from "./worker-boundary";
+import { standaloneRequestGuard } from "./worker-boundary";
 import { createStoredBackup } from "../lib/backup-store";
 import { berlinBackupDay, isBerlinBackupTime } from "../lib/backup-schedule.mjs";
 
 import { expireAttachments, refreshSkills } from "../lib/learner-model/nightly";
-import { queueDaily, recoverInitialPlans } from "../lib/ai-jobs/queue";
+import { queueDaily, recoverInitialPlans, recoverFailedPreparedDaily, recoverDailyFromSnapshot } from "../lib/ai-jobs/queue";
 import { enqueueCalibration } from '../lib/calibration/jobs';
 import { isBerlinCalibrationTime } from '../lib/calibration-schedule.mjs';
 import { isBerlinPlanTime } from "../lib/plan-schedule.mjs";
 import { applyPreparedDaily } from '../lib/ai-jobs/result';
+import { beginDailyCron, finishDailyCron, reconcileDailyCron, canRecoverDaily } from '../lib/ai-jobs/daily-journal';
 import { aiSubjects } from '../lib/ai-controls';
 import { maintainJobs } from "../lib/ai-jobs/lease";
 import { sendAlertDigest } from "../lib/alerts";
@@ -44,7 +45,20 @@ function hub2Steps(db: D1Database, env: Cloudflare.Env, at: Date): [string, () =
   if(at.getUTCMinutes()!==0)return [];
   switch (berlinHour.format(at)) {
     case "00":
-      return isBerlinPlanTime(at)?[["apply prepared plans", async () => applyPreparedDaily(db, at, env.AI_PRICE_TABLE, env.UPLOADS, env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true) : [])], ["maintain jobs", () => maintainJobs(db, at)], ["queue daily plans", () => queueDaily(db, env, at)], ["check roadmap sources", () => checkNightlyCoverage(db, berlinDay(at))]]:[];
+      return isBerlinPlanTime(at)?[["daily plans", async () => {
+        let journal=false;
+        try { await beginDailyCron(db,env,at); journal=true; }
+        catch(error) { console.error('Daily check snapshot failed:',error instanceof Error ? error.message : error); }
+        let failed=false;
+        try { const prepared=await applyPreparedDaily(db,at,env.AI_PRICE_TABLE,env.UPLOADS,env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db,env,true) : []); failed ||= !!prepared.failed; }
+        catch(error) { failed=true; console.error('Apply prepared plans failed:',error instanceof Error ? error.message : error); }
+        try { await maintainJobs(db,at); }
+        catch(error) { failed=true; console.error('Maintain jobs failed:',error instanceof Error ? error.message : error); }
+        try { const queued=await queueDaily(db,env,at); failed ||= !!queued.failed; }
+        catch(error) { failed=true; console.error('Queue daily plans failed:',error instanceof Error ? error.message : error); }
+        if(journal) await finishDailyCron(db,at,failed).catch(()=>console.error('Daily check status not saved.'));
+        if(journal) await reconcileDailyCron(db,at).catch(()=>console.error('Daily check could not be verified.'));
+      }], ["check roadmap sources", () => checkNightlyCoverage(db, berlinDay(at))]]:[];
     case "04":
       return [["refresh skills", () => refreshSkills(db, at)], ["expire attachments", () => expireAttachments(db, at)]];
     case "05":
@@ -62,7 +76,7 @@ export default {
       kind === 'plan' ? planPrompt : purpose === 'recheck' ? assessPrompt + '\n\n' + recheckPrompt : assessPrompt, fetch, tutorPrompt);
   },
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
-    const guarded = standaloneRequestGuard(request, env) ?? hub2Guard(request, env);
+    const guarded = standaloneRequestGuard(request, env);
     if (guarded) return guarded;
     const direct = isDirectMcpRoute(request) || (householdMode(env) && isMcpAccountSignIn(request));
     // MCP/OAuth keeps its own token and account checks, independent of the household profile.
@@ -80,14 +94,25 @@ export default {
     if (controller.cron === '*/5 * * * *') {
       ctx.waitUntil(redispatchOpenAi(env, scheduledAt));
       const db = env.DB;
-      if (env.HUB2_ENABLED === 'true' && db) {
+      if (db) {
         ctx.waitUntil(recoverInitialPlans(db, env, scheduledAt));
+        // A temporary D1 or storage failure at midnight must not strand a prepared plan until tomorrow.
+        if(!isBerlinPlanTime(scheduledAt))
+          ctx.waitUntil((async () => {
+            const actual=new Date();
+            if(!await canRecoverDaily(db,scheduledAt,actual)) return;
+            await applyPreparedDaily(db, actual, env.AI_PRICE_TABLE, env.UPLOADS,
+              env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true) : []);
+            await recoverFailedPreparedDaily(db,env,actual);
+            await recoverDailyFromSnapshot(db,env,actual);
+            await reconcileDailyCron(db,actual);
+          })());
         if (isBerlinCalibrationTime(scheduledAt))
           ctx.waitUntil(enqueueCalibration(db, env, 'weekly:' + berlinDay(scheduledAt), scheduledAt));
       }
       return;
     }
-    if (env.HUB2_ENABLED === "true" && env.DB) {
+    if (env.DB) {
       const steps = hub2Steps(env.DB, env, scheduledAt);
       if (steps.length) ctx.waitUntil(runSteps(steps));
     }

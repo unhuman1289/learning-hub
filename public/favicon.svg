@@ -1,17 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <!-- Learning Hub: a Landhaus cottage whose chimney is a pencil. -->
-  <g stroke="#3d2a19" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
-    <polygon points="42,14 46,3 50,14" fill="#e9cda6"/>
-    <polygon points="44.6,7.4 46,3 47.4,7.4" fill="#2b2b2e" stroke="none"/>
-    <rect x="42" y="14" width="8" height="16" fill="#d9a23c"/>
-    <rect x="45" y="15" width="2" height="14" fill="#efc05e" stroke="none"/>
-    <polygon points="4,34 32,9 60,34" fill="#7c5a3c"/>
-    <line x1="13" y1="30" x2="32" y2="13" stroke="#a17c52" stroke-width="1.5"/>
-    <rect x="11" y="33" width="42" height="25" fill="#f2efe8"/>
-    <rect x="17" y="38" width="13" height="11" fill="#cfe0d6" stroke="#1f1f22"/>
-    <line x1="23.5" y1="38" x2="23.5" y2="49" stroke="#1f1f22"/>
-    <line x1="17" y1="43.5" x2="30" y2="43.5" stroke="#1f1f22"/>
-    <path d="M36 58 V44 a5 5 0 0 1 10 0 V58 Z" fill="#7c5a3c"/>
-    <circle cx="43.5" cy="51" r="0.9" fill="#1f1f22" stroke="none"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<defs>
+ <linearGradient id="glass" x1="0%" y1="0%" x2="80%" y2="100%"><stop stop-color="#fffdf8"/><stop offset=".55" stop-color="#f3ece7"/><stop offset="1" stop-color="#e8d5d3"/></linearGradient>
+ <linearGradient id="roof" x1="0%" y1="0%" x2="100%" y2="100%"><stop stop-color="#ad8064"/><stop offset="1" stop-color="#75503e"/></linearGradient>
+ <linearGradient id="paper" x1="0%" y1="0%" x2="80%" y2="100%"><stop stop-color="#fffaf0"/><stop offset="1" stop-color="#e9d8bd"/></linearGradient>
+ <linearGradient id="shine" x1="0%" y1="0%" x2="0%" y2="100%"><stop stop-color="#fff" stop-opacity=".8"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+</defs>
+<rect width="512" height="512" rx="115" fill="url(#glass)"/>
+<rect x="5" y="5" width="502" height="502" rx="110" fill="none" stroke="#fff" stroke-opacity=".8" stroke-width="10"/>
+<path d="M0 316C115 260 195 350 295 392S436 427 512 366v31c0 64-51 115-115 115H115C51 512 0 461 0 397Z" fill="#edbec1" opacity=".55"/>
+<path d="M0 397c126-54 189 24 290 76 41 21 86 31 130 36H115C51 512 0 461 0 397Z" fill="#d5e5dc" opacity=".8"/>
+<path d="M315 136l17-49 17 49v91h-34z" fill="#e5b657" stroke="#60483a" stroke-width="10" stroke-linejoin="round"/>
+<path d="M327 101l5-14 5 14z" fill="#5a453b"/>
+<path d="M67 269 256 105l189 164" fill="url(#roof)" stroke="#60483a" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M104 255v153h304V255L256 123Z" fill="url(#paper)" stroke="#60483a" stroke-width="12" stroke-linejoin="round"/>
+<path d="M67 269 256 105l189 164" fill="none" stroke="#795541" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="150" y="277" width="82" height="72" rx="5" fill="#cfe1d9" stroke="#60483a" stroke-width="9"/>
+<path d="M191 277v72m-41-36h82" stroke="#60483a" stroke-width="7"/>
+<path d="M278 408v-89a31 31 0 0 1 62 0v89" fill="#ad8064" stroke="#60483a" stroke-width="10"/>
+<circle cx="326" cy="361" r="5" fill="#fff1d3"/>
+<path d="M26 160C61 74 156 18 257 18c101 0 196 56 229 142-123-34-336-34-460 0Z" fill="url(#shine)" opacity=".42"/>
 </svg>
