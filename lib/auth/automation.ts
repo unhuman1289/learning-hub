@@ -15,7 +15,6 @@ export type AutomationBindings = {
   ACCESS_TEAM_DOMAIN?: string;
   AUTOMATION_ACCESS_AUD?: string;
   AUTOMATION_CLIENTS?: string;
-  ASSESSOR_CLIENT?: string;
   APP_ENV?: string;
   ENVIRONMENT?: string;
 };
@@ -66,17 +65,7 @@ function parseClients(value: string | undefined): AutomationClient[] | null {
 }
 
 export function configuredAutomationClients(bindings: AutomationBindings): AutomationClient[] | null {
-  const clients = parseClients(bindings.AUTOMATION_CLIENTS ?? (bindings.ASSESSOR_CLIENT ? '[]' : undefined));
-  if (!clients) return null;
-  if (!bindings.ASSESSOR_CLIENT) return clients;
-  const extra = parseClients('[' + bindings.ASSESSOR_CLIENT + ']');
-  if (!extra || extra.length !== 1) return null;
-  const [assessor] = extra;
-  if (assessor.scopes.some(scope => !['jobs:assess', 'attachments:read'].includes(scope)) ||
-      !assessor.scopes.includes('jobs:assess') || assessor.learnerIds?.length !== 1 ||
-      !assessor.purposes?.length || assessor.purposes.some(purpose => !['submission', 'recheck'].includes(purpose)) ||
-      clients.some(client => client.id === assessor.id) || clients.length >= 32) return null;
-  return [...clients, assessor];
+  return parseClients(bindings.AUTOMATION_CLIENTS);
 }
 
 function equalHash(expected: string, actual: string): boolean {

@@ -57,7 +57,6 @@ function contractSchemas() {
   return schemas;
 }
 async function route(req: Request, context: { params: Promise<{ path: string[] }> }) {
-  if (env.HUB2_ENABLED !== 'true') return Response.json({ error: 'Not found' }, { status: 404, headers });
   try {
     const { path } = await context.params;
     if(path[0]==='knowledge'){
@@ -120,6 +119,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
         {
           status: job.status,
           outcome: job.outcome ? JSON.parse(job.outcome) : null,
+          resultHash: job.prepared_result_hash ?? job.result_hash,
           finishedAt: (job as unknown as { finished_at: string | null }).finished_at,
           error: (job as unknown as { error: string | null }).error,
         },

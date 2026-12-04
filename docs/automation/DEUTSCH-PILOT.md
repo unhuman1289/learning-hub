@@ -1,5 +1,7 @@
 # Deutsch thật cho unhuman
 
+> Tài liệu lịch sử: luồng MCP planner/assessor đã ngừng. Xem [kiến trúc hiện tại](../ARCHITECTURE.md) và [AI API](../hub2/AI-API.md).
+
 ## Đã có và chưa có (13/10/2026)
 
 - Bài người lớn đầu tiên: `fixtures/lessons/deutsch-adult-01-termin.json`, 40 phút, 8 câu, email đổi lịch và luyện đối thoại. Nội dung tự soạn, tham khảo HTML Goethe đã mở; không phải bài thi chính thức.
@@ -13,7 +15,7 @@
 
 Mở cuộc trò chuyện web, thêm plugin Learning Hub nếu có. Đính kèm **prompt**, **LESSON-DESIGN.md**, schema `contracts/lesson-package-v2.schema.json`, và bài gần nhất nếu muốn nhận xét đúng. Không gửi bản export database, thông tin bệnh nhân hoặc credentials.
 
-Dán **prompt A** trong [deutsch-unhuman.md](../../integrations/runner-prompts/deutsch-unhuman.md), rồi gửi:
+Dán **prompt A** trong [deutsch-unhuman.md](../../integrations/runner-prompts/archive/deutsch-unhuman.md), rồi gửi:
 
 > Soạn bài Deutsch tiếp theo cho unhuman theo prompt đã gửi. Mục tiêu A2 → B2 cho công việc trong một năm; ưu tiên viết và nói. Nếu chưa đọc được tiến độ Hub thì chỉ tạo bản nháp, ghi rõ điều đó. Trả bài hoàn chỉnh và JSON lesson-package/2 để quản trị duyệt. Không dùng bài trẻ em của Ếch, không gọi hub_result v1 với JSON v2.
 

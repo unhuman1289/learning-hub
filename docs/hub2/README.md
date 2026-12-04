@@ -1,22 +1,20 @@
 # Learning Hub 2.0 — kiến trúc và kế hoạch triển khai
 
-> Đây là bản thiết kế lịch sử tháng 10/2026; một số trạng thái và lựa chọn đã được thay thế. Đối chiếu [quyết định gần đây](../plan/LGTK.md) và code trước khi vận hành.
-
-Bản thiết kế để review, cập nhật 12/10/2026. **Chưa có code.** Dựa trên bản mô tả sản phẩm "Learning Hub 2.0" và các quyết định ngày 11–12/10/2026. Hiện trạng hệ thống: [../FEATURES.md](../FEATURES.md), [../ARCHITECTURE.md](../ARCHITECTURE.md).
+Bảng quyết định gốc từ tháng 10/2026; một số mục đã được thay thế. Quy tắc hiện hành và thứ tự phát hành nằm trong [AGENTS.md](../../AGENTS.md), [HUB-NEXT](../plan/HUB-NEXT.md) và [trạng thái](../plan/HUB-NEXT-STATUS.md). Xem [kiến trúc hiện tại](../ARCHITECTURE.md).
 
 | Tài liệu | Nội dung |
 | --- | --- |
 | README.md (file này) | Quyết định, phạm vi, vòng học, vai trò, giao diện, rủi ro |
 | [LESSON-DESIGN.md](LESSON-DESIGN.md) | **Hướng xây dựng bài học**: nguyên tắc, planner chọn gì, cấu trúc bài, viết câu hỏi, chấm và lời phê, hướng theo từng sổ |
 | [DATA-MODEL.md](DATA-MODEL.md) | Bảng D1, luật thành thạo, lịch ôn, mẫu lỗi, bất biến, quyền, chuyển dữ liệu cũ |
-| [AI-API.md](AI-API.md) | Hai lượt AI, API job cho runner bên ngoài, hợp đồng JSON, ngân sách, chấm lại, Worker chấm bài |
-| [../plan/PLAN.md](../plan/PLAN.md) | **Plan triển khai** H0–H9: lịch, task, migration, test, nghiệm thu, cảnh báo, bảo mật, pilot, đề xuất sửa AGENTS.md |
+| [AI-API.md](AI-API.md) | API job, hợp đồng JSON, ngân sách, chấm lại và Worker Queue |
+| [../plan/HUB-NEXT.md](../plan/HUB-NEXT.md) | Plan triển khai hiện hành |
 
 ## 1. Quyết định đã chốt
 
 | # | Chủ đề | Quyết định |
 | --- | --- | --- |
-| D1 | Lượt AI | Hai loại: **Plan** (lập lộ trình, soạn bài và bộ ôn; theo lịch 03:00 hoặc theo yêu cầu) và **Assess** (chấm khi nộp, chấm lại khi bị phản đối). Không có Tutor dạng chat; mỗi câu có gợi ý soạn sẵn 2 bậc và lời giải. |
+| D1 | Lượt AI | **Đã thay:** Plan chạy theo lịch 00:00 Berlin hoặc theo yêu cầu; Assess chấm bài. Hỏi tutor hỗ trợ gợi ý theo giới hạn và quy tắc hồ sơ trong AGENTS.md. |
 | D2 | Learner model | Rút gọn nhưng đủ: bằng chứng (`attempts`, `grades`), trạng thái kỹ năng (4 chiều 0–3, 5 mức thành thạo, lịch ôn, exposure) và mẫu lỗi (5 loại). Server tính theo luật; AI chỉ đề xuất trong giới hạn luật. |
 | D3 | Kế hoạch ngày | Hàng đợi có thứ tự, không chia phút: chờ sửa → ôn đến hạn → bài đang dở → bài mới → khám phá. Đạt mục tiêu phút thì phần còn lại là "thêm nếu muốn". |
 | D4 | Dạng hoạt động | 10 nhãn activity cho planner; giao diện chỉ có 3 kiểu nhập (`choice`, `short`, `long`) cộng ảnh. Dialogue để dành. |
@@ -27,7 +25,7 @@ Bản thiết kế để review, cập nhật 12/10/2026. **Chưa có code.** D�
 | D9 | Khuôn buổi học | Hai khuôn: `skill` (nhớ lại → phiếu → luyện có hướng dẫn → tự làm → nộp → lời phê) và `reading` (đọc → phân tích → đầu ra → nộp → lời phê). |
 | D10 | Chấm sai | Nút **Chấm sai?** trên mỗi câu đã chấm: gửi phản hồi, tuỳ chọn yêu cầu chấm lại. AI chấm lại tối đa một lần; sau đó phụ huynh hoặc admin quyết. |
 | D11 | Ngữ cảnh | Plan đọc 14 ngày gần nhất cùng toàn bộ trạng thái kỹ năng của môn; Assess trả về đề xuất cập nhật thành thạo, lỗi và lịch ôn. |
-| D12 | Kết nối AI | **Quyết định 11.3 ngày 18/11/2026.** Worker dùng OpenAI qua Cloudflare Queue cho soạn bài và chấm. ChatGPT MCP và Sites bridge tiếp tục dùng Job API v2. Production chuyển ở bước R. Xem [AI-API §9](AI-API.md#9-client-xử-lý-công-việc) và [LGTK §11](../plan/LGTK.md#11-chủ-dự-án-cần-quyết). |
+| D12 | Kết nối AI | **Quyết định 11.3 ngày 18/11/2026.** Worker dùng OpenAI qua Cloudflare Queue cho soạn bài và chấm. Job API v2 quản lý kết quả lưu; ChatGPT Knowledge duy trì nguồn trong phạm vi được cấp. Xem [AI-API §9](AI-API.md#9-client-xử-lý-công-việc) và [LGTK §11](../plan/LGTK.md#11-chủ-dự-án-cần-quyết). |
 | D13 | Môn học | Môn động theo từng người, thay cho 5 mảng cố định. 5 mảng cũ chuyển thành môn của những người đang học chúng. |
 | D14 | Người học | **Đã thay bằng D23: hồ sơ không tài khoản, sau cổng nhà.** Mỗi người một tài khoản, tiến độ riêng. Ếch đăng ký bằng **email riêng**, admin duyệt như mọi tài khoản, rồi đặt `role = child` và gắn phụ huynh. |
 | D15 | Ai thấy tiến độ | **Đã thay bằng D23: mọi hồ sơ trong nhà, cài đặt sau chế độ quản lý.** **Mỗi người chỉ thấy tiến độ của mình. Admin thấy tất cả.** Phụ huynh thấy của con (quyền phụ huynh trong bản mô tả). Ghi chú, nhật ký, mốc dự án đang dùng chung cũng tách theo người (H1.3). |
@@ -66,7 +64,7 @@ Bản thiết kế để review, cập nhật 12/10/2026. **Chưa có code.** D�
 
 ```mermaid
 flowchart TD
-  G["Mục tiêu và lộ trình<br/>subjects, skills"] --> P["Plan job<br/>03:00 hoặc theo yêu cầu"]
+  G["Mục tiêu và lộ trình<br/>subjects, skills"] --> P["Plan job<br/>00:00 Berlin hoặc theo yêu cầu"]
   P --> L["Bài và bộ ôn<br/>learning_lessons, lesson_items"]
   L --> S["Người học làm bài<br/>nháp, gợi ý, ảnh"]
   S --> N["Nộp<br/>submissions, attempts"]
@@ -147,14 +145,14 @@ Hoàn thành bài là việc của người học, độc lập với thành th�
 
 | Lúc | Việc | Dữ liệu |
 | --- | --- | --- |
-| 03:00 | Cron tạo plan job `daily` cho Ếch. | `ai_jobs` |
+| 00:00 Berlin | Cron tạo plan job `daily` nếu sổ đủ điều kiện. | `ai_jobs` |
 | 03:10 | Tác vụ ChatGPT lease job, đọc context: Modalverb `application=1`, `stuckOn=recognize`; mẫu lỗi "chia động từ chính ở cuối câu" đã xác nhận; W-Fragen đến hạn ôn; phụ huynh ghi "tuần này ở trường: Dativ-Präpositionen". | plan-context/1 |
 | 03:12 | Tác vụ gửi bài Modalverb (ít câu chọn, nhiều câu biến đổi và tự viết) và bộ ôn W-Fragen 6 câu. Server kiểm luật rồi giao. | `learning_lessons`, `lesson_items` |
 | 16:30 | Ếch làm bộ ôn: 6 câu đóng, chấm ngay, 5/6 đúng; lịch ôn W-Fragen giãn ra. | `attempts`, `grades`, `skill_states` |
 | 16:45 | Ếch làm bài chính, dùng Gợi ý 1 ở câu i7, nộp. Câu đóng chấm ngay; tạo assess job và đẩy vào Queue. | `submissions` |
 | 16:46 | Worker chấm bài lease job, gọi model, trả lời phê, chẩn đoán lỗi, đề xuất giữ Modalverb ở "đang hình thành", thêm 1 câu kiểm tra lại. | assess-result/1 |
 | 16:50 | Ếch thấy câu i9 bị chấm sai oan, bấm **Chấm sai?** và yêu cầu chấm lại. Worker chấm lại, đổi thành đúng; bằng chứng tính lại. | `disputes`, `grades` |
-| 03:00 hôm sau | Planner thấy mẫu lỗi đang giảm, ra bài hội thoại ngắn và một bài tìm lỗi trong đoạn văn. | |
+| 00:00 Berlin hôm sau | Planner thấy mẫu lỗi đang giảm, ra bài hội thoại ngắn và một bài tìm lỗi trong đoạn văn. | |
 
 ## 7. Rủi ro chính
 

@@ -54,6 +54,11 @@ test('automation credentials require both the scoped bearer key and matching Acc
 
   const allowed = await authorizeAutomation(request(), env, 'jobs:plan', keyResolver);
   assert.equal('client' in allowed && allowed.client.id, 'test-runner');
+  const oldAssessor = { ...env, ASSESSOR_CLIENT: JSON.stringify({id:'retired', keySha256:await sha256Hex(secret), accessClientId, scopes:['jobs:assess']}) };
+  const stillAllowed = await authorizeAutomation(request(), oldAssessor, 'jobs:plan', keyResolver);
+  assert.equal('client' in stillAllowed && stillAllowed.client.id, 'test-runner');
+  const retired = await authorizeAutomation(request(`Bearer lhk_retired_${secret}`), oldAssessor, 'jobs:assess', keyResolver);
+  assert.equal('response' in retired && retired.response.status, 401);
   const missingScope = await authorizeAutomation(request(), env, 'jobs:assess', keyResolver);
   assert.equal('response' in missingScope && missingScope.response.status, 403);
   const badBearer = await authorizeAutomation(request('Bearer lhk_test-runner_wrong-key-0000000000000000000000000000'), env, 'jobs:plan', keyResolver);
@@ -65,12 +70,8 @@ test('automation credentials require both the scoped bearer key and matching Acc
 });
 
 import {configuredAutomationClients} from '../lib/auth/automation.ts';
-test('separate assessor client preserves planner permissions and cannot broaden its scope',()=>{
+test('automation clients use the configured list',()=>{
  const planner={id:'planner',keySha256:'a'.repeat(64),accessClientId:'token-1234.access',scopes:['jobs:plan']};
- const assessor={id:'assessor',keySha256:'b'.repeat(64),accessClientId:'token-1234.access',scopes:['jobs:assess','attachments:read'],learnerIds:['unhuman-id'],purposes:['submission','recheck']};
- const bindings={AUTOMATION_CLIENTS:JSON.stringify([planner]),ASSESSOR_CLIENT:JSON.stringify(assessor)};
- assert.deepEqual(configuredAutomationClients(bindings)[0].scopes,['jobs:plan']);assert.equal(configuredAutomationClients(bindings).length,2);
- assert.equal(configuredAutomationClients({...bindings,ASSESSOR_CLIENT:JSON.stringify({...assessor,scopes:['jobs:plan']})}),null);
- assert.equal(configuredAutomationClients({...bindings,ASSESSOR_CLIENT:JSON.stringify({...assessor,learnerIds:undefined})}),null);
- assert.equal(configuredAutomationClients({...bindings,ASSESSOR_CLIENT:JSON.stringify({...assessor,id:'planner'})}),null);
+ const bindings={AUTOMATION_CLIENTS:JSON.stringify([planner])};
+ assert.deepEqual(configuredAutomationClients(bindings)[0].scopes,['jobs:plan']);assert.equal(configuredAutomationClients(bindings).length,1);
 });

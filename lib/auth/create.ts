@@ -11,8 +11,6 @@ import { escapeHtml, sendAuthEmail } from "./email";
 export type HubAuthBindings = {
   DB: D1Database;
   MCP_ENABLED?: string;
-  MCP_EVENTS_ENABLED?: string;
-  HUB2_ENABLED?: string;
   APP_ORIGIN?: string;
   ENVIRONMENT?: string;
   BETTER_AUTH_SECRET?: string;
@@ -89,7 +87,7 @@ export function createHubAuth(bindings: HubAuthBindings) {
 
   return betterAuth({
     appName: "Learning Hub",
-    plugins: bindings.MCP_ENABLED === "true" && bindings.HUB2_ENABLED === "true" && appOrigin ? [jwt(), mcp({
+    plugins: bindings.MCP_ENABLED === "true" && appOrigin ? [jwt(), mcp({
       resource: appOrigin + "/mcp", loginPage: "/login", consentPage: "/connect/chatgpt",
       scopes: mcpScopes,
       allowDynamicClientRegistration: true, allowUnauthenticatedClientRegistration: true,

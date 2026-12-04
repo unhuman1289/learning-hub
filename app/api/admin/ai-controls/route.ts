@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 import { getHubUser } from '../../../../lib/auth/session';
 import { storage } from '../../../../db/storage';
 import { apiFailure, ApiError } from '../../../../lib/api-error';
-import { initializeAiControls, setAiControls } from '../../../../lib/ai-controls';
+import { setAiControls } from '../../../../lib/ai-controls';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -13,7 +13,6 @@ async function access() {
 }
 async function read() {
   const db=storage();
-  await initializeAiControls(db,env);
   const {results: controls=[]}=await db.prepare(`SELECT s.id,s.title,u.name AS learner_name,
     coalesce(c.tts_enabled,1) AS tts_enabled,c.updated_by,c.updated_at FROM subjects s JOIN user u ON u.id=s.learner_id
     LEFT JOIN ai_subject_controls c ON c.subject_id=s.id WHERE s.status<>'archived' ORDER BY u.name,s.title,s.id`).all();

@@ -37,15 +37,6 @@ test('retired v1 routes answer 410 in every environment',()=>{
  assert.equal(standaloneRequestGuard(new Request('https://example.test/api/automation/v2/jobs'),{ENVIRONMENT:'production'}),null);
 });
 
-test('Hub 2 APIs do not exist while Hub 2 is switched off', async () => {
-  const { hub2Guard } = await import('../build/worker-boundary.ts');
-  for (const path of ['/api/lessons/les_x', '/api/requests', '/api/disputes', '/api/admin/quality', '/api/uploads'])
-    assert.equal(hub2Guard(new Request('https://example.test' + path), {}).status, 404, path);
-  assert.equal(hub2Guard(new Request('https://example.test/api/lessons/les_x'), { HUB2_ENABLED: 'true' }), null);
-  for (const path of ['/api/daily', '/api/subjects', '/api/health', '/api/lessonsx'])
-    assert.equal(hub2Guard(new Request('https://example.test' + path), {}), null, path);
-});
-
 test('the worker runs the household gate before the app', () => {
   const source = readFileSync(new URL('../build/worker.ts', import.meta.url), 'utf8');
   // Direct MCP keeps its own OAuth checks; everything else passes the household gate before the app.

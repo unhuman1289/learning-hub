@@ -5,7 +5,7 @@ import { BLOCKED_SENTENCE, SentenceFilter } from './leak.ts';
 import { tutorContext } from './context.ts';
 
 export const TUTOR_BUSY = 'Gia sư đang bận, câu trả lời sẽ có trong bài';
-type Bindings = { ENVIRONMENT?:string; APP_ENV?:string; OPENAI_ENABLED?:string; OPENAI_SUBJECT_IDS?:string; OPENAI_TTS_SUBJECT_IDS?:string; OPENAI_API_KEY?:string; AI_QUEUE?:{send(body:unknown):Promise<unknown>} };
+type Bindings = { ENVIRONMENT?:string; APP_ENV?:string; OPENAI_ENABLED?:string; OPENAI_API_KEY?:string; AI_QUEUE?:{send(body:unknown):Promise<unknown>} };
 type Emit = (event:string, data:object) => void;
 type Fetcher = typeof fetch;
 

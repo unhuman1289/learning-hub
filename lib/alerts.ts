@@ -3,19 +3,36 @@ import { berlinDay, cutoffFor } from './daily-policy.ts';
 import { sendAuthEmail, type ResendBindings } from './auth/email.ts';
 import { sha256Hex } from './auth/automation.ts';
 import { dailySubjectEligibleSql } from './ai-jobs/daily-eligibility.ts';
+import { reconcileDailyCron } from './ai-jobs/daily-journal.ts';
 export type AlertBindings = ResendBindings & { AI_COST_ALERT_USD?: string; ADAPTIVE_PILOT_SUBJECT_ID?: string; ENVIRONMENT?: string };
 export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now = new Date()) {
   const day = berlinDay(now),
     conditions: { code: string; message: string }[] = [];
   const hour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', hourCycle: 'h23' }).format(now);
   if (hour >= '06') {
+    const journalTable=await db.prepare("SELECT 1 AS present FROM sqlite_schema WHERE type='table' AND name='daily_cron_runs'").first<{present:number}>();
+    if(journalTable) await reconcileDailyCron(db,now);
+    const savedJournal=journalTable ? await db.prepare('SELECT snapshot,status,outcome FROM daily_cron_runs WHERE learning_day=?').bind(day).first<{snapshot:string;status:string;outcome:string|null}>() : null;
+    const journal=savedJournal && !(savedJournal.outcome && JSON.parse(savedJournal.outcome).baselineMissing) ? savedJournal : null;
+    if(journalTable && (!journal || journal.status==='running' || journal.status==='failed' || journal.status==='pending'))
+      conditions.push({code:'nightly-check-missing',message:'Lượt kiểm tra lịch học chưa được xác nhận đầy đủ.'});
     const rows = await db
       .prepare(
-        `SELECT count(*) AS n FROM subjects s JOIN user u ON u.id=s.learner_id
-         WHERE ${dailySubjectEligibleSql} AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=s.learner_id
-           AND (j.subject_id=s.id OR j.subject_id IS NULL) AND j.learning_day=? AND j.kind='plan' AND j.purpose='daily' AND j.status='succeeded')`,
+        `SELECT count(*) AS n FROM ${journal ? "json_each(?) snapshot JOIN subjects s ON s.id=json_extract(snapshot.value,'$.subjectId') JOIN user u ON u.id=s.learner_id" : 'subjects s JOIN user u ON u.id=s.learner_id'}
+         WHERE ${journal ? "json_extract(snapshot.value,'$.eligible')=1 AND s.learner_id=json_extract(snapshot.value,'$.learnerId') AND s.status='active' AND u.status='active' AND s.system_kind IS NOT 'explore' AND (s.legacy_track IS NULL OR s.ai_enabled=1)" : dailySubjectEligibleSql} AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=s.learner_id
+           AND (j.subject_id=s.id OR j.subject_id IS NULL) AND j.learning_day=? AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
+           AND ((j.status='succeeded' AND EXISTS(SELECT 1 FROM learning_lessons l JOIN json_each(j.outcome,'$.subjects') o
+             JOIN json_each(o.value,'$.lessonIds') saved ON saved.value=l.id
+             WHERE l.origin_job_id=j.id AND l.user_id=s.learner_id AND l.subject_id=s.id AND json_extract(o.value,'$.subjectId')=s.id
+             AND l.assigned_date=j.learning_day AND (l.slot='primary' OR (l.slot='review' AND s.legacy_track IS NOT NULL
+               AND EXISTS(SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=s.id
+                 AND json_extract(c.value,'$.slot.eligibleForPrimary')=0)))))
+             OR (j.status IN ('succeeded','cancelled') AND (json_extract(j.context_snapshot,'$.adaptive.mode')='none' OR EXISTS(
+               SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=s.id AND json_extract(c.value,'$.slot.eligibleForPrimary')=0))
+               AND EXISTS(SELECT 1 FROM json_each(j.outcome,'$.subjects') o WHERE json_extract(o.value,'$.subjectId')=s.id
+                 AND json_extract(o.value,'$.status')='no_action'))))`,
       )
-      .bind(bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day), day)
+      .bind(...(journal ? [journal.snapshot] : [bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day)]), day)
       .first<{ n: number }>();
     if (rows?.n)
       conditions.push({ code: 'nightly-plan-missing', message: 'Có ' + rows.n + ' sổ chưa được soạn bài đêm qua. Bài đang học được giữ nguyên.' });
@@ -55,18 +72,21 @@ export async function sendAlertDigest(db: EvidenceDb, bindings: AlertBindings, n
   // Claim before sending; after an uncertain delivery nothing more is sent that day.
   let sent = false;
   for (const urgent of [true, false]) {
-    const selected = alerts.filter((a) => (a.code === 'nightly-plan-missing') === urgent);
+    const selected = alerts.filter((a) => (a.code === 'nightly-plan-missing' || a.code === 'nightly-check-missing') === urgent);
     if (!selected.length) continue;
-    const condition = urgent ? "code='nightly-plan-missing'" : "code<>'nightly-plan-missing'";
-    const changed = await db
+    const condition = urgent ? "code IN ('nightly-plan-missing','nightly-check-missing')" : "code NOT IN ('nightly-plan-missing','nightly-check-missing')";
+    const placeholders=selected.map(()=>'?').join(',');
+    const claimed = await db
       .prepare(
-        `UPDATE alert_events SET email_state='sending' WHERE learning_day=? AND email_state='pending' AND ${condition} AND NOT EXISTS(SELECT 1 FROM alert_events WHERE learning_day=? AND ${condition} AND email_state IN ('sending','failed'))`,
+        `UPDATE alert_events SET email_state='sending' WHERE learning_day=? AND email_state='pending' AND id IN (${placeholders}) AND NOT EXISTS(SELECT 1 FROM alert_events WHERE learning_day=? AND ${condition} AND email_state IN ('sending','failed')) RETURNING id,message`,
       )
-      .bind(day, day)
-      .run();
-    if (!changed.meta.changes) continue;
+      .bind(day,...selected.map(a=>a.id),day)
+      .all<{id:string;message:string}>();
+    const sending=claimed.results ?? [];
+    if (!sending.length) continue;
+    const sendingPlaceholders=sending.map(()=>'?').join(',');
     try {
-      const text = selected.map((a) => a.message).join('\n');
+      const text = sending.map((a) => a.message).join('\n');
       await sendAuthEmail(
         bindings,
         {
@@ -78,14 +98,14 @@ export async function sendAlertDigest(db: EvidenceDb, bindings: AlertBindings, n
         fetcher,
       );
       await db
-        .prepare(`UPDATE alert_events SET email_state='sent',sent_at=? WHERE learning_day=? AND email_state='sending' AND ${condition}`)
-        .bind(now.toISOString(), day)
+        .prepare(`UPDATE alert_events SET email_state='sent',sent_at=? WHERE learning_day=? AND email_state='sending' AND id IN (${sendingPlaceholders})`)
+        .bind(now.toISOString(), day,...sending.map(a=>a.id))
         .run();
       sent = true;
     } catch {
       await db
-        .prepare(`UPDATE alert_events SET email_state='failed' WHERE learning_day=? AND email_state='sending' AND ${condition}`)
-        .bind(day)
+        .prepare(`UPDATE alert_events SET email_state='failed' WHERE learning_day=? AND email_state='sending' AND id IN (${sendingPlaceholders})`)
+        .bind(day,...sending.map(a=>a.id))
         .run();
       return { sent, error: 'Email chưa được xác nhận; không tự gửi lại.' };
     }
