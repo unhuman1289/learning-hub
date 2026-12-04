@@ -35,7 +35,7 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
       .bind(...(journal ? [journal.snapshot] : [bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day)]), day)
       .first<{ n: number }>();
     if (rows?.n)
-      conditions.push({ code: 'nightly-plan-missing', message: 'Có ' + rows.n + ' sổ chưa được soạn bài đêm qua. Bài đang học được giữ nguyên.' });
+      conditions.push({ code: 'nightly-plan-missing', message: journal ? 'Có ' + rows.n + ' sổ chưa được soạn bài đêm qua. Bài đang học được giữ nguyên.' : 'Hiện có ' + rows.n + ' sổ đủ điều kiện chưa thấy bài theo lịch. Cần kiểm tra lượt đêm.' });
   }
   const failed = await db.prepare("SELECT count(*) AS n FROM ai_jobs WHERE learning_day=? AND status='failed'").bind(day).first<{ n: number }>();
   if (failed?.n) conditions.push({ code: 'job-failed', message: 'Có ' + failed.n + ' công việc xử lý thất bại. Xem nhật ký để kiểm tra.' });
