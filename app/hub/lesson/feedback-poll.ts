@@ -1,6 +1,7 @@
 /** Poll only while visible. The clock continues while hidden, but no requests are made. */
 export function startFeedbackPolling(options: {
   startedAt: number;
+  minimumDelay?: number;
   read: () => Promise<void>;
   visible: () => boolean;
   subscribe: (change: () => void) => () => void;
@@ -18,7 +19,7 @@ export function startFeedbackPolling(options: {
     if (disposed || inFlight || !options.visible()) return;
     const elapsed = Math.max(0, now() - options.startedAt);
     const delay = elapsed < 30_000 ? Math.min(2_000, 30_000 - elapsed) : 5_000;
-    timer = schedule(() => { timer = undefined; void run(); }, delay);
+    timer = schedule(() => { timer = undefined; void run(); }, Math.max(delay, options.minimumDelay ?? 0));
   };
   const run = async () => {
     if (disposed || inFlight || !options.visible()) return;

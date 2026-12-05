@@ -11,7 +11,7 @@ import { aacDurationMs } from '../lib/audio/aac.ts';
 const aac = readFileSync(new URL('./fixtures/audio/de-DE-f.aac', import.meta.url));
 import { saveDraft } from '../lib/lesson-v2/actions.ts';
 import { submitLesson } from '../lib/evidence/submit.ts';
-import { queueSubmission } from '../lib/ai-jobs/queue.ts';
+import { queueSubmission } from './legacy-assessment-job.mjs';
 import { readJob } from '../lib/ai-jobs/lease.ts';
 import { systemPrompt } from '../lib/ai/job.mjs';
 import { memoryDb } from './d1-adapter.mjs';

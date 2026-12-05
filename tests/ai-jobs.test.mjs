@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { memoryDb } from './d1-adapter.mjs';
-import { enqueue, queueSubmission, queueDaily, dispatchJob, queuePreparedDaily, recoverInitialPlans, recoverFailedPreparedDaily, recoverDailyFromSnapshot } from '../lib/ai-jobs/queue.ts';
+import { enqueue, queueDaily, dispatchJob, queuePreparedDaily, recoverInitialPlans, recoverFailedPreparedDaily, recoverDailyFromSnapshot } from '../lib/ai-jobs/queue.ts';
+import { queueSubmission } from './legacy-assessment-job.mjs';
 import { beginDailyCron, finishDailyCron, reconcileDailyCron, canRecoverDaily } from '../lib/ai-jobs/daily-journal.ts';
 import { refreshSkills } from '../lib/learner-model/nightly.ts';
 import { skillEvidence } from '../lib/learner-model/recompute.ts';
@@ -2301,10 +2302,11 @@ test('Queue drops only unsupported mastery proposals and saves the valid proposa
  assert.equal(state.mastery_source,'ai');assert.equal(state.mastery_reason,'valid proposal');
 });
 
-async function w7bDailyFixture(t) {
+async function w7bDailyFixture(t, pendingAssessment = false) {
   const { db, lesson } = await assigned();
   t.after(() => db.sqlite.close());
   const before = new Date('2026-11-19T21:00:00Z'), midnight = new Date('2026-11-19T23:00:00Z');
+  db.setSqlClock(before);
   const skill = db.sqlite.prepare('SELECT id FROM skills WHERE subject_id=?').get(subject).id;
   const roadmap = [{ title: 'Luyện tiếp', objective: 'Viết câu', situation: 'Công việc', skills: [skill], mode: 'new' }];
   db.sqlite.prepare('UPDATE subjects SET legacy_track=NULL,roadmap=? WHERE id=?').run(JSON.stringify(roadmap), subject);
@@ -2312,6 +2314,7 @@ async function w7bDailyFixture(t) {
     clientSubmissionId: crypto.randomUUID(), draftRevision: 0, stage: null, itemIds: null,
     answers: { i1: { answer: '["a"]' }, i3: { answer: 'Meine private Testantwort.' } },
   }, before);
+  if (!pendingAssessment) db.sqlite.prepare("UPDATE assessment_work SET phase='stopped',due_at=NULL,reason='fixture_terminal' WHERE submission_id=?").run(submission.id);
   const request = { ...input, capabilities: ['lesson-v3', 'adaptive-plan'] };
   const start = (jobId, at) => leaseJobs(db, client, { ...request, jobId }, 'test', at);
   const snapshot = async jobId => JSON.parse((await readJob(db, jobId)).context_snapshot);
@@ -2328,7 +2331,7 @@ async function w7bDailyFixture(t) {
 }
 
 test('W7b waits for assessment before leasing and prepares exactly once from the new revision', async t => {
-  const { db, submission, lesson, before, midnight, start, snapshot, draft } = await w7bDailyFixture(t);
+  const { db, submission, lesson, before, midnight, start, snapshot, draft } = await w7bDailyFixture(t, true);
   const assessment = await queueSubmission(db, {}, learner, submission.id, before);
   assert.ok(assessment);
   const daily = await queuePreparedDaily(db, {}, learner, lesson, before);

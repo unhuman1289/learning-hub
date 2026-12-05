@@ -1,6 +1,5 @@
 import { randomId, sha256Hex } from '../hash.ts';
 import { parseDraft } from '../lesson-v2/actions.ts';
-import {roadmapProgressWrite} from '../roadmap/progress.ts';
 import { recomputeSubmission } from '../learner-model/recompute.ts';
 import { ApiError } from '../api-error.ts';
 import type { Db } from '../subjects/service.ts';
@@ -11,6 +10,8 @@ import { containsContactDetails, containsPossibleClinicalIdentifier } from '../a
 import { autoGrade, autoGradeStructured } from './autograde.ts';
 import { hasLessonAnswer, parseStructuredAnswer } from '../lesson-v2/answer.ts';
 import { evidenceStrength } from './strength.ts';
+import { assessmentJoins, assessmentActiveSql, assessmentJobActiveSql, attemptAssessmentSql, missingAssessmentGradeSql, type AssessmentState } from '../ai-jobs/assessment-status.ts';
+import { submissionBatch } from './submission-batch.ts';
 export type EvidenceDb = Db & { batch(statements: unknown[]): Promise<unknown> };
 export type SubmissionInput = { clientSubmissionId: string; draftRevision: number; stage: string | null; itemIds: string[] | null; answers?: DraftAnswers };
 const stages = ['retrieval', 'guided', 'independent', 'analyze', 'output', 'check'];
@@ -56,202 +57,240 @@ export function hiddenCorrection(a: Record<string, unknown>, lessonSupport: Reco
   const revealed = (a.attempt_no as number) > 1 || a.support === 'solution' || lessonSupport[a.item_id as string] === 'solution';
   return wrong && !revealed ? { correction: null, correctionHidden: true } : { correctionHidden: false };
 }
-export async function readSubmission(db: Db, learnerId: string, id: string) {
+async function readSubmittedLesson(db: Db, learnerId: string, id: string) {
   const row = await db
-    .prepare("SELECT s.id,s.lesson_id,nullif(s.stage,'whole-lesson') AS stage,s.status,s.created_at,s.graded_at,j.status AS job_status FROM submissions s LEFT JOIN ai_jobs j ON j.id=s.ai_job_id WHERE s.id=? AND s.learner_id=?")
+    .prepare(`SELECT s.id,s.lesson_id,nullif(s.stage,'whole-lesson') AS stage,s.status,s.created_at,s.graded_at,
+      l.support,l.draft_revision,l.draft,l.completed_at,assess_job.status AS job_status,assess_job.trigger AS job_trigger,
+      CASE WHEN assess_job.status='succeeded' THEN json_extract(assess_job.outcome,'$.summary') END AS summary
+      FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id AND l.user_id=s.learner_id
+      ${assessmentJoins('s', 'l.subject_id')} WHERE s.id=? AND s.learner_id=?`)
     .bind(id, learnerId)
     .first<Record<string, unknown>>();
   if (!row) throw new ApiError(404, 'Không tìm thấy lượt nộp.');
   const { results = [] } = await db
     .prepare(
       `SELECT a.id,a.item_id,a.answer,a.attachment_ids,a.attempt_no,a.retry_of,a.support,a.status,
- g.result,g.score,g.feedback,g.correction,
+ g.result,g.score,g.feedback,g.correction,${attemptAssessmentSql('a')} AS assessment_state,coalesce(${assessmentJobActiveSql},0) AS job_active,
  (SELECT json_object('id',d.id,'status',d.status,'note',d.resolution_note) FROM disputes d WHERE d.attempt_id=a.id ORDER BY d.created_at DESC LIMIT 1) AS dispute
- FROM attempts a LEFT JOIN grades g ON g.id=a.current_grade_id WHERE a.submission_id=? AND a.learner_id=? ORDER BY a.rowid`,
+ FROM attempts a JOIN submissions s ON s.id=a.submission_id LEFT JOIN grades g ON g.id=a.current_grade_id
+ ${assessmentJoins('s','a.subject_id')} WHERE a.submission_id=? AND a.learner_id=? ORDER BY a.rowid`,
     )
     .bind(id, learnerId)
     .all<Record<string, unknown>>();
-  const lesson = await db
-    .prepare('SELECT support FROM learning_lessons WHERE id=? AND user_id=?')
-    .bind(row.lesson_id, learnerId)
-    .first<{ support: string }>();
-  const support = JSON.parse(lesson?.support ?? '{}') as Record<string, string>;
-  return {
-    ...row,
-    id: String(row.id),
-    job_status: row.job_status as string | null,
-    attempts: results.map((a) => ({
+  const { support: rawSupport, draft_revision, draft, completed_at, job_trigger, ...submission } = row;
+  const support = JSON.parse(String(rawSupport ?? '{}')) as Record<string, string>;
+  let aiPending = false;
+  const attempts = results.map(({ job_active, ...a }) => {
+    aiPending ||= job_active === 1;
+    return {
       ...a,
       ...hiddenCorrection(a, support),
       attachmentIds: JSON.parse(a.attachment_ids as string),
       dispute: a.dispute ? (JSON.parse(a.dispute as string) as { id: string; status: string; note: string | null }) : null,
       strength: a.result ? evidenceStrength(a.result as 'correct', a.support as 'none', a.attempt_no as number) : null,
-    })),
+    };
+  });
+  return {
+    draft: JSON.parse(String(draft)) as DraftAnswers,
+    completedAt: completed_at as string | null,
+    submission: {
+      ...submission,
+      id: String(row.id),
+      draftRevision: Number(draft_revision),
+      aiPending,
+      assessmentState: submissionAssessmentState(results),
+      eta: job_trigger === 'deferred' ? 'tomorrow' : 'soon',
+      attempts,
+    },
   };
 }
-/** Key, revision and retry gates must come from the same database snapshot. */
-export async function reconcileLessonSubmission(db: Db, learnerId: string, lessonId: string, key: string) {
-  const row = await db.prepare(`
-    SELECT l.draft_revision, l.draft, l.completed_at,
-      s.id AS submission_id, s.lesson_id AS submitted_lesson, s.request_hash,
-      EXISTS(
-        SELECT 1 FROM attempts a
-        JOIN submissions prior ON prior.id=a.submission_id
-        LEFT JOIN ai_jobs j ON j.id=prior.ai_job_id
-        WHERE a.lesson_id=l.id AND a.learner_id=l.user_id AND a.status='pending'
-          AND (j.status IS NULL OR j.status NOT IN ('cancelled','failed','expired'))
-          AND a.attempt_no=(SELECT max(b.attempt_no) FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id)
-      ) AS grading_pending
-    FROM learning_lessons l
-    LEFT JOIN submissions s ON s.learner_id=l.user_id AND s.client_submission_id=?
-    WHERE l.id=? AND l.user_id=? AND l.package_version IN ('2','3')
-  `).bind(key, lessonId, learnerId).first<{
-    draft_revision: number; draft: string; completed_at: string | null;
-    submission_id: string | null; submitted_lesson: string | null; request_hash: string | null; grading_pending: number;
-  }>();
-  if (!row) throw new ApiError(404, 'Không tìm thấy bài.');
-  const found = row.submitted_lesson === lessonId ? row.submission_id : null;
-  return {
-    draftRevision: row.draft_revision,
-    draft: JSON.parse(row.draft),
-    completedAt: row.completed_at,
-    gradingPending: !!row.grading_pending,
-    keyConflict: !!row.submission_id && !found,
-    requestHash: found ? row.request_hash : null,
-    submission: found ? { ...await readSubmission(db, learnerId, found), replayed: true } : null,
-  };
+
+export async function readSubmission(db: Db, learnerId: string, id: string) {
+  return (await readSubmittedLesson(db, learnerId, id)).submission;
+}
+
+function submissionAssessmentState(attempts: Record<string, unknown>[]): AssessmentState {
+  for (const state of ['grading', 'handoff', 'incomplete'] as const) {
+    if (attempts.some(attempt => attempt.assessment_state === state)) return state;
+  }
+  return 'ready';
 }
 /** Saved feedback history. A cancelled/pending retry never hides previously graded submissions. */
 export async function readLessonSubmissions(db:Db,learnerId:string,lessonId:string){
  const owner=await db.prepare("SELECT id,support FROM learning_lessons WHERE id=? AND user_id=? AND package_version IN ('2','3')").bind(lessonId,learnerId).first<{id:string;support:string|null}>();
  if(!owner)throw new ApiError(404,'Không tìm thấy bài.');
  const support=JSON.parse(owner.support??'{}') as Record<string,string>;
- const {results:rows=[]}=await db.prepare(`SELECT s.id,nullif(s.stage,'whole-lesson') AS stage,s.status,s.created_at,j.status AS job_status,CASE WHEN j.status='succeeded' THEN json_extract(j.outcome,'$.summary') END AS summary FROM submissions s LEFT JOIN ai_jobs j ON j.id=s.ai_job_id WHERE s.lesson_id=? AND s.learner_id=? AND (s.id IN (SELECT id FROM submissions WHERE lesson_id=s.lesson_id AND learner_id=s.learner_id ORDER BY created_at DESC,rowid DESC LIMIT 30) OR EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND (SELECT count(*) FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id AND b.attempt_no>a.attempt_no)<2) OR EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND a.current_grade_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id AND b.current_grade_id IS NOT NULL AND b.attempt_no>a.attempt_no))) ORDER BY s.created_at DESC,s.rowid DESC`).bind(lessonId,learnerId).all<Record<string,unknown>>();
+ const {results:rows=[]}=await db.prepare(`SELECT s.id,nullif(s.stage,'whole-lesson') AS stage,s.status,s.created_at,assess_job.status AS job_status,CASE WHEN assess_job.status='succeeded' THEN json_extract(assess_job.outcome,'$.summary') END AS summary FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id ${assessmentJoins('s','l.subject_id')} WHERE s.lesson_id=? AND s.learner_id=? AND (s.id IN (SELECT id FROM submissions WHERE lesson_id=s.lesson_id AND learner_id=s.learner_id ORDER BY created_at DESC,rowid DESC LIMIT 30) OR EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND (SELECT count(*) FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id AND b.attempt_no>a.attempt_no)<2) OR EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND a.current_grade_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id AND b.current_grade_id IS NOT NULL AND b.attempt_no>a.attempt_no))) ORDER BY s.created_at DESC,s.rowid DESC`).bind(lessonId,learnerId).all<Record<string,unknown>>();
  if(!rows.length)return [];
- const {results:attempts=[]}=await db.prepare(`SELECT a.submission_id,a.id,a.item_id,a.answer,a.attachment_ids,a.attempt_no,a.support,a.status,g.result,g.score,g.feedback,g.correction,
+ const {results:attempts=[]}=await db.prepare(`SELECT a.submission_id,a.id,a.item_id,a.answer,a.attachment_ids,a.attempt_no,a.support,a.status,g.result,g.score,g.feedback,g.correction,${attemptAssessmentSql('a')} AS assessment_state,
  (SELECT json_object('id',d.id,'status',d.status,'note',d.resolution_note) FROM disputes d WHERE d.attempt_id=a.id ORDER BY d.created_at DESC LIMIT 1) AS dispute
- FROM attempts a LEFT JOIN grades g ON g.id=a.current_grade_id WHERE a.lesson_id=? AND a.learner_id=? AND a.submission_id IN (SELECT value FROM json_each(?)) ORDER BY a.rowid`).bind(lessonId,learnerId,JSON.stringify(rows.map(r=>r.id))).all<Record<string,unknown>>();
- return rows.map(row=>({...row,id:String(row.id),attempts:attempts.filter(a=>a.submission_id===row.id).map(a=>({...a,...hiddenCorrection(a,support),attachmentIds:JSON.parse(String(a.attachment_ids)),dispute:a.dispute?JSON.parse(String(a.dispute)):null}))}));
+ FROM attempts a JOIN submissions s ON s.id=a.submission_id LEFT JOIN grades g ON g.id=a.current_grade_id ${assessmentJoins('s','a.subject_id')} WHERE a.lesson_id=? AND a.learner_id=? AND a.submission_id IN (SELECT value FROM json_each(?)) ORDER BY a.rowid`).bind(lessonId,learnerId,JSON.stringify(rows.map(r=>r.id))).all<Record<string,unknown>>();
+ return rows.map(row=>{
+ const entries = attempts.filter(a=>a.submission_id===row.id);
+ return {...row,id:String(row.id),assessmentState:submissionAssessmentState(entries),attempts:entries.map(a=>({...a,...hiddenCorrection(a,support),attachmentIds:JSON.parse(String(a.attachment_ids)),dispute:a.dispute?JSON.parse(String(a.dispute)):null}))};
+ });
 }
-export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: string, input: SubmissionInput, now = new Date()) {
-  const hash = await requestHash(input);
-  const existing = await db
-    .prepare('SELECT id,lesson_id,request_hash FROM submissions WHERE learner_id=? AND client_submission_id=?')
-    .bind(learnerId, input.clientSubmissionId)
-    .first<{ id: string; lesson_id: string; request_hash: string }>();
-  if (existing) {
-    if (existing.lesson_id !== lessonId || existing.request_hash !== hash) throw new ApiError(409, 'Mã lượt nộp đã dùng với dữ liệu khác.', 'submission_conflict');
-    return { ...(await readSubmission(db, learnerId, existing.id)), replayed: true };
+type SavedKey = { id: string; lesson_id: string; request_hash: string };
+type LatestAttempt = {
+  item_id: string; id: string; attempt_no: number; answer: string; attachment_ids: string;
+  status: string; support: string; result: string | null; has_correction: number | null;
+  current_grade_id: string | null; assessment_state: AssessmentState;
+};
+type ItemKey = { item_id: string; stage: string };
+type ItemPayload = { item_id: string; payload: string; skill_ids: string; activity: string };
+
+const revisionConflict = () => new ApiError(409, 'Nháp đã thay đổi. Lưu lại nháp trước khi nộp.', 'revision_conflict');
+const differentSubmission = () => new ApiError(409, 'Có lượt nộp khác vừa ghi. Tải kết quả trước khi thử lại.', 'submission_conflict');
+const completedConflict = () => new ApiError(409, 'Bỏ dấu đã học trước khi nộp sửa lại.', 'lesson_completed');
+const gradingConflict = () => new ApiError(409, 'Lượt trước đang chờ chấm.', 'assessment_pending');
+const rateLimited = () => new ApiError(429, 'Bạn vừa nộp nhiều lần. Thử lại sau một phút.', 'submission_rate_limit');
+
+function findSaved(db: Db, learnerId: string, key: string) {
+  return db.prepare('SELECT id,lesson_id,request_hash FROM submissions WHERE learner_id=? AND client_submission_id=?')
+    .bind(learnerId, key).first<SavedKey>();
+}
+
+// Through the primary key and attempt number index, at most one latest attempt is read per item.
+const latestAttemptSql = (item: string, lesson: string, learner: string) =>
+  `SELECT id FROM attempts WHERE lesson_id=${lesson} AND item_id=${item} AND learner_id=${learner}
+    ORDER BY attempt_no DESC LIMIT 1`;
+
+const pendingLessonSql = (lesson: string, learner: string) => `EXISTS(
+  SELECT 1 FROM lesson_items i JOIN attempts a ON a.id=(${latestAttemptSql('i.item_id', 'i.lesson_id', 'i.learner_id')})
+  JOIN submissions s ON s.id=a.submission_id ${assessmentJoins('s','a.subject_id')}
+  WHERE i.lesson_id=${lesson} AND i.learner_id=${learner}
+    AND ${missingAssessmentGradeSql('a')} AND ${assessmentActiveSql}
+)`;
+
+async function readItemPayloads(db: Db, lessonId: string, learnerId: string, ids: string[]) {
+  if (!ids.length) return [];
+  const query = `FROM json_each(?) keys CROSS JOIN lesson_items i
+     ON i.lesson_id=? AND i.item_id=keys.value AND i.learner_id=?`;
+  const bytesSql = 'length(CAST(i.payload AS BLOB))+length(CAST(i.skill_ids AS BLOB))+length(CAST(i.activity AS BLOB))';
+  const keys = JSON.stringify(ids);
+  const size = await db.prepare(`SELECT sum(${bytesSql}) AS bytes ${query}`)
+    .bind(keys, lessonId, learnerId).first<{ bytes: number | null }>();
+  const select = 'SELECT i.item_id,i.payload,i.skill_ids,i.activity';
+  if ((size?.bytes ?? 0) <= 128 * 1024) {
+    const { results = [] } = await db.prepare(`${select} ${query} ORDER BY CAST(keys.key AS INTEGER)`)
+      .bind(keys, lessonId, learnerId).all<ItemPayload>();
+    return results;
   }
+  // An oversized legacy item still follows the saved-pack grading contract.
+  const chunks: string[][] = [];
+  const { results: sizes = [] } = await db.prepare(`SELECT i.item_id,${bytesSql} AS bytes
+    ${query} ORDER BY CAST(keys.key AS INTEGER)`).bind(keys, lessonId, learnerId).all<{ item_id: string; bytes: number }>();
+  let chunk: string[] = [];
+  let bytes = 0;
+  for (const row of sizes) {
+    if (chunk.length && bytes + row.bytes > 128 * 1024) {
+      chunks.push(chunk);
+      chunk = [];
+      bytes = 0;
+    }
+    chunk.push(row.item_id);
+    bytes += row.bytes;
+  }
+  if (chunk.length) chunks.push(chunk);
+  const results: ItemPayload[] = [];
+  for (const ids of chunks) {
+    const page = await db.prepare(`${select} ${query} ORDER BY CAST(keys.key AS INTEGER)`)
+      .bind(JSON.stringify(ids), lessonId, learnerId).all<ItemPayload>();
+    results.push(...(page.results ?? []));
+  }
+  return results;
+}
+
+export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: string, input: SubmissionInput, now = new Date(), postCommitDb = db) {
+  const hash = await requestHash(input);
+  const respond = async (saved: SavedKey, replayed: boolean) => {
+    if (saved.lesson_id !== lessonId || saved.request_hash !== hash)
+      throw new ApiError(409, 'Mã lượt nộp đã dùng với dữ liệu khác.', 'submission_conflict');
+    const { submission, draft, completedAt } = await readSubmittedLesson(db, learnerId, saved.id);
+    return { ...submission, replayed, draft, completedAt };
+  };
+  const existing = await findSaved(db, learnerId, input.clientSubmissionId);
+  if (existing) return respond(existing, true);
+
   const since = new Date(now.getTime() - 60000).toISOString();
-  const [lesson, rate, { results: all = [] }, { results: latest = [] }] = await Promise.all([
-    db
-    .prepare(
-      `SELECT l.subject_id,l.payload,l.draft,l.draft_revision,l.support,l.listen_log,l.kind,l.completed_at,s.sensitivity,
-        (SELECT json_type(preferences,'$.replaceAudioWithText') FROM learner_settings WHERE user_id=l.user_id) AS text_preference
-        FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id WHERE l.id=? AND l.user_id=? AND l.package_version IN ('2','3')`,
-    )
-    .bind(lessonId, learnerId)
-    .first<{
-      subject_id: string;
-      payload: string;
-      draft: string;
-      draft_revision: number;
-      support: string;
-      listen_log: string;
-      text_preference: string | null;
-      kind: string;
-      completed_at: string | null;
-      sensitivity: 'normal' | 'clinical' | 'child_dev';
-    }>(),
-    db
-    .prepare('SELECT COUNT(*) AS n FROM submissions WHERE learner_id=? AND created_at>?')
-    .bind(learnerId, since)
-    .first<{ n: number }>(),
-    db
-    .prepare('SELECT item_id,stage,payload,skill_ids,activity FROM lesson_items WHERE lesson_id=? AND learner_id=?')
-    .bind(lessonId, learnerId)
-    .all<{ item_id: string; stage: string; payload: string; skill_ids: string; activity: string }>(),
-    db
-    .prepare(
-      `SELECT a.item_id,a.id,a.attempt_no,a.answer,a.attachment_ids,a.status,a.support,g.result,g.correction,
-        CASE WHEN j.status IN ('cancelled','failed','expired') THEN 1 ELSE 0 END AS grading_stopped
-       FROM attempts a LEFT JOIN grades g ON g.id=a.current_grade_id
-       LEFT JOIN submissions s ON s.id=a.submission_id LEFT JOIN ai_jobs j ON j.id=s.ai_job_id
-       WHERE a.lesson_id=? AND a.learner_id=? AND a.attempt_no=(SELECT max(attempt_no) FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id)`,
-    )
-    .bind(lessonId, learnerId)
-    .all<{ item_id: string; id: string; attempt_no: number; answer: string; attachment_ids: string; status: string; support: string; result: string | null; correction: string | null; grading_stopped: number }>(),
+  const wholeLesson = input.stage == null && input.itemIds == null;
+  const [lesson, { results: all = [] }] = await Promise.all([
+    db.prepare(`SELECT l.subject_id,json_extract(l.payload,'$.gradingMode') AS grading_mode,l.draft,l.draft_revision,
+      l.support,l.listen_log,l.kind,l.completed_at,s.sensitivity,
+      (SELECT json_type(preferences,'$.replaceAudioWithText') FROM learner_settings WHERE user_id=l.user_id) AS text_preference,
+      (SELECT count(*) FROM submissions WHERE learner_id=l.user_id AND created_at>?) AS recent
+      FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id
+      WHERE l.id=? AND l.user_id=? AND l.package_version IN ('2','3')`)
+      .bind(since, lessonId, learnerId).first<{
+        subject_id: string; grading_mode: string | null; draft: string; draft_revision: number; support: string;
+        listen_log: string; text_preference: string | null; kind: string; completed_at: string | null;
+        sensitivity: 'normal' | 'clinical' | 'child_dev'; recent: number;
+      }>(),
+    db.prepare('SELECT item_id,stage FROM lesson_items WHERE lesson_id=? AND learner_id=? ORDER BY item_id')
+      .bind(lessonId, learnerId).all<ItemKey>(),
   ]);
   if (!lesson) throw new ApiError(404, 'Không tìm thấy bài.');
-  if (lesson.completed_at) throw new ApiError(409, 'Bỏ dấu đã học trước khi nộp sửa lại.', 'lesson_completed');
-  if (lesson.draft_revision !== input.draftRevision) throw new ApiError(409, 'Nháp đã thay đổi. Lưu lại nháp trước khi nộp.', 'revision_conflict');
-  if ((rate?.n ?? 0) >= 30) throw new ApiError(429, 'Bạn vừa nộp nhiều lần. Thử lại sau một phút.');
-  const wholeLesson = input.stage == null && input.itemIds == null;
-  if (!wholeLesson && JSON.parse(lesson.payload).gradingMode === 'whole-lesson')
-    throw new ApiError(400, 'Bài này cần nộp cả lượt ở cuối bài.');
-  if (wholeLesson && latest.some(attempt => attempt.status === 'pending' && !attempt.grading_stopped))
-    throw new ApiError(409, 'Lượt trước đang chờ chấm.', 'grading_pending');
-  let selected = all.filter((row) => (!input.stage || row.stage === input.stage) && (!input.itemIds || input.itemIds.includes(row.item_id)));
+  // A concurrent request with this key may have committed between the first read and preflight.
+  if (lesson.completed_at || lesson.draft_revision !== input.draftRevision || lesson.recent >= 30) {
+    const saved = await findSaved(db, learnerId, input.clientSubmissionId);
+    if (saved) return respond(saved, true);
+    if (lesson.completed_at) throw completedConflict();
+    if (lesson.draft_revision !== input.draftRevision) throw revisionConflict();
+    throw rateLimited();
+  }
+  if (!wholeLesson && lesson.grading_mode === 'whole-lesson') throw new ApiError(400, 'Bài này cần nộp cả lượt ở cuối bài.');
+  let selected = all.filter(row => (!input.stage || row.stage === input.stage) && (!input.itemIds || input.itemIds.includes(row.item_id)));
   if (!selected.length || (input.itemIds && selected.length !== input.itemIds.length))
     throw new ApiError(400, 'Câu không thuộc bài hoặc giai đoạn này.');
-  if (input.answers && Object.keys(input.answers).some(item => !all.some(row => row.item_id === item)))
+  const itemKeys = new Set(all.map(row => row.item_id));
+  if (input.answers && Object.keys(input.answers).some(item => !itemKeys.has(item)))
     throw new ApiError(400, 'Nháp có câu không thuộc bài này.');
-  const draft = input.answers ?? JSON.parse(lesson.draft) as DraftAnswers,
-    support = JSON.parse(lesson.support) as Record<string, RevealLevel>;
+  const selectedKeys = JSON.stringify(selected.map(row => row.item_id));
+  const { results: latest = [] } = await db.prepare(`SELECT a.item_id,a.id,a.attempt_no,a.answer,a.attachment_ids,a.status,
+      a.support,a.current_grade_id,g.result,g.correction<>'' AS has_correction,${attemptAssessmentSql('a')} AS assessment_state
+      FROM json_each(?1) keys CROSS JOIN attempts a ON a.id=(${latestAttemptSql('keys.value', '?2', '?3')})
+      JOIN submissions s ON s.id=a.submission_id LEFT JOIN grades g ON g.id=a.current_grade_id
+      ${assessmentJoins('s','a.subject_id')}`).bind(selectedKeys, lessonId, learnerId).all<LatestAttempt>();
+  const previousByItem = new Map(latest.map(attempt => [attempt.item_id, attempt]));
+  const draft = input.answers ?? JSON.parse(lesson.draft) as DraftAnswers;
+  const support = JSON.parse(lesson.support) as Record<string, RevealLevel>;
   const plays = JSON.parse(lesson.listen_log) as Record<string, number>;
   if (wholeLesson) {
+    if (latest.some(attempt => attempt.assessment_state === 'grading' || attempt.assessment_state === 'handoff')) {
+      const saved = await findSaved(db, learnerId, input.clientSubmissionId);
+      if (saved) return respond(saved, true);
+      throw gradingConflict();
+    }
     selected = selected.filter(row => {
-      const previous = latest.find(attempt => attempt.item_id === row.item_id);
-      return !previous || (previous.status === 'pending' && !!previous.grading_stopped) || (draft[row.item_id]?.answer ?? '') !== previous.answer ||
+      const previous = previousByItem.get(row.item_id);
+      return !previous || previous.assessment_state === 'incomplete' || (draft[row.item_id]?.answer ?? '') !== previous.answer ||
         JSON.stringify(draft[row.item_id]?.attachmentIds ?? []) !== previous.attachment_ids ||
         (support[row.item_id] === 'solution' && previous.support !== 'solution');
     });
-    if (!selected.length) throw new ApiError(400, 'Chưa có câu mới hoặc câu đã sửa để nộp.');
+    if (!selected.length) {
+      const saved = await findSaved(db, learnerId, input.clientSubmissionId);
+      if (saved) return respond(saved, true);
+      throw new ApiError(400, 'Chưa có câu mới hoặc câu đã sửa để nộp.');
+    }
   }
-  const id = makeId('subm_'),
-    stamp = now.toISOString();
-  const attachmentIds = selected.flatMap(row => draft[row.item_id]?.attachmentIds ?? []);
-  const { results: availablePhotos = [] } = attachmentIds.length
-    ? await db.prepare('SELECT id FROM attachments WHERE learner_id=? AND deleted_at IS NULL AND expires_at>? AND id IN (SELECT value FROM json_each(?))')
-      .bind(learnerId, stamp, JSON.stringify(attachmentIds)).all<{ id: string }>()
-    : {};
-  const ownedPhotos = new Set(availablePhotos.map(photo => photo.id));
-  const gate = 'EXISTS(SELECT 1 FROM submissions WHERE id=?)';
-  const statements = [
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
- SELECT ?,?,?,?,?,?,'grading',? WHERE EXISTS(SELECT 1 FROM learning_lessons WHERE id=? AND user_id=? AND draft_revision=? AND support=? AND listen_log=? AND completed_at IS NULL
-   AND (SELECT json_type(preferences,'$.replaceAudioWithText') FROM learner_settings WHERE user_id=?) IS ?)
- AND (SELECT COUNT(*) FROM submissions WHERE learner_id=? AND created_at>?)<30`,
-      )
-      .bind(
-        id,
-        learnerId,
-        lessonId,
-        wholeLesson ? 'whole-lesson' : input.stage,
-        input.clientSubmissionId,
-        hash,
-        stamp,
-        lessonId,
-        learnerId,
-        input.draftRevision,
-        lesson.support,
-        lesson.listen_log,
-        learnerId,
-        lesson.text_preference,
-        learnerId,
-        since,
-      ),
-  ];
-  if (input.answers) {
-    statements.push(db.prepare(`UPDATE learning_lessons SET draft=?, draft_revision=draft_revision+1, updated=?
-      WHERE id=? AND user_id=? AND ${gate}`)
-      .bind(JSON.stringify(draft), stamp, lessonId, learnerId, id));
-  }
-  let pending = false;
-  for (const row of selected) {
+
+  const payloadIds = selected.filter(({ item_id }) => !wholeLesson
+    || support[item_id] === 'solution' || (draft[item_id]?.answer ?? '').trim() || draft[item_id]?.attachmentIds?.length)
+    .map(row => row.item_id);
+  const id = makeId('subm_'), stamp = now.toISOString(), day = berlinDay(now);
+  const attachmentIds = payloadIds.flatMap(item => draft[item]?.attachmentIds ?? []);
+  const [payloads, photoQuery] = await Promise.all([
+    readItemPayloads(db, lessonId, learnerId, payloadIds),
+    attachmentIds.length
+      ? db.prepare('SELECT id FROM attachments WHERE learner_id=? AND deleted_at IS NULL AND expires_at>? AND id IN (SELECT value FROM json_each(?))')
+        .bind(learnerId, stamp, JSON.stringify(attachmentIds)).all<{ id: string }>()
+      : { results: [] },
+  ]);
+  if (payloads.length !== payloadIds.length) throw differentSubmission();
+  const ownedPhotos = new Set(photoQuery.results?.map(photo => photo.id));
+  let pending = false, vision = false, incorrect = 0;
+  const attempts = [], grades = [];
+  for (const row of payloads) {
     const item = JSON.parse(row.payload) as LessonItemAny,
       answer = draft[row.item_id]?.answer ?? '',
       photos = draft[row.item_id]?.attachmentIds ?? [];
@@ -265,9 +304,9 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     if (containsContactDetails(answer) || containsPossibleClinicalIdentifier(answer, lesson.sensitivity))
       throw new ApiError(400, 'Bài làm có thể chứa thông tin định danh. Hãy dùng ví dụ giả lập.');
     if (photos.some(photo => !ownedPhotos.has(photo))) throw new ApiError(400, 'Ảnh không thuộc người học hoặc đã hết hạn.');
-    const previous = latest.find((attempt) => attempt.item_id === row.item_id);
+    const previous = previousByItem.get(row.item_id);
     // Only a correction actually shown (or a manually revealed solution) counts as solution support.
-    const shownCorrection = previous?.correction && previous.result !== 'correct' && !hiddenCorrection(previous, support).correctionHidden;
+    const shownCorrection = previous?.has_correction && previous.result !== 'correct' && !hiddenCorrection(previous, support).correctionHidden;
     const itemSupport = shownCorrection ? 'solution' : (support[row.item_id] ?? 'none');
     const stimulus = item.audio && lesson.text_preference !== 'true' && plays[row.item_id] > 0 ? 'audio' : 'text';
     const attemptId = makeId('att_'),
@@ -279,35 +318,13 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
         ? autoGrade(key, answer, item.audio?.lang) : autoGradeStructured(key, answer)
       : null;
     if (!grade) pending = true;
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,retry_of,answer,attachment_ids,support,context,status,current_grade_id,day,created_at,stimulus)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${gate}`,
-        )
-        .bind(
-          attemptId,
-          id,
-          learnerId,
-          lessonId,
-          row.item_id,
-          lesson.subject_id,
-          row.skill_ids,
-          row.activity,
-          number,
-          previous?.id ?? null,
-          answer,
-          JSON.stringify(photos),
-          itemSupport,
-          lesson.kind === 'review' ? 'review' : 'lesson',
-          grade ? 'graded' : 'pending',
-          grade ? gradeId : null,
-          berlinDay(now),
-          stamp,
-          stimulus,
-          id,
-        ),
-    );
+    vision ||= photos.length > 0;
+    attempts.push([
+      attemptId, id, learnerId, lessonId, row.item_id, lesson.subject_id, row.skill_ids, row.activity,
+      number, previous?.id ?? null, answer, JSON.stringify(photos), itemSupport,
+      lesson.kind === 'review' ? 'review' : 'lesson', grade ? 'graded' : 'pending',
+      grade ? gradeId : null, day, stamp, stimulus,
+    ]);
     if (grade) {
       const choiceAnswer = item.input === 'choice' ? answer.trim() : '';
       const decoded = parseStructuredAnswer(choiceAnswer);
@@ -318,44 +335,93 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
               .filter((c) => c.errorLabel && chosen.includes(c.id))
               .map((c) => ({ skillId: item.skills[0], label: c.errorLabel, category: 'unknown', evidence: answer.slice(0, 200) }))
           : [];
-      statements.push(
-        db
-          .prepare(
-            `INSERT INTO grades(id,attempt_id,grader,result,score,feedback,correction,errors,created_at) SELECT ?,?,'auto',?,?,?,?,?,? WHERE ${gate}`,
-          )
-          .bind(gradeId, attemptId, grade.result, grade.score, grade.feedback, item.solution, JSON.stringify(labels), stamp, id),
-      );
+      incorrect += Number(grade.result === 'incorrect');
+      grades.push([gradeId, attemptId, 'auto', grade.result, grade.score, grade.feedback, item.solution, JSON.stringify(labels), stamp]);
     }
   }
-  statements.push(
-    db.prepare('UPDATE submissions SET status=?,graded_at=? WHERE id=?').bind(pending ? 'deferred' : 'graded', pending ? null : stamp, id),
-    roadmapProgressWrite(db,learnerId,lessonId,now,gate,[id]),
-  );
+
+  // Check attempt identities as well as the draft. Stage-only calls can submit without changing the draft revision.
+  const versions = JSON.stringify(selected.map(({ item_id }) => {
+    const previous = previousByItem.get(item_id);
+    return [item_id, previous?.id ?? null, previous?.current_grade_id ?? null, previous?.status ?? null];
+  }));
+  const insert = db.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    SELECT ?1,?2,?3,?4,?5,?6,'grading',?7
+    WHERE EXISTS(SELECT 1 FROM learning_lessons WHERE id=?3 AND user_id=?2 AND draft_revision=?8
+      AND support=?9 AND listen_log=?10 AND completed_at IS NULL
+      AND (SELECT json_type(preferences,'$.replaceAudioWithText') FROM learner_settings WHERE user_id=?2) IS ?11)
+    AND (SELECT count(*) FROM submissions WHERE learner_id=?2 AND created_at>?12)<30
+    AND (?13=0 OR NOT ${pendingLessonSql('?3', '?2')})
+    AND NOT EXISTS(SELECT 1 FROM json_each(?14) expected
+      LEFT JOIN attempts a ON a.id=(${latestAttemptSql("json_extract(expected.value,'$[0]')", '?3', '?2')})
+      WHERE a.id IS NOT json_extract(expected.value,'$[1]') OR a.current_grade_id IS NOT json_extract(expected.value,'$[2]')
+        OR a.status IS NOT json_extract(expected.value,'$[3]'))
+    ON CONFLICT(learner_id,client_submission_id) DO NOTHING`)
+    .bind(id, learnerId, lessonId, wholeLesson ? 'whole-lesson' : input.stage, input.clientSubmissionId,
+      hash, stamp, input.draftRevision, lesson.support, lesson.listen_log, lesson.text_preference, since, Number(wholeLesson), versions);
+  let commitError: unknown;
   try {
-    await db.batch(statements);
+    await db.batch(submissionBatch(db, {
+      insert, id, token: makeId('submit_'), learnerId, lessonId, subjectId: lesson.subject_id,
+      clientKey: input.clientSubmissionId, hash, draft: input.answers ? JSON.stringify(draft) : null,
+      revision: input.draftRevision, now, pending, vision, attempts, grades,
+      work: pending || (lesson.grading_mode !== 'whole-lesson' && incorrect >= 2),
+    }));
   } catch (error) {
-    if (String(error).includes('UNIQUE')) throw new ApiError(409, 'Có lượt nộp khác vừa ghi. Tải kết quả trước khi thử lại.', 'submission_conflict');
-    throw error;
+    commitError = error;
   }
-  const saved = await db
-    .prepare('SELECT id,lesson_id,request_hash FROM submissions WHERE learner_id=? AND client_submission_id=?')
-    .bind(learnerId, input.clientSubmissionId)
-    .first<{ id: string; lesson_id: string; request_hash: string }>();
-  if (!saved) {
-    const current = await db.prepare('SELECT draft_revision,completed_at FROM learning_lessons WHERE id=? AND user_id=?')
-      .bind(lessonId, learnerId).first<{ draft_revision: number; completed_at: string | null }>();
-    if (current?.completed_at) throw new ApiError(409, 'Bỏ dấu đã học trước khi nộp sửa lại.', 'lesson_completed');
-    if (current?.draft_revision !== input.draftRevision) throw new ApiError(409, 'Nháp đã thay đổi. Lưu lại nháp trước khi nộp.', 'revision_conflict');
-    throw new ApiError(409, 'Nháp hoặc gợi ý đã đổi khi nộp. Kiểm tra lại trước khi thử.', 'state_conflict');
+  const saved = await findSaved(db, learnerId, input.clientSubmissionId);
+  if (saved) {
+    const response = await respond(saved, saved.id !== id || commitError !== undefined);
+    if (saved.id !== id) return response;
+    try {
+      await recomputeSubmission(postCommitDb, learnerId, saved.id, now);
+    } catch {
+      console.error('Submission saved; skill recompute did not finish.', { submissionId: saved.id });
+      return { ...response, evidencePending: true as const };
+    }
+    return response;
   }
-  if (saved.request_hash !== hash || saved.lesson_id !== lessonId) throw new ApiError(409, 'Mã lượt nộp đã dùng với dữ liệu khác.', 'submission_conflict');
-  // Derived state is repairable; it must not turn a committed submission into a failed save.
-  let evidencePending = false;
-  if (saved.id === id) try {
-    await recomputeSubmission(db, learnerId, saved.id, now);
-  } catch {
-    evidencePending = true;
-    console.error('Submission evidence recompute incomplete.');
-  }
-  return { ...(await readSubmission(db, learnerId, saved.id)), replayed: saved.id !== id, evidencePending };
+  if (commitError) throw commitError;
+  const current = await db.prepare(`SELECT draft_revision,completed_at,support,listen_log,
+    (SELECT count(*) FROM submissions WHERE learner_id=?2 AND created_at>?3) AS recent,
+    ${pendingLessonSql('?1', '?2')} AS pending
+    FROM learning_lessons WHERE id=?1 AND user_id=?2`).bind(lessonId, learnerId, since)
+    .first<{ draft_revision: number; completed_at: string | null; support: string; listen_log: string; recent: number; pending: number }>();
+  if (current?.completed_at) throw completedConflict();
+  if (current?.draft_revision !== input.draftRevision || current.support !== lesson.support || current.listen_log !== lesson.listen_log)
+    throw revisionConflict();
+  if (current.recent >= 30) throw rateLimited();
+  if (wholeLesson && current.pending) throw gradingConflict();
+  throw differentSubmission();
+}
+
+/** Key, revision and retry gates must come from the same database snapshot. */
+export async function reconcileLessonSubmission(db: Db, learnerId: string, lessonId: string, key: string) {
+  const row = await db.prepare(`
+    SELECT l.draft_revision, l.draft, l.completed_at,
+      s.id AS submission_id, s.lesson_id AS submitted_lesson, s.request_hash,
+      ${pendingLessonSql('?2', '?3')} AS grading_pending
+    FROM learning_lessons l
+    LEFT JOIN submissions s ON s.learner_id=l.user_id AND s.client_submission_id=?1
+    WHERE l.id=?2 AND l.user_id=?3 AND l.package_version IN ('2','3')
+  `).bind(key, lessonId, learnerId).first<{
+    draft_revision: number; draft: string; completed_at: string | null;
+    submission_id: string | null; submitted_lesson: string | null; request_hash: string | null; grading_pending: number;
+  }>();
+  if (!row) throw new ApiError(404, 'Không tìm thấy bài.');
+  const found = row.submitted_lesson === lessonId ? row.submission_id : null;
+  const submission = found ? { ...await readSubmission(db, learnerId, found), replayed: true } : null;
+  return {
+    draftRevision: row.draft_revision,
+    draft: JSON.parse(row.draft),
+    completedAt: row.completed_at,
+    gradingPending: !!row.grading_pending,
+    keyConflict: !!row.submission_id && !found,
+    requestHash: found ? row.request_hash : null,
+    aiPending: submission?.aiPending ?? false,
+    assessmentState: submission?.assessmentState ?? null,
+    eta: submission?.eta ?? null,
+    submission,
+  };
 }

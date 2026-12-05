@@ -4,32 +4,59 @@ import type { EvidenceDb } from '../../evidence/submit.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { assessContext, type AssessContext } from '../../contracts/ai-common.ts';
 import { contextHash, learnerContext, skillContext, safeText, canonical, type Job } from './common.ts';
+
+export class AssessmentContextTooLarge extends Error {
+  constructor() {
+    super('Assess context exceeds safe size.');
+  }
+}
+
 export async function buildAssessContext(db: EvidenceDb, job: Job, environment: string, now = new Date()): Promise<AssessContext> {
-  const learner = await learnerContext(db, job.learner_id, environment);
   const dispute =
     job.purpose === 'recheck'
       ? await db.prepare('SELECT * FROM disputes WHERE id=? AND learner_id=?').bind(job.ref_id, job.learner_id).first<Record<string, unknown>>()
       : null;
   const sub = await db
     .prepare(
-      `SELECT s.*,l.payload,l.template,l.subject_id FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id WHERE s.learner_id=? AND s.id=${dispute ? '(SELECT submission_id FROM attempts WHERE id=?)' : '?'}`,
+      `SELECT s.*,l.template,l.subject_id, json_extract(l.payload,'$.gradingMode') AS grading_mode,
+        length(CAST(l.payload AS BLOB)) AS lesson_bytes
+        FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id WHERE s.learner_id=?
+          AND s.id=${dispute ? '(SELECT submission_id FROM attempts WHERE id=?)' : '?'}`,
     )
     .bind(job.learner_id, dispute?.attempt_id ?? job.ref_id)
     .first<Record<string, unknown>>();
   if (!sub) throw new Error('Assessment reference not found.');
+  const { results: keys = [] } = await db.prepare(`SELECT a.id FROM attempts a INDEXED BY attempts_submission
+    WHERE a.submission_id=? AND a.learner_id=? ${dispute ? 'AND a.id=?' : ''}
+    ORDER BY a.rowid LIMIT 26`).bind(sub.id, job.learner_id, ...(dispute ? [dispute.attempt_id] : []))
+    .all<{ id: string }>();
+  const ids = JSON.stringify(keys.map(row => row.id));
+  if (keys.length > 25) throw new AssessmentContextTooLarge();
+  const rows = `FROM json_each(?) keys CROSS JOIN attempts a ON a.id=keys.value
+    JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id
+    LEFT JOIN grades g ON g.id=a.current_grade_id
+    WHERE (?=0 OR g.grader IS NOT 'auto')`;
+  const skipAuto = Number(!dispute && sub.grading_mode === 'whole-lesson');
+  const size = await db.prepare(`SELECT sum(length(CAST(a.answer AS BLOB))+length(CAST(i.payload AS BLOB))) AS bytes ${rows}`)
+    .bind(ids, skipAuto).first<{ bytes: number | null }>();
+  if ((size?.bytes ?? 0) + Number(sub.lesson_bytes) > 1_400_000) throw new AssessmentContextTooLarge();
+  const lessonRow = await db.prepare('SELECT payload FROM learning_lessons WHERE id=? AND user_id=?')
+    .bind(sub.lesson_id, job.learner_id).first<{ payload: string }>();
+  if (!lessonRow) throw new Error('Assessment lesson not found.');
+  const learner = await learnerContext(db, job.learner_id, environment);
   const subject = await db
     .prepare('SELECT * FROM subjects WHERE id=? AND learner_id=?')
     .bind(sub.subject_id, job.learner_id)
     .first<Record<string, unknown>>();
   if (!subject) throw new Error('Assessment notebook not found.');
   const sensitivity = subject.sensitivity as 'normal' | 'clinical' | 'child_dev';
-  const lesson = JSON.parse(String(sub.payload));
+  const lesson = JSON.parse(lessonRow.payload);
   const { results: attempts = [] } = await db
     .prepare(
-      `SELECT a.*,i.stage,i.payload,g.result,g.grader,g.feedback FROM attempts a JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id LEFT JOIN grades g ON g.id=a.current_grade_id WHERE a.submission_id=? AND a.learner_id=? ${dispute ? 'AND a.id=?' : ''} ORDER BY a.item_id`,
+      `SELECT a.*,i.stage,i.payload,g.result,g.grader,g.feedback ${rows} ORDER BY a.item_id`,
     )
     // A recheck looks only at the disputed answer, graded by the grade under dispute.
-    .bind(sub.id, job.learner_id, ...(dispute ? [dispute.attempt_id] : []))
+    .bind(ids, skipAuto)
     .all<Record<string, unknown>>();
   const attachmentIds = attempts.flatMap(attempt => JSON.parse(String(attempt.attachment_ids)) as string[]);
   const { results: images = [] } = attachmentIds.length
@@ -40,7 +67,6 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   const imagesById = new Map(images.map(image => [image.id, image]));
   const items = [];
   for (const a of attempts) {
-    if (lesson.gradingMode === 'whole-lesson' && !dispute && a.grader === 'auto') continue;
     const item = JSON.parse(String(a.payload));
     const photos = (JSON.parse(String(a.attachment_ids)) as string[]).map(id => {
       const image = imagesById.get(id);
@@ -178,7 +204,7 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     safe.calibration = [];
     truncated.push('calibration');
   }
-  if (bytes() > 96 * 1024) throw new Error('Assess context exceeds safe size; split the submission.');
+  if (bytes() > 96 * 1024) throw new AssessmentContextTooLarge();
   safe.contextHash = await contextHash({ ...safe, contextHash: undefined });
   return assessContext.parse(safe);
 }

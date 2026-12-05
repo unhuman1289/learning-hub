@@ -4,6 +4,8 @@ import type { ItemView } from "../../../lib/lesson-v2/store";
 import { pencil, pencilLink, RedPen, ResultStamp } from "../paper-bits";
 import { parseStructuredAnswer } from "../../../lib/lesson-v2/answer";
 import { DisputeControl, type DisputeState } from "./dispute-dialog";
+import type { AssessmentState } from "../../../lib/ai-jobs/assessment-status";
+import { words } from "../words";
 function answerLabel(answer: string, item?: ItemView) {
   if (!item || item.input === "short" || item.input === "long" || item.input === "code") return answer;
   const value = parseStructuredAnswer(answer);
@@ -29,6 +31,7 @@ export type SubmissionView = {
   id: string;
   status: string;
   stage?:string|null; created_at?:string;job_status?:string|null;summary?:string|null;
+  assessmentState?: AssessmentState;
   attempts: {
     id: string;
     item_id: string;
@@ -36,6 +39,7 @@ export type SubmissionView = {
     attachmentIds?: string[];
     status: string;
     result: string | null;
+    assessment_state?: AssessmentState;
     score: number | null;
     feedback: string | null;
     correction: string | null;
@@ -47,6 +51,11 @@ export type SubmissionView = {
   }[];
 };
 const stopped = (status?: string | null) => ["cancelled", "expired", "failed"].includes(status ?? "");
+export function assessmentMessage(state?: AssessmentState, jobStatus?: string | null) {
+  if (state === "handoff") return words.status.assessmentHandoff;
+  if (state === "incomplete" || stopped(jobStatus)) return words.status.assessmentIncomplete;
+  return state === "ready" ? undefined : words.status.grading;
+}
 
 /**
  * The teacher's marks under an answer: a stamp, a remark in red pen and, when it may be shown, the correction.
@@ -89,7 +98,7 @@ export function Feedback({
           </div>
           {a.correction && <RedPen>✎ {linkedLines(formatText(a.correction), onCodeLine)}</RedPen>}
           {a.correctionHidden && <p className={pencil}>Thử sửa lại trước; bản sửa sẽ hiện nếu lần sau vẫn chưa đúng.</p>}
-          {!a.result && <p className={pencil}>{stopped(submission.job_status) ? "Bài đã lưu, sẽ có lời phê sau." : "Đang chấm…"}</p>}
+          {!a.result && <p className={pencil}>{assessmentMessage(a.assessment_state, submission.job_status)}</p>}
           {!earlier && a.result && onRefresh && <DisputeControl attemptId={a.id} dispute={a.dispute ?? null} readOnly={readOnly} child={child} onChanged={onRefresh} />}
         </div>;
       })}

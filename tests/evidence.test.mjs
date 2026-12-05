@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { memoryDb } from './d1-adapter.mjs';
-import { queueSubmission } from '../lib/ai-jobs/queue.ts';
+import { queueSubmission } from './legacy-assessment-job.mjs';
 import { autoGrade } from '../lib/evidence/autograde.ts';
 import { evidenceStrength } from '../lib/evidence/strength.ts';
 import { parseSubmission, submitLesson, readSubmission, readLessonSubmissions } from '../lib/evidence/submit.ts';

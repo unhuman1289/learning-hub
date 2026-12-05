@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { readFileSync, createWriteStream, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import './wrangler-env.mjs';
 
 const config = JSON.parse(readFileSync('.wrangler/demo-runner.json', 'utf8'));
@@ -15,9 +15,41 @@ const client = {
 };
 const port = process.env.LEARNING_HUB_DEMO_PORT ?? '5174';
 const state = process.env.LEARNING_HUB_DEMO_STATE ?? '.wrangler/state-demo';
+const testAssessment = process.env.E2E_ASSESSMENT === '1';
+let workerConfig = 'dist/server/wrangler.json';
+if (testAssessment) {
+  if (!state.startsWith('.wrangler/e2e-')) throw new Error('Assessment fixtures require isolated local state.');
+  const built = JSON.parse(readFileSync(workerConfig, 'utf8'));
+  if (built.vars?.ENVIRONMENT !== 'local') throw new Error('Assessment fixtures require a local Worker build.');
+  const buildDir = dirname(workerConfig);
+  // The unbundled Worker resolves its emitted modules within the config directory.
+  workerConfig = join(buildDir, 'assessment-worker-' + port + '.json');
+  const entry = 'assessment-entry-' + port + '.mjs';
+  writeFileSync(join(buildDir, entry), `import app from ${JSON.stringify('./' + built.main)};
+export default {
+  ...app,
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname !== '/api/__e2e/assessment-tick' || request.method !== 'POST' ||
+        env.ENVIRONMENT !== 'local' || !['localhost', '127.0.0.1'].includes(url.hostname)) {
+      return app.fetch(request, env, ctx);
+    }
+    const pending = [];
+    await app.scheduled({ cron: '*/5 * * * *', scheduledTime: Date.now() }, env, {
+      waitUntil(promise) { pending.push(promise); },
+    });
+    await Promise.all(pending);
+    return new Response(null, { status: 204 });
+  },
+};
+`);
+  built.main = entry;
+  built.queues = { producers: [{ binding: 'AI_QUEUE', queue: 'lh-f4-fixture' }] };
+  writeFileSync(workerConfig, JSON.stringify(built));
+}
 const args = [
   'node_modules/wrangler/bin/wrangler.js', 'dev',
-  '--config', 'dist/server/wrangler.json',
+  '--config', workerConfig,
   '--local', '--persist-to', state,
   '--ip', '127.0.0.1', '--port', port, '--inspector-port', '0',
   '--var', 'HOUSEHOLD_GATE:passphrase',
@@ -25,7 +57,9 @@ const args = [
   '--var', 'PROFILE_COOKIE_SECRET:' + config.cookieSecret,
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
-if (process.env.E2E_AI_CONTROLS === '1') args.push('--var', 'OPENAI_ENABLED:true');
+if (process.env.E2E_AI_CONTROLS === '1' || testAssessment) args.push('--var', 'OPENAI_ENABLED:true');
+// The fixture has a Queue producer and no consumer. The fake runner applies the result through Job API v2.
+if (testAssessment) args.push('--var', 'OPENAI_API_KEY:synthetic-f4-admission');
 const diagnostics = process.env.E2E_DIAG === '1';
 const server = spawn(process.execPath, args, { stdio: diagnostics ? ['ignore', 'pipe', 'pipe'] : 'inherit' });
 if (diagnostics) {

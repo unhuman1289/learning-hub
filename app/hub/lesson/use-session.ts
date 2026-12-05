@@ -18,7 +18,8 @@ import { takePrefetched } from "./prefetch";
 
 export function waitingForFeedback(submission?: SubmissionView) {
   return !!submission && submission.attempts.some(attempt =>
-    (!attempt.result && !["cancelled", "failed", "expired"].includes(submission.job_status ?? "")) ||
+    (attempt.assessment_state ? attempt.assessment_state === "handoff" || attempt.assessment_state === "grading"
+      : !attempt.result && !["cancelled", "failed", "expired"].includes(submission.job_status ?? "")) ||
     attempt.dispute?.status === "rechecking",
   );
 }
@@ -309,24 +310,36 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
     const submission = feedbackForItems(history, [item.id])[0];
     return waitingForFeedback(submission) ? submission.attempts.filter(attempt => attempt.item_id === item.id) : [];
   }) ?? [];
-  const watch = activeFeedback.map(attempt => attempt.id).join(",");
-  const rechecks = activeFeedback.filter(attempt => attempt.dispute?.status === "rechecking").map(attempt => attempt.id).join(",");
+  const watch = activeFeedback.map(attempt => [
+    attempt.id, attempt.assessment_state ?? (attempt.result ? "ready" : "grading"), attempt.dispute?.status === "rechecking",
+  ].join(":")).join(",");
+  const handoffOnly = activeFeedback.length > 0 && activeFeedback.every(attempt =>
+    attempt.assessment_state === "handoff" && attempt.dispute?.status !== "rechecking");
   const waitingCreated = history.find(entry => waitingForFeedback(entry))?.created_at;
   useEffect(() => {
     if (verification || !waitingForGrade || busy || !watch) return;
     const parsed = waitingCreated ? Date.parse(waitingCreated) : NaN;
-    const query = new URLSearchParams(suffix.slice(1));
-    query.set("watch", watch); query.set("rechecks", rechecks);
+    const entries = watch.split(",").map(entry => entry.split(":"));
+    const queries: URLSearchParams[] = [];
+    for (let offset = 0; offset < entries.length; offset += 25) {
+      const batch = entries.slice(offset, offset + 25);
+      const query = new URLSearchParams(suffix.slice(1));
+      query.set("watch", batch.map(([id]) => id).join(","));
+      query.set("states", batch.map(([, state]) => state).join(","));
+      query.set("rechecks", batch.filter(([, , recheck]) => recheck === "true").map(([id]) => id).join(","));
+      queries.push(query);
+    }
     return startFeedbackPolling({
       startedAt: Number.isFinite(parsed) ? parsed : Date.now(),
+      minimumDelay: handoffOnly ? 30_000 : undefined,
       visible: () => document.visibilityState === "visible",
       subscribe: change => { document.addEventListener("visibilitychange", change); return () => document.removeEventListener("visibilitychange", change); },
       read: async () => {
-        const value = await json<{ changed: boolean }>(url + "/feedback?" + query);
-        if (value.changed) await refreshFeedback();
+        const values = await Promise.all(queries.map(query => json<{ changed: boolean }>(url + "/feedback?" + query)));
+        if (values.some(value => value.changed)) await refreshFeedback();
       },
     });
-  }, [verification, waitingForGrade, busy, watch, rechecks, waitingCreated, suffix, url, refreshFeedback]);
+  }, [verification, waitingForGrade, busy, watch, handoffOnly, waitingCreated, suffix, url, refreshFeedback]);
   const editorWriteKey = useCallback(() => {
     // A duplicated tab can inherit sessionStorage. Each live editor still writes to its own key.
     if (!writeKey.current?.startsWith(cacheKey + ":editor:")) writeKey.current = newEditorKey(cacheKey);

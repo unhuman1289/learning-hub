@@ -8,7 +8,7 @@ import { apiJson, learnerQuery } from "../api";
 import { pencil, RedPen, skillLabel } from "../paper-bits";
 import { buttonClass } from "../ui";
 import type { Route } from "../use-route";
-import type { SubmissionView } from "../lesson-v2/feedback";
+import { assessmentMessage, type SubmissionView } from "../lesson-v2/feedback";
 import type { ItemView } from "../../../lib/lesson-v2/store";
 import type { DraftAnswers } from "../../../lib/lesson-v2/actions";
 import { hasLessonAnswer } from "../../../lib/lesson-v2/answer";
@@ -47,7 +47,7 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, progressK
       .catch((e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
   }, [url, waiting, progressKey, offlinePending]);
-  const needsWork = data && (data.needsCorrection > 0 || data.unanswered > 0);
+  const needsWork = data && (data.needsCorrection > 0 || data.unanswered > 0 || data.incomplete > 0);
   const results = items.map(item => feedbackForItems(history, [item.id])[0]?.attempts[0]);
   const blanks = items.filter((item, index) => !results[index] && !item.revealed.solutionSeen && !hasLessonAnswer(item.input, answers[item.id]?.answer ?? "") && !answers[item.id]?.attachmentIds?.length);
   const result = summaryState(results, waiting);
@@ -74,7 +74,8 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, progressK
             const attempt = results[index];
             const answered = hasLessonAnswer(item.input, answers[item.id]?.answer ?? "") || !!answers[item.id]?.attachmentIds?.length;
             const mark = attempt?.result === "correct" ? "ĐÚNG" : attempt?.result === "incorrect" || attempt?.result === "partial" ? "SỬA LẠI" : attempt ? "· · ·" : answered ? "✓" : "–";
-            const comment = attempt?.feedback || (attempt ? (attempt.result ? "Đã chấm" : "Chờ lời phê") : answered ? "Đã làm" : "Chưa làm");
+            const comment = attempt?.feedback || (attempt ? (attempt.result ? "Đã chấm" :
+              assessmentMessage(attempt.assessment_state) ?? "Chờ lời phê") : answered ? "Đã làm" : "Chưa làm");
             return <li key={item.id}><button type="button" onClick={() => onQuestion?.(item.id)} className={"flex w-full items-baseline gap-3 py-1 text-left focus-visible:outline-2 focus-visible:outline-accent-paper " + (child ? "min-h-12 text-lg" : "min-h-11")}>
               <span className="shrink-0 font-hand text-xl">Câu {index + 1}</span>
               <span className={"shrink-0 rounded border px-2 font-hand text-lg " + (mark === "ĐÚNG" ? "border-[#6d8a62] text-[#4f6b45]" : mark === "SỬA LẠI" ? "border-brick text-brick" : "border-rule text-muted-paper")}>{mark}</span>

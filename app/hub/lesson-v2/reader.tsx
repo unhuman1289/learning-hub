@@ -20,7 +20,7 @@ import { words } from "../words";
 import type { StudyDay } from "../../../lib/study-sql";
 import type { Route } from "../use-route";
 import type { Drafts } from "../lesson-page";
-import { Feedback, type SubmissionView } from "./feedback";
+import { assessmentMessage, Feedback, type SubmissionView } from "./feedback";
 import { knowledgeBlocks } from "./figures";
 import { sheetBlocks } from "./sheet";
 import { LessonReflection } from "./reflection";
@@ -55,6 +55,7 @@ export function LessonReader({
   const session = useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCompleted });
   const { lesson, child, answers, history, readonly, busy, pending, error, feedbackError, state } = session;
   const [grouped, setGrouped] = useState(false);
+  const [repairing, setRepairing] = useState<string | null>(null);
   useEffect(() => {
     if (!session.hadPrefetch) return;
     let idle = 0;
@@ -107,15 +108,20 @@ export function LessonReader({
   const hasUnsubmittedWork = lesson.items.some(item => {
     const previous = feedbackForItems(history, [item.id])[0]?.attempts[0];
     const answer = answers[item.id]?.answer ?? "";
-    if (item.revealed.solutionSeen && previous?.support !== "solution") return true;
+    if (item.revealed.solutionSeen && (previous?.support !== "solution" || previous.answer !== answer)) return true;
     return hasAnswer(item) && (!previous || previous.answer !== answer ||
       JSON.stringify(previous.attachmentIds ?? []) !== JSON.stringify(answers[item.id]?.attachmentIds ?? []));
   });
-  const canRetryGrading = lesson.items.some(item => {
-    if (!hasAnswer(item)) return false;
+  const repairIndex = lesson.items.findIndex(item => {
+    if (!hasAnswer(item) && !item.revealed.solutionSeen) return false;
     const submission = feedbackForItems(history, [item.id])[0];
-    return submission?.attempts[0]?.status === "pending" && !waitingForFeedback(submission);
+    const attempt = submission?.attempts[0];
+    return attempt?.assessment_state === "incomplete" ||
+      (attempt?.assessment_state === undefined && attempt?.status === "pending" && !waitingForFeedback(submission));
   });
+  const canRetryGrading = repairIndex >= 0;
+  const repairAttempt = canRetryGrading ? feedbackForItems(history, [lesson.items[repairIndex].id])[0]?.attempts[0]?.id : undefined;
+  const showRepair = !!repairAttempt && repairing !== repairAttempt && !hasUnsubmittedWork && !pending && !session.waitingForGrade;
   const blankCount = lesson.items.filter(item => !answered.has(item.id) && !item.revealed.solutionSeen && !hasAnswer(item)).length;
   const showSubmit = !readonly && (pending || (!lesson.completedAt && (!history.length || hasUnsubmittedWork || canRetryGrading)));
   const confirmFinish = session.confirmFinish && !busy && !pending;
@@ -184,11 +190,14 @@ export function LessonReader({
               const itemIndex = lesson.items.findIndex(item => item.id === itemId);
               if (itemIndex >= 0) jump(itemIndex + 1);
             }}
-            progressKey={history.map(entry => entry.id + ":" + entry.job_status + ":" + entry.attempts.map(a => a.result + ":" + a.feedback).join("~")).join(",") + "|" + lesson.items.filter(item => item.revealed.solutionSeen).map(item => item.id).join(",")}
+            progressKey={history.map(entry => entry.id + ":" + entry.job_status + ":" + entry.attempts.map(a => a.assessment_state + ":" + a.result + ":" + a.feedback).join("~")).join(",") + "|" + lesson.items.filter(item => item.revealed.solutionSeen).map(item => item.id).join(",")}
             completed={!!lesson.completedAt} justCompleted={session.justCompleted}
             submission={showSubmit && !session.conflict?.canResolve && session.conflict?.reason !== "lesson_completed" && <button type="button" className={buttonClass(confirmFinish || !!lesson.completedAt ? "secondary" : "primary")} disabled={busy || !!session.verification || (session.waitingForGrade && !pending) || savingPlays.length > 0}
-                onClick={() => void session.submit(!!session.conflict)}>
-                {pending ? session.conflict ? "Kiểm tra lượt nộp" : "Thử nộp lại" : "Nộp bài"} <span aria-hidden="true">→</span>
+                onClick={() => {
+                  if (showRepair && !pending) { setRepairing(repairAttempt); jump(repairIndex + 1); }
+                  else void session.submit(!!session.conflict);
+                }}>
+                {pending ? session.conflict ? "Kiểm tra lượt nộp" : "Thử nộp lại" : showRepair ? "Sửa bài" : "Nộp bài"} <span aria-hidden="true">→</span>
             </button>}
             finish={!readonly && <button type="button" className={buttonClass(lesson.completedAt ? "ghost" : showSubmit || confirmFinish ? "secondary" : "primary")}
                 disabled={busy || !!session.verification || (pending && !lesson.completedAt) || (!lesson.completedAt && (!history.length || hasUnsubmittedWork || session.waitingForGrade))} onClick={() => void session.complete().then(done => { if (done === false) jump(0); })}>
@@ -233,8 +242,10 @@ export function LessonReader({
           onChange={answer => session.change(item.id, answer)} onReveal={level => void session.reveal(item.id, level)}
           onUploadState={uploading => setUploadingPhotos(photos => uploading ? [...photos, item.id] : photos.filter(id => id !== item.id))}
           feedbackResult={latest?.result} feedbackSupported={latest?.support === "solution"}
-          feedbackPreview={latest?.feedback ? formatText(latest.feedback) : awaiting ? words.status.grading :
-            latest?.result ? words.result[latest.result as keyof typeof words.result] : current ? words.status.gradeLater : undefined}
+          feedbackPreview={latest?.feedback ? formatText(latest.feedback) :
+            latest?.result ? words.result[latest.result as keyof typeof words.result] : current ?
+              latest?.assessment_state ? assessmentMessage(latest.assessment_state, current.job_status) :
+                awaiting ? words.status.grading : words.status.gradeLater : undefined}
           feedback={current ? onCodeLine => <>
             <Feedback submission={current} items={[item]} onCodeLine={onCodeLine} readOnly={frozen} child={child}
               formatText={formatText} onRefresh={() => void session.refreshFeedback()} />

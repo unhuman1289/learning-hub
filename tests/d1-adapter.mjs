@@ -1,11 +1,13 @@
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
-export function memoryDb({ through = "0043" } = {}){
+export function memoryDb({ through = "0044" } = {}){
  const sqlite=new DatabaseSync(':memory:');
+ let clock;
  for(const file of readdirSync(new URL('../drizzle/',import.meta.url)).filter(f=>f.endsWith('.sql')&&f.slice(0,4)<=through).sort())sqlite.exec(readFileSync(new URL('../drizzle/'+file,import.meta.url),'utf8'));
  const api={
   sqlite,
-  prepare(sql){let params=[];const stmt={
+  setSqlClock(value){clock=value;},
+  prepare(query){const sql=clock ? query.replaceAll("'now'", "'"+clock.toISOString()+"'") : query;let params=[];const stmt={
    sql,get params(){return params;},
    bind(...values){params=values;return stmt;},
    async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...params).changes)}};},

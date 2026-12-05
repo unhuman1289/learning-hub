@@ -19,7 +19,9 @@ test('câu có đáp án và câu mở được chấm trong cùng lượt nộp
   await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
   const response = await submitted;
   expect(response.ok()).toBe(true);
-  const { submission } = await response.json();
+  const { submission, assessmentState, aiPending } = await response.json();
+  expect(assessmentState).toBe('handoff');
+  expect(aiPending).toBe(false);
   expect(submission.attempts).toEqual([
     expect.objectContaining({ item_id: 'i2', result: 'correct' }),
     expect.objectContaining({ item_id: 'i3', status: 'pending' }),
@@ -27,11 +29,13 @@ test('câu có đáp án và câu mở được chấm trong cùng lượt nộp
 
   const local = new URL(baseURL);
   local.hostname = 'localhost';
+  const scheduled = new URL('/api/__e2e/assessment-tick', local);
+  expect((await page.request.post(scheduled.href)).status()).toBe(204);
   const credentials = JSON.parse(await readFile('.wrangler/demo-runner.json', 'utf8'));
   expect(await runFake({ baseUrl: local.href, credentials, max: 1 })).toEqual([
     expect.objectContaining({ status: 'succeeded' }),
   ]);
-  await expect(summary.getByText('Đã có kết quả bài làm.', { exact: true })).toBeVisible();
+  await expect(summary.getByText('Đã có kết quả bài làm.', { exact: true })).toBeVisible({ timeout: 40_000 });
   const feedback = await (await page.request.get(response.url().replace(/\/submissions$/, '/feedback'))).json();
   expect(feedback.submissions.find(entry => entry.id === submission.id).attempts).toEqual([
     expect.objectContaining({ item_id: 'i2', result: 'correct' }),

@@ -10,6 +10,7 @@ export const words = {
   result: { correct: "Đúng", partial: "Gần đúng", incorrect: "Sửa lại", pending: "Chờ chấm" },
   status: {
     saving: "Đang lưu…", saved: "Đã lưu", unsaved: "Chưa lưu", grading: "Đang chấm…",
+    assessmentHandoff: "Đã lưu · Chờ xếp lượt chấm", assessmentIncomplete: "Bài đã lưu · Chấm chưa hoàn tất",
     gradeLater: "Bài đã lưu, sẽ có lời phê sau.", writing: "Đang soạn bài…",
     ready: "Bài đã sẵn sàng.", notWritten: "Chưa soạn được bài.",
   },

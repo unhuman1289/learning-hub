@@ -2,6 +2,7 @@ declare namespace Cloudflare {
   interface Env {
     APP_ENV?:string;
     AI_JOBS_DAILY_CAP?:string;
+    ASSESSMENT_ADMISSION_PAUSED?:string;
     ADAPTIVE_PILOT_SUBJECT_ID?:string;
     AI_COST_ALERT_USD?:string;
     AI_PRICE_TABLE?:string;

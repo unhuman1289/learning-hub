@@ -5,7 +5,7 @@ import { berlinDay } from '../daily-policy.ts';
 import { ApiError } from '../api-error.ts';
 import { sha256Hex, type AutomationClient } from '../auth/automation.ts';
 import { buildPlanContext } from './context/plan.ts';
-import { buildAssessContext } from './context/assess.ts';
+import { AssessmentContextTooLarge, buildAssessContext } from './context/assess.ts';
 import type { Job } from './context/common.ts';
 import { pendingPrimaryAssessmentSql } from './daily-context.ts';
 export async function readJob(db: EvidenceDb, id: string) {
@@ -121,11 +121,12 @@ export async function leaseJobs(
         contextUrl: `/api/automation/v2/jobs/${job.id}/context`,
       });
     } catch (error) {
+      const fixedFailure = error instanceof AssessmentContextTooLarge;
       await db
         .prepare(
-          "UPDATE ai_jobs SET status=CASE WHEN lease_count>=3 THEN 'failed' ELSE 'queued' END,finished_at=CASE WHEN lease_count>=3 THEN ? ELSE NULL END,lease_token_sha256=NULL,lease_expires_at=NULL,error='Không dựng được ngữ cảnh an toàn',updated_at=? WHERE id=? AND lease_token_sha256=?",
+          "UPDATE ai_jobs SET status=CASE WHEN ?1 OR lease_count>=3 THEN 'failed' ELSE 'queued' END,finished_at=CASE WHEN ?1 OR lease_count>=3 THEN ?2 ELSE NULL END,lease_token_sha256=NULL,lease_expires_at=NULL,error='Không dựng được ngữ cảnh an toàn',updated_at=?2 WHERE id=?3 AND status='leased' AND lease_token_sha256=?4 AND apply_token IS NULL",
         )
-        .bind(stamp, stamp, job.id, hash)
+        .bind(Number(fixedFailure), stamp, job.id, hash)
         .run();
       // Jobs already leased in this call must reach the runner, or they sit locked until the lease expires.
       if (!jobs.length) throw error;

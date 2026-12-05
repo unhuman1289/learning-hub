@@ -12,9 +12,10 @@ import { ApiError } from '../lib/api-error.ts';
 import { failLeasedJob, heartbeat, leasedJob, leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { aiSubjectEnabled, aiSubjects } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
+import { dispatchLinkedAssessment, openAiLeaseClientId } from '../lib/ai-jobs/assessment-recovery.ts';
 
 const client: AutomationClient = {
-  id: 'openai-staging',
+  id: openAiLeaseClientId,
   keySha256: '',
   accessClientId: '',
   scopes: ['jobs:plan', 'jobs:assess', 'attachments:read'],
@@ -292,23 +293,29 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
 
 export async function redispatchOpenAi(env: Cloudflare.Env, now: Date) {
   if (!env.DB) return;
-  await failExpiredOpenAiJobs(env.DB, now);
-  await recoverCalibrationJobs(env.DB, env, now);
-  if (!env.AI_QUEUE || !env.OPENAI_API_KEY || env.OPENAI_ENABLED !== 'true') return;
-  const { results } = await env.DB.prepare(
-    `SELECT id FROM ai_jobs
-      WHERE EXISTS(SELECT 1 FROM subjects WHERE id=ai_jobs.subject_id)
-      AND expires_at>? AND updated_at<=?
-      AND (status='queued' OR (status='leased' AND lease_client_id=? AND lease_expires_at<=? AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)))
-      AND (trigger<>'deferred' OR purpose IN ('initial','submission','recheck'))
-      ORDER BY priority DESC, created_at, id LIMIT 10`,
-  ).bind(now.toISOString(), new Date(now.getTime() - 120000).toISOString(),
-    client.id, now.toISOString()).all<{ id: string }>();
-  for (const job of results) await env.AI_QUEUE.send({ jobId: job.id });
-  const {results:turns}=await env.DB.prepare(`SELECT t.id FROM tutor_turns t JOIN learning_lessons l ON l.id=t.lesson_id
-    JOIN learner_settings s ON s.user_id=t.learner_id JOIN lesson_items i ON i.lesson_id=t.lesson_id AND i.item_id=t.item_id
-    WHERE EXISTS(SELECT 1 FROM subjects WHERE id=l.subject_id) AND s.tutor_enabled=1 AND l.completed_at IS NULL
-    AND i.flag IS NOT 'item_void' AND ((t.status='queued' AND t.created_at<=?) OR (t.status='streaming' AND t.lease_expires_at<=?))
-    ORDER BY t.created_at LIMIT 10`).bind(new Date(now.getTime()-120000).toISOString(),now.toISOString()).all<{id:string}>();
-  for (const turn of turns) await env.AI_QUEUE.send({tutorTurnId:turn.id});
+  const linked = dispatchLinkedAssessment(env.DB, env).catch(() => console.error('Linked assessment dispatch tick failed.'));
+  try {
+    await failExpiredOpenAiJobs(env.DB, now);
+    await recoverCalibrationJobs(env.DB, env, now);
+    if (!env.AI_QUEUE || !env.OPENAI_API_KEY || env.OPENAI_ENABLED !== 'true') return;
+    const { results } = await env.DB.prepare(
+      `SELECT id FROM ai_jobs
+        WHERE EXISTS(SELECT 1 FROM subjects WHERE id=ai_jobs.subject_id)
+        AND NOT EXISTS(SELECT 1 FROM assessment_work w WHERE w.job_id=ai_jobs.id AND w.phase='linked')
+        AND expires_at>? AND updated_at<=?
+        AND (status='queued' OR (status='leased' AND lease_client_id=? AND lease_expires_at<=? AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)))
+        AND (trigger<>'deferred' OR purpose IN ('initial','submission','recheck'))
+        ORDER BY priority DESC, created_at, id LIMIT 10`,
+    ).bind(now.toISOString(), new Date(now.getTime() - 120000).toISOString(),
+      client.id, now.toISOString()).all<{ id: string }>();
+    for (const job of results) await env.AI_QUEUE.send({ jobId: job.id });
+    const {results:turns}=await env.DB.prepare(`SELECT t.id FROM tutor_turns t JOIN learning_lessons l ON l.id=t.lesson_id
+      JOIN learner_settings s ON s.user_id=t.learner_id JOIN lesson_items i ON i.lesson_id=t.lesson_id AND i.item_id=t.item_id
+      WHERE EXISTS(SELECT 1 FROM subjects WHERE id=l.subject_id) AND s.tutor_enabled=1 AND l.completed_at IS NULL
+      AND i.flag IS NOT 'item_void' AND ((t.status='queued' AND t.created_at<=?) OR (t.status='streaming' AND t.lease_expires_at<=?))
+      ORDER BY t.created_at LIMIT 10`).bind(new Date(now.getTime()-120000).toISOString(),now.toISOString()).all<{id:string}>();
+    for (const turn of turns) await env.AI_QUEUE.send({tutorTurnId:turn.id});
+  } finally {
+    await linked;
+  }
 }

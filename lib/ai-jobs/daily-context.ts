@@ -3,6 +3,7 @@ import { cutoffFor } from '../daily-policy.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { Job } from './context/common.ts';
 import { primaryBlocksDailySql, primarySnapshotSql } from './daily-eligibility.ts';
+import { assessmentActiveSql, assessmentJoins } from './assessment-status.ts';
 
 export const dailyContextChangedMessage = 'Sổ hoặc bài đang học đã thay đổi; cần soạn lại với ngữ cảnh mới.';
 
@@ -16,10 +17,10 @@ export class DailyContextChanged extends ApiError {
 // The submitted primary can have one or more assessment jobs. Wait for their
 // writes to settle before spending a model call or recording a prepared plan.
 export const pendingPrimaryAssessmentSql = `ai_jobs.ref_id IS NOT NULL AND EXISTS (
-  SELECT 1 FROM submissions sub JOIN ai_jobs assess
-    ON assess.dedupe_key='assess:submission:' || sub.learner_id || ':' || sub.id
+  SELECT 1 FROM submissions sub
+  ${assessmentJoins('sub', 'ai_jobs.subject_id')}
   WHERE sub.lesson_id=ai_jobs.ref_id AND sub.learner_id=ai_jobs.learner_id
-    AND assess.status IN ('queued','leased')
+    AND ${assessmentActiveSql}
 )`;
 
 // Checks the lease's stored snapshot. Reuse this predicate when storing a prepared result.
