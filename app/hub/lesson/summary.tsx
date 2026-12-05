@@ -17,9 +17,9 @@ import { feedbackForItems } from "../../../lib/feedback-history";
 import { SubmissionDate } from "./submission-date";
 import type { TodayItem } from "../../../lib/today";
 
-export function LessonSummary({ lessonId, subjectId, learner, waiting, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, history, child, offlinePending }: {
+export function LessonSummary({ lessonId, subjectId, learner, waiting, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, history, child, offlinePending, workError }: {
   lessonId: string; learner: string | null; waiting: boolean; progressKey?: string; onQuestion?: (id: string) => void;
-  items: ItemView[]; answers: DraftAnswers; history: SubmissionView[]; child: boolean; offlinePending: boolean;
+  items: ItemView[]; answers: DraftAnswers; history: SubmissionView[]; child: boolean; offlinePending: boolean; workError?: string;
   completed?: boolean; justCompleted?: boolean; subjectId: string; go: (route: Route) => void; submission: ReactNode; finish: ReactNode; children: ReactNode;
 }) {
   const [data, setData] = useState<LessonSummaryData | null>(null), [error, setError] = useState("");
@@ -104,6 +104,7 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, progressK
         </button>}
         {finish}
       </div>
+      {workError && <p role="alert" className="mt-2 text-brick">{workError}</p>}
       {children}
       {nextError && <p role="alert" className="mt-2 text-brick">{nextError}</p>}
     </section>

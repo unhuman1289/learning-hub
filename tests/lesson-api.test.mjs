@@ -5,9 +5,10 @@ import { memoryDb } from './d1-adapter.mjs';
 import { insertLessonV2, itemView, readLessonV2 } from '../lib/lesson-v2/store.ts';
 import { parseDraft, reveal, saveDraft, snooze } from '../lib/lesson-v2/actions.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
-import { parseSubmission, submitLesson } from '../lib/evidence/submit.ts';
+import { parseSubmission, reconcileLessonSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { todayFor } from '../lib/today.ts';
 import { resolveLearner } from '../lib/access.ts';
+import { pendingRequestHash } from '../app/hub/lesson/local-work.ts';
 
 const fixture = validateLessonPackage(JSON.parse(readFileSync(new URL('../fixtures/contracts/lesson-v2/deutsch-modalverb.json', import.meta.url), 'utf8'))).lesson;
 const status = async (promise) => { try { await promise; } catch (error) { return error.status; } return 200; };
@@ -93,9 +94,14 @@ test('one request saves the draft and submits, with idempotent replay and revisi
   const lesson = await readLessonV2(db, 'ech', id);
   assert.equal(lesson.draftRevision, 1);
   assert.deepEqual(lesson.draft, input.answers);
-  assert.equal(await status(submitLesson(db, 'ech', id, parseSubmission({
+  await assert.rejects(submitLesson(db, 'ech', id, parseSubmission({
     ...input, clientSubmissionId: '00000000-0000-4000-8000-000000000002',
-  }))), 409);
+  })), error => error.status === 409 && error.code === 'revision_conflict');
+  await assert.rejects(saveDraft(db, 'ech', id, { revision: 0, answers: {} }),
+    error => error.status === 409 && error.code === 'revision_conflict');
+  await saveDraft(db, 'ech', id, { revision: 1, answers: { i2: { answer: 'Neu' } } });
+  assert.equal((await submitLesson(db, 'ech', id, parseSubmission(input))).id, first.id);
+  assert.equal((await readLessonV2(db, 'ech', id)).draft.i2.answer, 'Neu');
   assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM submissions').get().n, 1);
   db.sqlite.close();
 });
@@ -136,4 +142,52 @@ test('desk marks only saved AI feedback for the learner and unfinished lesson', 
   assert.equal((await read('other')).length,0);
   db.sqlite.prepare("UPDATE learning_lessons SET completed_at='2026-10-12T13:00:00Z' WHERE id=?").run(id);
   assert.equal((await read('ech')).length,0);
+});
+
+test('reconcile sees the key and draft revision in one read and performs no writes', async () => {
+  const { db, id } = await seeded();
+  const input = parseSubmission({ clientSubmissionId: '00000000-0000-4000-8000-000000000003',
+    draftRevision: 0, answers: { i2: { answer: 'Lena kann heute Suppe kochen.' } } });
+  const sql = [];
+  let committed;
+  const readOnly = {
+    prepare(query) {
+      assert.match(query.trim(), /^SELECT /i);
+      sql.push(query);
+      return {
+        bind(...args) {
+          const statement = db.prepare(query).bind(...args);
+          return {
+            async first() {
+              // Commit immediately before the snapshot read.
+              if (!committed) committed = await submitLesson(db, 'ech', id, input);
+              return statement.first();
+            },
+            all: () => statement.all(),
+          };
+        },
+      };
+    },
+  };
+  const clean = await reconcileLessonSubmission(db, 'ech', id, input.clientSubmissionId);
+  assert.equal(clean.submission, null);
+  assert.equal(clean.draftRevision, 0);
+  const saved = await reconcileLessonSubmission(readOnly, 'ech', id, input.clientSubmissionId);
+  assert.match(sql[0], /draft_revision[\s\S]+client_submission_id/);
+  assert.equal(saved.draftRevision, 1);
+  assert.equal(saved.submission.id, committed.id);
+  assert.equal(saved.submission.attempts.length, 1);
+  assert.equal(saved.requestHash, await pendingRequestHash({
+    clientSubmissionId: input.clientSubmissionId, draftRevision: 0,
+    answers: { i2: { attachmentIds: [], answer: input.answers.i2.answer } },
+  }));
+  assert.notEqual(saved.requestHash, await pendingRequestHash({ ...input, answers: { i2: { answer: 'Anders' } } }));
+  await saveDraft(db, 'ech', id, { revision: 1, answers: { i2: { answer: 'Neu' } } });
+  const later = await reconcileLessonSubmission(readOnly, 'ech', id, input.clientSubmissionId);
+  assert.equal(later.draftRevision, 2);
+  assert.equal(later.draft.i2.answer, 'Neu');
+  assert.equal(later.submission.id, committed.id);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM submissions').get().n, 1);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM attempts').get().n, 1);
+  db.sqlite.close();
 });

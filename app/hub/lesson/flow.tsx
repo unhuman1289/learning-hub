@@ -11,7 +11,7 @@ type Corner = "top" | "bottom";
 /** A swipe this far (px) turns the page; shorter pulls spring back. */
 const SWIPE = 64;
 
-export function LessonFlow({ initialItem, groups, count, subject, materials, page, status, locked, tutor, hint = false, onHintSeen = () => {} }: {
+export function LessonFlow({ initialItem, groups, count, subject, materials, page, status, workError, locked, tutor, hint = false, onHintSeen = () => {} }: {
   initialItem: number;
   groups: number[][];
   count: number;
@@ -19,6 +19,7 @@ export function LessonFlow({ initialItem, groups, count, subject, materials, pag
   materials: ReactNode;
   page: (index: number, jump: (index: number) => void, active: boolean) => ReactNode;
   status: string;
+  workError?: string;
   locked: boolean;
   tutor?: (current: number) => ReactNode;
   /** Show "Chạm mép giấy để lật" until the learner first turns a page. */
@@ -227,6 +228,7 @@ export function LessonFlow({ initialItem, groups, count, subject, materials, pag
         <div className="lesson-flow-questions">
           {numbers.map(number => <div key={number} className="min-w-0">{page(number, jump, active)}</div>)}
         </div>
+        {active && !end && workError && <p role="alert" className="mt-2 text-brick">{workError}</p>}
         {hint && !end && <p className="lesson-flow-hint font-hand">Chạm mép giấy để lật</p>}
         {status && (!end || status !== "Đã lưu") && <p role="status" className="mt-5 border-t border-rule pt-2 text-sm text-muted-paper">{status}</p>}
         {active && <nav aria-label="Lật trang bài học">

@@ -133,7 +133,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
           />
         )}
         <Suspense fallback={<p role="status">Đang mở sổ…</p>}>
-          {route.view==="lesson"&&<ReadyLessonReader key={route.id+String(viewingId)+String(route.correction)} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} onLoaded={onLessonLoaded}/>}
+          {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, route.id, viewingId, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} onLoaded={onLessonLoaded}/>}
           {route.view === "book" && <SubjectView id={route.id} page={route.page} shelf={shelf} canEdit={canEditNotebook} canDelete={canOpenNotebook} canManage={isAdmin} go={go} />}
           {route.view === "notebook" && <NotebookView track={route.track} tab={route.tab} pageId={route.page} go={go} />}
         </Suspense>

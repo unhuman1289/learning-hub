@@ -58,7 +58,7 @@ export function hiddenCorrection(a: Record<string, unknown>, lessonSupport: Reco
 }
 export async function readSubmission(db: Db, learnerId: string, id: string) {
   const row = await db
-    .prepare("SELECT id,lesson_id,nullif(stage,'whole-lesson') AS stage,status,created_at,graded_at FROM submissions WHERE id=? AND learner_id=?")
+    .prepare("SELECT s.id,s.lesson_id,nullif(s.stage,'whole-lesson') AS stage,s.status,s.created_at,s.graded_at,j.status AS job_status FROM submissions s LEFT JOIN ai_jobs j ON j.id=s.ai_job_id WHERE s.id=? AND s.learner_id=?")
     .bind(id, learnerId)
     .first<Record<string, unknown>>();
   if (!row) throw new ApiError(404, 'Không tìm thấy lượt nộp.');
@@ -79,6 +79,7 @@ export async function readSubmission(db: Db, learnerId: string, id: string) {
   return {
     ...row,
     id: String(row.id),
+    job_status: row.job_status as string | null,
     attempts: results.map((a) => ({
       ...a,
       ...hiddenCorrection(a, support),
@@ -86,6 +87,38 @@ export async function readSubmission(db: Db, learnerId: string, id: string) {
       dispute: a.dispute ? (JSON.parse(a.dispute as string) as { id: string; status: string; note: string | null }) : null,
       strength: a.result ? evidenceStrength(a.result as 'correct', a.support as 'none', a.attempt_no as number) : null,
     })),
+  };
+}
+/** Key, revision and retry gates must come from the same database snapshot. */
+export async function reconcileLessonSubmission(db: Db, learnerId: string, lessonId: string, key: string) {
+  const row = await db.prepare(`
+    SELECT l.draft_revision, l.draft, l.completed_at,
+      s.id AS submission_id, s.lesson_id AS submitted_lesson, s.request_hash,
+      EXISTS(
+        SELECT 1 FROM attempts a
+        JOIN submissions prior ON prior.id=a.submission_id
+        LEFT JOIN ai_jobs j ON j.id=prior.ai_job_id
+        WHERE a.lesson_id=l.id AND a.learner_id=l.user_id AND a.status='pending'
+          AND (j.status IS NULL OR j.status NOT IN ('cancelled','failed','expired'))
+          AND a.attempt_no=(SELECT max(b.attempt_no) FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id)
+      ) AS grading_pending
+    FROM learning_lessons l
+    LEFT JOIN submissions s ON s.learner_id=l.user_id AND s.client_submission_id=?
+    WHERE l.id=? AND l.user_id=? AND l.package_version IN ('2','3')
+  `).bind(key, lessonId, learnerId).first<{
+    draft_revision: number; draft: string; completed_at: string | null;
+    submission_id: string | null; submitted_lesson: string | null; request_hash: string | null; grading_pending: number;
+  }>();
+  if (!row) throw new ApiError(404, 'Không tìm thấy bài.');
+  const found = row.submitted_lesson === lessonId ? row.submission_id : null;
+  return {
+    draftRevision: row.draft_revision,
+    draft: JSON.parse(row.draft),
+    completedAt: row.completed_at,
+    gradingPending: !!row.grading_pending,
+    keyConflict: !!row.submission_id && !found,
+    requestHash: found ? row.request_hash : null,
+    submission: found ? { ...await readSubmission(db, learnerId, found), replayed: true } : null,
   };
 }
 /** Saved feedback history. A cancelled/pending retry never hides previously graded submissions. */
@@ -107,7 +140,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     .bind(learnerId, input.clientSubmissionId)
     .first<{ id: string; lesson_id: string; request_hash: string }>();
   if (existing) {
-    if (existing.lesson_id !== lessonId || existing.request_hash !== hash) throw new ApiError(409, 'Mã lượt nộp đã dùng với dữ liệu khác.');
+    if (existing.lesson_id !== lessonId || existing.request_hash !== hash) throw new ApiError(409, 'Mã lượt nộp đã dùng với dữ liệu khác.', 'submission_conflict');
     return { ...(await readSubmission(db, learnerId, existing.id)), replayed: true };
   }
   const since = new Date(now.getTime() - 60000).toISOString();
@@ -151,14 +184,14 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     .all<{ item_id: string; id: string; attempt_no: number; answer: string; attachment_ids: string; status: string; support: string; result: string | null; correction: string | null; grading_stopped: number }>(),
   ]);
   if (!lesson) throw new ApiError(404, 'Không tìm thấy bài.');
-  if (lesson.completed_at) throw new ApiError(409, 'Bỏ dấu đã học trước khi nộp sửa lại.');
-  if (lesson.draft_revision !== input.draftRevision) throw new ApiError(409, 'Nháp đã thay đổi. Lưu lại nháp trước khi nộp.');
+  if (lesson.completed_at) throw new ApiError(409, 'Bỏ dấu đã học trước khi nộp sửa lại.', 'lesson_completed');
+  if (lesson.draft_revision !== input.draftRevision) throw new ApiError(409, 'Nháp đã thay đổi. Lưu lại nháp trước khi nộp.', 'revision_conflict');
   if ((rate?.n ?? 0) >= 30) throw new ApiError(429, 'Bạn vừa nộp nhiều lần. Thử lại sau một phút.');
   const wholeLesson = input.stage == null && input.itemIds == null;
   if (!wholeLesson && JSON.parse(lesson.payload).gradingMode === 'whole-lesson')
     throw new ApiError(400, 'Bài này cần nộp cả lượt ở cuối bài.');
   if (wholeLesson && latest.some(attempt => attempt.status === 'pending' && !attempt.grading_stopped))
-    throw new ApiError(409, 'Lượt trước đang chờ chấm.');
+    throw new ApiError(409, 'Lượt trước đang chờ chấm.', 'grading_pending');
   let selected = all.filter((row) => (!input.stage || row.stage === input.stage) && (!input.itemIds || input.itemIds.includes(row.item_id)));
   if (!selected.length || (input.itemIds && selected.length !== input.itemIds.length))
     throw new ApiError(400, 'Câu không thuộc bài hoặc giai đoạn này.');
@@ -301,15 +334,28 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
   try {
     await db.batch(statements);
   } catch (error) {
-    if (String(error).includes('UNIQUE')) throw new ApiError(409, 'Có lượt nộp khác vừa ghi. Tải kết quả trước khi thử lại.');
+    if (String(error).includes('UNIQUE')) throw new ApiError(409, 'Có lượt nộp khác vừa ghi. Tải kết quả trước khi thử lại.', 'submission_conflict');
     throw error;
   }
   const saved = await db
     .prepare('SELECT id,lesson_id,request_hash FROM submissions WHERE learner_id=? AND client_submission_id=?')
     .bind(learnerId, input.clientSubmissionId)
     .first<{ id: string; lesson_id: string; request_hash: string }>();
-  if (!saved) throw new ApiError(409, 'Nháp hoặc gợi ý đã đổi khi nộp. Kiểm tra lại trước khi thử.');
-  if (saved.request_hash !== hash || saved.lesson_id !== lessonId) throw new ApiError(409, 'Mã lượt nộp đã dùng với dữ liệu khác.');
-  await recomputeSubmission(db, learnerId, saved.id, now);
-  return { ...(await readSubmission(db, learnerId, saved.id)), replayed: saved.id !== id };
+  if (!saved) {
+    const current = await db.prepare('SELECT draft_revision,completed_at FROM learning_lessons WHERE id=? AND user_id=?')
+      .bind(lessonId, learnerId).first<{ draft_revision: number; completed_at: string | null }>();
+    if (current?.completed_at) throw new ApiError(409, 'Bỏ dấu đã học trước khi nộp sửa lại.', 'lesson_completed');
+    if (current?.draft_revision !== input.draftRevision) throw new ApiError(409, 'Nháp đã thay đổi. Lưu lại nháp trước khi nộp.', 'revision_conflict');
+    throw new ApiError(409, 'Nháp hoặc gợi ý đã đổi khi nộp. Kiểm tra lại trước khi thử.', 'state_conflict');
+  }
+  if (saved.request_hash !== hash || saved.lesson_id !== lessonId) throw new ApiError(409, 'Mã lượt nộp đã dùng với dữ liệu khác.', 'submission_conflict');
+  // Derived state is repairable; it must not turn a committed submission into a failed save.
+  let evidencePending = false;
+  if (saved.id === id) try {
+    await recomputeSubmission(db, learnerId, saved.id, now);
+  } catch {
+    evidencePending = true;
+    console.error('Submission evidence recompute incomplete.');
+  }
+  return { ...(await readSubmission(db, learnerId, saved.id)), replayed: saved.id !== id, evidencePending };
 }

@@ -39,7 +39,7 @@ test('câu có đáp án và câu mở được chấm trong cùng lượt nộp
   ]);
 });
 
-test('giữ nháp của yêu cầu từng câu cũ và gửi lại từ Tổng kết', async ({ page }) => {
+test('thử lại lượt nộp từng câu cũ với đúng mã và phạm vi', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
   await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
@@ -62,14 +62,11 @@ test('giữ nháp của yêu cầu từng câu cũ và gửi lại từ Tổng k
   });
   await page.goto('/?bai2=' + id);
   const summary = await openLessonSummary(page);
+  const posted = page.waitForResponse(response => response.url().endsWith(url + '/submissions') && response.request().method() === 'POST');
   await summary.getByRole('button', { name: 'Thử nộp lại', exact: true }).tap();
-  await expect(page.getByRole('alert').filter({ hasText: 'Bài làm vẫn còn. Bấm Nộp bài' })).toBeVisible();
-  expect(sent).toEqual([]);
-  await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
-  await expect(summary.getByText('Đã có kết quả bài làm.', { exact: true })).toBeVisible();
-  expect(sent).toHaveLength(1);
-  expect(sent[0]).toMatchObject({ stage: null, itemIds: null });
-  expect(sent[0].clientSubmissionId).not.toBe(old.clientSubmissionId);
+  expect((await posted).ok()).toBe(true);
+  await expect(summary.getByRole('button', { name: 'Thử nộp lại', exact: true })).toHaveCount(0);
+  expect(sent).toEqual([old]);
   const { submissions } = await (await page.request.get(url + '/feedback')).json();
   expect(submissions[0].attempts).toEqual([
     expect.objectContaining({ item_id: item.id, answer: '["b"]' }),
@@ -160,7 +157,7 @@ test('nháp đổi trên máy khác: giữ bài và không ghi đè khi nối m�
   const other = await page.request.put(api + '/draft', { headers: { origin: new URL(page.url()).origin }, data: { revision, answers: { [item.id]: { answer: 'Bản từ máy khác' } } } });
   expect(other.ok()).toBeTruthy();
   await context.setOffline(false);
-  await expect(page.getByRole('alert').filter({ hasText: /khác|phiên bản|thay đổi/ }).first()).toBeVisible();
+  await expect(page.getByRole('alert').filter({ hasText: /khác|thay đổi/ }).first()).toBeVisible();
   await summary.getByRole('button', { name: new RegExp('^Câu ' + number + ' ') }).tap();
   expect(await question.getByRole('textbox', { name: 'Bài làm của bạn' }).inputValue()).toBe('Bài trên máy này');
   const current = (await (await page.request.get(api)).json()).lesson;
@@ -169,7 +166,7 @@ test('nháp đổi trên máy khác: giữ bài và không ghi đè khi nối m�
   expect(history.filter(s => s.attempts.some(a => a.item_id === item.id))).toHaveLength(0);
 });
 
-test('bài đã nhận, nháp đổi sau đó: không xóa bản đang giữ khi đối soát', async ({ page, context }) => {
+test('bài đã nhận, nháp đổi sau đó: không khôi phục lượt đã nhận thành nháp', async ({ page, context }) => {
   await page.goto('/'); await page.getByRole('button', { name: /Ếch thử/ }).tap();
   await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
   const id='les_00000000000000000001', api=`/api/lessons/${id}`;
@@ -196,12 +193,12 @@ test('bài đã nhận, nháp đổi sau đó: không xóa bản đang giữ khi
   const other=await page.request.put(api+'/draft',{headers:{origin:new URL(page.url()).origin},data:{revision:savedRevision,answers:{[item.id]:{answer:'Bản đến sau'}}}});
   expect(other.ok()).toBeTruthy();
   await context.setOffline(true); await context.setOffline(false);
-  await expect(page.getByRole('alert').filter({hasText:'Lượt nộp đã lưu, nhưng nháp trên máy chủ đã đổi'})).toBeVisible();
+  await expect(page.getByRole('alert').filter({hasText:'Lượt nộp đã lưu. Có bản nháp mới hơn'})).toBeVisible();
   expect(posts).toBe(1);
   expect((await (await page.request.get(api+'/submissions?clientSubmissionId='+key)).json()).submission).toBeTruthy();
   expect((await (await page.request.get(api)).json()).lesson.draft[item.id].answer).toBe('Bản đến sau');
   await summary.getByRole('button', { name: new RegExp('^Câu ' + number + ' ') }).tap();
-  expect(await question.getByRole('textbox',{name:'Bài làm của bạn'}).inputValue()).toBe('Câu trên máy này');
+  expect(await question.getByRole('textbox',{name:'Bài làm của bạn'}).inputValue()).toBe('Bản đến sau');
 });
 
 test('Tổng kết giữ mốc nộp đầu và góp ý khi nộp sửa lại', async ({ page }) => {
