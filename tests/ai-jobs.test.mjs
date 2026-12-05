@@ -1842,7 +1842,11 @@ function completeWrittenOpening(result, mixFormats) {
 }
 
 function providerOpeningPolicy(request, framework) {
-  const schema = JSON.parse(JSON.parse(request.body).input.split('\n')[1]);
+  const sent = JSON.parse(request.body);
+  assert.match(sent.instructions,/nhánh schema ứng với chuẩn đã chọn/);
+  assert.match(sent.instructions,/Chỉ phối hợp short với long khi nhánh schema cho phép cả hai/);
+  assert.match(sent.instructions,/Nếu schema chỉ cho short, dùng short cho mọi câu/);
+  const schema = JSON.parse(sent.input.split('\n')[1]);
   return schema.properties.subjects.items.allOf.find(rule=>
     rule.if.properties.notebookSetup.properties.framework.properties.key.enum.includes(framework))
     .then.properties.primaryLesson.properties.items;
