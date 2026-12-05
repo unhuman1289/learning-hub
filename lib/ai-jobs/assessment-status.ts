@@ -19,9 +19,17 @@ export const assessmentJobActiveSql = `assess_job.status IN ('queued','leased')
 export const assessmentJobStatusSql = `CASE
   WHEN assess_job.status IN ('queued','leased') AND NOT (${assessmentJobActiveSql}) THEN 'expired'
   ELSE assess_job.status END`;
+export const legacyAssessmentSeconds = 129600;
+export const legacyAssessmentWindowSql = (submission: string) => `${submission}.ai_job_id IS NULL
+  AND ${submission}.status IN ('grading','deferred')
+  AND ${submission}.created_at>strftime('%Y-%m-%dT%H:%M:%fZ',unixepoch('now')-${legacyAssessmentSeconds},'unixepoch')
+  AND unixepoch(${submission}.created_at)+${legacyAssessmentSeconds}>unixepoch('now')`;
 const handoffActiveSql = `assess_job.id IS NULL AND assess_work.phase='handoff'
   AND assess_work.handoff_deadline>unixepoch('now')`;
-export const assessmentActiveSql = `((${assessmentJobActiveSql}) OR (${handoffActiveSql}))`;
+export const unclaimedAssessmentSql = (submission: string) =>
+  `assess_job.id IS NULL AND assess_work.seq IS NULL AND (${legacyAssessmentWindowSql(submission)})`;
+export const assessmentActiveSql = (submission: string) =>
+  `((${assessmentJobActiveSql}) OR (${handoffActiveSql}) OR (${unclaimedAssessmentSql(submission)}))`;
 export const missingAssessmentGradeSql = (a: string) => `${a}.status<>'void' AND NOT EXISTS(
   SELECT 1 FROM grades current_grade WHERE current_grade.id=${a}.current_grade_id AND current_grade.attempt_id=${a}.id
 )`;
@@ -30,5 +38,5 @@ export const missingAssessmentGradeSql = (a: string) => `${a}.status<>'void' AND
 export const attemptAssessmentSql = (attempt: string) => `CASE
   WHEN NOT (${missingAssessmentGradeSql(attempt)}) THEN 'ready'
   WHEN ${assessmentJobActiveSql} THEN 'grading'
-  WHEN ${handoffActiveSql} THEN 'handoff'
+  WHEN (${handoffActiveSql}) OR (${unclaimedAssessmentSql('s')}) THEN 'handoff'
   ELSE 'incomplete' END`;

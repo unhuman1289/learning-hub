@@ -6,12 +6,14 @@ import { parseNumericAnswer, readNumericAnswer } from '../lesson-v2/numeric.ts';
 import { gradeDictation } from './dictation.ts';
 import { normalizeText } from './normalize-text.ts';
 
+export const dictationDetailIntro = 'Nghe lại và kiểm tra những chỗ sau.';
+
 export type AutoGrade = { result: 'correct' | 'partial' | 'incorrect'; score: number; feedback: string };
 export function autoGrade(key: AnswerKey, answer: string, lang?: AudioSpec['lang'], showDictationCorrection = false): AutoGrade {
   if (key.type === 'dictation') {
     const grade = gradeDictation(key, answer, lang);
     const feedback = grade.result === 'correct' ? 'Đúng.' : showDictationCorrection ? [
-      'Nghe lại và kiểm tra những chỗ sau.',
+      dictationDetailIntro,
       grade.missing.length ? `Thiếu: ${grade.missing.join(', ')}.` : '',
       grade.extra.length ? `Thừa: ${grade.extra.join(', ')}.` : '',
       grade.wrong.length ? `Sai: ${grade.wrong.map(word => `${word.actual} → ${word.expected}`).join(', ')}.` : '',

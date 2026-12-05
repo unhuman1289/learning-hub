@@ -7,7 +7,7 @@ import type { LessonItemAny } from '../contracts/lesson-package-v3.ts';
 import type { DraftAnswers, RevealLevel } from '../lesson-v2/actions.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../automation/privacy.ts';
-import { autoGrade, autoGradeStructured } from './autograde.ts';
+import { autoGrade, autoGradeStructured, dictationDetailIntro } from './autograde.ts';
 import { hasLessonAnswer, parseStructuredAnswer } from '../lesson-v2/answer.ts';
 import { evidenceStrength } from './strength.ts';
 import { assessmentJoins, assessmentActiveSql, assessmentJobActiveSql, assessmentJobStatusSql, attemptAssessmentSql, missingAssessmentGradeSql, type AssessmentState } from '../ai-jobs/assessment-status.ts';
@@ -55,7 +55,11 @@ const requestHash = (input: SubmissionInput) => sha256Hex(JSON.stringify(input))
 export function hiddenCorrection(a: Record<string, unknown>, lessonSupport: Record<string, string>) {
   const wrong = a.result === 'incorrect' || a.result === 'partial';
   const revealed = (a.attempt_no as number) > 1 || a.support === 'solution' || lessonSupport[a.item_id as string] === 'solution';
-  return wrong && !revealed ? { correction: null, correctionHidden: true } : { correctionHidden: false };
+  if (!wrong || revealed) return { correctionHidden: false };
+  const feedback = typeof a.feedback === 'string' && a.feedback.startsWith(dictationDetailIntro)
+    ? { feedback: 'Nghe lại và kiểm tra phần nghe chưa đúng.' }
+    : {};
+  return { ...feedback, correction: null, correctionHidden: true };
 }
 async function readSubmittedLesson(db: Db, learnerId: string, id: string) {
   const row = await db
@@ -159,7 +163,7 @@ const pendingLessonSql = (lesson: string, learner: string) => `EXISTS(
   SELECT 1 FROM lesson_items i JOIN attempts a ON a.id=(${latestAttemptSql('i.item_id', 'i.lesson_id', 'i.learner_id')})
   JOIN submissions s ON s.id=a.submission_id ${assessmentJoins('s','a.subject_id')}
   WHERE i.lesson_id=${lesson} AND i.learner_id=${learner}
-    AND ${missingAssessmentGradeSql('a')} AND ${assessmentActiveSql}
+    AND ${missingAssessmentGradeSql('a')} AND ${assessmentActiveSql('s')}
 )`;
 
 async function readItemPayloads(db: Db, lessonId: string, learnerId: string, ids: string[]) {
@@ -207,7 +211,14 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     if (saved.lesson_id !== lessonId || saved.request_hash !== hash)
       throw new ApiError(409, 'Mã lượt nộp đã dùng với dữ liệu khác.', 'submission_conflict');
     const { submission, draft, completedAt } = await readSubmittedLesson(db, learnerId, saved.id);
-    return { ...submission, replayed, draft, completedAt };
+    const response = { ...submission, replayed, draft, completedAt };
+    try {
+      await recomputeSubmission(postCommitDb, learnerId, saved.id, now);
+      return response;
+    } catch {
+      console.error('Submission saved; skill recompute did not finish.', { submissionId: saved.id });
+      return { ...response, evidencePending: true as const };
+    }
   };
   const existing = await findSaved(db, learnerId, input.clientSubmissionId);
   if (existing) return respond(existing, true);
@@ -345,6 +356,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     const previous = previousByItem.get(item_id);
     return [item_id, previous?.id ?? null, previous?.current_grade_id ?? null, previous?.status ?? null];
   }));
+  const needsAssessment = pending || (lesson.grading_mode !== 'whole-lesson' && incorrect >= 2);
   const insert = db.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
     SELECT ?1,?2,?3,?4,?5,?6,'grading',?7
     WHERE EXISTS(SELECT 1 FROM learning_lessons WHERE id=?3 AND user_id=?2 AND draft_revision=?8
@@ -352,6 +364,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
       AND (SELECT json_type(preferences,'$.replaceAudioWithText') FROM learner_settings WHERE user_id=?2) IS ?11)
     AND (SELECT count(*) FROM submissions WHERE learner_id=?2 AND created_at>?12)<30
     AND (?13=0 OR NOT ${pendingLessonSql('?3', '?2')})
+    AND NOT EXISTS(SELECT 1 FROM assessment_rollback_fence WHERE id=1)
     AND NOT EXISTS(SELECT 1 FROM json_each(?14) expected
       LEFT JOIN attempts a ON a.id=(${latestAttemptSql("json_extract(expected.value,'$[0]')", '?3', '?2')})
       WHERE a.id IS NOT json_extract(expected.value,'$[1]') OR a.current_grade_id IS NOT json_extract(expected.value,'$[2]')
@@ -365,34 +378,27 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
       insert, id, token: makeId('submit_'), learnerId, lessonId, subjectId: lesson.subject_id,
       clientKey: input.clientSubmissionId, hash, draft: input.answers ? JSON.stringify(draft) : null,
       revision: input.draftRevision, now, pending, vision, attempts, grades,
-      work: pending || (lesson.grading_mode !== 'whole-lesson' && incorrect >= 2),
+      work: needsAssessment,
     }));
   } catch (error) {
     commitError = error;
   }
   const saved = await findSaved(db, learnerId, input.clientSubmissionId);
-  if (saved) {
-    const response = await respond(saved, saved.id !== id || commitError !== undefined);
-    if (saved.id !== id) return response;
-    try {
-      await recomputeSubmission(postCommitDb, learnerId, saved.id, now);
-    } catch {
-      console.error('Submission saved; skill recompute did not finish.', { submissionId: saved.id });
-      return { ...response, evidencePending: true as const };
-    }
-    return response;
-  }
+  if (saved) return respond(saved, saved.id !== id || commitError !== undefined);
   if (commitError) throw commitError;
   const current = await db.prepare(`SELECT draft_revision,completed_at,support,listen_log,
     (SELECT count(*) FROM submissions WHERE learner_id=?2 AND created_at>?3) AS recent,
+    EXISTS(SELECT 1 FROM assessment_rollback_fence WHERE id=1) AS rollback_frozen,
     ${pendingLessonSql('?1', '?2')} AS pending
     FROM learning_lessons WHERE id=?1 AND user_id=?2`).bind(lessonId, learnerId, since)
-    .first<{ draft_revision: number; completed_at: string | null; support: string; listen_log: string; recent: number; pending: number }>();
+    .first<{ draft_revision: number; completed_at: string | null; support: string; listen_log: string; recent: number; pending: number; rollback_frozen: number }>();
   if (current?.completed_at) throw completedConflict();
   if (current?.draft_revision !== input.draftRevision || current.support !== lesson.support || current.listen_log !== lesson.listen_log)
     throw revisionConflict();
   if (current.recent >= 30) throw rateLimited();
   if (wholeLesson && current.pending) throw gradingConflict();
+  if (current.rollback_frozen)
+    throw new ApiError(503, 'Đang tạm dừng nhận lượt nộp mới. Bài trên máy này vẫn còn.');
   throw differentSubmission();
 }
 

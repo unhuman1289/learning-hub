@@ -199,7 +199,7 @@ for (const newer of [false, true]) {
   });
 }
 
-for (const code of ['revision_conflict', 'submission_conflict', 'lesson_completed', 'grading_pending', undefined]) {
+for (const code of ['revision_conflict', 'submission_conflict', 'lesson_completed', 'assessment_pending', undefined]) {
   test('A1 reconciles 409 ' + (code ?? 'legacy') + ' and preserves its key', async ({ page }) => {
     const server = await fixture(page);
     const saved = input('Bản đang giữ');
@@ -207,7 +207,7 @@ for (const code of ['revision_conflict', 'submission_conflict', 'lesson_complete
     server.onPost = async route => {
       if (code === 'revision_conflict') Object.assign(server.state, { draftRevision: 8, draft: answer('Bản máy chủ') });
       if (code === 'lesson_completed') server.state.completedAt = '2026-10-12T10:00:00Z';
-      if (code === 'grading_pending') server.state.gradingPending = true;
+      if (code === 'assessment_pending') server.state.gradingPending = true;
       return route.fulfill({ status: 409, json: { error: 'Synthetic rejection', code } });
     };
     await page.goto(path);
@@ -217,7 +217,7 @@ for (const code of ['revision_conflict', 'submission_conflict', 'lesson_complete
     if (code === 'lesson_completed') {
       await expect(summary.getByRole('button', { name: /Mở lại|Bỏ dấu/ })).toBeEnabled();
       await expect(summary.getByRole('button', { name: 'Thử nộp lại' })).toHaveCount(0);
-    } else if (code === 'grading_pending') {
+    } else if (code === 'assessment_pending') {
       await expect(summary.getByRole('button', { name: 'Kiểm tra lượt nộp' })).toBeVisible();
     } else {
       await page.getByText('So sánh hai bản bài làm').tap();
@@ -242,6 +242,28 @@ for (const code of ['revision_conflict', 'submission_conflict', 'lesson_complete
     }
   });
 }
+
+test('A1 retries the same key when assessment finishes between 409 and reconcile', async ({ page }) => {
+  const server = await fixture(page);
+  const saved = input('Bản đang giữ');
+  await records(page, { [server.storage + ':submission']: envelope(saved) });
+  server.onPost = async route => {
+    server.state.gradingPending = false;
+    server.onPost = null;
+    await route.fulfill({ status: 409, json: { error: 'Lượt trước đang chờ chấm.', code: 'assessment_pending' } });
+  };
+  await page.goto(path);
+  const summary = await openLessonSummary(page);
+  const retry = summary.getByRole('button', { name: 'Thử nộp lại' });
+  await retry.tap();
+  await expect.poll(() => server.requests.filter(r => r.endpoint === '/submissions').map(r => r.method))
+    .toEqual(['GET', 'POST', 'GET']);
+  await expect(retry).toBeEnabled();
+  await expect(page.getByText('So sánh hai bản bài làm')).toHaveCount(0);
+  await retry.tap();
+  await expect.poll(() => server.history.length).toBe(1);
+  expect(server.history[0].data).toEqual(saved);
+});
 
 for (const status of [400, 413, 422]) {
   test('A1 POST ' + status + ' restores editing when local writes fail', async ({ page }) => {

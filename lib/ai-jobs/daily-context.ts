@@ -20,7 +20,7 @@ export const pendingPrimaryAssessmentSql = `ai_jobs.ref_id IS NOT NULL AND EXIST
   SELECT 1 FROM submissions sub
   ${assessmentJoins('sub', 'ai_jobs.subject_id')}
   WHERE sub.lesson_id=ai_jobs.ref_id AND sub.learner_id=ai_jobs.learner_id
-    AND ${assessmentActiveSql}
+    AND ${assessmentActiveSql('sub')}
 )`;
 
 // Checks the lease's stored snapshot. Reuse this predicate when storing a prepared result.

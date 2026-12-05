@@ -35,7 +35,7 @@ test('a failed derived evidence read does not invalidate a committed submission'
   await saveDraft(db, 'learner', id, { revision: 0, answers: { i1: { answer: '["b"]' } } });
   const packet = input();
   const broken = { ...db, prepare(sql) {
-    if (sql.startsWith('SELECT DISTINCT j.value AS skill')) throw new Error('synthetic recompute failure');
+    if (sql.startsWith('SELECT submission_id,skill_id,learner_id,lesson_id FROM submission_skill_work')) throw new Error('synthetic recompute failure');
     return db.prepare(sql);
   } };
   const submitted = await submitLesson(broken, 'learner', id, packet);

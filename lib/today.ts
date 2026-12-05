@@ -61,10 +61,11 @@ async function todayRows(db: EvidenceDb, learner: string, day: string, subject?:
        JOIN skills sk ON sk.id=st.skill_id AND sk.learner_id=st.learner_id AND sk.subject_id=st.subject_id
        WHERE st.learner_id=? AND st.next_review_day<=? AND s.status='active' AND sk.status='active'
          AND NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.user_id=st.learner_id AND l.subject_id=st.subject_id
-           AND l.slot='review' AND l.completed_at IS NULL AND l.package_version IN ('2','3'))
+           AND l.slot='review' AND l.completed_at IS NULL AND l.package_version IN ('2','3')
+           AND (l.snoozed_until IS NULL OR l.snoozed_until<=?))
          ${subject ? 'AND s.id=?' : ''} GROUP BY st.subject_id`,
     )
-    .bind(learner, day, ...(subject ? [subject] : []))
+    .bind(learner, day, day, ...(subject ? [subject] : []))
     .all<{ subject_id: string; title: string; weight: number; n: number }>(),
   ]);
   const rows: WeightedTodayItem[] = results.map((r) => ({

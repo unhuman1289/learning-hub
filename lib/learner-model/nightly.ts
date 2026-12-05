@@ -1,7 +1,8 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { addDays } from './rules.ts';
-import { recomputeSkill } from './recompute.ts';
+import { recomputeSkill, recoverSubmissionSkills } from './recompute.ts';
+import { postCommitBudget } from '../evidence/post-commit-budget.ts';
 
 /**
  * A cron run on Workers Free may make only ~50 D1 queries and each recompute takes ~5, so the nightly
@@ -11,8 +12,13 @@ import { recomputeSkill } from './recompute.ts';
 export const NIGHTLY_SKILL_LIMIT = 10;
 
 export async function refreshSkills(db: EvidenceDb, now: Date, limit = NIGHTLY_SKILL_LIMIT) {
+  // Each durable item gets a bounded attempt. Reserve the rest for time-based refresh.
+  const budgeted = postCommitBudget(db, 43, () => 43);
+  const recoverySlots = Math.min(2, Math.floor(limit / 2));
+  const recovery = recoverySlots > 0
+    ? await recoverSubmissionSkills(db, now, recoverySlots, budgeted) : { refreshed: 0, failed: 0 };
   const today = berlinDay(now);
-  const { results = [] } = await db
+  const { results = [] } = await budgeted
     .prepare(
       `SELECT st.skill_id AS id, st.learner_id FROM skill_states st
        JOIN skills s ON s.id = st.skill_id JOIN subjects n ON n.id = s.subject_id
@@ -20,18 +26,18 @@ export async function refreshSkills(db: EvidenceDb, now: Date, limit = NIGHTLY_S
          AND ((st.next_review_day IS NOT NULL AND st.next_review_day <= ?) OR st.last_attempt_at >= ?)
        ORDER BY st.updated_at LIMIT ?`,
     )
-    .bind(today, today, addDays(today, -15), limit)
+    .bind(today, today, addDays(today, -15), limit - recovery.refreshed - recovery.failed)
     .all<{ id: string; learner_id: string }>();
   let failed = 0;
   for (const skill of results) {
     try {
-      await recomputeSkill(db, skill.learner_id, skill.id, now);
+      await recomputeSkill(budgeted, skill.learner_id, skill.id, now);
     } catch (error) {
       failed++;
       console.error('Nightly skill refresh failed:', error instanceof Error ? error.message : error);
     }
   }
-  return { refreshed: results.length - failed, failed };
+  return { refreshed: recovery.refreshed + results.length - failed, failed: recovery.failed + failed };
 }
 
 export async function expireAttachments(db: EvidenceDb, now: Date) {

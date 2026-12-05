@@ -8,7 +8,7 @@ import { insertLessonV2, itemView, readLessonV2 } from '../lib/lesson-v2/store.t
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import { itemPolicy } from '../lib/subjects/item-kinds.ts';
 import { DEFAULT_LIMITS } from '../lib/subjects/sql.ts';
-import { parseSubmission, readLessonSubmissions, submitLesson } from '../lib/evidence/submit.ts';
+import { parseSubmission, readLessonSubmissions, readSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { recordListeningPlay, recordSupport, reveal, revealListening } from '../lib/lesson-v2/actions.ts';
 import { setListeningVoice, updateSettings } from '../lib/learners/settings.ts';
 import { memoryDb } from './d1-adapter.mjs';
@@ -163,6 +163,31 @@ test('dictation feedback is progressive across submission, reader and saved hist
   assert.equal((await reveal(db, learnerId, id, 'i1', 'solution')).support, 'solution');
   assert.equal((await readLessonV2(db, learnerId, id)).items[0].revealed.solutionSeen, true);
   assert.equal(autoGrade({ ...german, text: 'Wort' }, 'viele andere ganz falsche Wörter').score, 0);
+});
+
+test('old dictation feedback is masked on read with the saved grade intact', async t => {
+  const { db, id, learnerId, now } = await listeningLesson(t);
+  const submission = await submitLesson(db, learnerId, id, parseSubmission({
+    clientSubmissionId: crypto.randomUUID(), draftRevision: 0,
+    answers: { i1: { answer: 'Wir gehen Hause.' } },
+  }), now);
+  const attempt = submission.attempts[0].id;
+  const raw = 'Nghe lại và kiểm tra những chỗ sau. Thiếu: nach.';
+  db.sqlite.prepare('UPDATE grades SET feedback=? WHERE attempt_id=?').run(raw, attempt);
+  const grade = db.sqlite.prepare('SELECT * FROM grades WHERE attempt_id=?');
+  const before = grade.get(attempt);
+  const attempts = [
+    (await readSubmission(db, learnerId, submission.id)).attempts[0],
+    (await readLessonSubmissions(db, learnerId, id))[0].attempts[0],
+  ];
+  for (const item of attempts) {
+    assert.match(item.feedback, /Nghe lại/);
+    assert.doesNotMatch(item.feedback, /nach/);
+    assert.equal(item.correction, null);
+  }
+  await reveal(db, learnerId, id, 'i1', 'solution');
+  assert.equal((await readSubmission(db, learnerId, submission.id)).attempts[0].feedback, raw);
+  assert.deepEqual(grade.get(attempt), before);
 });
 
 test('Chinese pinyin hints hide the expected syllable until a retry, with identical credit', () => {

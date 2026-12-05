@@ -41,3 +41,21 @@ CREATE TABLE assessment_admission (
   learner_used INTEGER,
   CHECK ((full_day IS NULL) = (full_cap IS NULL))
 );
+
+CREATE TABLE submission_skill_work (
+  submission_id TEXT NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+  skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+  learner_id TEXT NOT NULL,
+  lesson_id TEXT NOT NULL,
+  due_at INTEGER NOT NULL,
+  PRIMARY KEY (submission_id, skill_id)
+);
+
+CREATE INDEX submission_skill_work_due ON submission_skill_work(due_at, submission_id, skill_id);
+
+CREATE INDEX submissions_unlinked_assessment ON submissions(created_at, id)
+  WHERE ai_job_id IS NULL AND status IN ('grading','deferred');
+
+CREATE TABLE assessment_rollback_fence (
+  id INTEGER PRIMARY KEY CHECK (id = 1)
+);

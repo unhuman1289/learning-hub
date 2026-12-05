@@ -66,6 +66,11 @@ export function submissionBatch(db: EvidenceDb, plan: {
     ...bulkWrites(db, 'grades', gradeColumns, grades, gate, identity),
     db.prepare(`UPDATE submissions SET status=?,graded_at=? WHERE id=? AND ${gate}`).bind(status, gradedAt, id, ...identity),
     roadmapProgressWrite(db, learnerId, lessonId, now, gate, identity),
+    db.prepare(`INSERT INTO submission_skill_work(submission_id,skill_id,learner_id,lesson_id,due_at)
+      SELECT DISTINCT a.submission_id,sk.id,a.learner_id,a.lesson_id,unixepoch('now')
+      FROM attempts a JOIN json_each(a.skill_ids) keys
+      JOIN skills sk ON sk.id=keys.value AND sk.learner_id=a.learner_id AND sk.subject_id=a.subject_id
+      WHERE a.submission_id=? AND ${gate}`).bind(id, ...identity),
     ...(work ? [db.prepare(`INSERT INTO assessment_work(
       submission_id,learner_id,lesson_id,subject_id,needs_vision,phase,due_at,handoff_deadline
     ) SELECT ?,?,?,?,?,'handoff',unixepoch('now'),unixepoch('now')+129600 WHERE ${gate}`)
@@ -87,6 +92,10 @@ export function submissionBatch(db: EvidenceDb, plan: {
             OR a.current_grade_id IS NOT json_extract(expected.value,'$[4]') OR a.status IS NOT json_extract(expected.value,'$[5]')
             OR (a.current_grade_id IS NOT NULL AND (g.id IS NULL OR g.attempt_id IS NOT a.id OR g.grader IS NOT 'auto')))
         AND (SELECT count(*) FROM attempts a JOIN grades g ON g.attempt_id=a.id WHERE a.submission_id=?2)=?13
+        AND NOT EXISTS(SELECT 1 FROM attempts a JOIN json_each(a.skill_ids) keys
+          JOIN skills sk ON sk.id=keys.value AND sk.learner_id=a.learner_id AND sk.subject_id=a.subject_id
+          WHERE a.submission_id=?2 AND NOT EXISTS(SELECT 1 FROM submission_skill_work w
+            WHERE w.submission_id=?2 AND w.skill_id=sk.id AND w.learner_id=?3 AND w.lesson_id=?4))
         AND (SELECT count(*) FROM assessment_work WHERE submission_id=?2)=?14
         AND (?14=0 OR EXISTS(SELECT 1 FROM assessment_work WHERE submission_id=?2 AND learner_id=?3 AND lesson_id=?4
           AND subject_id=?12 AND needs_vision=?15 AND phase='handoff'))

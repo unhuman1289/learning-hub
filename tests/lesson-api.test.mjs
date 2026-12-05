@@ -254,6 +254,10 @@ test('Today counts only active due skills and keeps a single entry for an existi
   const items = await today();
   assert.ok(items.some(item => item.lessonId === review && item.category === 'correction'));
   assert.ok(!items.some(item => item.id === 'due:' + subject));
+  db.sqlite.prepare("UPDATE learning_lessons SET snoozed_until='2026-10-13' WHERE id=?").run(review);
+  const snoozed = await today();
+  assert.ok(!snoozed.some(item => item.lessonId === review));
+  assert.deepEqual(snoozed.filter(item => item.category === 'review').map(item => item.title), ['Ôn lại 1 kỹ năng']);
 });
 
 test('desk and notebook leave a correction first when a code draft is restored to its starter', async t => {

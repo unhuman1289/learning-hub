@@ -61,10 +61,25 @@ test('tải trước giữ đúng câu sau tải lại và khóa ghi đến khi 
   const { id } = payload.lesson;
   const item = payload.lesson.items[itemIndex];
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.prefetchedLesson)).toBe(id);
-  await page.evaluate(({ id, itemId }) => {
-    const key = 'lh:lesson-position:' + JSON.stringify(['demo-ech', null, id]);
-    localStorage.setItem(key, JSON.stringify({ position: 'item:' + itemId, expiresAt: Date.now() + 60_000 }));
-  }, { id, itemId: item.id });
+  await desk(page).locator(`a[href*="bai2=${id}"]`).tap();
+  const field = activePage(page).locator('#answer-' + item.id);
+  if (!(await field.isVisible())) {
+    const start = page.getByRole('button', { name: 'Bắt đầu bài', exact: true });
+    if (await start.isVisible()) await start.tap();
+    for (let turn = 0; turn < payload.lesson.items.length && !(await field.isVisible()); turn++)
+      await page.getByRole('button', { name: /^Trang sau: Câu/ }).tap();
+  }
+  await expect(field).toBeEnabled();
+  await field.focus();
+  await expect.poll(() => page.evaluate(lesson => {
+    const key = 'lh:lesson-position:' + JSON.stringify(['demo-ech', null, lesson]);
+    return JSON.parse(localStorage.getItem(key) ?? 'null')?.position;
+  }, id)).toBe('item:' + item.id);
+  const loadedAgain = page.waitForResponse(response => readerPath(new URL(response.url())) && response.ok());
+  await page.goto('/');
+  await expect(desk(page).locator(`a[href*="bai2=${id}"]`)).toBeVisible();
+  await loadedAgain;
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.prefetchedLesson)).toBe(id);
   const writes = [];
   page.on('request', request => {
     if (/^\/api\/lessons\//.test(new URL(request.url()).pathname) && request.method() !== 'GET') writes.push(request.url());
@@ -73,7 +88,6 @@ test('tải trước giữ đúng câu sau tải lại và khóa ghi đến khi 
   const held = new Promise(resolve => { release = resolve; });
   const verify = url => readerPath(url) && url.pathname.endsWith('/' + id);
   await page.route(verify, async route => { await held; await route.continue(); });
-  const field = activePage(page).locator('#answer-' + item.id);
   try {
     await desk(page).locator(`a[href*="bai2=${id}"]`).tap();
     await expect(field).toBeDisabled();

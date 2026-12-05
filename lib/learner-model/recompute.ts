@@ -190,34 +190,27 @@ export async function recomputeSkill(db: EvidenceDb, learnerId: string, skillId:
       statements.push(
         db.prepare(`UPDATE error_patterns SET status='resolved',resolved_at=? WHERE skill_id=? AND ${gate}`).bind(stamp, skillId, skillId, token),
       );
-    for (const p of unchanged ? [] : state.errors) {
-      const id = await errorPatternId(skillId, p.labelNorm);
-      statements.push(
-        db
-          .prepare(
-            `INSERT INTO error_patterns(id,learner_id,subject_id,skill_id,label,label_norm,category,confidence,status,occurrences,days_seen,example_attempt_ids,first_seen_at,last_seen_at,resolved_at)
-    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${gate} ON CONFLICT(skill_id,label_norm) DO UPDATE SET label=excluded.label,category=excluded.category,confidence=excluded.confidence,status=excluded.status,occurrences=excluded.occurrences,days_seen=excluded.days_seen,example_attempt_ids=excluded.example_attempt_ids,first_seen_at=excluded.first_seen_at,last_seen_at=excluded.last_seen_at,resolved_at=excluded.resolved_at`,
-          )
-          .bind(
-            id,
-            learnerId,
-            skill.subject_id,
-            skillId,
-            p.label,
-            p.labelNorm,
-            p.category,
-            p.confidence,
-            p.status,
-            p.occurrences,
-            p.daysSeen,
-            JSON.stringify(p.exampleAttemptIds),
-            p.firstSeenAt,
-            p.lastSeenAt,
-            p.resolvedAt,
-            skillId,
-            token,
-          ),
-      );
+    if (!unchanged) {
+      const patterns = await Promise.all(state.errors.map(async p => [
+        await errorPatternId(skillId, p.labelNorm), p.label, p.labelNorm, p.category, p.confidence, p.status,
+        p.occurrences, p.daysSeen, JSON.stringify(p.exampleAttemptIds), p.firstSeenAt, p.lastSeenAt, p.resolvedAt,
+      ]));
+      // Group writes so a skill with many patterns still fits a Worker invocation.
+      for (let i = 0; i < patterns.length; i += 16) {
+        statements.push(db.prepare(`INSERT INTO error_patterns(
+          id,learner_id,subject_id,skill_id,label,label_norm,category,confidence,status,occurrences,days_seen,
+          example_attempt_ids,first_seen_at,last_seen_at,resolved_at)
+          SELECT json_extract(value,'$[0]'),?,?,?,json_extract(value,'$[1]'),json_extract(value,'$[2]'),
+            json_extract(value,'$[3]'),json_extract(value,'$[4]'),json_extract(value,'$[5]'),json_extract(value,'$[6]'),
+            json_extract(value,'$[7]'),json_extract(value,'$[8]'),json_extract(value,'$[9]'),json_extract(value,'$[10]'),
+            json_extract(value,'$[11]')
+          FROM json_each(?) WHERE ${gate}
+          ON CONFLICT(skill_id,label_norm) DO UPDATE SET label=excluded.label,category=excluded.category,
+            confidence=excluded.confidence,status=excluded.status,occurrences=excluded.occurrences,days_seen=excluded.days_seen,
+            example_attempt_ids=excluded.example_attempt_ids,first_seen_at=excluded.first_seen_at,
+            last_seen_at=excluded.last_seen_at,resolved_at=excluded.resolved_at`)
+          .bind(learnerId, skill.subject_id, skillId, JSON.stringify(patterns.slice(i, i + 16)), skillId, token));
+      }
     }
     if(lessonId)statements.push(roadmapProgressWrite(db,learnerId,lessonId,now,gate,[skillId,token]));
     statements.push(db.prepare('SELECT recompute_token FROM skill_states WHERE skill_id=?').bind(skillId));
@@ -226,14 +219,38 @@ export async function recomputeSkill(db: EvidenceDb, learnerId: string, skillId:
   }
   throw new ApiError(409, 'Tiến độ vừa thay đổi. Tính lại từ dữ liệu mới.');
 }
+type SubmissionSkill = { submission_id: string; skill_id: string; learner_id: string; lesson_id: string };
+
+async function completeSubmissionSkill(db: EvidenceDb, work: SubmissionSkill, now: Date) {
+  await recomputeSkill(db, work.learner_id, work.skill_id, now, work.lesson_id);
+  await db.prepare('DELETE FROM submission_skill_work WHERE submission_id=? AND skill_id=? AND learner_id=?')
+    .bind(work.submission_id, work.skill_id, work.learner_id).run();
+}
+
 export async function recomputeSubmission(db: EvidenceDb, learnerId: string, submissionId: string, now = new Date()) {
   const { results = [] } = await db
-    .prepare(
-      'SELECT DISTINCT j.value AS skill,a.lesson_id FROM attempts a,json_each(a.skill_ids) j JOIN skills sk ON sk.id=j.value AND sk.learner_id=a.learner_id WHERE a.learner_id=? AND a.submission_id=?',
-    )
-    .bind(learnerId, submissionId)
-    .all<{ skill: string; lesson_id:string }>();
-  for (const r of results) await recomputeSkill(db, learnerId, r.skill, now,r.lesson_id);
+    .prepare(`SELECT submission_id,skill_id,learner_id,lesson_id FROM submission_skill_work
+      WHERE submission_id=? AND learner_id=? ORDER BY skill_id`)
+    .bind(submissionId, learnerId).all<SubmissionSkill>();
+  for (const work of results) await completeSubmissionSkill(db, work, now);
+}
+
+export async function recoverSubmissionSkills(db: EvidenceDb, now: Date, limit: number, budgeted: EvidenceDb = db) {
+  const stamp = Math.floor(now.getTime() / 1000);
+  const { results = [] } = await db.prepare(`SELECT submission_id,skill_id,learner_id,lesson_id
+    FROM submission_skill_work WHERE due_at<=? ORDER BY due_at,submission_id,skill_id LIMIT ?`)
+    .bind(stamp, limit).all<SubmissionSkill>();
+  let failed = 0;
+  for (const work of results) {
+    try {
+      await completeSubmissionSkill(budgeted, work, now);
+    } catch {
+      failed++;
+      await db.prepare(`UPDATE submission_skill_work SET due_at=? WHERE submission_id=? AND skill_id=? AND learner_id=? AND due_at<=?`)
+        .bind(stamp + 3600, work.submission_id, work.skill_id, work.learner_id, stamp).run();
+    }
+  }
+  return { refreshed: results.length - failed, failed };
 }
 export async function readSubjectSkills(db: EvidenceDb, learnerId: string, subjectId: string) {
   const { results = [] } = await db

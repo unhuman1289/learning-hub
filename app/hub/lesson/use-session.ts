@@ -31,11 +31,12 @@ type Reconcile = LessonState & {
   submission: Submitted | null; gradingPending: boolean; keyConflict: boolean; requestHash: string | null;
 };
 type Conflict = { reason: string; remote: LessonState; canResolve: boolean };
+const assessmentConflictCode = (code?: string) => code === "grading_pending" ? "assessment_pending" : code;
 const conflictMessage: Record<string, string> = {
   revision_conflict: "Bản nháp đã lưu vừa thay đổi. Bài trên máy này vẫn còn.",
   submission_conflict: "Đã có lượt nộp khác. Bài trên máy này vẫn còn.",
   lesson_completed: "Bài đã hoàn thành. Mở lại bài để tiếp tục lượt nộp đang giữ.",
-  grading_pending: "Lượt trước đang chờ chấm. Bài trên máy này vẫn còn.",
+  assessment_pending: "Lượt trước đang chờ chấm. Bài trên máy này vẫn còn.",
   state_conflict: "Trạng thái bài vừa thay đổi. Bài trên máy này vẫn còn.",
   legacy: "Chưa thể xác nhận lượt nộp. Bài trên máy này vẫn còn.",
 };
@@ -183,7 +184,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     rejectedIdentity.current = selected?.rejected ? pendingRecord ?? null : null;
     rejectedInput.current = selected?.rejected && queued ? { input: queued } : null;
     pendingSubmission.current = selected?.rejected ? null : queued ?? null;
-    submissionBlock.current = pendingRecord?.blocked;
+    submissionBlock.current = assessmentConflictCode(pendingRecord?.blocked);
     retryAt.current = pendingRecord?.retryAt ?? 0;
     setPending(!!pendingSubmission.current);
     const recovery = local?.answers ?? queued?.answers;
@@ -588,8 +589,8 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       const reason = remote.completedAt ? "lesson_completed" :
         remote.keyConflict || remote.submission || recorded === "submission_conflict" ? "submission_conflict" :
         changed ? "revision_conflict" :
-        remote.gradingPending ? "grading_pending" :
-        recorded === "lesson_completed" || recorded === "grading_pending" ? undefined : recorded;
+        remote.gradingPending ? "assessment_pending" :
+        recorded === "lesson_completed" || recorded === "assessment_pending" ? undefined : recorded;
       if (reason) {
         ready.current = false;
         // A reload must preserve a conflict even when the revision did not move.
@@ -674,7 +675,8 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       } catch (e) {
         if (generation.current !== version) return;
         if (e instanceof RequestError && e.status === 409) {
-          submissionBlock.current = e.code && Object.hasOwn(conflictMessage, e.code) ? e.code : "legacy";
+          const code = assessmentConflictCode(e.code);
+          submissionBlock.current = code && Object.hasOwn(conflictMessage, code) ? code : "legacy";
           updatePendingRecord(input, { blocked: submissionBlock.current, retryAt: retryAt.current });
           await reconcile(input, identity);
           if (pendingSubmission.current) setError(current => current || e.message);

@@ -8,9 +8,13 @@ import { saveDraft } from '../lib/lesson-v2/actions.ts';
 import { signValue } from '../lib/household.ts';
 import { recoverAssessmentHandoff, dispatchLinkedAssessment } from '../lib/ai-jobs/assessment-recovery.ts';
 import { createBackup } from '../lib/backup-store.ts';
+import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
+import { applyResult } from '../lib/ai-jobs/result.ts';
+import { recoverSubmissionSkills } from '../lib/learner-model/recompute.ts';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/contracts/lesson-v2/deutsch-modalverb.json', import.meta.url)));
+const rollbackReadiness = readFileSync(new URL('../scripts/assessment-rollback-status.sql', import.meta.url), 'utf8');
 const migration = readFileSync(new URL('../drizzle/0044_assessment_work.sql', import.meta.url), 'utf8');
 const learner = 'prf_00000000000000000010';
 const subject = 'sub_00000000000000000010';
@@ -158,8 +162,8 @@ test('25 legacy stage attempts and grades use one bounded batch and POST never r
   assert.equal(saved.submission.attempts.length, 25);
   assert.equal(saved.assessmentState, 'ready', 'the available grades do not depend on diagnostic work');
   assert.equal(saved.aiPending, false);
-  assert.deepEqual(sizes, [10]);
-  assert.equal(Number(/d1_statements;desc="([0-9]+)"/.exec(response.headers.get("server-timing"))[1]), 21);
+  assert.deepEqual(sizes, [11]);
+  assert.equal(Number(/d1_statements;desc="([0-9]+)"/.exec(response.headers.get("server-timing"))[1]), 22);
   assert.equal(n(db, 'grades'), 25);
   assert.equal(n(db, 'assessment_work'), 1);
   assert.equal(n(db, 'ai_jobs'), 0);
@@ -315,6 +319,8 @@ test('backup and schema transition preserve legacy records and pause can drain r
   const oldSnapshot = await createBackup(db, learner, start);
   delete oldSnapshot.tables.assessment_work;
   delete oldSnapshot.tables.assessment_admission;
+  delete oldSnapshot.tables.submission_skill_work;
+  delete oldSnapshot.tables.assessment_rollback_fence;
   db.sqlite.exec(migration);
   assert.deepEqual(db.sqlite.prepare("SELECT * FROM attempts WHERE id='att_legacy'").get(), original);
   assert.equal(n(db, 'assessment_work'), 0);
@@ -456,7 +462,7 @@ test('a full quota memo defers to the next Berlin day across DST without a secon
 });
 
 test('large UTF-8 request splits bind batches atomically and returns saved before the skill budget is exhausted', async t => {
-  const { db, lesson, submit } = await setup(t);
+  const { db, lesson, submit, tick } = await setup(t);
   pack(db, lesson, { whole: true, count: 25 });
   const seed = db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
     VALUES(?,?,?,?,?,'active','user','t','t')`);
@@ -487,6 +493,73 @@ test('large UTF-8 request splits bind batches atomically and returns saved befor
   assert.ok(Number(/d1_statements;desc="([0-9]+)"/.exec(response.headers.get('server-timing'))[1]) <= 40);
   assert.ok(n(db, 'skill_states') > 0 && n(db, 'skill_states') < 25);
   assert.ok(log.mock.calls.some(call => call.arguments[0].includes('recompute did not finish')));
+  const remaining = n(db, 'submission_skill_work');
+  assert.ok(remaining > 0);
+  const replay = await submit(body);
+  assert.equal((await replay.json()).submission.id, submission.id);
+  assert.ok(n(db, 'submission_skill_work') < remaining, 'replay processes only unfinished skills');
+  const later = plus(start, 3600);
+  tick(later);
+  for (let pass = 0; pass < 25 && n(db, 'submission_skill_work') > 0; pass++)
+    assert.deepEqual(await recoverSubmissionSkills(db, later, 1), { refreshed: 1, failed: 0 });
+  assert.equal(n(db, 'submission_skill_work'), 0);
+  assert.equal(n(db, 'skill_states'), 25);
+  assert.equal(n(db, 'submissions'), 1);
+  assert.equal(n(db, 'grades'), 25);
+});
+
+test('adopts a recent unqueued legacy attempt and grades the same ID across a rollback drain', async t => {
+  const { db, lesson, env, submit, tick, watch } = await setup(t, '0043');
+  const stamp = plus(start, -600).toISOString();
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES('subm_pending_legacy',?,?,'whole-lesson','legacy-key','legacy-hash','deferred',?)`).run(learner, lesson, stamp);
+  db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,
+    answer,support,context,status,day,created_at)
+    VALUES('att_00000000000000000099','subm_pending_legacy',?,?,'i3',?,'[]','transform',1,'Wir möchten üben.','none','lesson','pending','2026-03-28',?)`)
+    .run(learner, lesson, subject, stamp);
+  db.sqlite.exec(migration);
+  assert.equal((await (await watch('att_00000000000000000099', 'handoff')).json()).states.att_00000000000000000099, 'handoff');
+  assert.equal(n(db, 'assessment_work'), 0);
+  const pastHandoff = await submit(input({ i2: { answer: 'Haus' } }));
+  assert.equal(pastHandoff.status, 409);
+  db.sqlite.exec('INSERT INTO assessment_rollback_fence(id) VALUES(1)');
+  const readiness = () => db.prepare(rollbackReadiness).first();
+  assert.equal((await readiness()).unclaimed_recent, 1);
+  await recoverAssessmentHandoff(db, env, start);
+  const linked = work(db, 'subm_pending_legacy');
+  assert.equal(linked.phase, 'linked');
+  assert.deepEqual({ ...await readiness() }, {
+    submissions_frozen: 1, skill_work: 0, handoffs: 0, pending_without_compatible_job: 0, unclaimed_recent: 0,
+  });
+  assert.equal(n(db, 'attempts'), 1);
+  assert.equal(jobCount(db), 1);
+  const client = {
+    id: 'legacy-worker-fixture', scopes: ['jobs:assess'], purposes: ['submission'],
+    triggers: ['on_demand', 'deferred'], learnerIds: [learner],
+  };
+  const time = plus(start, 300);
+  tick(time);
+  const [lease] = await leaseJobs(db, client, {
+    kinds: ['assess'], capabilities: ['lesson-v3'], max: 1,
+    runner: { name: 'synthetic', version: '1', model: 'none' },
+  }, 'test', time);
+  assert.equal(lease.jobId, linked.job_id);
+  const context = JSON.parse((await readJob(db, lease.jobId)).context_snapshot);
+  const attempt = context.attempts[0];
+  assert.equal(attempt.attemptId, 'att_00000000000000000099');
+  const response = await applyResult(db, client, lease.jobId, lease.leaseToken, {
+    contract: 'assess-result/1', contextHash: context.contextHash, summary: 'Bài thử',
+    grades: [{ attemptId: attempt.attemptId, result: 'correct', score: 1,
+      rubricScores: attempt.rubric.map(r => ({ criterion: r.criterion, points: r.points, max: r.points })),
+      feedback: 'Đúng trong bài thử.', correction: attempt.answer, errors: [], checkItem: null }],
+    diagnosis: [], masteryProposals: [], errorPatternUpdates: [], reviewProposals: [], recheckDecision: null,
+    usage: { model: 'none', inputTokens: 0, outputTokens: 0, ms: 0 },
+  }, false, time);
+  assert.equal(response.status, 200);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM grades WHERE attempt_id='att_00000000000000000099'").get().n, 1);
+  const frozen = await submit(input({ i2: { answer: 'Haus' } }));
+  assert.equal(frozen.status, 503, JSON.stringify(await frozen.json()));
+  assert.equal(n(db, 'submissions'), 1);
 });
 
 test('queued expiry and succeeded without grade both release the repair lock', async t => {
