@@ -358,8 +358,8 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     return [item_id, previous?.id ?? null, previous?.current_grade_id ?? null, previous?.status ?? null];
   }));
   const needsAssessment = pending || (lesson.grading_mode !== 'whole-lesson' && incorrect >= 2);
-  const insert = db.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
-    SELECT ?1,?2,?3,?4,?5,?6,'grading',?7
+  const insert = db.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at,skill_recovery_seeded)
+    SELECT ?1,?2,?3,?4,?5,?6,'grading',?7,1
     WHERE EXISTS(SELECT 1 FROM learning_lessons WHERE id=?3 AND user_id=?2 AND draft_revision=?8
       AND support=?9 AND listen_log=?10 AND completed_at IS NULL
       AND (SELECT json_type(preferences,'$.replaceAudioWithText') FROM learner_settings WHERE user_id=?2) IS ?11)

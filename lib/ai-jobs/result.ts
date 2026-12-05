@@ -235,7 +235,8 @@ export async function applyResult(
   } else {
     outcomeSql =
       "json_object('gradeIds',json(coalesce((SELECT json_group_array(id) FROM grades WHERE job_id=?),'[]')),'clipped',json(?),'summary',?)";
-    outcomeParams = [id, JSON.stringify(prepared.clipped), parsed.data.summary];
+    outcomeParams = [id, JSON.stringify(prepared.clipped),
+      'omitStaleSummary' in prepared && prepared.omitStaleSummary ? '' : parsed.data.summary];
   }
   const usage = parsed.data.usage;
   const savedDailyLesson = `EXISTS(SELECT 1 FROM learning_lessons l WHERE l.origin_job_id=ai_jobs.id AND l.user_id=ai_jobs.learner_id AND l.assigned_date=ai_jobs.learning_day AND l.subject_id IN (SELECT json_extract(value,'$.subjectId') FROM json_each(ai_jobs.context_snapshot,'$.subjects')) AND (l.slot='primary' OR (l.slot='review' AND EXISTS(SELECT 1 FROM subjects s WHERE s.id=l.subject_id AND s.legacy_track IS NOT NULL) AND EXISTS(SELECT 1 FROM json_each(ai_jobs.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=l.subject_id AND json_extract(c.value,'$.slot.eligibleForPrimary')=0))))`;

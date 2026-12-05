@@ -228,12 +228,14 @@ const enqueueGradedSkills = `INSERT OR IGNORE INTO submission_skill_work(submiss
   WHERE a.status='graded'`;
 
 export async function recoverEvidenceOnReplay(db: EvidenceDb, learnerId: string, submissionId: string, now: Date) {
-  const within = new Date(now.getTime() - 129_600_000).toISOString();
-  await db.prepare(`${enqueueGradedSkills}
-    AND a.submission_id=? AND a.learner_id=? AND s.created_at>=?
-    AND NOT EXISTS(SELECT 1 FROM skill_states st WHERE st.skill_id=sk.id AND st.learner_id=a.learner_id
-      AND st.updated_at>=max(a.created_at,g.created_at))`)
-    .bind(Math.floor(now.getTime()/1000), submissionId, learnerId, within).run();
+  // The learner is reopening this exact saved request. Enrol it once regardless of age.
+  await db.batch([
+    db.prepare(`${enqueueGradedSkills}
+      AND a.submission_id=? AND a.learner_id=? AND s.skill_recovery_seeded=0`)
+      .bind(Math.floor(now.getTime()/1000), submissionId, learnerId),
+    db.prepare('UPDATE submissions SET skill_recovery_seeded=1 WHERE id=? AND learner_id=? AND skill_recovery_seeded=0')
+      .bind(submissionId, learnerId),
+  ]);
 }
 
 /** One bounded sweep of the recent deployment window. Fingerprints are checked by recomputeSkill. */
@@ -255,9 +257,13 @@ export async function discoverRecentSubmissionSkills(db: EvidenceDb, now: Date) 
     return;
   }
   await db.batch([
-    db.prepare(`${enqueueGradedSkills} AND a.submission_id IN (SELECT value FROM json_each(?))
+    db.prepare(`${enqueueGradedSkills} AND s.skill_recovery_seeded=0 AND a.submission_id IN (SELECT value FROM json_each(?))
       AND EXISTS(SELECT 1 FROM submission_skill_scan WHERE id=1 AND finished=0 AND cursor_at=? AND cursor_id=?)`)
       .bind(Math.floor(now.getTime()/1000), JSON.stringify(results.map(row=>row.id)), scan.cursor_at, scan.cursor_id),
+    db.prepare(`UPDATE submissions SET skill_recovery_seeded=1
+      WHERE skill_recovery_seeded=0 AND id IN (SELECT value FROM json_each(?))
+        AND EXISTS(SELECT 1 FROM submission_skill_scan WHERE id=1 AND finished=0 AND cursor_at=? AND cursor_id=?)`)
+      .bind(JSON.stringify(results.map(row=>row.id)), scan.cursor_at, scan.cursor_id),
     db.prepare('UPDATE submission_skill_scan SET cursor_at=?,cursor_id=? WHERE id=1 AND finished=0 AND cursor_at=? AND cursor_id=?')
       .bind(last.created_at, last.id, scan.cursor_at, scan.cursor_id),
   ]);

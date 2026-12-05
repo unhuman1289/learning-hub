@@ -7,6 +7,9 @@ import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
 import { saveDraft } from '../lib/lesson-v2/actions.ts';
 import { signValue } from '../lib/household.ts';
 import { recoverAssessmentHandoff, dispatchLinkedAssessment } from '../lib/ai-jobs/assessment-recovery.ts';
+import { enqueue } from '../lib/ai-jobs/queue.ts';
+import { parseSubmission } from '../lib/evidence/submit.ts';
+import { sha256Hex } from '../lib/hash.ts';
 import { createBackup } from '../lib/backup-store.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { applyResult } from '../lib/ai-jobs/result.ts';
@@ -539,7 +542,7 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
   const linked = work(db, 'subm_pending_legacy');
   assert.equal(linked.phase, 'linked');
   assert.deepEqual({ ...await readiness() }, {
-    submissions_frozen: 1, skill_work: 0, handoffs: 0, pending_without_compatible_job: 1, unclaimed_recent: 0, unclaimed_expired: 0,
+    submissions_frozen: 1, skill_work: 0, handoffs: 0, pending_without_compatible_job: 1, unclaimed_recent: 0, unclaimed_expired: 0, active_legacy_jobs: 1,
   });
   assert.equal(n(db, 'attempts'), 3);
   assert.equal(jobCount(db), 1);
@@ -575,6 +578,55 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
   assert.equal(n(db, 'submissions'), 2);
 });
 
+test('an unlinked canonical job ignores superseded work before and after the same lease', async t => {
+  const { db, lesson } = await setup(t);
+  const old = 'subm_unlinked_job', newer = 'subm_newer_job';
+  const insertSubmission = db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES(?,?,?,'guided',?,?,'deferred',?)`);
+  for (const id of [old, newer]) insertSubmission.run(id, learner, lesson, id, id, start.toISOString());
+  const insertAttempt = db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,
+    answer,support,context,status,day,created_at) VALUES(?,?,?,?,?,?,'[]','transform',?,'Wir üben.','none','lesson','pending','2026-03-28',?)`);
+  const add = (n, submission, item, no) => {
+    const id = 'att_' + String(n).padStart(20, '0');
+    insertAttempt.run(id, submission, learner, lesson, item, subject, no, start.toISOString());
+    return id;
+  };
+  const replacedBefore = add(150, old, 'i2', 1);
+  const kept = add(151, old, 'i3', 1);
+  const replacedAfter = add(152, old, 'i5', 1);
+  add(153, newer, 'i2', 2);
+  const canonical = await enqueue(db, {}, { learnerId: learner, kind: 'assess', purpose: 'submission', subjectId: subject, refId: old }, start);
+  const client = {
+    id: 'legacy-worker-fixture', scopes: ['jobs:assess'], purposes: ['submission'],
+    triggers: ['on_demand', 'deferred'], learnerIds: [learner],
+  };
+  const [lease] = await leaseJobs(db, client, {
+    kinds: ['assess'], capabilities: ['lesson-v3'], max: 1,
+    runner: { name: 'synthetic', version: '1', model: 'none' },
+  }, 'test', start);
+  assert.equal(lease.jobId, canonical.id);
+  const context = JSON.parse((await readJob(db, lease.jobId)).context_snapshot);
+  assert.deepEqual(context.attempts.map(a=>a.attemptId), [kept, replacedAfter]);
+  assert.equal(n(db, 'assessment_work'), 0);
+  add(154, newer, 'i5', 2);
+  const grades = context.attempts.map(attempt=>({
+    attemptId: attempt.attemptId, result: 'correct', score: 1, rubricScores: attempt.rubric.map(r=>({
+      criterion: r.criterion, points: r.points, max: r.points,
+    })), feedback: 'Đúng trong bài thử.', correction: attempt.answer, errors: [], checkItem: null,
+  }));
+  const response = await applyResult(db, client, lease.jobId, lease.leaseToken, {
+    contract: 'assess-result/1', contextHash: context.contextHash, summary: 'Bản tóm tắt từ lượt cũ', grades,
+    diagnosis: [], masteryProposals: [], errorPatternUpdates: [], reviewProposals: [], recheckDecision: null,
+    usage: { model: 'none', inputTokens: 0, outputTokens: 0, ms: 0 },
+  }, false, start);
+  assert.equal(response.status, 200);
+  assert.equal(response.outcome.summary, '');
+  assert.equal(n(db, 'grades'), 1);
+  const graded = db.sqlite.prepare('SELECT attempt_id FROM grades').get();
+  assert.equal(graded.attempt_id, kept);
+  assert.ok(![replacedBefore,replacedAfter].includes(graded.attempt_id));
+});
+
 test('rollback readiness reports expired unlinked attempts without enrolling them', async t => {
   const { db, lesson, env } = await setup(t);
   const stamp = plus(start, -129601).toISOString();
@@ -591,6 +643,19 @@ test('rollback readiness reports expired unlinked attempts without enrolling the
   assert.equal(n(db, 'assessment_work'), 0);
   assert.equal(jobCount(db), 0);
   assert.equal(n(db, 'grades'), 0);
+  const active = await enqueue(db, {}, {
+    learnerId: learner, kind: 'assess', purpose: 'submission', subjectId: subject, refId: 'subm_expired_legacy',
+  }, start);
+  assert.ok(active.id);
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES('subm_newer_expired_case',?,?,'whole-lesson','newer-key','newer-hash','deferred',?)`).run(learner, lesson, start.toISOString());
+  db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,
+    answer,support,context,status,day,created_at)
+    VALUES('att_00000000000000000103','subm_newer_expired_case',?,?,'i3',?,'[]','transform',2,'Wir üben.','none','lesson','pending','2026-03-28',?)`)
+    .run(learner, lesson, subject, start.toISOString());
+  const replaced = await db.prepare(rollbackReadiness).first();
+  assert.equal(replaced.unclaimed_expired, 0);
+  assert.equal(replaced.active_legacy_jobs, 1, 'a runnable legacy job still blocks rollback after all its attempts were replaced');
 });
 
 test('bounded recovery tick retries a failed skill from recent saved legacy evidence', async t => {
@@ -630,6 +695,33 @@ test('bounded recovery tick retries a failed skill from recent saved legacy evid
   assert.deepEqual(await recoverSkillsTick(db, retry), { refreshed: 1, failed: 0 });
   assert.equal(n(db, 'skill_states'), 2);
   assert.equal(n(db, 'submission_skill_work'), 0);
+  assert.equal(n(db, 'attempts'), 1);
+  assert.equal(n(db, 'grades'), 1);
+});
+
+test('explicit replay repairs a saved older skill without enrolling historical submissions automatically', async t => {
+  const { db, lesson, submit } = await setup(t, '0043');
+  const stamp = plus(start, -259200).toISOString();
+  const packet = input({i2:{answer:'Wir üben.'}});
+  const hash = await sha256Hex(JSON.stringify(parseSubmission(packet)));
+  db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+    VALUES('skill_old',?,?,'older','Synthetic skill','active','user',?,?)`).run(subject, learner, stamp, stamp);
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES('subm_old_saved',?,?,'whole-lesson',?,?,'graded',?)`).run(learner, lesson, packet.clientSubmissionId, hash, stamp);
+  db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,
+    answer,support,context,status,day,created_at)
+    VALUES('att_old_saved','subm_old_saved',?,?,'i2',?,'["skill_old"]','transform',1,'Wir üben.','none','lesson','graded','2026-03-25',?)`)
+    .run(learner, lesson, subject, stamp);
+  db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+    VALUES('gr_old_saved','att_old_saved','auto','correct',1,'Bài thử.',?)`).run(stamp);
+  db.sqlite.prepare("UPDATE attempts SET current_grade_id='gr_old_saved' WHERE id='att_old_saved'").run();
+  db.sqlite.exec(migration);
+  assert.deepEqual(await recoverSkillsTick(db, start), { refreshed: 0, failed: 0 });
+  assert.equal(n(db, 'skill_states'), 0);
+  const replay = await submit(packet);
+  assert.equal(replay.status, 200);
+  assert.equal((await replay.json()).submission.id, 'subm_old_saved');
+  assert.equal(n(db, 'skill_states'), 1);
   assert.equal(n(db, 'attempts'), 1);
   assert.equal(n(db, 'grades'), 1);
 });

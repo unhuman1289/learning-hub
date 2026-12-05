@@ -61,6 +61,8 @@ CREATE TABLE assessment_rollback_fence (
   id INTEGER PRIMARY KEY CHECK (id = 1)
 );
 
+ALTER TABLE submissions ADD COLUMN skill_recovery_seeded INTEGER NOT NULL DEFAULT 0 CHECK(skill_recovery_seeded IN (0,1));
+
 CREATE INDEX submissions_skill_scan ON submissions(created_at, id);
 
 CREATE TABLE submission_skill_scan (

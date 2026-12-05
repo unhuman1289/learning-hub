@@ -31,4 +31,11 @@ SELECT
        AND EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND a.learner_id=s.learner_id
          AND a.status='pending' AND a.current_grade_id IS NULL
          AND NOT EXISTS(SELECT 1 FROM attempts newer WHERE newer.lesson_id=a.lesson_id AND newer.item_id=a.item_id
-           AND newer.learner_id=a.learner_id AND newer.attempt_no>a.attempt_no))) AS unclaimed_expired;
+           AND newer.learner_id=a.learner_id AND newer.attempt_no>a.attempt_no))) AS unclaimed_expired,
+  (SELECT count(*) FROM ai_jobs j JOIN submissions s ON s.id=j.ref_id AND s.learner_id=j.learner_id
+     JOIN learning_lessons l ON l.id=s.lesson_id AND l.user_id=s.learner_id AND l.subject_id=j.subject_id
+     WHERE j.kind='assess' AND j.purpose='submission' AND j.status IN ('queued','leased')
+       AND j.expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+       AND j.dedupe_key='assess:submission:'||s.learner_id||':'||s.id
+       AND (s.ai_job_id IS NULL OR EXISTS(SELECT 1 FROM assessment_work w
+         WHERE w.job_id=j.id AND w.submission_id=s.id AND w.legacy_adopted=1))) AS active_legacy_jobs;

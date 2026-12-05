@@ -5,7 +5,7 @@ import { addDays } from '../../learner-model/rules.ts';
 import { assessContext, type AssessContext } from '../../contracts/ai-common.ts';
 import { contextHash, learnerContext, skillContext, safeText, canonical, type Job } from './common.ts';
 import { AmbiguousRubricError, hasAmbiguousRubric } from '../apply/rubric.ts';
-import { latestPendingAttemptSql } from '../assessment-status.ts';
+import { latestPendingAttemptSql, mustUseLatestAssessmentSql } from '../assessment-status.ts';
 import { criterionIdentity } from '../../lesson-v2/rubric.ts';
 
 export class AssessmentContextTooLarge extends Error {
@@ -23,9 +23,9 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     .prepare(
       `SELECT s.*,l.template,l.subject_id, json_extract(l.payload,'$.gradingMode') AS grading_mode,
         length(CAST(l.payload AS BLOB)) AS lesson_bytes,
-        EXISTS(SELECT 1 FROM assessment_work w WHERE w.job_id=? AND w.submission_id=s.id AND w.legacy_adopted=1) AS legacy_adopted
-        FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id WHERE s.learner_id=?
-          AND s.id=${dispute ? '(SELECT submission_id FROM attempts WHERE id=?)' : '?'}`,
+        ${mustUseLatestAssessmentSql('s','l.subject_id','?1')} AS legacy_adopted
+        FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id AND l.user_id=s.learner_id WHERE s.learner_id=?2
+          AND s.id=${dispute ? '(SELECT submission_id FROM attempts WHERE id=?3)' : '?3'}`,
     )
     .bind(job.id, job.learner_id, dispute?.attempt_id ?? job.ref_id)
     .first<Record<string, unknown>>();

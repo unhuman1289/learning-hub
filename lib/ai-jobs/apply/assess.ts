@@ -9,7 +9,7 @@ import { prepareJobStates } from '../../learner-model/job-state.ts';
 import type { ValidationIssue } from './plan.ts';
 import { checkGradeEvidence } from './evidence.ts';
 import { matchRubricScores, rubricIssues } from './rubric.ts';
-import { latestPendingAttemptSql } from '../assessment-status.ts';
+import { latestPendingAttemptSql, mustUseLatestAssessmentSql } from '../assessment-status.ts';
 import { promptHash } from '../../lesson-v2/store.ts';
 export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessContext, result: AssessResult, token: string, now: Date) {
   const errors: ValidationIssue[] = [],
@@ -18,19 +18,40 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     skillIds = new Set<string>();
   const issue = (path: string, code: string, message: string) => errors.push({ path, code, message });
   const gate = 'EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)';
-  const all = context.attempts,
-    open = all.filter((a) => !a.autoGrade),
-    seen = new Set<string>();
   let checks = 0;
   const original = await db
-    .prepare(`SELECT payload,EXISTS(SELECT 1 FROM assessment_work w
-      WHERE w.job_id=? AND w.learner_id=? AND w.legacy_adopted=1) AS legacy_adopted
-      FROM learning_lessons WHERE id=? AND user_id=?`)
-    .bind(job.id, job.learner_id, context.lesson.lessonId, job.learner_id)
+    .prepare(`SELECT payload,EXISTS(SELECT 1 FROM submissions s
+      WHERE s.id=?3 AND s.learner_id=?2 AND s.lesson_id=l.id
+        AND (${mustUseLatestAssessmentSql('s','l.subject_id','?1')})) AS legacy_adopted
+      FROM learning_lessons l WHERE id=?4 AND user_id=?2`)
+    .bind(job.id, job.learner_id, job.ref_id, context.lesson.lessonId)
     .first<{ payload: string; legacy_adopted: number }>();
-  const appended = JSON.parse(original!.payload),
-    checkIds = new Set<string>();
+  const appended = JSON.parse(original!.payload), checkIds = new Set<string>();
   const latestOnly = !!original!.legacy_adopted;
+  let changed = false;
+  if (latestOnly && context.attempts.length) {
+    const { results: latest = [] } = await db.prepare(`SELECT a.id FROM attempts a
+      WHERE a.id IN (SELECT value FROM json_each(?)) AND a.learner_id=? AND a.submission_id=?
+        AND (${latestPendingAttemptSql('a')})`)
+      .bind(JSON.stringify(context.attempts.map(a=>a.attemptId)), job.learner_id, job.ref_id).all<{id:string}>();
+    const valid = new Set(latest.map(a=>a.id));
+    const obsolete = new Set(context.attempts.filter(a=>!valid.has(a.attemptId)).map(a=>a.attemptId));
+    changed = obsolete.size > 0;
+    if (changed) {
+      const current = context.attempts.filter(a=>!obsolete.has(a.attemptId));
+      const skills = new Set(current.flatMap(a=>a.skills));
+      context = { ...context, attempts: current };
+      result = {
+        ...result,
+        grades: result.grades.filter(g=>!obsolete.has(g.attemptId)),
+        diagnosis: result.diagnosis.filter(d=>!obsolete.has(d.attemptId)),
+        masteryProposals: result.masteryProposals.filter(p=>!p.evidenceAttemptIds.some(id=>obsolete.has(id))),
+        errorPatternUpdates: result.errorPatternUpdates.filter(p=>!p.evidenceAttemptIds.some(id=>obsolete.has(id))),
+        reviewProposals: result.reviewProposals.filter(p=>skills.has(p.skillId)),
+      };
+    }
+  }
+  const all = context.attempts, open = all.filter(a=>!a.autoGrade), seen = new Set<string>();
   if (result.recheckDecision || job.purpose === 'recheck')
     issue('/recheckDecision', 'unknown_reference', 'Luồng phản đối/chấm lại được triển khai ở H6; không sửa grade hiện tại bằng job submission.');
   for (const [index, g] of result.grades.entries()) {
@@ -245,6 +266,6 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     stateGuards: state.guards,
     clipped: state.clipped,
     lessonGuard: checks ? { id: context.lesson.lessonId, payload: original!.payload } : null,
-    latestOnly, attemptGuards: result.grades.map((g) => g.attemptId),
+    latestOnly, omitStaleSummary: changed, attemptGuards: result.grades.map((g) => g.attemptId),
   };
 }

@@ -7,6 +7,13 @@ export const assessmentIdentitySql = (job: string, submission: string, subject: 
     AND ${job}.learner_id=${submission}.learner_id AND ${job}.subject_id=${subject}
     AND ${job}.ref_id=${submission}.id AND ${job}.dedupe_key=(${assessmentKeySql(submission)})`;
 
+export const mustUseLatestAssessmentSql = (submission: string, subject: string, jobId: string) =>
+  `(EXISTS(SELECT 1 FROM assessment_work w WHERE w.submission_id=${submission}.id
+    AND w.learner_id=${submission}.learner_id AND w.subject_id=${subject}
+    AND w.legacy_adopted=1 AND (w.job_id IS NULL OR w.job_id=${jobId}))
+  OR (${submission}.ai_job_id IS NULL AND EXISTS(SELECT 1 FROM ai_jobs legacy_job
+    WHERE legacy_job.id=${jobId} AND ${assessmentIdentitySql('legacy_job', submission, subject)})))`;
+
 // The unique key also resolves a valid job when the physical submission link is missing or stale.
 export const assessmentJoins = (s: string, subject: string) => `
   LEFT JOIN ai_jobs assess_job ON ${assessmentIdentitySql('assess_job', s, subject)}
