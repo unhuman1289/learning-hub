@@ -18,6 +18,7 @@ import { resolveLearner } from '../../../../lib/access';
 import { parseSubjectPatch } from '../../../../lib/subjects/policy';
 import { usesAdaptivePlan } from '../../../../lib/subjects/sql';
 import { getSubject, subjectWithRoadmap, updateSubject } from '../../../../lib/subjects/service';
+import { resolveSpeakingNotebook, speakingQuota } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -50,13 +51,15 @@ export async function GET(req: Request, context: Context) {
       ]);
       const summary = { ...overview, report: { ...report, progress }, progress };
       if (view === 'book') {
-        const [book, history, requests, today] = await Promise.all([
+        const [book, history, requests, today, speaking] = await Promise.all([
           readNotebookBook(db, learnerId, id, { status: subject.status, legacy_track: subject.legacyTrack, setup_protocol: subject.setupProtocol }, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
           readNotebookLessons(db, learnerId, id, true, 0),
           user.id === learnerId && subject.status === 'active' ? listRequests(db, learnerId, id) : [],
           subject.status === 'active' ? todayForNotebook(db, learnerId, id, now) : [],
+          user.id===learnerId && subject.learningPurpose==='language' && env.SPEAKING_ROOM && speakingQuota(env)
+            ? resolveSpeakingNotebook(db,learnerId,id).catch(()=>null) : null,
         ]);
-        return Response.json({ subject, child: facts.learnerRole === 'child', overview: summary, book, history, requests, today },
+        return Response.json({ subject, child: facts.learnerRole === 'child', overview: summary, book:{...book,speakingAvailable:!!speaking}, history, requests, today },
           { headers: { ...headers, "Server-Timing": timing.header() } });
       }
       return Response.json(summary, { headers: { ...headers, "Server-Timing": timing.header() } });

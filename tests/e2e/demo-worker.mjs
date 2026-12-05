@@ -15,6 +15,12 @@ runLocalD1(['execute', 'learning-hub', '--command', `
  INSERT OR IGNORE INTO ai_control_initialization(id,initialized_at) VALUES(1,'2026-01-01T00:00:00Z');
 `]);
 if (process.env.E2E_TUTOR === '1') process.env.E2E_AI_CONTROLS='1';
+if (process.env.E2E_SPEAKING === '1') {
+  runLocalD1(['execute','learning-hub','--command',`
+    INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
+      VALUES('sub_99999999999999999999','demo-adult','Sổ Quan thoại thử','skill','active','language','zh-CN','demo-adult','t','t');
+  `]);
+}
 if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
   const day=berlinDay();
   runLocalD1(['execute','learning-hub','--command',`

@@ -13,6 +13,7 @@ import { useLiveRefresh } from "../use-live-refresh";
 export type BookLessons = {
   lessons: NotebookLessonRow[]; nextOffset: number | null; adaptive: boolean; day: string;
   nightly: { status: string } | null; initial: { status: string } | null; setup: boolean; setupState: 'pending' | 'error' | null;
+  speakingAvailable?:boolean;
 };
 type Overview = NotebookOverview & { report: NotebookReport };
 

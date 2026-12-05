@@ -1,0 +1,94 @@
+import type { EvidenceDb } from '../evidence/submit.ts';
+import { ApiError } from '../api-error.ts';
+import { berlinDay } from '../daily-policy.ts';
+import { randomId, sha256Hex } from '../hash.ts';
+import { speakingScenario } from '../contracts/language-plan.ts';
+import { readSpeakingAssignment } from '../lesson-v2/language-assignments.ts';
+import { localeForSpeaking, practiceTopic, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
+import { speakingDeadlineMs } from './control.ts';
+
+export type SpeakingBindings = {
+  OPENAI_ENABLED?:string; OPENAI_API_KEY?:string; SPEAKING_ENABLED?:string;
+  SPEAKING_PER_LEARNER?:string; SPEAKING_PER_DAY?:string;
+};
+
+type Quota = {owner:number;total:number};
+export type StoredCall = {
+  id:string; learner_id:string; subject_id:string; assignment_id:string|null; request_hash:string; scenario:string;
+  started_at:number; deadline_at:number; status:'open'|'closed'|'uncertain';
+};
+
+export function speakingQuota(env:SpeakingBindings):Quota|null {
+  if (env.OPENAI_ENABLED!=='true' || env.SPEAKING_ENABLED!=='true' || !env.OPENAI_API_KEY) return null;
+  const owner=Number(env.SPEAKING_PER_LEARNER), total=Number(env.SPEAKING_PER_DAY);
+  if (!Number.isSafeInteger(owner) || !Number.isSafeInteger(total) || owner<1 || total<owner) return null;
+  return {owner,total};
+}
+
+const eligibleNotebookSql = `SELECT s.target_language FROM subjects s JOIN user u ON u.id=s.learner_id
+  JOIN learner_settings st ON st.user_id=s.learner_id WHERE s.id=? AND s.learner_id=? AND s.status='active'
+    AND s.sensitivity='normal' AND s.learning_purpose='language' AND u.status='active' AND st.role='adult'`;
+
+export async function resolveSpeakingNotebook(db:EvidenceDb,learner:string,subjectId:string) {
+  const notebook=await db.prepare(eligibleNotebookSql).bind(subjectId,learner).first<{target_language:string}>();
+  const locale=notebook && localeForSpeaking(notebook.target_language);
+  if (!notebook || !locale) throw new ApiError(404,'Sổ này chưa có cuộc gọi.');
+  return {locale,targetLanguage:notebook.target_language};
+}
+
+export function readCall(db:EvidenceDb,learner:string,id:string) {
+  return db.prepare('SELECT * FROM speaking_calls WHERE id=? AND learner_id=?').bind(id,learner).first<StoredCall>();
+}
+
+export function findExpiredOpenCall(db:EvidenceDb,learner:string,now:number) {
+  return db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND status='open' AND deadline_at<=?")
+    .bind(learner,now).first<{id:string}>();
+}
+
+export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learner:string,input:StartSpeakingInput,now:number) {
+  const quota=speakingQuota(env);
+  if (!quota) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
+  const notebook=await resolveSpeakingNotebook(db,learner,input.subjectId);
+  const requestHash=await sha256Hex(JSON.stringify([input.subjectId,input.assignmentId,input.consentVersion]));
+  const findReplay=async()=>{
+    const replay=await db.prepare('SELECT * FROM speaking_calls WHERE learner_id=? AND request_id=?')
+      .bind(learner,input.requestId).first<StoredCall>();
+    if (!replay) return null;
+    if (replay.request_hash!==requestHash) throw new ApiError(409,'Mã bắt đầu cuộc gọi đã dùng cho tình huống khác.');
+    return {call:replay,created:false};
+  };
+  const existing=await findReplay();
+  if (existing) return existing;
+  const day=berlinDay(new Date(now));
+  const savedAssignment = input.assignmentId ? await readSpeakingAssignment(db,learner,input.assignmentId,day) : null;
+  const scenario:SpeakingScenario|null = input.assignmentId
+    ? savedAssignment?.subjectId===input.subjectId && !savedAssignment.completedAt
+      ? speakingScenario.safeParse(savedAssignment.scenario).data ?? null : null
+    : practiceTopic(notebook.locale);
+  if (!scenario || scenario.locale!==notebook.locale) throw new ApiError(404,'Không tìm thấy bài Nói để bắt đầu.');
+  const id=randomId('sp_');
+  const row=await db.prepare(`INSERT OR IGNORE INTO speaking_calls
+    (id,learner_id,subject_id,assignment_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,'open'
+    WHERE EXISTS(${eligibleNotebookSql} AND s.target_language=?)
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM language_assignments a WHERE a.id=? AND a.learner_id=? AND a.subject_id=?
+        AND a.skill='speak' AND a.completed_at IS NULL AND a.learning_day<=? AND a.scenario=?))
+      AND (SELECT count(*) FROM speaking_calls WHERE learning_day=?)<?
+      AND (SELECT count(*) FROM speaking_calls WHERE learning_day=? AND learner_id=?)<?
+    RETURNING *`)
+    .bind(id,learner,input.subjectId,input.assignmentId,input.requestId,requestHash,JSON.stringify(scenario),input.consentVersion,
+      day,now,now+speakingDeadlineMs,input.subjectId,learner,notebook.targetLanguage,
+      input.assignmentId,input.assignmentId,learner,input.subjectId,day,JSON.stringify(scenario),
+      day,quota.total,day,learner,quota.owner).first<StoredCall>();
+  if (row) return {call:row,created:true};
+  const concurrent=await findReplay();
+  if (concurrent) return concurrent;
+  const pending=await db.prepare("SELECT 1 FROM speaking_calls WHERE learner_id=? AND status IN ('open','uncertain')").bind(learner).first();
+  if (pending) throw new ApiError(409,'Hồ sơ đang có một cuộc gọi chưa kết thúc.');
+  throw new ApiError(429,'Đã hết lượt gọi hôm nay hoặc sổ vừa thay đổi.');
+}
+
+export async function finishSpeakingControl(db:EvidenceDb,learner:string,id:string,status:'closed'|'uncertain') {
+  await db.prepare("UPDATE speaking_calls SET status=? WHERE id=? AND learner_id=? AND status<>'closed'")
+    .bind(status,id,learner).run();
+}

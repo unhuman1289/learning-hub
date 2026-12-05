@@ -1,4 +1,5 @@
 import tutorPrompt from '../integrations/runner-prompts/tutor.md?raw';
+export { SpeakingCallRoom } from './speaking-call';
 import planPrompt from '../integrations/runner-prompts/plan-request.md?raw';
 import assessPrompt from '../integrations/runner-prompts/assess-openai.md?raw';
 import recheckPrompt from '../integrations/runner-prompts/assess-recheck.md?raw';

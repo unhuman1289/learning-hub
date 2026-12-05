@@ -8,6 +8,10 @@ declare namespace Cloudflare {
     AI_PRICE_TABLE?:string;
     AI_QUEUE?:Queue;
     OPENAI_API_KEY?: string;
+    SPEAKING_ENABLED?: string;
+    SPEAKING_PER_LEARNER?: string;
+    SPEAKING_PER_DAY?: string;
+    SPEAKING_ROOM?: DurableObjectNamespace;
     OPENAI_SPEECH_MAX_PER_JOB?: string;
     HOUSEHOLD_LIMITER?: RateLimit;
     OPENAI_ENABLED?: string;

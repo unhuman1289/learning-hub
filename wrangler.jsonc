@@ -7,6 +7,10 @@
     "nodejs_compat"
   ],
   "workers_dev": false,
+  "durable_objects": {
+    "bindings": [{ "name": "SPEAKING_ROOM", "class_name": "SpeakingCallRoom" }]
+  },
+  "migrations": [{ "tag": "speaking-room-v1", "new_sqlite_classes": ["SpeakingCallRoom"] }],
   "vars": {
     "ENVIRONMENT": "local",
     "APP_VERSION": "local",
@@ -37,6 +41,9 @@
       "placement": { "region": "azure:westeurope" },
       "name": "learning-hub-staging",
       "workers_dev": true,
+      "durable_objects": {
+        "bindings": [{ "name": "SPEAKING_ROOM", "class_name": "SpeakingCallRoom" }]
+      },
       "vars": {
         "ENVIRONMENT": "staging",
         "OPENAI_ENABLED": "true",
@@ -105,6 +112,9 @@
       "placement": { "region": "azure:westeurope" },
       "name": "learning-hub-prod",
       "workers_dev": true,
+      "durable_objects": {
+        "bindings": [{ "name": "SPEAKING_ROOM", "class_name": "SpeakingCallRoom" }]
+      },
       "routes": [
         {
           "pattern": "learn.unhuman.cc",

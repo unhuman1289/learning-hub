@@ -11,6 +11,7 @@ import { NotebookPath } from "./notebook/path";
 import { NotebookHistory } from "./notebook/history";
 import { useBook } from "./notebook/use-book";
 import { pencilLink } from "./paper-bits";
+import { SpeakingHistory } from "./notebook/speaking-history";
 
 const Settings = lazy(() => import("./notebook/subject-settings").then(module => ({ default: module.SubjectSettings })));
 
@@ -55,6 +56,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
           <summary className="min-h-11 cursor-pointer content-center font-hand text-xl text-accent-paper">Lịch sử</summary>
           {(historyOpen || page === "muc-luc") && <NotebookHistory data={data} subjectId={id} learner={shelf.learner} child={child} go={go} />}
         </details>
+        {subject.learningPurpose==="language" && !shelf.learner && !child && <SpeakingHistory subjectId={id}/>}
       </RuledPage>
     </div>
     {page === "cai-dat" && <Suspense fallback={<p role="status">Đang mở cài đặt…</p>}>

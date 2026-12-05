@@ -57,5 +57,7 @@ export function NotebookToday({ subject, book, actions, showingReview, learner, 
         {book.adaptive ? <AdaptiveRequests initial={requests} subjectId={subject.id} learner={learner} go={go} onSaved={refresh} />
           : !open.length && <NewLessonRequest initial={requests} subjectId={subject.id} onOpen={id => { void refresh(); go({ view: "lesson", id }); }} />}
       </div>}
+      {book.speakingAvailable && <RouteLink route={{view:"practice-speaking",id:subject.id}} go={go}
+        className={buttonClass("secondary","lh-glass-control mt-3")}>Luyện nói tự chọn</RouteLink>}
     </section>;
 }

@@ -83,7 +83,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
     viewingId === null && route.view === "lesson" && lessonClock?.id === route.id
       ? lessonClock.subjectId
       : route.view === "notebook" ? route.track : route.view === "book" && viewingId === null ? route.id : null,
-    routeReady && !deskStudy && route.view !== "admin" && route.view !== "lesson" && route.view !== "speaking",
+    routeReady && !deskStudy && route.view !== "admin" && route.view !== "lesson" && route.view !== "speaking" && route.view !== "practice-speaking",
     deskStudy && viewingId === null ? shelf.today?.study : undefined,
     deskStudy && viewingId === null ? shelf.load : undefined,
     route.view === "lesson" && lessonClock?.id === route.id ? lessonClock.study : undefined,
@@ -141,6 +141,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
           {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, viewingId, route.id, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} returnTo={studyOrigin} onLoaded={onLessonLoaded} onClosed={onLessonClosed}/>}
           {route.view === "book" && <SubjectView ownerId={userId} drafts={draftValues} id={route.id} page={route.page} shelf={shelf} canEdit={canEditNotebook} canDelete={canOpenNotebook} canManage={isAdmin} go={go} />}
           {route.view === "speaking" && <SpeakingBriefing key={JSON.stringify([viewingId,route.id])} id={route.id} learner={viewingId} go={go} returnTo={studyOrigin} />}
+          {route.view === "practice-speaking" && <SpeakingBriefing key={JSON.stringify([viewingId,"topic",route.id])} id={route.id} learner={viewingId} topic go={go} returnTo={studyOrigin} />}
           {route.view === "notebook" && <NotebookView track={route.track} tab={route.tab} pageId={route.page} go={go} />}
         </Suspense>
         {route.view === "admin" && (isAdmin ? <Suspense fallback={<p role="status">Đang mở Quản trị…</p>}><AdminView daily={daily} profileMode={profileMode} /></Suspense> : <p className="mx-auto max-w-4xl text-muted">Trang này chỉ dành cho quản trị viên.</p>)}

@@ -13,6 +13,7 @@ export type Route =
   | { view: "notebook"; track: TrackId; tab: NotebookTab; page?: string }
   | { view: "book"; id: string; page?: BookPage }
   | { view: "speaking"; id: string }
+  | { view: "practice-speaking"; id: string }
   | { view: "lesson"; id: string; correction?: true };
 
 const tabs: NotebookTab[] = ["bai", "muc-luc", "muc-tieu"];
@@ -23,6 +24,8 @@ export function parseRoute(search: string): Route {
   if(v2&&/^les_[0-9a-f]{20}$/.test(v2))return params.get("xem") === "sua" ? { view: "lesson", id: v2, correction: true } : { view: "lesson", id: v2 };
   const speaking = params.get("noi");
   if (speaking && /^la_[0-9a-f]{20}$/.test(speaking)) return { view: "speaking", id: speaking };
+  const practice = params.get("luyenNoi");
+  if (practice && /^sub_[0-9a-f]{20}$/.test(practice)) return { view: "practice-speaking", id: practice };
   const legacyLesson = params.get("lesson");
   if (legacyLesson) {
     const track = findStaticTrack(legacyLesson);
@@ -51,6 +54,7 @@ export function routeHref(route: Route) {
   }
   if (route.view === "admin") params.set("trang", "quan-tri");
   if (route.view === "speaking") params.set("noi", route.id);
+  if (route.view === "practice-speaking") params.set("luyenNoi", route.id);
   if (route.view === "book") {
     params.set("sach", route.id);
     if (route.page && route.page !== "hom-nay") params.set("trang", route.page);
@@ -77,7 +81,7 @@ function transitionKind(from: Route, to: Route): "open" | "close" | "turn" | "fa
 
 type ViewTransitionDocument = Document & { startViewTransition?: (update: () => void) => { finished: Promise<void> } };
 type StudyOrigin = { route:Route; scroll:number; href:string|null };
-const isStudy = (route:Route) => route.view==="lesson" || route.view==="speaking";
+const isStudy = (route:Route) => route.view==="lesson" || route.view==="speaking" || route.view==="practice-speaking";
 
 const deskRoute: Route = { view: "desk" };
 

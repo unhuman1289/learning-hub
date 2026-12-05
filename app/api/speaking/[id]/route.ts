@@ -5,6 +5,8 @@ import { apiFailure } from '../../../../lib/api-error';
 import { berlinDay } from '../../../../lib/daily-policy';
 import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { readSpeakingAssignment } from '../../../../lib/lesson-v2/language-assignments';
+import { env } from 'cloudflare:workers';
+import { resolveSpeakingNotebook, speakingQuota } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
 const notFound = () => Response.json({ error: 'Không tìm thấy bài Nói.' }, { status: 404, headers: privateHeaders });
@@ -21,7 +23,9 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const saved = await readSpeakingAssignment(db,learner,id,berlinDay());
     if (!saved) return notFound();
     const {id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,scenario} = saved;
-    return Response.json({id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,scenario:{
+    const callAvailable = !completedAt && user.id===learner && !!env.SPEAKING_ROOM && !!speakingQuota(env) &&
+      !!await resolveSpeakingNotebook(db,learner,subjectId).catch(()=>null);
+    return Response.json({id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,callAvailable,scenario:{
       locale:scenario.locale,title:scenario.title,situation:scenario.situation,learnerRole:scenario.learnerRole,
       partnerRole:scenario.partnerRole,goal:scenario.goal,maxSeconds:scenario.maxSeconds,
     }}, {headers:privateHeaders});
