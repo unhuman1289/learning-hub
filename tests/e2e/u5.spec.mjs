@@ -468,8 +468,11 @@ test('lật trang bằng mép giấy, vuốt và bàn phím', async ({ page, con
 
   if (browserName === 'chromium') {
     // Measure question-to-question turns, where the adjacent pages are prepared.
+    const warmupPage = Number(await questionHeading(page).count()
+      ? await questionHeading(page).getAttribute('data-question-number') : 0);
     await nextEdge(page).tap();
-    await expect(questionHeading(page)).toBeVisible();
+    await expect.poll(async () => Number(await questionHeading(page).getAttribute('data-question-number')))
+      .toBeGreaterThan(warmupPage);
     await turnSettled(page);
     // On a 4× slower CPU, gate long frames attributed to Hub scripts during the turn.
     const cdp = await context.newCDPSession(page);

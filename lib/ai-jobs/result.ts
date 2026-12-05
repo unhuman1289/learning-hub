@@ -332,7 +332,7 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
       const applied = await applyResult(db, {} as AutomationClient, job.id, null, payload, false, now, priceTable, audioBucket, ttsSubjectIds, { internalPreparedJob: job });
       if (job.language_plan === 1 && applied.status === 422 && 'errors' in applied && applied.errors?.length &&
         applied.errors.every(issue=>issue.code==='language_audio_missing')) {
-        await finishStalePreparedDaily(db,job,job.prepared_hash,now);
+        await finishStalePreparedDaily(db,job,job.prepared_hash,now,'prepared_audio_missing');
         continue;
       }
       if (applied.status === 422) await db.batch([

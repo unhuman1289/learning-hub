@@ -79,7 +79,9 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
   if (languageNotebook && targetSubject) {
     const targetLanguage = String(targetSubject.target_language);
     const provider = providerLocales[new Intl.Locale(targetLanguage).language as keyof typeof providerLocales];
-    const listeningLocale = targetSubject.sensitivity === 'normal' && provider && tts?.languages.includes(provider) && tts.voices[provider] ? provider : null;
+    const recoveringAudio = job.outcome && JSON.parse(job.outcome).reason === 'prepared_audio_missing';
+    const listeningLocale = !recoveringAudio && targetSubject.sensitivity === 'normal' &&
+      provider && tts?.languages.includes(provider) && tts.voices[provider] ? provider : null;
     const speakingLocale = canPlanSpeaking && learner.settings?.role === 'adult' && targetSubject.sensitivity === 'normal' &&
       (provider === 'de-DE' || provider === 'zh-CN') ? provider : null;
     const readingSources = knowledge ? await readExcerptSources(db,knowledge) : [];

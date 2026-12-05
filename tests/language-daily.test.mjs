@@ -241,13 +241,26 @@ test('loss of one prepared audio object requeues the same language job without l
   assert.deepEqual(await applyPreparedDaily(db,now,undefined,brokenBucket),{failed:0});
   assert.equal((await readJob(db,id)).status,'queued');
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM language_assignments WHERE job_id=?').get(id).n,0);
-  const [fresh]=await leaseJobs(db,client,input,'test',now);
-  assert.equal(fresh.jobId,id);
-  const snapshot=JSON.parse((await readJob(db,id)).context_snapshot);
-  const applied=await applyResult(db,client,id,fresh.leaseToken,result(snapshot,[reading()]),false,now,undefined,brokenBucket);
-  assert.equal(applied.status,200,JSON.stringify(applied));
-  assert.equal((await readJob(db,id)).status,'succeeded');
-  assert.equal(applied.outcome.languagePlan.lanes.find(lane=>lane.skill==='listen').status,'not_selected');
+  t.mock.timers.enable({apis:['Date'],now});
+  db.setSqlClock(now);
+  let calls=0;
+  const env={DB:db,UPLOADS:brokenBucket,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture'};
+  db.sqlite.prepare("UPDATE ai_jobs SET speech_calls=12 WHERE id=?").run(id);
+  await consumeOpenAi({messages:[{body:{jobId:id},ack:()=>{},retry:()=>assert.fail('unexpected retry')}]},env,()=>'',
+    async(url,request)=>{
+      assert.equal(url,'https://api.openai.com/v1/responses');
+      calls++;
+      const schema=JSON.parse(JSON.parse(request.body).input.split('\n')[1]);
+      assert.ok(!schema.properties.languagePlan.properties.assignments.items.oneOf.some(branch=>branch.properties.skill.const==='listen'));
+      const snapshot=JSON.parse((await readJob(db,id)).context_snapshot);
+      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(snapshot,[reading()]))}]}],
+        usage:{input_tokens:1,output_tokens:1}});
+    });
+  assert.equal(calls,1);
+  const saved=await readJob(db,id);
+  assert.equal(saved.status,'succeeded');
+  assert.equal(db.sqlite.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').get(id).openai_calls,2);
+  assert.equal(JSON.parse(saved.outcome).languagePlan.lanes.find(lane=>lane.skill==='listen').status,'ineligible');
 });
 
 test('the actual Queue offers Speak without Live and persists the server source for Read',async t=>{
@@ -379,16 +392,36 @@ test('all four language lanes fit one guarded batch and Listen requires both cac
   let statements = [];
   t.mock.method(db,'batch',rows=>{statements=rows;return batch(rows);});
   counts.heads=0;
-  const saved = await apply(result(context,selected),false);
+  await finishDailyCron(db,now,false);
+  let saved;
+  let applyHeads=0;
+  const prepare=db.prepare;
+  const race=t.mock.method(db,'prepare',sql=>{
+    const statement=prepare(sql);
+    if (!sql.startsWith('SELECT DISTINCT j.id AS job_id')) return statement;
+    return {bind(...params){
+      const bound=statement.bind(...params);
+      return {...bound,all:async()=>{
+        const proof=await bound.all();
+        if (!saved) {
+          assert.equal(proof.results.length,0);
+          saved=await apply(result(context,selected),false);
+          applyHeads=counts.heads;
+        }
+        return proof;
+      }};
+    }};
+  });
+  const concurrentAlerts=await collectAlerts(db,{UPLOADS:bucket},now);
+  race.mock.restore();
+  assert.ok(!concurrentAlerts.some(alert=>alert.code.startsWith('nightly-')));
   assert.equal(saved.status,200,JSON.stringify(saved));
   assert.equal(saved.outcome.languagePlan.lanes.filter(lane=>lane.status==='saved').length,4);
   assert.equal(saved.outcome.subjects[0].lessonIds.length,3);
-  assert.equal(counts.heads,4);
+  assert.equal(applyHeads,4);
   assert.ok(statements.length<=15, 'atomic statements '+statements.length);
   assert.ok(Math.max(...statements.map(statement=>statement.params.length))<100);
   const lanes = () => JSON.parse(db.sqlite.prepare('SELECT outcome FROM daily_cron_runs WHERE learning_day=?').get(day).outcome).subjects[0].languageLanes;
-  await finishDailyCron(db,now,false);
-  await reconcileDailyCron(db,now,bucket);
   assert.ok(lanes().every(lane=>lane.status==='saved'));
   const listeningId=saved.outcome.languagePlan.lanes.find(lane=>lane.skill==='listen').readerLessonId;
   const absentKey=db.sqlite.prepare('SELECT r2_key FROM audio_assets LIMIT 1').get().r2_key;

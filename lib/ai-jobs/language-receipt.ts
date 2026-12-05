@@ -1,25 +1,38 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
 
+const savedListenReceipt = `j.language_plan=1 AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
+  AND j.status='succeeded' AND json_extract(lane.value,'$.skill')='listen' AND json_extract(lane.value,'$.status')='saved'`;
+export const languageAudioProofCtes = `verified_audio AS MATERIALIZED (SELECT value FROM json_each(?)),
+  checked_audio_receipts AS MATERIALIZED (SELECT value FROM json_each(?))`;
+export const hasUncheckedLanguageAudio = (daySql:string) => `EXISTS(
+  SELECT 1 FROM ai_jobs j JOIN json_each(j.outcome,'$.languagePlan.lanes') lane
+  WHERE j.learning_day=${daySql} AND ${savedListenReceipt}
+    AND NOT EXISTS(SELECT 1 FROM checked_audio_receipts checked
+      WHERE json_extract(checked.value,'$[0]')=j.id AND json_extract(checked.value,'$[1]') IS j.result_hash))`;
+
 /** Reconciliation checks storage at the same time as the D1 receipt. */
 export async function readVerifiedLanguageAudio(db:EvidenceDb, day:string, bucket?:Pick<R2Bucket,'head'>) {
-  if (!bucket) return [];
-  const {results=[]} = await db.prepare(`SELECT DISTINCT a.hash,a.r2_key,a.bytes
+  const {results=[]} = await db.prepare(`SELECT DISTINCT j.id AS job_id,j.result_hash,a.hash,a.r2_key,a.bytes
     FROM ai_jobs j JOIN json_each(j.outcome,'$.languagePlan.lanes') lane
-    JOIN json_each(lane.value,'$.artifact.audioRefs') asset
-    JOIN audio_assets a ON a.hash IN (json_extract(asset.value,'$[1]'),json_extract(asset.value,'$[2]'))
-    WHERE j.learning_day=? AND j.language_plan=1 AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
-      AND j.status='succeeded' AND json_extract(lane.value,'$.status')='saved'`)
-    .bind(day).all<{hash:string;r2_key:string;bytes:number}>();
+    LEFT JOIN json_each(lane.value,'$.artifact.audioRefs') asset
+    LEFT JOIN audio_assets a ON a.hash IN (json_extract(asset.value,'$[1]'),json_extract(asset.value,'$[2]'))
+    WHERE j.learning_day=? AND ${savedListenReceipt}`)
+    .bind(day).all<{job_id:string;result_hash:string|null;hash:string|null;r2_key:string|null;bytes:number|null}>();
+  const checked = [...new Map(results.map(row=>[row.job_id,row.result_hash])).entries()];
+  const assets = [...new Map(results.filter(row=>row.hash!==null).map(row=>[row.hash,row])).values()];
   const verified:string[]=[];
-  for (let offset=0;offset<results.length;offset+=8) {
-    const matches = await Promise.all(results.slice(offset,offset+8).map(async row=>{
-      try { return (await bucket.head(row.r2_key))?.size===row.bytes ? row.hash : null; }
+  for (let offset=0;bucket && offset<assets.length;offset+=6) {
+    const matches = await Promise.all(assets.slice(offset,offset+6).map(async row=>{
+      try { return row.r2_key && (await bucket.head(row.r2_key))?.size===row.bytes ? row.hash : null; }
       catch { return null; }
     }));
     verified.push(...matches.filter(hash=>hash!==null));
   }
-  return verified;
+  return {verified,checked};
 }
+
+export type LanguageAudioProof = Awaited<ReturnType<typeof readVerifiedLanguageAudio>>;
+export const languageAudioProofBindings = (proof:LanguageAudioProof) => [JSON.stringify(proof.verified),JSON.stringify(proof.checked)];
 
 // The job is aliased as j and the JSON lane as lane.
 export const languageArtifactSavedSql = `EXISTS(

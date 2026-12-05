@@ -4,24 +4,23 @@ import { sendAuthEmail, type ResendBindings } from './auth/email.ts';
 import { sha256Hex } from './auth/automation.ts';
 import { dailySubjectEligibleSql } from './ai-jobs/daily-eligibility.ts';
 import { reconcileDailyCron } from './ai-jobs/daily-journal.ts';
-import { completeLanguageReceiptSql, readVerifiedLanguageAudio } from './ai-jobs/language-receipt.ts';
+import { completeLanguageReceiptSql, hasUncheckedLanguageAudio, languageAudioProofBindings,
+  languageAudioProofCtes, readVerifiedLanguageAudio } from './ai-jobs/language-receipt.ts';
 export type AlertBindings = ResendBindings & { AI_COST_ALERT_USD?: string; ADAPTIVE_PILOT_SUBJECT_ID?: string; ENVIRONMENT?: string; UPLOADS?:Pick<R2Bucket,'head'> };
 export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now = new Date()) {
   const day = berlinDay(now),
     conditions: { code: string; message: string }[] = [];
   const hour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', hourCycle: 'h23' }).format(now);
-  if (hour >= '06') {
+  for (let retry=0;hour>='06' && retry<2;retry++) {
     const journalTable=await db.prepare("SELECT 1 AS present FROM sqlite_schema WHERE type='table' AND name='daily_cron_runs'").first<{present:number}>();
     const audio = await readVerifiedLanguageAudio(db,day,bindings.UPLOADS);
     if(journalTable) await reconcileDailyCron(db,now,bindings.UPLOADS,audio);
     const savedJournal=journalTable ? await db.prepare('SELECT snapshot,status,outcome FROM daily_cron_runs WHERE learning_day=?').bind(day).first<{snapshot:string;status:string;outcome:string|null}>() : null;
     const journal=savedJournal && !(savedJournal.outcome && JSON.parse(savedJournal.outcome).baselineMissing) ? savedJournal : null;
-    if(journalTable && (!journal || journal.status==='running' || journal.status==='failed' || journal.status==='pending'))
-      conditions.push({code:'nightly-check-missing',message:'Lượt kiểm tra lịch học chưa được xác nhận đầy đủ.'});
     const rows = await db
       .prepare(
-        `WITH verified_audio AS MATERIALIZED (SELECT value FROM json_each(?))
-         SELECT count(*) AS n FROM ${journal ? "json_each(?) snapshot JOIN subjects s ON s.id=json_extract(snapshot.value,'$.subjectId') JOIN user u ON u.id=s.learner_id" : 'subjects s JOIN user u ON u.id=s.learner_id'}
+        `WITH ${languageAudioProofCtes}
+         SELECT count(*) AS n, ${hasUncheckedLanguageAudio('?')} AS stale FROM ${journal ? "json_each(?) snapshot JOIN subjects s ON s.id=json_extract(snapshot.value,'$.subjectId') JOIN user u ON u.id=s.learner_id" : 'subjects s JOIN user u ON u.id=s.learner_id'}
          WHERE ${journal ? "json_extract(snapshot.value,'$.eligible')=1 AND s.learner_id=json_extract(snapshot.value,'$.learnerId') AND s.status='active' AND u.status='active' AND s.system_kind IS NOT 'explore' AND (s.legacy_track IS NULL OR s.ai_enabled=1)" : dailySubjectEligibleSql} AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=s.learner_id
            AND (j.subject_id=s.id OR j.subject_id IS NULL) AND j.learning_day=? AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
            AND ((${completeLanguageReceiptSql}) OR (j.language_plan=0 AND ((j.status='succeeded' AND EXISTS(SELECT 1 FROM learning_lessons l JOIN json_each(j.outcome,'$.subjects') o
@@ -35,10 +34,14 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
                AND EXISTS(SELECT 1 FROM json_each(j.outcome,'$.subjects') o WHERE json_extract(o.value,'$.subjectId')=s.id
                  AND json_extract(o.value,'$.status')='no_action'))))))`,
       )
-      .bind(JSON.stringify(audio),...(journal ? [journal.snapshot] : [bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day)]), day)
-      .first<{ n: number }>();
+      .bind(...languageAudioProofBindings(audio),day,...(journal ? [journal.snapshot] : [bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day)]), day)
+      .first<{ n: number; stale:number }>();
+    if (rows?.stale) continue;
+    if(journalTable && (!journal || journal.status==='running' || journal.status==='failed' || journal.status==='pending'))
+      conditions.push({code:'nightly-check-missing',message:'Lượt kiểm tra lịch học chưa được xác nhận đầy đủ.'});
     if (rows?.n)
       conditions.push({ code: 'nightly-plan-missing', message: journal ? 'Có ' + rows.n + ' sổ chưa được soạn bài đêm qua. Bài đang học được giữ nguyên.' : 'Hiện có ' + rows.n + ' sổ đủ điều kiện chưa thấy bài theo lịch. Cần kiểm tra lượt đêm.' });
+    break;
   }
   const failed = await db.prepare("SELECT count(*) AS n FROM ai_jobs WHERE learning_day=? AND status='failed'").bind(day).first<{ n: number }>();
   if (failed?.n) conditions.push({ code: 'job-failed', message: 'Có ' + failed.n + ' công việc xử lý thất bại. Xem nhật ký để kiểm tra.' });

@@ -1,7 +1,8 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { dailySubjectEligibleSql } from './daily-eligibility.ts';
-import { completeLanguageReceiptSql, languageArtifactSavedSql, readVerifiedLanguageAudio } from './language-receipt.ts';
+import { completeLanguageReceiptSql, hasUncheckedLanguageAudio, languageArtifactSavedSql, languageAudioProofBindings,
+  languageAudioProofCtes, readVerifiedLanguageAudio, type LanguageAudioProof } from './language-receipt.ts';
 import type { QueueBindings } from './queue.ts';
 
 /** Capture the first midnight eligibility snapshot; repeated invocations keep it unchanged. */
@@ -33,10 +34,16 @@ export async function finishDailyCron(db: EvidenceDb, at: Date, failed: boolean)
 
 /** Reconcile all notebooks in one atomic statement against the current saved rows. */
 export async function reconcileDailyCron(db: EvidenceDb, at: Date, bucket?:Pick<R2Bucket,'head'>,
-  checkedAudio?:readonly string[]) {
+  proof?:LanguageAudioProof) {
   const day=berlinDay(at);
-  const audio = checkedAudio ?? await readVerifiedLanguageAudio(db,day,bucket);
-  return db.prepare(`WITH verified_audio AS MATERIALIZED (SELECT value FROM json_each(?)),targets AS MATERIALIZED (
+  if (proof) return reconcileFromProof(db,day,proof);
+  const reconciled = await reconcileFromProof(db,day,await readVerifiedLanguageAudio(db,day,bucket));
+  if (reconciled.meta.changes) return reconciled;
+  return reconcileFromProof(db,day,await readVerifiedLanguageAudio(db,day,bucket));
+}
+
+function reconcileFromProof(db:EvidenceDb,day:string,proof:LanguageAudioProof) {
+  return db.prepare(`WITH ${languageAudioProofCtes},targets AS MATERIALIZED (
     SELECT json_extract(v.value,'$.subjectId') AS subject_id,
       json_extract(v.value,'$.learnerId') AS learner_id,
       json_extract(v.value,'$.eligible') AS eligible,
@@ -85,6 +92,6 @@ export async function reconcileDailyCron(db: EvidenceDb, at: Date, bucket?:Pick<
       WHEN EXISTS(SELECT 1 FROM evidence WHERE result='missing') THEN CASE WHEN status='failed' THEN 'failed' ELSE 'pending' END
       WHEN EXISTS(SELECT 1 FROM evidence WHERE eligible=1) THEN 'verified' ELSE 'no_work' END,
     outcome=json_object('baselineMissing',json(CASE WHEN json_extract(outcome,'$.baselineMissing')=1 THEN 'true' ELSE 'false' END),'hadPhaseFailure',json(CASE WHEN status='failed' OR json_extract(outcome,'$.hadPhaseFailure')=1 THEN 'true' ELSE 'false' END),'subjects',json(coalesce((SELECT json_group_array(json_patch(json_object('subjectId',subject_id,'status',result),CASE WHEN language_receipt IS NOT NULL THEN json_object('languageLanes',json_extract(language_receipt,'$.lanes')) WHEN saved_id IS NOT NULL THEN json_object('lessonId',saved_id) WHEN result='unchanged' AND previous_id IS NOT NULL THEN json_object('lessonId',previous_id) ELSE json('{}') END)) FROM evidence),'[]'))),
-    finished_at=? WHERE learning_day=? AND status<>'running'`)
-    .bind(JSON.stringify(audio),day,new Date().toISOString(),day).run();
+    finished_at=? WHERE learning_day=? AND status<>'running' AND NOT (${hasUncheckedLanguageAudio('daily_cron_runs.learning_day')})`)
+    .bind(...languageAudioProofBindings(proof),day,new Date().toISOString(),day).run();
 }

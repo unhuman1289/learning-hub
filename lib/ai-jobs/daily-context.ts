@@ -86,20 +86,22 @@ export async function finishStaleDailyLease(db: EvidenceDb, job: Job, now = new 
   return saved;
 }
 
-export async function finishStalePreparedDaily(db: EvidenceDb, job: Job, preparedHash: string, now: Date) {
+export async function finishStalePreparedDaily(db: EvidenceDb, job: Job, preparedHash: string, now: Date,
+  reason: 'daily_context_changed' | 'prepared_audio_missing' = 'daily_context_changed') {
   const stamp = now.toISOString();
+  const message = reason==='prepared_audio_missing' ? 'Thiếu một giọng trong bản soạn; cần soạn lại các kỹ năng còn sẵn sàng.' : dailyContextChangedMessage;
   return db.batch([
     db.prepare(`UPDATE ai_jobs SET status=CASE WHEN ${canReplanLanguageSql} THEN 'queued' ELSE 'failed' END,
       finished_at=CASE WHEN ${canReplanLanguageSql} THEN NULL ELSE ? END,
       result_hash=CASE WHEN ${canReplanLanguageSql} THEN NULL ELSE ? END,
-      outcome=json_object('reason','daily_context_changed','languagePlanProtocol',1),
+      outcome=json_object('reason',?,'languagePlanProtocol',1),
       error=?,updated_at=?,lease_token_sha256=NULL,lease_expires_at=NULL
       WHERE id=? AND status='leased' AND apply_token IS NULL AND expires_at>?
       AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND p.result_hash=?)`)
-      .bind(stamp,preparedHash,dailyContextChangedMessage,stamp,job.id,stamp,preparedHash),
+      .bind(stamp,preparedHash,reason,message,stamp,job.id,stamp,preparedHash),
     db.prepare(`DELETE FROM prepared_daily_plans WHERE job_id=? AND result_hash=?
       AND EXISTS(SELECT 1 FROM ai_jobs j WHERE j.id=prepared_daily_plans.job_id AND
         ((j.status='queued' AND j.error=? AND j.updated_at=?) OR (j.status='failed' AND j.result_hash=prepared_daily_plans.result_hash)))`)
-      .bind(job.id,preparedHash,dailyContextChangedMessage,stamp),
+      .bind(job.id,preparedHash,message,stamp),
   ]);
 }
