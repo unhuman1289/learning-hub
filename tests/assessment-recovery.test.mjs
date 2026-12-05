@@ -690,6 +690,42 @@ test('a canonical job keeps the valid grade through two supersessions and an ove
   assert.equal(state.get().attempts_total, 2);
 });
 
+test('skill recovery still applies the originating challenge when another lesson refreshed the same evidence', async t => {
+  const { db, lesson } = await setup(t);
+  const stamp = start.toISOString();
+  const otherLesson = await insertLessonV2(db, { learnerId: learner, subjectId: subject, day: '2026-03-27', lesson: fixture });
+  db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+    VALUES('sk_challenge',?,?,'challenge','Synthetic skill','active','user',?,?)`).run(subject, learner, stamp, stamp);
+  db.sqlite.prepare(`INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,skill_ids,band,status,origin,created_at,updated_at)
+    VALUES('step_challenge',?,?,1,'Bài thử','Mục tiêu thử','["sk_challenge"]',2,'practising','user',?,?)`)
+    .run(learner, subject, stamp, stamp);
+  db.sqlite.prepare("UPDATE learning_lessons SET step_role='challenge',roadmap_step_id='step_challenge' WHERE id=?").run(lesson);
+  db.sqlite.prepare(`UPDATE lesson_items SET skill_ids='["sk_challenge"]' WHERE lesson_id=?`).run(lesson);
+  const submission = 'subm_challenge';
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES(?,?,?,'whole-lesson','challenge-key','challenge-hash','graded',?)`).run(submission, learner, lesson, stamp);
+  const attempt = db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,
+    answer,support,context,status,day,created_at,current_grade_id) VALUES(?,?,?,?,?,?,'["sk_challenge"]','transform',1,'Wir üben.',
+    'none','lesson','graded','2026-03-28',?,?)`);
+  const grade = db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at) VALUES(?,?,'ai',?,?,'Bài thử.',?)`);
+  for (let index = 1; index <= 5; index++) {
+    const attemptId = 'att_challenge_' + index, gradeId = 'gr_challenge_' + index;
+    attempt.run(attemptId, submission, learner, lesson, 'i' + index, subject, stamp, gradeId);
+    grade.run(gradeId, attemptId, index === 5 ? 'incorrect' : 'correct', index === 5 ? 0 : 1, stamp);
+  }
+  db.sqlite.prepare(`INSERT INTO submission_skill_work(submission_id,skill_id,learner_id,lesson_id,due_at)
+    VALUES(?,'sk_challenge',?,?,?)`).run(submission, learner, lesson, +start/1000);
+  const step = db.sqlite.prepare("SELECT status,passed_via FROM roadmap_steps WHERE id='step_challenge'");
+  await recomputeSkill(db, learner, 'sk_challenge', start, otherLesson);
+  assert.equal(step.get().status, 'practising');
+  const revision = () => db.sqlite.prepare("SELECT revision FROM skill_states WHERE skill_id='sk_challenge'").get().revision;
+  const before = revision();
+  assert.deepEqual(await recoverSubmissionSkills(db, start, 1), { refreshed: 1, failed: 0 });
+  assert.equal(revision(), before, 'identical evidence should keep the skill revision');
+  assert.deepEqual({ ...step.get() }, { status: 'passed', passed_via: 'challenge' });
+  assert.equal(n(db, 'submission_skill_work'), 0);
+});
+
 test('rollback readiness reports expired unlinked attempts without enrolling them', async t => {
   const { db, lesson, env } = await setup(t);
   const stamp = plus(start, -129601).toISOString();

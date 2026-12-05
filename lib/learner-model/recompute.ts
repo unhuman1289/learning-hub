@@ -102,8 +102,11 @@ export async function recomputeSkill(db: EvidenceDb, learnerId: string, skillId:
       Number(state.review.maintained) === old.maintained &&
       (keepReview || state.review.nextReviewDay === old.next_review_day)
     ) {
-      // Mark it checked so the nightly refresh moves on to other skills.
-      await db.prepare('UPDATE skill_states SET updated_at=? WHERE skill_id=? AND revision=?').bind(now.toISOString(), skillId, old.revision).run();
+      // The skill may already include grades that its originating lesson has yet to apply.
+      const touch = db.prepare('UPDATE skill_states SET updated_at=? WHERE skill_id=? AND revision=?')
+        .bind(now.toISOString(), skillId, old.revision);
+      if (lessonId) await db.batch([touch, roadmapProgressWrite(db, learnerId, lessonId, now)]);
+      else await touch.run();
       return state;
     }
     const token = crypto.randomUUID(),
