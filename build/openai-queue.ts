@@ -146,9 +146,11 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const active = await leasedJob(db, client, id, token);
       ownedLeaseHash = active.lease_token_sha256;
       const checkPlan = job.kind === 'plan' && job.purpose === 'daily' ? () => assertDailyContext(db, active) : undefined;
-      const openingStillCurrent = isClassifiedOpening(active) ? `AND EXISTS(SELECT 1 FROM subjects s
-        WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.status='setup' AND s.setup_protocol=2
-          AND s.revision=json_extract(ai_jobs.context_snapshot,'$.subjects[0].revision'))` : '';
+      const openingStillCurrent = isClassifiedOpening(active) ? `
+        AND lease_expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now') AND expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id AND u.status='active'
+          WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.status='setup' AND s.setup_protocol=2
+            AND s.revision=json_extract(ai_jobs.context_snapshot,'$.subjects[0].revision'))` : '';
       let speechLimit = false;
       const logAudioFailure = (event: string, details: object) => console.warn(JSON.stringify({
         component: 'openai-queue-tts', jobId: id, leaseCount: active.lease_count, event, ...details,
