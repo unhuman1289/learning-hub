@@ -22,7 +22,8 @@ export const speakingAction = z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('reconnect'),generation:z.number().int().min(1).max(2),offer}),
   z.strictObject({action:z.literal('end')}),
   z.strictObject({action:z.literal('captions'),generation:z.number().int().min(1).max(2)}),
-  z.strictObject({action:z.literal('playback'),generation:z.number().int().min(1).max(2),eventId:z.string().min(1).max(256)}),
+  z.strictObject({action:z.literal('playback'),generation:z.number().int().min(1).max(2),eventId:z.string().min(1).max(256),
+    fromMs:z.number().int().min(0).max(300_000),toMs:z.number().int().min(0).max(300_000)}),
   z.strictObject({action:z.literal('result'),completeAssignment:z.boolean(),answer:z.enum(['thu-5-1030','thu-5-1130','thu-6-1030']).nullable()}),
 ]);
 
@@ -44,14 +45,14 @@ const situations={
 export function practiceTopic(locale:SpeakingLocale,setting:keyof typeof situations='library'):SpeakingScenario {
   const {place,partner}=situations[setting];
   return {
-    locale,title:'Đổi giờ hẹn ở '+place,situation:'Bạn cần chuyển cuộc hẹn ở '+place+' sang một giờ khác.',
+    locale,assessmentVersion:1,title:'Đổi giờ hẹn ở '+place,situation:'Bạn cần chuyển cuộc hẹn ở '+place+' sang một giờ khác.',
     learnerRole:'Người đặt hẹn',partnerRole:partner,goal:'Đề nghị đổi giờ và xác nhận lại lịch đã nghe.',
     criteria:['Nêu yêu cầu đổi giờ','Xác nhận đúng ngày và giờ mới'],maxSeconds:300,
   };
 }
 
 export function assessesRescheduling(scenario:SpeakingScenario) {
-  return (Object.keys(situations) as (keyof typeof situations)[]).some(setting=>{
+  return scenario.assessmentVersion===1 && (Object.keys(situations) as (keyof typeof situations)[]).some(setting=>{
     const checked=practiceTopic(scenario.locale,setting);
     return checked.title===scenario.title && checked.situation===scenario.situation &&
       checked.learnerRole===scenario.learnerRole && checked.partnerRole===scenario.partnerRole &&

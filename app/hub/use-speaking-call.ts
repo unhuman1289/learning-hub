@@ -2,7 +2,7 @@
 
 import { useCallback,useEffect,useRef,useState } from "react";
 import { apiJson } from "./api";
-import { captionFragments,captionLines,readCaption } from "../../lib/speaking/evidence";
+import { captionFragments,captionLines,coversSpeakingAudio,readCaption } from "../../lib/speaking/evidence";
 
 export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string};
 export type SpeakingResult={id:string;level:string;feedback:string;completedAssignment:number};
@@ -41,9 +41,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const currentCaptions=useRef<Captions>([]);
   const reviewBuffer=useRef<Captions>([]);
   const captionEpoch=useRef(0);
-  const recentAudio=useRef(-Infinity);
+  const mediaOrigin=useRef<number|null>(null);
+  const audibleWindows=useRef<{fromMs:number;toMs:number}[]>([]);
   const heardFragments=useRef(new Set<string>());
-  const pendingAudio=useRef(new Map<string,number>());
+  const pendingAudio=useRef(new Map<string,NonNullable<ReturnType<typeof readCaption>>>());
   const ccEnabled=useRef(false);
   const active=useRef<CallSession|null>(null);
   const timeout=useRef(0);
@@ -73,7 +74,8 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     reviewBuffer.current=[];
     pendingAudio.current.clear();
     heardFragments.current.clear();
-    recentAudio.current=-Infinity;
+    mediaOrigin.current=null;
+    audibleWindows.current=[];
     setCc(false);
     setCaptions([]);
     setReviewCaptions([]);
@@ -104,20 +106,24 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     }
   },[clearCaptions,dispose]);
 
-  const record=useCallback(async (action:"playback"|"captions",eventId?:string)=>{
+  const record=useCallback(async (action:"playback"|"captions",observation?:{eventId:string;fromMs:number;toMs:number})=>{
     const current=active.current;
     const turn=operation.current;
     if (!current) return false;
     const saved=await apiJson<{accepted:boolean}>(callUrl+"/"+current.id,{
-      method:"POST",json:{action,generation:current.generation,...(eventId && {eventId})},
+      method:"POST",json:{action,generation:current.generation,...observation},
     }).catch(()=>null);
     return active.current===current && operation.current===turn && saved?.accepted===true;
   },[]);
 
-  function hearFragment(id:string) {
-    if (heardFragments.current.has(id) || heardFragments.current.size>=96) return;
-    heardFragments.current.add(id);
-    void record("playback",id);
+  function reportPlayback() {
+    for (const [id,fragment] of pendingAudio.current) {
+      const window=audibleWindows.current.find(span=>coversSpeakingAudio(fragment,span.fromMs,span.toMs));
+      if (!window || heardFragments.current.has(id) || heardFragments.current.size>=96) continue;
+      heardFragments.current.add(id);
+      pendingAudio.current.delete(id);
+      void record("playback",{eventId:id,fromMs:window.fromMs,toMs:window.toMs});
+    }
   }
 
   function monitorSpeech(stream:MediaStream) {
@@ -129,6 +135,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       void context.resume().catch(()=>{});
       const samples=new Uint8Array(analyser.fftSize);
       let visiblySpeaking=false;
+      let lastPlayhead=-1;
       const watch=()=>{
         const watching=playback.current;
         if (watching?.context!==context) return;
@@ -139,14 +146,19 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
           visiblySpeaking=isSpeaking;
           setTalking(isSpeaking);
         }
-        if (isSpeaking) {
-          const at=performance.now();
-          recentAudio.current=at;
-          for (const [id,received] of pendingAudio.current) {
-            if (at-received<=600) hearFragment(id);
-            pendingAudio.current.delete(id);
+        const playhead=audio.current?.currentTime ?? 0;
+        if (isSpeaking && playhead>lastPlayhead && mediaOrigin.current!==null) {
+          const at=Math.floor(performance.now()-mediaOrigin.current);
+          const windows=audibleWindows.current;
+          const previous=windows.at(-1);
+          if (at>=0 && at<=300_000) {
+            if (previous && at-previous.toMs<=120) previous.toMs=at;
+            else windows.push({fromMs:at,toMs:at});
+            if (windows.length>32) windows.shift();
+            reportPlayback();
           }
         }
+        lastPlayhead=playhead;
         watching.frame=requestAnimationFrame(watch);
       };
       playback.current={context,frame:requestAnimationFrame(watch)};
@@ -191,21 +203,19 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       const events=connection.createDataChannel("oai-events");
       events.onmessage=event=>{
         if (peer.current!==connection || typeof event.data!=="string" || event.data.length>16_384) return;
-        if (event.data.includes('"session.closed"') || event.data.includes('"error"')) {
+        if (event.data.includes('"session.started"') || event.data.includes('"session.closed"') || event.data.includes('"error"')) {
           try {
             const {type}=JSON.parse(event.data);
             if (type==="session.closed" || type==="error") {void close(false);return;}
+            if (type==="session.started" && mediaOrigin.current===null && (audio.current?.currentTime ?? 0)<0.1)
+              mediaOrigin.current=performance.now();
           } catch { return; }
         }
         const fragment=readCaption(event.data);
         if (!fragment) return;
-        if (fragment.who==="bot") {
-          const at=performance.now();
-          if (at-recentAudio.current<=350) hearFragment(fragment.id);
-          else {
-            for (const [id,received] of pendingAudio.current) if (at-received>600) pendingAudio.current.delete(id);
-            if (pendingAudio.current.size<96) pendingAudio.current.set(fragment.id,at);
-          }
+        if (fragment.who==="bot" && !heardFragments.current.has(fragment.id) && pendingAudio.current.size<96) {
+          pendingAudio.current.set(fragment.id,fragment);
+          reportPlayback();
         }
         if (ccEnabled.current) {
           currentCaptions.current=captionFragments(currentCaptions.current,fragment);

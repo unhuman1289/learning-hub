@@ -11,7 +11,9 @@ if ('BroadcastChannel' in window) {
   channel.onmessage = profileChanged;
 }
 addEventListener('storage', event => { if (event.key === 'lh-offline-profile') profileChanged(); });
+let wasOffline = !navigator.onLine;
 function reconnect() {
+  wasOffline=false;
   if (reloadKey) {
     try { sessionStorage.setItem('lh:resume-lesson', reloadKey); } catch { /* Retry remains available in the reader. */ }
   }
@@ -19,6 +21,11 @@ function reconnect() {
 }
 document.querySelector('#reconnect').addEventListener('click', reconnect);
 addEventListener('online', reconnect);
+addEventListener('offline', () => { wasOffline = true; });
+document.addEventListener('visibilitychange', () => {
+  // A tab can be suspended while the connection returns.
+  if (!document.hidden && wasOffline && navigator.onLine) reconnect();
+});
 
 function readWork(key) {
   try {

@@ -87,7 +87,7 @@ for (const locale of ['de-DE','zh-CN']) {
       consentVersion:1,offer:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'};
     const realCalls='/api/speaking/calls';
     expect((await page.request.post(realCalls,{data:startBody,headers:{Origin:'https://synthetic.invalid'}})).status()).toBe(403);
-    expect((await page.request.post(realCalls,{data:startBody,headers:{Origin:baseURL}})).status()).toBe(503);
+    expect((await page.request.post(realCalls,{data:startBody,headers:{Origin:baseURL}})).status()).toBe(403);
     await page.goto(mandarin ? '/?luyenNoi='+topic : '/?noi='+assigned);
     const start=page.getByRole('button',{name:'Bắt đầu gọi'});
     await expect(start).toBeDisabled();
@@ -149,3 +149,48 @@ for (const locale of ['de-DE','zh-CN']) {
     finally { await loggedOut.close(); }
   });
 }
+
+test('the real Worker authorizes a demo call, saves exactly one result and preserves the assignment',async ({page,baseURL})=>{
+  await page.goto('/');
+  await page.getByRole('button',{name:'Người học thử'}).tap();
+  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  const origin={Origin:baseURL};
+  const calls='/api/speaking/calls';
+  const unlock='/api/speaking/unlock';
+  const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+  for (const [subjectId,assignmentId] of [['sub_88888888888888888888',assigned],[topic,null]]) {
+    const requestId=crypto.randomUUID();
+    const scope={subjectId,requestId};
+    const payload={...scope,assignmentId,offer,consentVersion:1};
+    const attempt=data=>page.request.post(calls,{headers:origin,data});
+    expect((await attempt(payload)).status()).toBe(403);
+    expect((await page.request.post(unlock,{headers:origin,data:{...scope,adultCode:'synthetic-wrong-code'}})).status()).toBe(403);
+    const authorized=await page.request.post(unlock,{headers:origin,data:{...scope,adultCode:fakeCode}});
+    expect(authorized.status()).toBe(200);
+    expect((await attempt({...payload,requestId:crypto.randomUUID()})).status()).toBe(403);
+    const started=await attempt(payload);
+    expect(started.status()).toBe(200);
+    const call=await started.json();
+    expect(call.phase).toBe('active');
+    expect(call.deadlineAt-call.startedAt).toBe(300_000);
+    expect(call).not.toHaveProperty('providerId');
+    const replay=await (await attempt(payload)).json();
+    expect(replay.id).toBe(call.id);
+    expect(replay).not.toHaveProperty('answer');
+    const control=calls+'/'+call.id;
+    const post=data=>page.request.post(control,{headers:origin,data});
+    const stopped=await post({action:'end'});
+    expect(stopped.status()).toBe(200);
+    expect((await stopped.json()).phase).toBe('closed');
+    const saved=await post({action:'result',answer:'thu-5-1030',completeAssignment:true});
+    expect(saved.status()).toBe(200);
+    const first=await saved.json();
+    expect(first.result).toMatchObject({id:call.id,level:'insufficient',completedAssignment:0});
+    expect(await (await post({action:'result',answer:null,completeAssignment:false})).json()).toEqual(first);
+    const history=await (await page.request.get(calls+'?subject='+subjectId)).json();
+    expect(history.history).toEqual([first.result]);
+    const readback=await (await page.request.get(control)).json();
+    expect(readback.result).toEqual(first.result);
+    if (assignmentId) expect((await (await page.request.get('/api/speaking/'+assignmentId)).json()).completedAt).toBeNull();
+  }
+});

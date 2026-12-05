@@ -46,6 +46,9 @@ export function SpeakingPractice({subjectId,assignmentId,pinRequired,assessmentA
         {call.phase==="connecting" ? "Đang kết nối…" : call.phase==="network" ? "Mất kết nối." :
           call.phase==="ending" ? "Đang xác nhận cuộc gọi đã kết thúc…" : call.talking ? "Bột đang nói" : "Đang nghe"}
       </p>
+      {assessmentAvailable && call.phase==="active" && <p className="mt-1 text-center text-sm text-muted">
+        Chờ Bột trả lời rồi bấm Kết thúc.
+      </p>}
       <div className="mt-3 flex flex-wrap justify-center gap-2">
         {call.phase==="active" && <>
           <button type="button" className={buttonClass("secondary",glass)} aria-pressed={call.muted} onClick={call.toggleMute}>

@@ -7,10 +7,11 @@ export type CallControl = {
   deadlineAt:number;
   generation:number;
   providerId:string|null;
+  dispatchedGeneration?:number;
 };
 
 type Event =
-  | {type:'connect';generation:number}
+  | {type:'connect'|'dispatch';generation:number}
   | {type:'created';generation:number;providerId:string}
   | {type:'createFailed';generation:number;uncertain:boolean}
   | {type:'stopped';providerId:string}
@@ -27,6 +28,11 @@ export function callControl(state:CallControl,event:Event,now:number) {
   const decision = (next:CallControl=state,effects:Effect[]=[]) => ({state:next,effects});
   const stop = (providerId:string):Effect => ({type:'stop',providerId});
   const create = (generation:number):Effect => ({type:'create',generation});
+  if (event.type==='dispatch') {
+    if (event.generation!==state.generation || state.phase!=='connecting' || now>=state.deadlineAt ||
+        state.dispatchedGeneration===event.generation) return decision();
+    return decision({...state,dispatchedGeneration:event.generation});
+  }
   if (event.type==='rejectTransport') {
     const ownsTransport=event.generation===state.generation &&
       (state.providerId===event.providerId || (!state.providerId && ['connecting','closing','uncertain'].includes(state.phase)));
@@ -52,6 +58,8 @@ export function callControl(state:CallControl,event:Event,now:number) {
   if (event.type==='deadline' || event.type==='end') {
     if (event.type==='deadline' && now<state.deadlineAt) return decision();
     if (state.providerId) return decision({...state,phase:'closing'},[stop(state.providerId)]);
+    if (['connecting','closing'].includes(state.phase) && state.dispatchedGeneration!==state.generation)
+      return decision({...state,phase:'closed'});
     if (event.type==='deadline' && ['connecting','closing'].includes(state.phase)) return decision({...state,phase:'uncertain'});
     if (state.phase==='connecting') return decision({...state,phase:'closing'});
     if (state.phase==='reserved') return decision({...state,phase:'closed'});

@@ -9,7 +9,7 @@ type RoomState={owner:string;id:string;control:CallControl;cleanup:string[];trie
   finalUsage:Record<string,number>; proof:ReturnType<typeof emptySpeakingEvidence>;
   syncPending:boolean; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>};
 type RequestBody={learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence';
-  generation?:number;offer?:string;eventId?:string};
+  generation?:number;offer?:string;eventId?:string;fromMs?:number;toMs?:number};
 
 const noCache={'Cache-Control':'private, no-store'};
 const issue=(status:number,error:string)=>Response.json({error},{status,headers:noCache});
@@ -22,7 +22,7 @@ export class SpeakingCallRoom {
   private readonly state:DurableObjectState;
   private readonly env:Cloudflare.Env;
   private readonly socketById=new Map<string,WebSocket>();
-  private readonly audibleEvents=new Set<string>();
+  private readonly audibleEvents=new Map<string,{fromMs:number;toMs:number}>();
   private scenario:SpeakingScenario|null=null;
   private fragments: Parameters<typeof captionFragments>[0] = [];
   private evidence=emptySpeakingEvidence();
@@ -76,8 +76,9 @@ export class SpeakingCallRoom {
           // Captions can influence both the spoken reply and the later listening answer.
           this.evidence.assisted=true;
           await this.persistEvidence();
-        } else if (body.eventId && this.audibleEvents.size<96) {
-          this.audibleEvents.add(body.eventId);
+        } else if (body.eventId && body.fromMs!==undefined && body.toMs!==undefined &&
+                   body.toMs>body.fromMs && this.audibleEvents.size<96) {
+          this.audibleEvents.set(body.eventId,{fromMs:body.fromMs,toMs:body.toMs});
           await this.refreshEvidence();
         }
         return Response.json({accepted:true},{headers:noCache});
@@ -196,17 +197,22 @@ export class SpeakingCallRoom {
           pending.until=Math.min(pending.until,this.now()+usageGraceMs);
         }
       }
-      if (next.state.generation!==room.control.generation) room.proof=emptySpeakingEvidence();
-      if ((event.type==='end' || event.type==='deadline') && room.control.phase==='active' &&
-          room.control.generation===this.evidenceGeneration) room.proof={...this.evidence};
+      if (next.state.generation!==room.control.generation) room.proof={...emptySpeakingEvidence(),assisted:room.proof.assisted ||
+        (room.control.generation===this.evidenceGeneration && this.evidence.assisted)};
+      if ((event.type==='end' || event.type==='deadline') && room.control.phase==='active') {
+        room.proof=room.control.generation===this.evidenceGeneration ? {...this.evidence}
+          : {...emptySpeakingEvidence(),assisted:room.proof.assisted};
+      }
       const phaseChanged=next.state.phase!==room.control.phase;
       if (phaseChanged && ['closed','uncertain'].includes(next.state.phase)) room.syncPending=true;
       if (phaseChanged && next.state.phase==='closed') room.closedAt=this.now();
+      const dispatchAllowed=event.type==='dispatch' && room.control.dispatchedGeneration!==event.generation &&
+        next.state.dispatchedGeneration===event.generation;
       room.control=next.state;
       room.cleanup=[...cleanup];
       await this.state.storage.put('call',room);
       await this.alarmFor(room);
-      return {room,effects:next.effects};
+      return {room,effects:next.effects,dispatchAllowed};
     });
   }
 
@@ -230,7 +236,7 @@ export class SpeakingCallRoom {
       await this.syncStatus();
       return issue(409,'Lượt gọi đã hết giờ.');
     }
-    this.evidence=emptySpeakingEvidence();
+    this.evidence={...emptySpeakingEvidence(),assisted:active.room.proof.assisted};
     this.evidenceGeneration=create.generation;
     this.evidenceDeadlineAt=call.deadline_at;
     this.fragments=[];
@@ -240,8 +246,8 @@ export class SpeakingCallRoom {
     const traceId='lh-voice-'+call.id+'-'+create.generation;
     let recorded=false;
     try { recorded=await recordSpeakingTransportTrace(db,call.learner_id,call.id,traceId); } catch { /* No outbound call without a trace. */ }
-    const fenced=await this.room(call);
-    if (!recorded || this.now()>=call.deadline_at || fenced.control.phase!=='connecting' || fenced.control.generation!==create.generation) {
+    const authorized=recorded && (await this.transition({type:'dispatch',generation:create.generation})).dispatchAllowed;
+    if (!authorized || this.now()>=call.deadline_at) {
       await this.transition({type:'createFailed',generation:create.generation,uncertain:false});
       await this.syncStatus();
       return issue(503,'Chưa đặt được kết nối cuộc gọi.');
@@ -354,6 +360,12 @@ export class SpeakingCallRoom {
   private async stopTransport(id:string,canCreate=false) {
     if (!this.env.OPENAI_API_KEY) return null;
     const socket=this.socketById.get(id);
+    if (!socket) {
+      // Start sideband before hangup may emit its final event. Media stop never waits for the handshake.
+      const room=await this.state.storage.get<RoomState>('call');
+      const pending=room?.pendingUsage[id];
+      if (pending) this.state.waitUntil(this.ensureSideband(id,pending.generation));
+    }
     try { socket?.send(JSON.stringify({type:'session.close'})); }
     catch { /* The HTTP hangup can still close the media leg. */ }
     const stopped=await this.provider.hangup(id,AbortSignal.timeout(2000));

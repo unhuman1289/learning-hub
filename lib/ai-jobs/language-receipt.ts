@@ -59,31 +59,39 @@ export const languageArtifactSavedSql = `EXISTS(
           AND f.hash IN (SELECT value FROM verified_audio) AND m.hash IN (SELECT value FROM verified_audio)))))
 )`;
 
-// Check the full planned set in both directions, including calls with no reader.
-export const completeLanguageReceiptSql = `j.language_plan=1
-  AND json_extract(j.outcome,'$.languagePlan.subjectId')=j.subject_id
-  AND json_extract(j.outcome,'$.languagePlan.learningDay')=j.learning_day
-  AND json_array_length(j.outcome,'$.languagePlan.lanes')=4
-  AND (SELECT count(DISTINCT json_extract(lane.value,'$.skill'))
-    FROM json_each(j.outcome,'$.languagePlan.lanes') lane
-    WHERE json_extract(lane.value,'$.skill') IN ('read','write','listen','speak'))=4
-  AND j.status=CASE WHEN EXISTS(
-    SELECT 1 FROM json_each(j.outcome,'$.languagePlan.lanes') lane
-    WHERE json_extract(lane.value,'$.status')='saved'
-  ) THEN 'succeeded' ELSE 'cancelled' END
-  AND NOT EXISTS(
-    SELECT 1 FROM json_each(j.outcome,'$.languagePlan.lanes') lane
-    WHERE CASE json_extract(lane.value,'$.status')
-      WHEN 'saved' THEN NOT (${languageArtifactSavedSql})
-      WHEN 'not_selected' THEN json_extract(lane.value,'$.assignmentId') IS NOT NULL OR json_extract(lane.value,'$.readerLessonId') IS NOT NULL
-      WHEN 'ineligible' THEN json_extract(lane.value,'$.assignmentId') IS NOT NULL OR json_extract(lane.value,'$.readerLessonId') IS NOT NULL
-      ELSE 1
-    END
-  )
-  AND (SELECT count(*) FROM language_assignments a WHERE a.job_id=j.id)=(
-    SELECT count(*) FROM json_each(j.outcome,'$.languagePlan.lanes') lane WHERE json_extract(lane.value,'$.status')='saved'
-  )
-  AND (SELECT count(*) FROM learning_lessons l WHERE l.origin_job_id=j.id)=(
-    SELECT count(*) FROM json_each(j.outcome,'$.languagePlan.lanes') lane
-    WHERE json_extract(lane.value,'$.status')='saved' AND json_extract(lane.value,'$.skill')<>'speak'
-  )`;
+// Materialize lanes before embedding the receipt in the nightly update or alert query.
+// D1 enforces a lower expression-tree depth than the standalone SQLite test adapter.
+export const languageReceiptsCtes = `language_jobs AS MATERIALIZED (
+  SELECT id,learner_id,subject_id,learning_day,context_snapshot,outcome,status
+  FROM ai_jobs WHERE learning_day=? AND language_plan=1 AND kind='plan' AND purpose='daily'
+    AND trigger='scheduled' AND status IN ('succeeded','cancelled')
+), language_lanes AS MATERIALIZED (
+  SELECT j.id AS job_id,lane.key AS ordinal,lane.value,
+    json_extract(lane.value,'$.skill') AS skill,json_extract(lane.value,'$.status') AS status,
+    CASE json_extract(lane.value,'$.status')
+      WHEN 'saved' THEN (${languageArtifactSavedSql})
+      WHEN 'ineligible' THEN json_extract(lane.value,'$.assignmentId') IS NULL AND json_extract(lane.value,'$.readerLessonId') IS NULL
+      WHEN 'not_selected' THEN json_extract(lane.value,'$.assignmentId') IS NULL AND json_extract(lane.value,'$.readerLessonId') IS NULL
+      ELSE 0
+    END AS valid
+  FROM language_jobs j JOIN json_each(j.outcome,'$.languagePlan.lanes') lane
+), language_receipts AS MATERIALIZED (
+  SELECT j.id,j.learner_id,j.subject_id,j.learning_day,
+    CASE WHEN json_extract(j.outcome,'$.languagePlan.subjectId')=j.subject_id
+      AND json_extract(j.outcome,'$.languagePlan.learningDay')=j.learning_day
+      AND json_array_length(j.outcome,'$.languagePlan.lanes')=4
+      AND (SELECT count(DISTINCT skill) FROM language_lanes WHERE job_id=j.id AND skill IN ('read','write','listen','speak'))=4
+      AND j.status=CASE WHEN EXISTS(SELECT 1 FROM language_lanes WHERE job_id=j.id AND status='saved')
+        THEN 'succeeded' ELSE 'cancelled' END
+      AND NOT EXISTS(SELECT 1 FROM language_lanes WHERE job_id=j.id AND NOT valid)
+      AND (SELECT count(*) FROM language_assignments a WHERE a.job_id=j.id)=(
+        SELECT count(*) FROM language_lanes WHERE job_id=j.id AND status='saved')
+      AND (SELECT count(*) FROM learning_lessons l WHERE l.origin_job_id=j.id)=(
+        SELECT count(*) FROM language_lanes WHERE job_id=j.id AND status='saved' AND skill<>'speak')
+      THEN 1 ELSE 0 END AS complete,
+    (SELECT json_group_array(json(value)) FROM (
+      SELECT CASE WHEN status='saved' AND NOT valid THEN json_set(value,'$.status','missing') ELSE value END AS value
+      FROM language_lanes WHERE job_id=j.id ORDER BY ordinal
+    )) AS lanes
+  FROM language_jobs j
+)`;

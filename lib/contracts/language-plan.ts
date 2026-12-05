@@ -13,6 +13,7 @@ export const speakingLocale = z.enum(['de-DE','zh-CN']);
 
 export const speakingScenario = z.strictObject({
   locale: speakingLocale,
+  assessmentVersion: z.literal(1).optional(),
   title: z.string().trim().min(1).max(120),
   situation: z.string().trim().min(1).max(500),
   learnerRole: z.string().trim().min(1).max(140),

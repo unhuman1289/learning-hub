@@ -1,7 +1,7 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { dailySubjectEligibleSql } from './daily-eligibility.ts';
-import { completeLanguageReceiptSql, hasUncheckedLanguageAudio, languageArtifactSavedSql, languageAudioProofBindings,
+import { hasUncheckedLanguageAudio, languageReceiptsCtes, languageAudioProofBindings,
   languageAudioProofCtes, readVerifiedLanguageAudio, type LanguageAudioProof } from './language-receipt.ts';
 import type { QueueBindings } from './queue.ts';
 
@@ -43,7 +43,7 @@ export async function reconcileDailyCron(db: EvidenceDb, at: Date, bucket?:Pick<
 }
 
 function reconcileFromProof(db:EvidenceDb,day:string,proof:LanguageAudioProof) {
-  return db.prepare(`WITH ${languageAudioProofCtes},targets AS MATERIALIZED (
+  return db.prepare(`WITH ${languageAudioProofCtes}, ${languageReceiptsCtes}, targets AS MATERIALIZED (
     SELECT json_extract(v.value,'$.subjectId') AS subject_id,
       json_extract(v.value,'$.learnerId') AS learner_id,
       json_extract(v.value,'$.eligible') AS eligible,
@@ -51,13 +51,8 @@ function reconcileFromProof(db:EvidenceDb,day:string,proof:LanguageAudioProof) {
     FROM daily_cron_runs j, json_each(j.snapshot) v WHERE j.learning_day=?
   ), facts AS MATERIALIZED (
     SELECT t.*,
-      (SELECT json_object('complete',CASE WHEN ${completeLanguageReceiptSql} THEN 1 ELSE 0 END,
-        'lanes',json(coalesce((SELECT json_group_array(json(CASE WHEN json_extract(lane.value,'$.status')='saved'
-          AND NOT (${languageArtifactSavedSql}) THEN json_set(lane.value,'$.status','missing') ELSE lane.value END))
-          FROM json_each(j.outcome,'$.languagePlan.lanes') lane),'[]'))) FROM ai_jobs j
-        WHERE j.learner_id=t.learner_id AND j.subject_id=t.subject_id AND j.learning_day=t.day
-        AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
-        AND j.language_plan=1 AND j.status IN ('succeeded','cancelled')) AS language_receipt,
+      (SELECT json_object('complete',receipt.complete,'lanes',json(receipt.lanes)) FROM language_receipts receipt
+        WHERE receipt.learner_id=t.learner_id AND receipt.subject_id=t.subject_id AND receipt.learning_day=t.day) AS language_receipt,
       (SELECT l.id FROM learning_lessons l JOIN ai_jobs j ON j.id=l.origin_job_id
         JOIN json_each(j.outcome,'$.subjects') o JOIN json_each(o.value,'$.lessonIds') ids ON ids.value=l.id
         WHERE l.user_id=t.learner_id AND l.subject_id=t.subject_id AND l.assigned_date=t.day
@@ -96,5 +91,5 @@ function reconcileFromProof(db:EvidenceDb,day:string,proof:LanguageAudioProof) {
       CASE WHEN json_extract(outcome,'$.audioAlertRetry')=1 THEN json_object('audioAlertRetry',1) ELSE json('{}') END
     ),
     finished_at=? WHERE learning_day=? AND status<>'running' AND NOT (${hasUncheckedLanguageAudio('daily_cron_runs.learning_day')})`)
-    .bind(...languageAudioProofBindings(proof),day,new Date().toISOString(),day).run();
+    .bind(...languageAudioProofBindings(proof),day,day,new Date().toISOString(),day).run();
 }

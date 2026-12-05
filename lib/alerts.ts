@@ -4,7 +4,7 @@ import { sendAuthEmail, type ResendBindings } from './auth/email.ts';
 import { sha256Hex } from './auth/automation.ts';
 import { dailySubjectEligibleSql } from './ai-jobs/daily-eligibility.ts';
 import { reconcileDailyCron } from './ai-jobs/daily-journal.ts';
-import { completeLanguageReceiptSql, hasUncheckedLanguageAudio, languageAudioProofBindings,
+import { languageReceiptsCtes, hasUncheckedLanguageAudio, languageAudioProofBindings,
   languageAudioProofCtes, readVerifiedLanguageAudio } from './ai-jobs/language-receipt.ts';
 export type AlertBindings = ResendBindings & { AI_COST_ALERT_USD?: string; ADAPTIVE_PILOT_SUBJECT_ID?: string; ENVIRONMENT?: string; UPLOADS?:Pick<R2Bucket,'head'> };
 export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now = new Date()) {
@@ -21,11 +21,11 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
     const journal=savedJournal && !(savedJournal.outcome && JSON.parse(savedJournal.outcome).baselineMissing) ? savedJournal : null;
     const rows = await db
       .prepare(
-        `WITH ${languageAudioProofCtes}
+        `WITH ${languageAudioProofCtes}, ${languageReceiptsCtes}
          SELECT count(*) AS n, ${hasUncheckedLanguageAudio('?')} AS stale FROM ${journal ? "json_each(?) snapshot JOIN subjects s ON s.id=json_extract(snapshot.value,'$.subjectId') JOIN user u ON u.id=s.learner_id" : 'subjects s JOIN user u ON u.id=s.learner_id'}
          WHERE ${journal ? "json_extract(snapshot.value,'$.eligible')=1 AND s.learner_id=json_extract(snapshot.value,'$.learnerId') AND s.status='active' AND u.status='active' AND s.system_kind IS NOT 'explore' AND (s.legacy_track IS NULL OR s.ai_enabled=1)" : dailySubjectEligibleSql} AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=s.learner_id
            AND (j.subject_id=s.id OR j.subject_id IS NULL) AND j.learning_day=? AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
-           AND ((${completeLanguageReceiptSql}) OR (j.language_plan=0 AND ((j.status='succeeded' AND EXISTS(SELECT 1 FROM learning_lessons l JOIN json_each(j.outcome,'$.subjects') o
+           AND (EXISTS(SELECT 1 FROM language_receipts receipt WHERE receipt.id=j.id AND receipt.complete=1) OR (j.language_plan=0 AND ((j.status='succeeded' AND EXISTS(SELECT 1 FROM learning_lessons l JOIN json_each(j.outcome,'$.subjects') o
              JOIN json_each(o.value,'$.lessonIds') saved ON saved.value=l.id
              WHERE l.origin_job_id=j.id AND l.user_id=s.learner_id AND l.subject_id=s.id AND json_extract(o.value,'$.subjectId')=s.id
              AND l.assigned_date=j.learning_day AND (l.slot='primary' OR (l.slot='review' AND s.legacy_track IS NOT NULL
@@ -36,7 +36,7 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
                AND EXISTS(SELECT 1 FROM json_each(j.outcome,'$.subjects') o WHERE json_extract(o.value,'$.subjectId')=s.id
                  AND json_extract(o.value,'$.status')='no_action'))))))`,
       )
-      .bind(...languageAudioProofBindings(audio),day,...(journal ? [journal.snapshot] : [bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day)]), day)
+      .bind(...languageAudioProofBindings(audio),day,day,...(journal ? [journal.snapshot] : [bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day)]), day)
       .first<{ n: number; stale:number }>();
     audioAlertRetry=rows?.stale===1;
     checkedJournal=!!journalTable;

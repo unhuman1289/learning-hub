@@ -16,6 +16,7 @@ const client = {
 };
 const port = process.env.LEARNING_HUB_DEMO_PORT ?? '5174';
 const state = process.env.LEARNING_HUB_DEMO_STATE ?? '.wrangler/state-demo';
+const testSpeaking = process.env.E2E_SPEAKING === '1';
 const testAssessment = process.env.E2E_ASSESSMENT === '1';
 let workerConfig = 'dist/server/wrangler.json';
 if (testAssessment) {
@@ -28,6 +29,7 @@ if (testAssessment) {
   const entry = 'assessment-entry-' + port + '.mjs';
   writeFileSync(join(buildDir, entry), `import app from ${JSON.stringify('./' + built.main)};
 export { SpeakingCallRoom } from ${JSON.stringify('./' + built.main)};
+
 export default {
   ...app,
   async fetch(request, env, ctx) {
@@ -83,6 +85,47 @@ export default {
   built.queues = { producers: [{ binding: 'AI_QUEUE', queue: 'lh-f4-fixture' }] };
   writeFileSync(workerConfig, JSON.stringify(built));
 }
+if (testSpeaking) {
+  if (testAssessment || !state.startsWith('.wrangler/e2e-')) throw new Error('Speaking fixtures require separate local state.');
+  const built = JSON.parse(readFileSync(workerConfig, 'utf8'));
+  if (built.vars?.ENVIRONMENT !== 'local') throw new Error('Speaking fixtures require a local Worker build.');
+  const buildDir = dirname(workerConfig);
+  const entry = 'speaking-entry-' + port + '.mjs';
+  const realEntry = JSON.stringify('./' + built.main);
+  writeFileSync(join(buildDir, entry), `export { default } from ${realEntry};
+import { SpeakingCallRoom as RealRoom } from ${realEntry};
+const network = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (url.hostname === 'api.openai.com') throw new Error('Speaking fixture forbids OpenAI network traffic.');
+  return network(input, init);
+};
+class FixtureSocket extends EventTarget {
+  accept() {}
+  close() { this.dispatchEvent(new Event('close')); }
+  send() {}
+}
+export class SpeakingCallRoom extends RealRoom {
+  constructor(state, env) {
+    const sockets = new Map();
+    super(state, env, () => ({
+      async create(_, offer) { return { id: 'live_fixture_' + crypto.randomUUID(), answer: offer }; },
+      async attach(id) { const socket = new FixtureSocket(); sockets.set(id, socket); return socket; },
+      async hangup(id) {
+        sockets.get(id)?.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({ type: 'session.closed', usage: { seconds: 1 } }),
+        }));
+        return true;
+      },
+    }));
+  }
+}
+`);
+  built.main = entry;
+  built.ratelimits = [{ name: 'HOUSEHOLD_LIMITER', namespace_id: '1099', simple: { limit: 10, period: 60 } }];
+  workerConfig = join(buildDir, 'speaking-worker-' + port + '.json');
+  writeFileSync(workerConfig, JSON.stringify(built));
+}
 const args = [
   'node_modules/wrangler/bin/wrangler.js', 'dev',
   '--config', workerConfig,
@@ -94,6 +137,11 @@ const args = [
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
 if (process.env.E2E_AI_CONTROLS === '1' && !testAssessment) args.push('--var', 'OPENAI_ENABLED:true');
+if (testSpeaking) args.push(
+  '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture',
+  '--var','SPEAKING_ENABLED:true','--var','SPEAKING_ADULT_CODE:synthetic-adult-code',
+  '--var','SPEAKING_PER_LEARNER:4','--var','SPEAKING_PER_DAY:8',
+);
 // The fixture has a Queue producer and no consumer. The fake runner applies the result through Job API v2.
 const diagnostics = process.env.E2E_DIAG === '1';
 const server = spawn(process.execPath, args, { stdio: diagnostics ? ['ignore', 'pipe', 'pipe'] : 'inherit' });

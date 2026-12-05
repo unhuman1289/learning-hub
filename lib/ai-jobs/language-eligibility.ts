@@ -17,10 +17,13 @@ const laneLastAssignment = (learner: string, subject: string, skill: string) => 
   WHERE p.learner_id=${learner} AND p.subject_id=${subject} AND p.skill=${skill}
   ORDER BY p.learning_day DESC,p.id DESC LIMIT 1`;
 
+// Preview Speak artifacts remain readable. They have no supported completion rubric, so after
+// their original day they no longer block a versioned assignment. Their payload and status stay intact.
+const hasCompletionGate = "(a.skill<>'speak' OR json_extract(a.scenario,'$.assessmentVersion')=1)";
 const laneUnfinished = (learner: string, subject: string, skill: string, day: string, cutoff: string) => `EXISTS(
   SELECT 1 FROM language_assignments a LEFT JOIN learning_lessons l ON l.id=a.reader_lesson_id
   WHERE a.id=(${laneLastAssignment(learner, subject, skill)})
-    AND (a.learning_day>=${day} OR coalesce(l.completed_at,a.completed_at,'9999')>=${cutoff})
+    AND (a.learning_day>=${day} OR (${hasCompletionGate} AND coalesce(l.completed_at,a.completed_at,'9999')>=${cutoff}))
 )`;
 
 /** Scheduled jobs can be queued when any lane is open. Transport readiness is checked in its lease. */
@@ -37,7 +40,7 @@ export const languageLaneCtes = (values = '?,?,?,?,?') => `WITH notebook(learner
       CASE
         WHEN a.learning_day>=n.day THEN 'assigned_today'
         WHEN ${primaryBeforeLanguages('n.learner_id','n.subject_id','n.day','n.cutoff')} THEN 'initial_incomplete'
-        WHEN a.id IS NOT NULL AND coalesce(l.completed_at,a.completed_at,'9999')>=n.cutoff THEN 'prior_incomplete'
+        WHEN a.id IS NOT NULL AND ${hasCompletionGate} AND coalesce(l.completed_at,a.completed_at,'9999')>=n.cutoff THEN 'prior_incomplete'
         WHEN k.value='read' AND NOT EXISTS(SELECT 1 FROM json_each(n.enabled) WHERE value=k.value) THEN 'no_source'
         WHEN k.value='listen' AND NOT EXISTS(SELECT 1 FROM json_each(n.enabled) WHERE value=k.value) THEN 'audio_unavailable'
         WHEN k.value='speak' AND NOT EXISTS(SELECT 1 FROM json_each(n.enabled) WHERE value=k.value) THEN 'call_unavailable'

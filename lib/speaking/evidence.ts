@@ -56,20 +56,34 @@ const rejection:Record<SpeakingLocale,RegExp>={
   'zh-CN':/(?:不行|不可以|不能|不是|不对|或者|改成|还是)/u,
 };
 
-/** The server compares actual turn fragments and browser observations without scoring pronunciation. */
+const covered = (range:{at:number;end:number},observation?:{fromMs:number;toMs:number})=>
+  !!observation && range.end-range.at>=120 && observation.fromMs<=range.at+60 && observation.toMs>=range.end-60;
+
+export function coversSpeakingAudio(fragment:{at:number;end:number},start:number,end:number) {
+  return covered(fragment,{fromMs:start,toMs:end});
+}
+
+/** These deltas have no completed-turn event. Require the next opposite turn and re-evaluate on corrections. */
 export function markSpeakingEvidence(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
-  playbackEvents:ReadonlySet<string>=new Set()):SpeakingEvidence {
-  const lines=captionLines(fragments);
-  const prompts=lines.filter(line=>line.who==='bot' && anchor[locale].test(line.text));
-  const question=prompts.find(line=>{
-    if (!line.eventIds.every(id=>playbackEvents.has(id))) return false;
-    return lines.some(request=>request.who==='learner' && request.end<=line.at && requestReschedule[locale].test(request.text));
+  playbackEvents:ReadonlyMap<string,{fromMs:number;toMs:number}>=new Map()):SpeakingEvidence {
+  const turns=captionLines(fragments);
+  const prompts=turns.filter(turn=>turn.who==='bot' && anchor[locale].test(turn.text));
+  const question=prompts.find(turn=>{
+    const segments=fragments.filter(fragment=>turn.eventIds.includes(fragment.id));
+    if (!segments.length || !segments.every(fragment=>covered(fragment,playbackEvents.get(fragment.id)))) return false;
+    const index=turns.indexOf(turn);
+    const request=turns[index-1];
+    return request?.who==='learner' && request.end<=turn.at &&
+      requestReschedule[locale].test(request.text) && !rejection[locale].test(request.text);
   });
-  const reply=question && lines.find(line=>line.who==='learner' && line.at>=question.end &&
-    anchor[locale].test(line.text) && !rejection[locale].test(line.text));
-  const repeatedPrompt=!!question && prompts.filter(line=>line.at<= (reply?.at ?? Infinity)).length>1;
-  return {...previous,heard:previous.heard || !!question,requestedChange:previous.requestedChange || !!question,
-    replied:previous.replied || !!reply,playback:previous.playback || !!question,assisted:previous.assisted || repeatedPrompt};
+  const reply=question && turns.find((turn,index)=>{
+    const acknowledgment=turns[index+1];
+    return turn.who==='learner' && turn.at>=question.end && anchor[locale].test(turn.text) &&
+      !rejection[locale].test(turn.text) && acknowledgment?.who==='bot' && acknowledgment.at>=turn.end+150;
+  });
+  const repeatedPrompt=!!question && prompts.filter(turn=>turn.at<=(reply?.at ?? Infinity)).length>1;
+  return {...previous,heard:!!question,requestedChange:!!question,replied:!!reply,playback:!!question,
+    assisted:previous.assisted || repeatedPrompt};
 }
 
 export function classifySpeakingEvidence(evidence:SpeakingEvidence,answer:string|null):SpeakingFeedbackLevel {

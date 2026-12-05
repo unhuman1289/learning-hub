@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {callControl, newCallControl} from '../lib/speaking/control.ts';
 import {memoryDb} from './d1-adapter.mjs';
+import {readLanguageLanes} from '../lib/ai-jobs/language-eligibility.ts';
 import {admitSpeakingCall,finishSpeakingControl,readCall} from '../lib/speaking/store.ts';
 import {practiceTopic,startSpeakingInput} from '../lib/speaking/contracts.ts';
 import {captionFragments,classifySpeakingEvidence,emptySpeakingEvidence,markSpeakingEvidence,readCaption} from '../lib/speaking/evidence.ts';
@@ -46,7 +47,8 @@ test('a reconnect at 4:59 keeps the original deadline and a late provider answer
   assert.deepEqual(reconnect.effects,[{type:'stop',providerId:'live_first'}]);
   const replacement=callControl(reconnect.state,{type:'stopped',providerId:'live_first'},300_100);
   assert.deepEqual(replacement.effects,[{type:'create',generation:2}]);
-  const cutoff=callControl(replacement.state,{type:'deadline'},301_000);
+  const dispatched=callControl(replacement.state,{type:'dispatch',generation:2},300_100);
+  const cutoff=callControl(dispatched.state,{type:'deadline'},301_000);
   assert.notEqual(cutoff.state.phase,'active');
   const late=callControl(cutoff.state,{type:'created',generation:2,providerId:'live_late'},301_010);
   assert.deepEqual(late.effects,[{type:'stop',providerId:'live_late'}]);
@@ -188,12 +190,24 @@ test('both locales distinguish supported evidence and restore only the single pe
     const asked=part('session.input_transcript.delta','e0',25,150,request);
     const heard=part('session.output_transcript.delta','e1',200,400,speech);
     const reply=part('session.input_transcript.delta','e2',1100,1450,speech);
-    const fragments=[asked,reply,heard,heard].reduce(captionFragments,[]);
+    const response=part('session.output_transcript.delta','e3',1700,2200,'OK');
+    const fragments=[asked,reply,heard,heard,response].reduce(captionFragments,[]);
     const observation={...emptySpeakingEvidence(),observed:true};
-    assert.equal(fragments.length,3);
-    const evidence=markSpeakingEvidence(observation,fragments,locale,new Set(['e1']));
-    assert.equal(classifySpeakingEvidence(markSpeakingEvidence(observation,[heard,reply],locale,new Set(['e1'])),'thu-5-1030'),'insufficient');
-    assert.equal(classifySpeakingEvidence(markSpeakingEvidence(observation,fragments,locale,new Set(['unrelated'])),'thu-5-1030'),'insufficient');
+    const played=new Map([['e1',{fromMs:200,toMs:400}]]);
+    assert.equal(fragments.length,4);
+    const evidence=markSpeakingEvidence(observation,fragments,locale,played);
+    assert.equal(classifySpeakingEvidence(markSpeakingEvidence(observation,[heard,reply,response],locale,played),'thu-5-1030'),'insufficient');
+    assert.equal(classifySpeakingEvidence(markSpeakingEvidence(observation,fragments,locale,new Map([['e1',{fromMs:420,toMs:650}]])),
+      'thu-5-1030'),'insufficient');
+    assert.equal(classifySpeakingEvidence(markSpeakingEvidence(observation,fragments.filter(line=>line.id!=='e3'),locale,played),
+      'thu-5-1030'),'insufficient');
+    const correction=part('session.input_transcript.delta','correction',1460,1520,locale==='de-DE' ? ' nicht' : '不行');
+    const corrected=markSpeakingEvidence(evidence,captionFragments(fragments,correction),locale,played);
+    assert.equal(classifySpeakingEvidence(corrected,'thu-5-1030'),'insufficient');
+    const negated=part('session.input_transcript.delta','e0',25,150,locale==='de-DE'
+      ? 'Ich möchte meinen Termin nicht verschieben' : '我想改一下预约时间，但不可以');
+    assert.equal(classifySpeakingEvidence(markSpeakingEvidence(observation,[negated,heard,reply,response],locale,played),
+      'thu-5-1030'),'insufficient');
     assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),'independent');
     assert.equal(classifySpeakingEvidence({...evidence,assisted:true},'thu-5-1030'),'assisted');
     assert.equal(classifySpeakingEvidence({...evidence,playback:false},'thu-5-1030'),'insufficient');
@@ -341,7 +355,8 @@ test('hangup followed by a D1 failure and restart recovers the proof and replaye
   event('session.input_transcript.delta','request',100,400,'Ich möchte meinen Termin verschieben.');
   event('session.output_transcript.delta','time',600,900,'Donnerstag um halb elf');
   event('session.input_transcript.delta','reply',1500,2000,'Donnerstag um halb elf passt.');
-  await send(room,'playback',{generation:1,eventId:'time'});
+  event('session.output_transcript.delta','ack',2200,2400,'Einverstanden.');
+  await send(room,'playback',{generation:1,eventId:'time',fromMs:600,toMs:900});
   assert.equal((await (await send(room,'end')).json()).phase,'closing');
   assert.equal((await readCall(db,learner,call.id)).status,'open');
   assert.equal(storage.alarmAt,now+2500);
@@ -381,6 +396,7 @@ test('a different rubric stays incomplete even with valid checkpoint evidence',a
   second.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
     VALUES('job-demo','plan','daily','scheduled',?,?,?,40,'succeeded','job-demo',?,?,'2099')`).run(learner,subject,day,iso,iso);
   const scenario={...practiceTopic('de-DE'),goal:'Hỏi đường',criteria:['Hỏi đường','Nhắc lại tuyến đường']};
+  delete scenario.assessmentVersion;
   second.sqlite.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
     VALUES(?,?,?,?,'speak','job-demo',?,5,?)`).run(id,learner,subject,day,JSON.stringify(scenario),iso);
   const {call}=await admitSpeakingCall(second,fakeEnv,learner,startInput({assignmentId:id}),startAt);
@@ -389,5 +405,130 @@ test('a different rubric stays incomplete even with valid checkpoint evidence',a
   const result=await saveSpeakingResult(second,call,possible,'thu-5-1030',true,new Date(startAt+1000));
   assert.equal(result.level,'insufficient');
   assert.equal(result.completedAssignment,0);
-  assert.equal(second.sqlite.prepare('SELECT completed_at FROM language_assignments WHERE id=?').get(id).completed_at,null);
+  const backup=await createBackup(second,learner,new Date(startAt+2000),'compatibility');
+  const restored=memoryDb({through:'0047'});
+  t.after(()=>restored.sqlite.close());
+  restored.sqlite.exec(buildRestoreSql(backup));
+  const lane=async at=>(await readLanguageLanes(restored,learner,subject,at,['speak'])).find(row=>row.skill==='speak');
+  assert.equal((await lane(day)).reason,'assigned_today');
+  assert.equal((await lane('2026-03-30')).reason,'eligible');
+  const saved=restored.sqlite.prepare('SELECT completed_at,scenario FROM language_assignments WHERE id=?').get(id);
+  assert.equal(saved.completed_at,null);
+  assert.deepEqual(JSON.parse(saved.scenario),scenario);
+});
+
+test('concurrent admissions cannot exceed the household quota across different adult owners',async t=>{
+  const db=setup(t);
+  const second='synthetic-second';
+  const secondSubject='sub_bbbbbbbbbbbbbbbbbbbb';
+  db.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Second demo','second@example.test','learner','active',1)").run(second);
+  db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')").run(second);
+  db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
+    VALUES(?,?,'Sổ ngôn ngữ thứ hai','skill','active','language','zh-CN',?,'t','t')`).run(secondSubject,second,second);
+  const capped={...fakeEnv,SPEAKING_PER_LEARNER:'1',SPEAKING_PER_DAY:'1'};
+  const attempts=await Promise.allSettled([
+    admitSpeakingCall(db,capped,learner,startInput(),startAt),
+    admitSpeakingCall(db,capped,second,startInput({subjectId:secondSubject}),startAt),
+  ]);
+  assert.equal(attempts.filter(result=>result.status==='fulfilled').length,1);
+  assert.equal(attempts.find(result=>result.status==='rejected').reason.status,429);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM speaking_calls').get().n,1);
+});
+
+test('restart before a transport is armed releases the reservation without an outbound request',async t=>{
+  const db=setup(t);
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
+  let now=startAt, enter, proceed, providerCalls=0;
+  const entered=new Promise(resolve=>{enter=resolve;});
+  const held=new Promise(resolve=>{proceed=resolve;});
+  const transactional={...db,prepare(query){
+    const statement=db.prepare(query);
+    if (!query.startsWith('UPDATE speaking_calls SET transport_trace_id')) return statement;
+    const run=statement.first;
+    statement.first=async()=>{enter();await held;return run();};
+    return statement;
+  }};
+  const storage=roomStorage();
+  const fake={async create(){providerCalls++;throw new Error('Unarmed call must never reach the provider');}};
+  const newRoom=(binding=db)=>new SpeakingCallRoom(storage,{...fakeEnv,DB:binding},()=>fake,()=>now);
+  const inFlight=newRoom(transactional).fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner,action:'connect',generation:0,offer})}));
+  await entered;
+  now=call.deadline_at;
+  await newRoom().alarm();
+  assert.equal((await readCall(db,learner,call.id)).status,'closed');
+  proceed();
+  assert.equal((await inFlight).status,503);
+  assert.equal(providerCalls,0);
+  assert.equal(db.sqlite.prepare('SELECT transport_trace_id FROM speaking_calls WHERE id=?').get(call.id).transport_trace_id,null);
+  assert.equal((await admitSpeakingCall(db,fakeEnv,learner,startInput(),now)).created,true);
+});
+
+test('caption assistance survives reconnect and old media cannot supply the new result',async t=>{
+  const db=setup(t);
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
+  const storage=roomStorage(), sockets=[];
+  let now=startAt, count=0;
+  const fake={
+    async create(){return {id:'live_demo'+(++count),answer:offer};},
+    async attach(){const socket=new FixtureSocket();sockets.push(socket);return socket;},
+    async hangup(){return true;},
+  };
+  const makeRoom=()=>new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>fake,()=>now);
+  const send=(room,action,extra={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner,action,...extra})}));
+  const first=makeRoom();
+  assert.equal((await send(first,'connect',{generation:0,offer})).status,200);
+  assert.equal((await send(first,'captions',{generation:1})).status,200);
+  now+=2000;
+  const second=makeRoom();
+  assert.equal((await send(second,'reconnect',{generation:1,offer})).status,200);
+  const socket=sockets.at(-1);
+  socket.message({type:'session.output_transcript.delta',event_id:'time',start_ms:600,end_ms:900,delta:'Donnerstag um halb elf'});
+  socket.message({type:'session.input_transcript.delta',event_id:'request',start_ms:100,end_ms:400,delta:'Ich möchte den Termin verschieben.'});
+  socket.message({type:'session.input_transcript.delta',event_id:'answer',start_ms:1300,end_ms:1800,delta:'Donnerstag um halb elf passt.'});
+  socket.message({type:'session.output_transcript.delta',event_id:'ack',start_ms:2000,end_ms:2200,delta:'Einverstanden.'});
+  assert.equal((await send(second,'playback',{generation:1,eventId:'time',fromMs:600,toMs:900})).status,409);
+  assert.equal((await send(second,'playback',{generation:2,eventId:'time',fromMs:600,toMs:900})).status,200);
+  await send(second,'end');
+  const {evidence}=await (await send(makeRoom(),'evidence')).json();
+  assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),'assisted');
+});
+
+test('late answers start sideband without waiting to hang up and count a terminal event only once',async t=>{
+  const db=setup(t);
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
+  const storage=roomStorage();
+  let now=startAt, receive, start, acceptDelay, attaching=false, ended=false;
+  const entered=new Promise(resolve=>{start=resolve;});
+  const answer=new Promise(resolve=>{receive=resolve;});
+  const attachment=new Promise(resolve=>{acceptDelay=resolve;});
+  const socket=new FixtureSocket();
+  socket.accept=()=>{
+    if (ended) socket.message({type:'session.closed',usage:{seconds:4}});
+  };
+  const fake={
+    async create(){start();return answer;},
+    async attach(){attaching=true;await attachment;return socket;},
+    async hangup(){
+      assert.equal(attaching,true);
+      ended=true;
+      acceptDelay();
+      return true;
+    },
+  };
+  const makeRoom=()=>new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>fake,()=>now);
+  const send=(room,action,extra={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner,action,...extra})}));
+  const room=makeRoom();
+  const connecting=send(room,'connect',{generation:0,offer});
+  await entered;
+  now=call.deadline_at;
+  await makeRoom().alarm();
+  receive({id:'live_late',answer:offer});
+  assert.equal((await connecting).status,409);
+  const final=await (await send(room,'status')).json();
+  assert.equal(final.usageConfirmed,true);
+  assert.equal(final.usageSeconds,4);
+  assert.equal((await readCall(db,learner,call.id)).status,'closed');
 });
