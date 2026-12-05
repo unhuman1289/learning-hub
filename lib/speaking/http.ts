@@ -16,7 +16,7 @@ export async function parseSpeakingRequest<T>(request:Request,schema:z.ZodType<T
   return parsed.data;
 }
 
-export async function speakRoom(learner:string,id:string,action:string,extra?:{generation?:number;offer?:string}) {
+export async function speakRoom(learner:string,id:string,action:string,extra?:{generation?:number;offer?:string;eventId?:string}) {
   const binding=env.SPEAKING_ROOM;
   if (!binding) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
   const room=binding.get(binding.idFromName(id));

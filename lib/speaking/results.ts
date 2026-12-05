@@ -1,6 +1,6 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { ApiError } from '../api-error.ts';
-import type { SpeakingScenario } from './contracts.ts';
+import { assessesRescheduling, type SpeakingScenario } from './contracts.ts';
 import { classifySpeakingEvidence, speakingFeedback, type SpeakingEvidence } from './evidence.ts';
 import type { StoredCall } from './store.ts';
 
@@ -26,7 +26,7 @@ export async function saveSpeakingResult(db:EvidenceDb,call:StoredCall,evidence:
   const existing=await readSpeakingResult(db,call.learner_id,call.id);
   if (existing) return existing;
   const scenario=JSON.parse(call.scenario) as SpeakingScenario;
-  const level=classifySpeakingEvidence(evidence,answer);
+  const level=assessesRescheduling(scenario) ? classifySpeakingEvidence(evidence,answer) : 'insufficient';
   const completeAssignment=Boolean(complete && call.assignment_id && level!=='insufficient');
   const finishedAt=now.toISOString();
   await db.batch([

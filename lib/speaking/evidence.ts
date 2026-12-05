@@ -1,8 +1,8 @@
 import type { SpeakingFeedbackLevel, SpeakingLocale } from './contracts.ts';
 
-export type SpeakingEvidence = { heard:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean };
+export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean };
 export const emptySpeakingEvidence = ():SpeakingEvidence =>
-  ({heard:false,replied:false,assisted:false,observed:false,playback:false});
+  ({heard:false,requestedChange:false,replied:false,assisted:false,observed:false,playback:false});
 
 type Fragment = { id:string; who:'learner'|'bot'; at:number; end:number; text:string };
 const maxFragments=96;
@@ -28,17 +28,18 @@ export function captionFragments(current:readonly Fragment[],input:Fragment) {
 }
 
 export function captionLines(fragments:readonly Fragment[]) {
-  const lines:{who:Fragment['who'];at:number;end:number;text:string}[]=[];
-  for (const who of ['bot','learner'] as const) {
-    for (const fragment of fragments.filter(part=>part.who===who)) {
-      const previous=lines.at(-1);
-      if (previous?.who===who && fragment.at-previous.end<800) {
-        previous.end=Math.max(previous.end,fragment.end);
-        previous.text=(previous.text+fragment.text).slice(-600);
-      } else lines.push({who,at:fragment.at,end:fragment.end,text:fragment.text});
+  const lines:{who:Fragment['who'];at:number;end:number;text:string;eventIds:string[]}[]=[];
+  for (const fragment of fragments) {
+    const previous=lines.at(-1);
+    if (previous?.who===fragment.who && fragment.at-previous.end<800) {
+      previous.end=Math.max(previous.end,fragment.end);
+      previous.text=(previous.text+fragment.text).slice(-600);
+      previous.eventIds.push(fragment.id);
+    } else {
+      lines.push({who:fragment.who,at:fragment.at,end:fragment.end,text:fragment.text,eventIds:[fragment.id]});
     }
   }
-  return lines.sort((a,b)=>a.at-b.at);
+  return lines;
 }
 
 const anchor:Record<SpeakingLocale,RegExp> = {
@@ -46,18 +47,33 @@ const anchor:Record<SpeakingLocale,RegExp> = {
   'zh-CN':/(?:星期四|周四)(?:.{0,12})(?:十点半|十点三十分|10\s*[:：]\s*30)/u,
 };
 
-/** Keep only bounded practice evidence. It does not estimate pronunciation or infer a missing reply. */
-export function markSpeakingEvidence(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale):SpeakingEvidence {
+const requestReschedule:Record<SpeakingLocale,RegExp>={
+  'de-DE':/(?:kann(?:\s+ich|st\s+du|\s+man)?|könn(?:en|ten)\s+(?:wir|Sie)|(?:ich\s+)?(?:möchte|würde))(?=.{0,70}(?:termin|uhrzeit))(?=.{0,90}(?:verschieben|verlegen|ändern))/iu,
+  'zh-CN':/(?:我(?:想|希望|需要)|可以|能不能|能否)(?:.{0,12})(?:改(?:一下|到|期|时间)|换(?:个|一下|到)|重新安排|调整)(?:.{0,12})(?:预约|时间|那天|日期|见面)?/u,
+};
+const rejection:Record<SpeakingLocale,RegExp>={
+  'de-DE':/\b(?:nicht|nein|leider|statt|falsch|oder)\b/iu,
+  'zh-CN':/(?:不行|不可以|不能|不是|不对|或者|改成|还是)/u,
+};
+
+/** The server compares actual turn fragments and browser observations without scoring pronunciation. */
+export function markSpeakingEvidence(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
+  playbackEvents:ReadonlySet<string>=new Set()):SpeakingEvidence {
   const lines=captionLines(fragments);
-  const question=lines.find(line=>line.who==='bot' && anchor[locale].test(line.text));
-  const reply=question && lines.some(line=>line.who==='learner' && line.at>=question.end && anchor[locale].test(line.text));
-  const repeatedPrompt=!!question && !previous.replied && lines.filter(line=>line.who==='bot' && anchor[locale].test(line.text)).length>1;
-  return {...previous,heard:previous.heard || !!question,replied:previous.replied || !!reply,
-    assisted:previous.assisted || repeatedPrompt};
+  const prompts=lines.filter(line=>line.who==='bot' && anchor[locale].test(line.text));
+  const question=prompts.find(line=>{
+    if (!line.eventIds.every(id=>playbackEvents.has(id))) return false;
+    return lines.some(request=>request.who==='learner' && request.end<=line.at && requestReschedule[locale].test(request.text));
+  });
+  const reply=question && lines.find(line=>line.who==='learner' && line.at>=question.end &&
+    anchor[locale].test(line.text) && !rejection[locale].test(line.text));
+  const repeatedPrompt=!!question && prompts.filter(line=>line.at<= (reply?.at ?? Infinity)).length>1;
+  return {...previous,heard:previous.heard || !!question,requestedChange:previous.requestedChange || !!question,
+    replied:previous.replied || !!reply,playback:previous.playback || !!question,assisted:previous.assisted || repeatedPrompt};
 }
 
 export function classifySpeakingEvidence(evidence:SpeakingEvidence,answer:string|null):SpeakingFeedbackLevel {
-  if (!evidence.observed || !evidence.playback || !evidence.heard || !evidence.replied || answer!=='thu-5-1030')
+  if (!evidence.observed || !evidence.playback || !evidence.heard || !evidence.requestedChange || !evidence.replied || answer!=='thu-5-1030')
     return 'insufficient';
   return evidence.assisted ? 'assisted' : 'independent';
 }
@@ -65,5 +81,5 @@ export function classifySpeakingEvidence(evidence:SpeakingEvidence,answer:string
 export function speakingFeedback(level:SpeakingFeedbackLevel,locale:SpeakingLocale) {
   const suggestion=locale==='de-DE' ? 'Ví dụ: Passt Donnerstag um halb elf?' : 'Ví dụ: 星期四上午十点半可以吗？';
   if (level==='insufficient') return 'Chưa đủ dữ liệu để xác nhận lượt luyện này. Hãy hỏi lại và nhắc rõ ngày, giờ.';
-  return (level==='assisted' ? 'Bạn đã xác nhận lịch hẹn khi có hỗ trợ. ' : 'Bạn đã tự xác nhận lịch hẹn. ')+suggestion;
+  return (level==='assisted' ? 'Bạn đã đề nghị đổi giờ và xác nhận lịch khi có hỗ trợ. ' : 'Bạn đã tự đề nghị đổi giờ và xác nhận lịch. ')+suggestion;
 }

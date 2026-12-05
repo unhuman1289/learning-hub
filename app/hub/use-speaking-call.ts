@@ -31,12 +31,19 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const [talking,setTalking]=useState(false);
   const [cc,setCc]=useState(false);
   const [captions,setCaptions]=useState<Captions>([]);
+  const [reviewCaptions,setReviewCaptions]=useState<Captions>([]);
+  const [reviewAvailable,setReviewAvailable]=useState(false);
   const [saving,setSaving]=useState(false);
   const audio=useRef<HTMLAudioElement>(null);
   const peer=useRef<RTCPeerConnection|null>(null);
   const mic=useRef<MediaStream|null>(null);
   const playback=useRef<{context:AudioContext;frame:number}|null>(null);
-  const heard=useRef(false);
+  const currentCaptions=useRef<Captions>([]);
+  const reviewBuffer=useRef<Captions>([]);
+  const captionEpoch=useRef(0);
+  const recentAudio=useRef(-Infinity);
+  const heardFragments=useRef(new Set<string>());
+  const pendingAudio=useRef(new Map<string,number>());
   const ccEnabled=useRef(false);
   const active=useRef<CallSession|null>(null);
   const timeout=useRef(0);
@@ -60,9 +67,17 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   },[]);
 
   const clearCaptions=useCallback(()=>{
+    captionEpoch.current++;
     ccEnabled.current=false;
+    currentCaptions.current=[];
+    reviewBuffer.current=[];
+    pendingAudio.current.clear();
+    heardFragments.current.clear();
+    recentAudio.current=-Infinity;
     setCc(false);
     setCaptions([]);
+    setReviewCaptions([]);
+    setReviewAvailable(false);
     clearTimeout(timeout.current);
   },[]);
 
@@ -71,9 +86,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     const turn=++operation.current;
     dispose();
     setTalking(false);
-    if (!retainCaptions) clearCaptions();
-    else {
-      ccEnabled.current=false;
+    const snapshot=retainCaptions && !document.hidden ? currentCaptions.current : [];
+    clearCaptions();
+    if (snapshot.length) {
+      reviewBuffer.current=snapshot;
+      setReviewAvailable(true);
       timeout.current=window.setTimeout(clearCaptions,120_000);
     }
     if (!id) {setPhase("ready");return;}
@@ -87,14 +104,21 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     }
   },[clearCaptions,dispose]);
 
-  const record=useCallback(async (action:"playback"|"captions")=>{
+  const record=useCallback(async (action:"playback"|"captions",eventId?:string)=>{
     const current=active.current;
+    const turn=operation.current;
     if (!current) return false;
     const saved=await apiJson<{accepted:boolean}>(callUrl+"/"+current.id,{
-      method:"POST",json:{action,generation:current.generation},
+      method:"POST",json:{action,generation:current.generation,...(eventId && {eventId})},
     }).catch(()=>null);
-    return active.current===current && saved?.accepted===true;
+    return active.current===current && operation.current===turn && saved?.accepted===true;
   },[]);
+
+  function hearFragment(id:string) {
+    if (heardFragments.current.has(id) || heardFragments.current.size>=96) return;
+    heardFragments.current.add(id);
+    void record("playback",id);
+  }
 
   function monitorSpeech(stream:MediaStream) {
     try {
@@ -109,14 +133,19 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
         const watching=playback.current;
         if (watching?.context!==context) return;
         analyser.getByteTimeDomainData(samples);
-        const isSpeaking=audio.current?.paused===false && samples.some(sample=>Math.abs(sample-128)>5);
+        const isSpeaking=context.state==="running" && audio.current?.paused===false &&
+          !audio.current.muted && audio.current.volume>0 && samples.some(sample=>Math.abs(sample-128)>5);
         if (isSpeaking!==visiblySpeaking) {
           visiblySpeaking=isSpeaking;
           setTalking(isSpeaking);
         }
-        if (isSpeaking && !heard.current) {
-          heard.current=true;
-          void record("playback").then(ok=>{if (!ok) heard.current=false;});
+        if (isSpeaking) {
+          const at=performance.now();
+          recentAudio.current=at;
+          for (const [id,received] of pendingAudio.current) {
+            if (at-received<=600) hearFragment(id);
+            pendingAudio.current.delete(id);
+          }
         }
         watching.frame=requestAnimationFrame(watch);
       };
@@ -124,7 +153,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     } catch { /* Playback is available without an analyser. */ }
   }
 
-  async function connect(reconnect=false) {
+  async function connect(reconnect=false,adultCode?:string) {
     const last=active.current;
     const turn=++operation.current;
     dispose();
@@ -134,7 +163,16 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     setMuted(false);
     setTalking(false);
     setAllowAudio(false);
-    heard.current=false;
+    intent.current ??= crypto.randomUUID();
+    if (!reconnect && adultCode!==undefined) {
+      try {
+        await apiJson('/api/speaking/unlock',{method:'POST',json:{subjectId,requestId:intent.current,adultCode}});
+      } catch (cause) {
+        if (operation.current===turn) {setPhase("ready");setError((cause as Error).message);}
+        return;
+      }
+    }
+    if (operation.current!==turn || document.hidden) { if (operation.current===turn) setPhase("ready");return; }
     let media:MediaStream;
     try {
       media=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
@@ -156,12 +194,23 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
         if (event.data.includes('"session.closed"') || event.data.includes('"error"')) {
           try {
             const {type}=JSON.parse(event.data);
-            if (type==="session.closed" || type==="error") {void close(type==="session.closed");return;}
+            if (type==="session.closed" || type==="error") {void close(false);return;}
           } catch { return; }
         }
-        if (!ccEnabled.current) return;
         const fragment=readCaption(event.data);
-        if (fragment) setCaptions(current=>captionFragments(current,fragment));
+        if (!fragment) return;
+        if (fragment.who==="bot") {
+          const at=performance.now();
+          if (at-recentAudio.current<=350) hearFragment(fragment.id);
+          else {
+            for (const [id,received] of pendingAudio.current) if (at-received>600) pendingAudio.current.delete(id);
+            if (pendingAudio.current.size<96) pendingAudio.current.set(fragment.id,at);
+          }
+        }
+        if (ccEnabled.current) {
+          currentCaptions.current=captionFragments(currentCaptions.current,fragment);
+          setCaptions(currentCaptions.current);
+        }
       };
       connection.ontrack=event=>{
         if (peer.current!==connection || event.track.kind!=="audio") return;
@@ -186,7 +235,6 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       if (operation.current!==turn) return;
       const offer=connection.localDescription?.sdp;
       if (!offer) throw new Error("Chưa tạo được kết nối âm thanh.");
-      intent.current ??= crypto.randomUUID();
       const requestedAt=performance.now();
       const saved=reconnect && last
         ? await apiJson<CallSession>(callUrl+"/"+last.id,{method:"POST",json:{action:"reconnect",generation:last.generation,offer}})
@@ -251,7 +299,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   },[phase,session]);
 
   useEffect(()=>{
-    const hide=()=>{if (document.hidden && peer.current) void close(false);};
+    const hide=()=>{
+      if (!document.hidden) return;
+      if (peer.current) void close(false);
+      else clearCaptions();
+    };
     const leave=()=>{
       operation.current++;
       const id=active.current?.id;
@@ -290,14 +342,34 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     setMuted(next);
   }
 
-  async function toggleCaptions() {
-    if (ccEnabled.current) {clearCaptions();return;}
-    if (await record("captions")) {ccEnabled.current=true;setCc(true);}
+  function startAudio() {
+    void audio.current?.play().then(()=>setAllowAudio(false)).catch(()=>setAllowAudio(true));
+    void playback.current?.context.resume().catch(()=>{});
   }
 
-  const ui={phase,error,session,result,remaining,muted,talking,allowAudio,cc,captions:captionLines(captions),saving,
-    connect,close,save,toggleMute,toggleCaptions,
-    startAudio:()=>void audio.current?.play().then(()=>setAllowAudio(false)).catch(()=>setAllowAudio(true)),
-  };
+  async function toggleCaptions() {
+    const epoch=++captionEpoch.current;
+    if (ccEnabled.current) {
+      ccEnabled.current=false;
+      currentCaptions.current=[];
+      setCaptions([]);
+      setCc(false);
+      return;
+    }
+    const connection=peer.current;
+    if (await record("captions") && captionEpoch.current===epoch && peer.current===connection && connection && !document.hidden) {
+      ccEnabled.current=true;
+      setCc(true);
+    }
+  }
+
+  async function showReviewCaptions() {
+    const epoch=captionEpoch.current;
+    if (reviewBuffer.current.length && await record("captions") && captionEpoch.current===epoch && !document.hidden)
+      setReviewCaptions(reviewBuffer.current);
+  }
+
+  const ui={phase,error,session,result,remaining,muted,talking,allowAudio,cc,captions:captionLines(captions),
+    reviewCaptions:captionLines(reviewCaptions),reviewAvailable,saving,connect,close,save,toggleMute,toggleCaptions,showReviewCaptions,startAudio};
   return {ui,audio};
 }

@@ -4,7 +4,7 @@ import { getHubUser } from '../../../../lib/auth/session';
 import { ApiError, apiFailure } from '../../../../lib/api-error';
 import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { practiceTopic } from '../../../../lib/speaking/contracts';
-import { resolveSpeakingNotebook, speakingQuota } from '../../../../lib/speaking/store';
+import { resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
 
 export const dynamic='force-dynamic';
 export async function GET(request:Request) {
@@ -17,7 +17,7 @@ export async function GET(request:Request) {
     const notebook=await resolveSpeakingNotebook(db,user.id,id);
     const {criteria,...scenario}=practiceTopic(notebook.locale);
     void criteria;
-    return Response.json({subjectId:id,completedAt:null,scenario,callAvailable:!!env.SPEAKING_ROOM && !!speakingQuota(env)},{headers:privateHeaders});
+    return Response.json({subjectId:id,completedAt:null,assessmentAvailable:true,pinRequired:!!user.profileMode,scenario,callAvailable:speakingReady(env,user.profileMode)},{headers:privateHeaders});
   } catch (error) {
     return apiFailure(error,'Chưa mở được chủ đề tự chọn.',privateHeaders);
   }

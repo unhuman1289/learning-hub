@@ -7,6 +7,7 @@ import { sha256Hex } from '../../hash.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { promptHash } from '../../lesson-v2/store.ts';
 import { validateLessonPackage } from '../../lesson-v2/validate.ts';
+import { practiceTopic } from '../../speaking/contracts.ts';
 import { itemPolicy } from '../../subjects/item-kinds.ts';
 import type { Job } from '../context/common.ts';
 import type { ValidationIssue } from './plan.ts';
@@ -90,7 +91,10 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
         issue(path,'language_scenario','Kịch bản hoặc ngôn ngữ không phù hợp với sổ.');
         continue;
       }
-      planned.push({id,skill:entry.skill,readerId:null,scenario:JSON.stringify(entry.scenario),minutes:speakingMinutes,itemIds:[],audioRefs:[]});
+      // A completion rubric is tied to a server-defined activity, while the planner selects when Speak is useful.
+      const setting=Number.parseInt(id.at(-1)!,16)%2 ? 'community' : 'library';
+      const scenario=practiceTopic(language.speakingLocale,setting);
+      planned.push({id,skill:entry.skill,readerId:null,scenario:JSON.stringify(scenario),minutes:speakingMinutes,itemIds:[],audioRefs:[]});
       continue;
     }
     let lesson = entry.lesson;

@@ -3,14 +3,58 @@ import {expect,test} from '@playwright/test';
 const assigned='la_99999999999999999999';
 const topic='sub_99999999999999999999';
 const callId='sp_11111111111111111111';
+const protectedCall='/api/speaking/calls/sp_22222222222222222222';
+const fakeCode='synthetic-adult-code';
 
 for (const locale of ['de-DE','zh-CN']) {
   test(`speaking ${locale} uses consent, temporary captions and explicitly saved feedback`,async({page,browser,baseURL})=>{
     const mandarin=locale==='zh-CN';
-    await page.addInitScript(()=>{
+    const briefing=mandarin ? '/api/speaking/topic?subject='+topic : '/api/speaking/'+assigned;
+    const requests=[];
+    let approvedRequest=null;
+    await page.exposeFunction('syntheticSpeakingResponse',(pathname,command)=>{
+      if (pathname==='/api/speaking/unlock') {
+        if (command.adultCode!==fakeCode) return {body:{error:'Mã người lớn chưa đúng.'},status:403};
+        approvedRequest=command.requestId;
+        return {body:{authorized:true},status:200};
+      }
+      if (command) requests.push(command);
+      const now=Date.now();
+      const core={id:callId,phase:'closed',generation:1,startedAt:now,deadlineAt:now+300_000,serverNow:now};
+      if (pathname==='/api/speaking/calls') {
+        expect(command.assignmentId).toBe(mandarin ? null : assigned);
+        expect(command.requestId).toBe(approvedRequest);
+        expect(command.consentVersion).toBe(1);
+        return {...core,phase:'active',answer:'synthetic-sdp'};
+      }
+      if (command?.action==='captions' || command?.action==='playback') return {accepted:true};
+      if (command?.action==='result') {
+        expect(command.answer).toBe('thu-5-1030');
+        expect(command.completeAssignment).toBe(!mandarin);
+        expect(command).not.toHaveProperty('transcript');
+        return {result:{id:callId,level:'assisted',feedback:'Bạn đã xác nhận lịch hẹn khi có hỗ trợ.',
+          completedAssignment:mandarin ? 0 : 1}};
+      }
+      return core;
+    });
+    await page.addInitScript(briefingPath=>{
+      const network=window.fetch.bind(window);
+      window.fetch=async (input,init)=>{
+        const url=new URL(typeof input==='string' ? input : input.url ?? input,window.location.href);
+        if (url.origin===window.location.origin && (url.pathname==='/api/speaking/unlock' || url.pathname.startsWith('/api/speaking/calls'))) {
+          const result=await window.syntheticSpeakingResponse(url.pathname,init?.body ? JSON.parse(init.body) : null);
+          return Response.json(result.body ?? result,{status:result.status ?? 200});
+        }
+        const response=await network(input,init);
+        if (url.origin===window.location.origin && url.pathname+url.search===briefingPath && response.ok)
+          return Response.json({...await response.json(),callAvailable:true});
+        return response;
+      };
+      window.__micOpened=0;
       window.__fakeMic={enabled:true, stopped:false,stop(){this.stopped=true;}};
       const stream={getTracks:()=>[window.__fakeMic],getAudioTracks:()=>[window.__fakeMic]};
       Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{
+        window.__micOpened++;
         if (window.__denyMic) throw new DOMException('Denied','NotAllowedError');
         return stream;
       }}});
@@ -24,48 +68,44 @@ for (const locale of ['de-DE','zh-CN']) {
         async setRemoteDescription(){}
         close(){}
       };
-    });
-    const briefing=mandarin ? '/api/speaking/topic?subject='+topic : '/api/speaking/'+assigned;
-    const requests=[];
-    await page.route(url=>url.pathname.startsWith('/api/speaking/calls'),async route=>{
-      const req=route.request();
-      const command=req.method()==='POST' ? req.postDataJSON() : null;
-      if (command) requests.push(command);
-      const now=Date.now();
-      const core={id:callId,phase:'closed',generation:1,startedAt:now,deadlineAt:now+300_000,serverNow:now};
-      if (req.url().endsWith('/calls')) {
-        expect(command.assignmentId).toBe(mandarin ? null : assigned);
-        expect(command.consentVersion).toBe(1);
-        await route.fulfill({json:{...core,phase:'active',answer:'synthetic-sdp'}});
-      } else if (command?.action==='captions' || command?.action==='playback') {
-        await route.fulfill({json:{accepted:true}});
-      } else if (command?.action==='result') {
-        expect(command.answer).toBe('thu-5-1030');
-        expect(command.completeAssignment).toBe(!mandarin);
-        expect(command).not.toHaveProperty('transcript');
-        await route.fulfill({json:{result:{id:callId,level:'assisted',feedback:'Bạn đã xác nhận lịch hẹn khi có hỗ trợ.',
-          completedAssignment:mandarin ? 0 : 1}}});
-      } else await route.fulfill({json:core});
-    });
+    },briefing);
     await page.goto('/');
-    await page.getByRole('button',{name:'Người học thử'}).tap();
+    await page.getByRole('button',{name:'Ếch thử'}).tap();
+    await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+    expect((await page.request.get(protectedCall)).status()).toBe(404);
+    await page.context().addCookies([{url:baseURL,name:'lh_speaking_grant',value:'synthetic-old-grant',httpOnly:true}]);
+    expect((await page.request.post('/api/profiles',{headers:{Origin:baseURL},data:{action:'select',id:'demo-adult'}})).status()).toBe(200);
+    expect((await page.context().cookies()).some(cookie=>cookie.name==='lh_speaking_grant')).toBe(false);
+    expect((await page.request.get(protectedCall)).status()).toBe(403);
+    await page.goto('/');
     await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
     const savedResponse=await page.request.get(briefing);
     expect(savedResponse.status()).toBe(200);
     const saved=await savedResponse.json();
     expect(saved.scenario.locale).toBe(locale);
-    await page.route(url=>url.pathname+url.search===briefing,route=>
-      route.fulfill({status:200,json:{...saved,callAvailable:true}}));
+    const startBody={requestId:crypto.randomUUID(),subjectId:saved.subjectId,assignmentId:mandarin ? null : assigned,
+      consentVersion:1,offer:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'};
+    const realCalls='/api/speaking/calls';
+    expect((await page.request.post(realCalls,{data:startBody,headers:{Origin:'https://synthetic.invalid'}})).status()).toBe(403);
+    expect((await page.request.post(realCalls,{data:startBody,headers:{Origin:baseURL}})).status()).toBe(503);
     await page.goto(mandarin ? '/?luyenNoi='+topic : '/?noi='+assigned);
     const start=page.getByRole('button',{name:'Bắt đầu gọi'});
     await expect(start).toBeDisabled();
     await page.getByRole('checkbox').check();
+    await expect(start).toBeDisabled();
+    const code=page.getByLabel('Mã người lớn');
+    await code.fill('synthetic-wrong-code');
+    await start.click();
+    await expect(page.getByRole('alert')).toContainText('Mã người lớn chưa đúng.');
+    expect(await page.evaluate(()=>window.__micOpened)).toBe(0);
+    await code.fill(fakeCode);
     if (mandarin) {
       await page.evaluate(()=>{window.__denyMic=true;});
       await start.click();
       await expect(page.getByRole('alert')).toContainText('Chưa mở được mic.');
       expect(requests).toHaveLength(0);
       await page.evaluate(()=>{window.__denyMic=false;});
+      await code.fill(fakeCode);
     }
     await start.click();
     await expect(page.getByRole('button',{name:'Kết thúc',exact:true})).toBeVisible();
@@ -87,6 +127,17 @@ for (const locale of ['de-DE','zh-CN']) {
       await expect(page.getByText(transcript,{exact:false})).toHaveCount(0);
     } else await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
     await expect(page.getByRole('group',{name:'Bạn nghe được lịch nào?'})).toBeVisible();
+    await expect(page.getByText(transcript,{exact:false})).toHaveCount(0);
+    if (!mandarin) {
+      await page.getByRole('button',{name:'Xem lại phụ đề tạm thời'}).click();
+      await expect(page.getByText(transcript,{exact:false})).toBeVisible();
+      await page.evaluate(()=>{
+        Object.defineProperty(document,'hidden',{configurable:true,value:true});
+        document.dispatchEvent(new Event('visibilitychange'));
+        delete document.hidden;
+      });
+      await expect(page.getByText(transcript,{exact:false})).toHaveCount(0);
+    }
     expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
     await page.getByRole('radio',{name:'Thứ Năm, 10:30'}).check();
     await page.getByRole('button',{name:mandarin ? 'Lưu nhận xét' : 'Xong bài'}).click();

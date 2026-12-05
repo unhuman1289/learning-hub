@@ -10,9 +10,12 @@ const questionOptions=[["thu-5-1030","Thứ Năm, 10:30"],["thu-5-1130","Thứ N
 const levels:Record<string,string>={independent:"Độc lập",assisted:"Có hỗ trợ",insufficient:"Chưa đủ dữ liệu"};
 const monthFormat=new Intl.DateTimeFormat("en",{timeZone:"Europe/Berlin",month:"numeric"});
 
-export function SpeakingPractice({subjectId,assignmentId}:{subjectId:string;assignmentId:string|null}) {
+export function SpeakingPractice({subjectId,assignmentId,pinRequired,assessmentAvailable}:{
+  subjectId:string;assignmentId:string|null;pinRequired:boolean;assessmentAvailable:boolean;
+}) {
   const {ui:call,audio}=useSpeakingCall(subjectId,assignmentId);
   const [consent,setConsent]=useState(false);
+  const [adultCode,setAdultCode]=useState('');
   const [answer,setAnswer]=useState<string|null>(null);
   const [previewTime]=useState(Date.now);
   const month=Number(monthFormat.format(new Date(call.session?.startedAt ?? previewTime)))-1;
@@ -26,7 +29,13 @@ export function SpeakingPractice({subjectId,assignmentId}:{subjectId:string;assi
         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={event=>setConsent(event.target.checked)} />
         <span>Tôi đồng ý bật mic và gửi âm thanh cuộc gọi đến OpenAI. Bột là giọng AI. Ứng dụng chỉ lưu nhận xét, còn phụ đề chỉ hiện tạm thời.</span>
       </label>
-      <button type="button" className={buttonClass("primary",glass)} disabled={!consent} onClick={()=>void call.connect()}>Bắt đầu gọi</button>
+      {pinRequired && <label className="block leading-6">
+        Mã người lớn
+        <input type="password" autoComplete="off" maxLength={128} value={adultCode} onChange={event=>setAdultCode(event.target.value)}
+          className="mt-1 block min-h-11 w-full rounded-md border border-rule bg-panel px-2" />
+      </label>}
+      <button type="button" className={buttonClass("primary",glass)} disabled={!consent || (pinRequired && adultCode.length<12)}
+        onClick={()=>{void call.connect(false,pinRequired ? adultCode : undefined);setAdultCode('');}}>Bắt đầu gọi</button>
     </div>}
     {inCall && <>
       <div className="speaking-stage">
@@ -52,24 +61,29 @@ export function SpeakingPractice({subjectId,assignmentId}:{subjectId:string;assi
         {call.phase==="ending" && <button type="button" className={buttonClass("secondary",glass)} onClick={()=>void call.close(false)}>Kiểm tra kết thúc</button>}
       </div>
     </>}
-    {!!call.captions.length && call.phase!=="result" &&
-      <details className="my-4" open={call.phase==="active" && call.cc}>
+    {!!call.captions.length && call.phase==="active" && call.cc &&
+      <details className="my-4" open>
         <summary className="min-h-11 cursor-pointer content-center font-medium">Phụ đề tạm thời</summary>
         <ol className="space-y-1 break-words text-sm leading-6">
           {call.captions.map(({who,at,text},index)=><li key={who+at+index}><strong>{who==="bot" ? "Bột" : "Bạn"}</strong> {text}</li>)}
         </ol>
       </details>}
     {call.phase==="review" && <div className="space-y-4">
-      <fieldset className="space-y-1">
+      {call.reviewAvailable && !call.reviewCaptions.length && <button type="button" className={buttonClass("secondary",glass)}
+        onClick={()=>void call.showReviewCaptions()}>Xem lại phụ đề tạm thời</button>}
+      {!!call.reviewCaptions.length && <ol className="space-y-1 break-words text-sm leading-6" aria-label="Phụ đề sau cuộc gọi">
+        {call.reviewCaptions.map(({who,at,text},index)=><li key={who+at+index}><strong>{who==="bot" ? "Bột" : "Bạn"} </strong>{text}</li>)}
+      </ol>}
+      {assessmentAvailable && <fieldset className="space-y-1">
         <legend className="font-print text-2xl">Bạn nghe được lịch nào?</legend>
         {questionOptions.map(([value,label])=><label key={value} className="flex min-h-11 items-center gap-2">
           <input type="radio" name="speaking-time" checked={answer===value} onChange={()=>setAnswer(value)} />{label}
         </label>)}
         <label className="flex min-h-11 items-center gap-2"><input type="radio" name="speaking-time"
           checked={answer==="unsure"} onChange={()=>setAnswer("unsure")} />Chưa nghe rõ</label>
-      </fieldset>
+      </fieldset>}
       <div className="flex flex-wrap gap-2">
-        {assignmentId && <button type="button" disabled={call.saving || !answer} className={buttonClass("primary",glass)}
+        {assignmentId && assessmentAvailable && <button type="button" disabled={call.saving || !answer} className={buttonClass("primary",glass)}
           onClick={()=>void call.save(answer==="unsure" ? null : answer,true)}>Xong bài</button>}
         <button type="button" disabled={call.saving} className={buttonClass("secondary",glass)}
           onClick={()=>void call.save(answer==="unsure" ? null : answer,false)}>Lưu nhận xét</button>

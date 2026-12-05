@@ -27,6 +27,7 @@ if (testAssessment) {
   workerConfig = join(buildDir, 'assessment-worker-' + port + '.json');
   const entry = 'assessment-entry-' + port + '.mjs';
   writeFileSync(join(buildDir, entry), `import app from ${JSON.stringify('./' + built.main)};
+export { SpeakingCallRoom } from ${JSON.stringify('./' + built.main)};
 export default {
   ...app,
   async fetch(request, env, ctx) {

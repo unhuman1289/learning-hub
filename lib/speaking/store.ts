@@ -14,7 +14,7 @@ export type SpeakingBindings = {
 
 type Quota = {owner:number;total:number};
 export type StoredCall = {
-  id:string; learner_id:string; subject_id:string; assignment_id:string|null; request_hash:string; scenario:string;
+  id:string; learner_id:string; subject_id:string; assignment_id:string|null; request_id:string; request_hash:string; scenario:string;
   started_at:number; deadline_at:number; status:'open'|'closed'|'uncertain';
 };
 
@@ -23,6 +23,13 @@ export function speakingQuota(env:SpeakingBindings):Quota|null {
   const owner=Number(env.SPEAKING_PER_LEARNER), total=Number(env.SPEAKING_PER_DAY);
   if (!Number.isSafeInteger(owner) || !Number.isSafeInteger(total) || owner<1 || total<owner) return null;
   return {owner,total};
+}
+
+export function speakingReady(env:SpeakingBindings & {
+  SPEAKING_ROOM?:unknown; SPEAKING_ADULT_CODE?:string; PROFILE_COOKIE_SECRET?:string; HOUSEHOLD_LIMITER?:unknown;
+},profileMode=false) {
+  return !!env.SPEAKING_ROOM && !!speakingQuota(env) && (!profileMode ||
+    (!!env.HOUSEHOLD_LIMITER && (env.SPEAKING_ADULT_CODE?.length ?? 0)>=12 && (env.PROFILE_COOKIE_SECRET?.length ?? 0)>=32));
 }
 
 const eligibleNotebookSql = `SELECT s.target_language FROM subjects s JOIN user u ON u.id=s.learner_id
@@ -88,7 +95,14 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   throw new ApiError(429,'Đã hết lượt gọi hôm nay hoặc sổ vừa thay đổi.');
 }
 
+export async function recordSpeakingTransportTrace(db:EvidenceDb,learner:string,id:string,traceId:string) {
+  const saved=await db.prepare("UPDATE speaking_calls SET transport_trace_id=? WHERE id=? AND learner_id=? AND status='open' RETURNING id")
+    .bind(traceId,id,learner).first<{id:string}>();
+  return saved?.id===id;
+}
+
 export async function finishSpeakingControl(db:EvidenceDb,learner:string,id:string,status:'closed'|'uncertain') {
-  await db.prepare("UPDATE speaking_calls SET status=? WHERE id=? AND learner_id=? AND status<>'closed'")
-    .bind(status,id,learner).run();
+  const saved=await db.prepare("UPDATE speaking_calls SET status=CASE WHEN status='closed' THEN status ELSE ? END WHERE id=? AND learner_id=? RETURNING id")
+    .bind(status,id,learner).first<{id:string}>();
+  if (saved?.id!==id) throw new Error('D1 did not confirm the speaking control update');
 }

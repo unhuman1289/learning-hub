@@ -10,6 +10,7 @@ CREATE TABLE speaking_calls (
   learning_day TEXT NOT NULL,
   started_at INTEGER NOT NULL,
   deadline_at INTEGER NOT NULL CHECK(deadline_at=started_at+300000),
+  transport_trace_id TEXT,
   status TEXT NOT NULL CHECK(status IN ('open','closed','uncertain')),
   UNIQUE(learner_id,request_id)
 );

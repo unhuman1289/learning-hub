@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import '../../scripts/wrangler-env.mjs';
 import { ASSISTED_LESSONS, AUDIO, DICTATION_RETRY_LESSON, LISTENING_LESSON, VOICE_HASHES } from './fixtures/listening.mjs';
 import { runLocalD1 } from '../../scripts/local-db.mjs';
+import { practiceTopic } from '../../lib/speaking/contracts.ts';
 import { berlinDay } from '../../lib/daily-policy.ts';
 
 const state = process.env.LEARNING_HUB_DEMO_STATE;
@@ -19,6 +20,8 @@ if (process.env.E2E_SPEAKING === '1') {
   runLocalD1(['execute','learning-hub','--command',`
     INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
       VALUES('sub_99999999999999999999','demo-adult','Sổ Quan thoại thử','skill','active','language','zh-CN','demo-adult','t','t');
+    INSERT INTO speaking_calls(id,learner_id,subject_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status)
+      VALUES('sp_22222222222222222222','demo-adult','sub_99999999999999999999','synthetic-request','synthetic-hash','{}',1,'2026-12-01',1,300001,'closed');
   `]);
 }
 if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
@@ -43,7 +46,8 @@ if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
       VALUES('la_88888888888888888888','demo-adult','sub_88888888888888888888','${day}','read','job_88888888888888888888','les_88888888888888888888',15,'t');
     INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
       VALUES('la_99999999999999999999','demo-adult','sub_88888888888888888888','${day}','speak','job_88888888888888888888',
-        '{"locale":"de-DE","title":"Đổi giờ hẹn","situation":"Cuộc hẹn với thư viện","learnerRole":"Người đặt hẹn","partnerRole":"Nhân viên thư viện","goal":"Nêu yêu cầu và xác nhận giờ hẹn","criteria":["Nêu yêu cầu","Xác nhận giờ"],"maxSeconds":300}',5,'t');
+        '${process.env.E2E_SPEAKING === '1' ? JSON.stringify(practiceTopic('de-DE'))
+          : '{"locale":"de-DE","title":"Đổi giờ hẹn","situation":"Cuộc hẹn với thư viện","learnerRole":"Người đặt hẹn","partnerRole":"Nhân viên thư viện","goal":"Nêu yêu cầu và xác nhận giờ hẹn","criteria":["Nêu yêu cầu","Xác nhận giờ"],"maxSeconds":300}'}',5,'t');
   `]);
 }
 // The fixture starts with several open lessons. Give the fake runner room for one more.

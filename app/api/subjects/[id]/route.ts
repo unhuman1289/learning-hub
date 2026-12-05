@@ -18,7 +18,7 @@ import { resolveLearner } from '../../../../lib/access';
 import { parseSubjectPatch } from '../../../../lib/subjects/policy';
 import { usesAdaptivePlan } from '../../../../lib/subjects/sql';
 import { getSubject, subjectWithRoadmap, updateSubject } from '../../../../lib/subjects/service';
-import { resolveSpeakingNotebook, speakingQuota } from '../../../../lib/speaking/store';
+import { resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -56,7 +56,7 @@ export async function GET(req: Request, context: Context) {
           readNotebookLessons(db, learnerId, id, true, 0),
           user.id === learnerId && subject.status === 'active' ? listRequests(db, learnerId, id) : [],
           subject.status === 'active' ? todayForNotebook(db, learnerId, id, now) : [],
-          user.id===learnerId && subject.learningPurpose==='language' && env.SPEAKING_ROOM && speakingQuota(env)
+          user.id===learnerId && subject.learningPurpose==='language' && speakingReady(env,user.profileMode)
             ? resolveSpeakingNotebook(db,learnerId,id).catch(()=>null) : null,
         ]);
         return Response.json({ subject, child: facts.learnerRole === 'child', overview: summary, book:{...book,speakingAvailable:!!speaking}, history, requests, today },
