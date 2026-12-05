@@ -1,7 +1,7 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { addDays } from './rules.ts';
-import { recomputeSkill, recoverSubmissionSkills } from './recompute.ts';
+import { discoverRecentSubmissionSkills, recomputeSkill, recoverSubmissionSkills } from './recompute.ts';
 import { postCommitBudget } from '../evidence/post-commit-budget.ts';
 
 /**
@@ -38,6 +38,11 @@ export async function refreshSkills(db: EvidenceDb, now: Date, limit = NIGHTLY_S
     }
   }
   return { refreshed: recovery.refreshed + results.length - failed, failed: recovery.failed + failed };
+}
+
+export async function recoverSkillsTick(db: EvidenceDb, now: Date) {
+  await discoverRecentSubmissionSkills(db, now);
+  return recoverSubmissionSkills(db, now, 2, postCommitBudget(db, 38, () => 38));
 }
 
 export async function expireAttachments(db: EvidenceDb, now: Date) {

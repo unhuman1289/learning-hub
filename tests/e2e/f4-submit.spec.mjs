@@ -60,6 +60,12 @@ test('câu có đáp án và câu mở được chấm trong cùng lượt nộp
     expect.objectContaining({ jobId, status: 'succeeded', outcome: expect.objectContaining({ gradeIds: [expect.any(String)] }) }),
   ]);
   await expect(summary.getByText('Đã có kết quả bài làm.', { exact: true })).toBeVisible({ timeout: 40_000 });
+  scheduled.searchParams.set('mode', 'recover-skills');
+  const tick = await page.request.post(scheduled.href);
+  expect(tick.ok()).toBe(true);
+  const skills = await tick.json();
+  expect(skills.testedSkills).toBeGreaterThan(0);
+  expect(skills).toMatchObject({ refreshed: skills.testedSkills, pending: 0 });
   const feedback = await (await page.request.get(response.url().replace(/\/submissions$/, '/feedback'))).json();
   expect(feedback.submissions.find(entry => entry.id === submission.id).attempts).toEqual([
     expect.objectContaining({ item_id: 'i2', result: 'correct' }),

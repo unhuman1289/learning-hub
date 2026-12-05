@@ -1,6 +1,6 @@
 import { randomId, sha256Hex } from '../hash.ts';
 import { parseDraft } from '../lesson-v2/actions.ts';
-import { recomputeSubmission } from '../learner-model/recompute.ts';
+import { recomputeSubmission, recoverEvidenceOnReplay } from '../learner-model/recompute.ts';
 import { ApiError } from '../api-error.ts';
 import type { Db } from '../subjects/service.ts';
 import type { LessonItemAny } from '../contracts/lesson-package-v3.ts';
@@ -213,6 +213,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     const { submission, draft, completedAt } = await readSubmittedLesson(db, learnerId, saved.id);
     const response = { ...submission, replayed, draft, completedAt };
     try {
+      if (replayed) await recoverEvidenceOnReplay(postCommitDb, learnerId, saved.id, now);
       await recomputeSubmission(postCommitDb, learnerId, saved.id, now);
       return response;
     } catch {

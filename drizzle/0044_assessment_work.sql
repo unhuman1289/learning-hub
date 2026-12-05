@@ -5,6 +5,7 @@ CREATE TABLE assessment_work (
   lesson_id TEXT NOT NULL,
   subject_id TEXT NOT NULL,
   needs_vision INTEGER NOT NULL CHECK (needs_vision IN (0,1)),
+  legacy_adopted INTEGER NOT NULL DEFAULT 0 CHECK (legacy_adopted IN (0,1)),
   phase TEXT NOT NULL CHECK (phase IN ('handoff','linked','settled','stopped')),
   due_at INTEGER,
   handoff_deadline INTEGER NOT NULL,
@@ -58,4 +59,15 @@ CREATE INDEX submissions_unlinked_assessment ON submissions(created_at, id)
 
 CREATE TABLE assessment_rollback_fence (
   id INTEGER PRIMARY KEY CHECK (id = 1)
+);
+
+CREATE INDEX submissions_skill_scan ON submissions(created_at, id);
+
+CREATE TABLE submission_skill_scan (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  window_start TEXT NOT NULL,
+  window_end TEXT NOT NULL,
+  cursor_at TEXT NOT NULL,
+  cursor_id TEXT NOT NULL,
+  finished INTEGER NOT NULL DEFAULT 0 CHECK (finished IN (0,1))
 );

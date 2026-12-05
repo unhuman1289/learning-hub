@@ -61,16 +61,12 @@ test('tải trước giữ đúng câu sau tải lại và khóa ghi đến khi 
   const { id } = payload.lesson;
   const item = payload.lesson.items[itemIndex];
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.prefetchedLesson)).toBe(id);
-  await desk(page).locator(`a[href*="bai2=${id}"]`).tap();
+  await page.goto('/?bai2=' + id);
+  const review = await openLessonSummary(page);
+  await review.getByRole('button', { name: new RegExp('^Câu ' + (itemIndex + 1) + ' ') }).tap({ timeout: 5000 });
   const field = activePage(page).locator('#answer-' + item.id);
-  if (!(await field.isVisible())) {
-    const start = page.getByRole('button', { name: 'Bắt đầu bài', exact: true });
-    if (await start.isVisible()) await start.tap();
-    for (let turn = 0; turn < payload.lesson.items.length && !(await field.isVisible()); turn++)
-      await page.getByRole('button', { name: /^Trang sau: Câu/ }).tap();
-  }
   await expect(field).toBeEnabled();
-  await field.focus();
+  await field.focus({ timeout: 5000 });
   await expect.poll(() => page.evaluate(lesson => {
     const key = 'lh:lesson-position:' + JSON.stringify(['demo-ech', null, lesson]);
     return JSON.parse(localStorage.getItem(key) ?? 'null')?.position;

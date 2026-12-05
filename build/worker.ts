@@ -10,7 +10,8 @@ import { standaloneRequestGuard } from "./worker-boundary";
 import { createStoredBackup } from "../lib/backup-store";
 import { berlinBackupDay, isBerlinBackupTime } from "../lib/backup-schedule.mjs";
 
-import { expireAttachments, refreshSkills } from "../lib/learner-model/nightly";
+import { expireAttachments, recoverSkillsTick, refreshSkills } from "../lib/learner-model/nightly";
+import { assessmentMaintenanceCron } from "../lib/learner-model/skill-schedule.mjs";
 import { queueDaily, recoverInitialPlans, recoverFailedPreparedDaily, recoverDailyFromSnapshot } from "../lib/ai-jobs/queue";
 import { recoverAssessmentHandoff } from "../lib/ai-jobs/assessment-recovery";
 import { enqueueCalibration } from '../lib/calibration/jobs';
@@ -92,7 +93,12 @@ export default {
   },
   scheduled(controller: ScheduledController, env: Cloudflare.Env, ctx: ExecutionContext) {
     const scheduledAt = new Date(controller.scheduledTime);
-    if (controller.cron === '*/5 * * * *') {
+    if (controller.cron === assessmentMaintenanceCron && scheduledAt.getUTCMinutes() % 5 === 2) {
+      const db = env.DB;
+      if (db) ctx.waitUntil(runSteps([['recover submission skill state', () => recoverSkillsTick(db, scheduledAt)]]));
+      return;
+    }
+    if (controller.cron === '*/5 * * * *' || controller.cron === assessmentMaintenanceCron) {
       ctx.waitUntil(redispatchOpenAi(env, scheduledAt));
       const db = env.DB;
       if (db) {

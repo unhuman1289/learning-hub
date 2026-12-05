@@ -34,6 +34,12 @@ export const missingAssessmentGradeSql = (a: string) => `${a}.status<>'void' AND
   SELECT 1 FROM grades current_grade WHERE current_grade.id=${a}.current_grade_id AND current_grade.attempt_id=${a}.id
 )`;
 
+export const latestPendingAttemptSql = (attempt: string) => `${attempt}.status='pending'
+  AND ${attempt}.current_grade_id IS NULL
+  AND NOT EXISTS(SELECT 1 FROM attempts newer WHERE newer.lesson_id=${attempt}.lesson_id
+    AND newer.item_id=${attempt}.item_id AND newer.learner_id=${attempt}.learner_id
+    AND newer.attempt_no>${attempt}.attempt_no)`;
+
 // SQLite gives all uses of 'now' inside one statement the same clock reading.
 export const attemptAssessmentSql = (attempt: string) => `CASE
   WHEN NOT (${missingAssessmentGradeSql(attempt)}) THEN 'ready'

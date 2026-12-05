@@ -10,6 +10,7 @@ import { recoverAssessmentHandoff, dispatchLinkedAssessment } from '../lib/ai-jo
 import { createBackup } from '../lib/backup-store.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { applyResult } from '../lib/ai-jobs/result.ts';
+import { recoverSkillsTick } from '../lib/learner-model/nightly.ts';
 import { recoverSubmissionSkills } from '../lib/learner-model/recompute.ts';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
 
@@ -517,6 +518,15 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
     answer,support,context,status,day,created_at)
     VALUES('att_00000000000000000099','subm_pending_legacy',?,?,'i3',?,'[]','transform',1,'Wir möchten üben.','none','lesson','pending','2026-03-28',?)`)
     .run(learner, lesson, subject, stamp);
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES('subm_newer',?,?,'retrieval','newer-key','newer-hash','graded',?)`).run(learner, lesson, start.toISOString());
+  const insertAttempt = db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,
+    answer,support,context,status,day,created_at) VALUES(?,?,?,?,?,?,'[]','recall',?,'Từ thử.','none','lesson',?,'2026-03-28',?)`);
+  insertAttempt.run('att_00000000000000000100', 'subm_pending_legacy', learner, lesson, 'i2', subject, 1, 'pending', stamp);
+  insertAttempt.run('att_00000000000000000101', 'subm_newer', learner, lesson, 'i2', subject, 2, 'graded', start.toISOString());
+  db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+    VALUES('gr_fixture_newer','att_00000000000000000101','auto','incorrect',0,'Bài thử.',?)`).run(start.toISOString());
+  db.sqlite.prepare("UPDATE attempts SET current_grade_id='gr_fixture_newer' WHERE id='att_00000000000000000101'").run();
   db.sqlite.exec(migration);
   assert.equal((await (await watch('att_00000000000000000099', 'handoff')).json()).states.att_00000000000000000099, 'handoff');
   assert.equal(n(db, 'assessment_work'), 0);
@@ -529,9 +539,9 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
   const linked = work(db, 'subm_pending_legacy');
   assert.equal(linked.phase, 'linked');
   assert.deepEqual({ ...await readiness() }, {
-    submissions_frozen: 1, skill_work: 0, handoffs: 0, pending_without_compatible_job: 0, unclaimed_recent: 0,
+    submissions_frozen: 1, skill_work: 0, handoffs: 0, pending_without_compatible_job: 1, unclaimed_recent: 0, unclaimed_expired: 0,
   });
-  assert.equal(n(db, 'attempts'), 1);
+  assert.equal(n(db, 'attempts'), 3);
   assert.equal(jobCount(db), 1);
   const client = {
     id: 'legacy-worker-fixture', scopes: ['jobs:assess'], purposes: ['submission'],
@@ -545,6 +555,7 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
   }, 'test', time);
   assert.equal(lease.jobId, linked.job_id);
   const context = JSON.parse((await readJob(db, lease.jobId)).context_snapshot);
+  assert.equal(context.attempts.length, 1);
   const attempt = context.attempts[0];
   assert.equal(attempt.attemptId, 'att_00000000000000000099');
   const response = await applyResult(db, client, lease.jobId, lease.leaseToken, {
@@ -557,9 +568,70 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
   }, false, time);
   assert.equal(response.status, 200);
   assert.equal(db.sqlite.prepare("SELECT count(*) n FROM grades WHERE attempt_id='att_00000000000000000099'").get().n, 1);
+  assert.equal((await readiness()).pending_without_compatible_job, 0);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM grades WHERE attempt_id='att_00000000000000000100'").get().n, 0);
   const frozen = await submit(input({ i2: { answer: 'Haus' } }));
   assert.equal(frozen.status, 503, JSON.stringify(await frozen.json()));
-  assert.equal(n(db, 'submissions'), 1);
+  assert.equal(n(db, 'submissions'), 2);
+});
+
+test('rollback readiness reports expired unlinked attempts without enrolling them', async t => {
+  const { db, lesson, env } = await setup(t);
+  const stamp = plus(start, -129601).toISOString();
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES('subm_expired_legacy',?,?,'whole-lesson','legacy-key','legacy-hash','deferred',?)`).run(learner, lesson, stamp);
+  db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,
+    answer,support,context,status,day,created_at)
+    VALUES('att_00000000000000000102','subm_expired_legacy',?,?,'i3',?,'[]','transform',1,'Wir möchten üben.','none','lesson','pending','2026-03-26',?)`)
+    .run(learner, lesson, subject, stamp);
+  const before = await db.prepare(rollbackReadiness).first();
+  assert.equal(before.unclaimed_recent, 0);
+  assert.equal(before.unclaimed_expired, 1);
+  await recoverAssessmentHandoff(db, env, start);
+  assert.equal(n(db, 'assessment_work'), 0);
+  assert.equal(jobCount(db), 0);
+  assert.equal(n(db, 'grades'), 0);
+});
+
+test('bounded recovery tick retries a failed skill from recent saved legacy evidence', async t => {
+  const { db, lesson, tick } = await setup(t, '0043');
+  const stamp = plus(start, -1800).toISOString();
+  const seed = db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+    VALUES(?,?,?,?,?,'active','user',?,?)`);
+  seed.run('skill_legacy_a', subject, learner, 'a', 'Synthetic A', stamp, stamp);
+  seed.run('skill_legacy_b', subject, learner, 'b', 'Synthetic B', stamp, stamp);
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES('subm_graded_legacy',?,?,'whole-lesson','legacy-key','legacy-hash','graded',?)`).run(learner, lesson, stamp);
+  db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,
+    answer,support,context,status,day,created_at)
+    VALUES('att_graded_legacy','subm_graded_legacy',?,?,'i2',?,'["skill_legacy_a","skill_legacy_b"]','transform',1,'Wir üben.','none','lesson','graded','2026-03-28',?)`)
+    .run(learner, lesson, subject, stamp);
+  db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+    VALUES('gr_graded_legacy','att_graded_legacy','auto','correct',1,'Bài thử.',?)`).run(stamp);
+  db.sqlite.prepare("UPDATE attempts SET current_grade_id='gr_graded_legacy' WHERE id='att_graded_legacy'").run();
+  db.sqlite.exec(migration);
+  const preparation = db.prepare;
+  const failSecond = t.mock.method(db, 'prepare', sql => {
+    const statement = preparation(sql);
+    if (!sql.includes('st.skill_id AS state_skill')) return statement;
+    const bind = statement.bind;
+    statement.bind = (...args) => {
+      if (args[0] === 'skill_legacy_b') throw new Error('Synthetic recovery interruption');
+      return bind(...args);
+    };
+    return statement;
+  });
+  assert.deepEqual(await recoverSkillsTick(db, start), { refreshed: 1, failed: 1 });
+  failSecond.mock.restore();
+  assert.equal(n(db, 'skill_states'), 1);
+  assert.equal(n(db, 'submission_skill_work'), 1);
+  const retry = plus(start, 3600);
+  tick(retry);
+  assert.deepEqual(await recoverSkillsTick(db, retry), { refreshed: 1, failed: 0 });
+  assert.equal(n(db, 'skill_states'), 2);
+  assert.equal(n(db, 'submission_skill_work'), 0);
+  assert.equal(n(db, 'attempts'), 1);
+  assert.equal(n(db, 'grades'), 1);
 });
 
 test('queued expiry and succeeded without grade both release the repair lock', async t => {

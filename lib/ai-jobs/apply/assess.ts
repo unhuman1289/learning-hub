@@ -9,6 +9,7 @@ import { prepareJobStates } from '../../learner-model/job-state.ts';
 import type { ValidationIssue } from './plan.ts';
 import { checkGradeEvidence } from './evidence.ts';
 import { matchRubricScores, rubricIssues } from './rubric.ts';
+import { latestPendingAttemptSql } from '../assessment-status.ts';
 import { promptHash } from '../../lesson-v2/store.ts';
 export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessContext, result: AssessResult, token: string, now: Date) {
   const errors: ValidationIssue[] = [],
@@ -22,11 +23,14 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     seen = new Set<string>();
   let checks = 0;
   const original = await db
-    .prepare('SELECT payload FROM learning_lessons WHERE id=? AND user_id=?')
-    .bind(context.lesson.lessonId, job.learner_id)
-    .first<{ payload: string }>();
+    .prepare(`SELECT payload,EXISTS(SELECT 1 FROM assessment_work w
+      WHERE w.job_id=? AND w.learner_id=? AND w.legacy_adopted=1) AS legacy_adopted
+      FROM learning_lessons WHERE id=? AND user_id=?`)
+    .bind(job.id, job.learner_id, context.lesson.lessonId, job.learner_id)
+    .first<{ payload: string; legacy_adopted: number }>();
   const appended = JSON.parse(original!.payload),
     checkIds = new Set<string>();
+  const latestOnly = !!original!.legacy_adopted;
   if (result.recheckDecision || job.purpose === 'recheck')
     issue('/recheckDecision', 'unknown_reference', 'Luồng phản đối/chấm lại được triển khai ở H6; không sửa grade hiện tại bằng job submission.');
   for (const [index, g] of result.grades.entries()) {
@@ -43,7 +47,8 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
       continue;
     }
     const current = await db
-      .prepare('SELECT status,current_grade_id,answer FROM attempts WHERE id=? AND learner_id=?')
+      .prepare(`SELECT status,current_grade_id,answer FROM attempts a WHERE id=? AND learner_id=?
+        ${latestOnly ? 'AND (' + latestPendingAttemptSql('a') + ')' : ''}`)
       .bind(a.attemptId, job.learner_id)
       .first<{ status: string; current_grade_id: string | null; answer: string }>();
     if (!current || current.status !== 'pending' || current.current_grade_id) {
@@ -81,7 +86,8 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     statements.push(
       db
         .prepare(
-          `INSERT INTO grades(id,attempt_id,grader,job_id,result,score,rubric_scores,feedback,correction,errors,created_at) SELECT ?,?,'ai',?,?,?,?,?,?,?,? WHERE ${gate} AND EXISTS(SELECT 1 FROM attempts WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL)`,
+          `INSERT INTO grades(id,attempt_id,grader,job_id,result,score,rubric_scores,feedback,correction,errors,created_at) SELECT ?,?,'ai',?,?,?,?,?,?,?,? WHERE ${gate} AND EXISTS(SELECT 1 FROM attempts a WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL
+          ${latestOnly ? 'AND (' + latestPendingAttemptSql('a') + ')' : ''})`,
         )
         .bind(
           id,
@@ -239,6 +245,6 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     stateGuards: state.guards,
     clipped: state.clipped,
     lessonGuard: checks ? { id: context.lesson.lessonId, payload: original!.payload } : null,
-    attemptGuards: result.grades.map((g) => g.attemptId),
+    latestOnly, attemptGuards: result.grades.map((g) => g.attemptId),
   };
 }

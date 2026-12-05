@@ -219,6 +219,50 @@ export async function recomputeSkill(db: EvidenceDb, learnerId: string, skillId:
   }
   throw new ApiError(409, 'Tiến độ vừa thay đổi. Tính lại từ dữ liệu mới.');
 }
+const enqueueGradedSkills = `INSERT OR IGNORE INTO submission_skill_work(submission_id,skill_id,learner_id,lesson_id,due_at)
+  SELECT DISTINCT a.submission_id,sk.id,a.learner_id,a.lesson_id,?
+  FROM attempts a JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id
+  JOIN json_each(a.skill_ids) keys JOIN skills sk
+    ON sk.id=keys.value AND sk.learner_id=a.learner_id AND sk.subject_id=a.subject_id
+  JOIN submissions s ON s.id=a.submission_id AND s.learner_id=a.learner_id
+  WHERE a.status='graded'`;
+
+export async function recoverEvidenceOnReplay(db: EvidenceDb, learnerId: string, submissionId: string, now: Date) {
+  const within = new Date(now.getTime() - 129_600_000).toISOString();
+  await db.prepare(`${enqueueGradedSkills}
+    AND a.submission_id=? AND a.learner_id=? AND s.created_at>=?
+    AND NOT EXISTS(SELECT 1 FROM skill_states st WHERE st.skill_id=sk.id AND st.learner_id=a.learner_id
+      AND st.updated_at>=max(a.created_at,g.created_at))`)
+    .bind(Math.floor(now.getTime()/1000), submissionId, learnerId, within).run();
+}
+
+/** One bounded sweep of the recent deployment window. Fingerprints are checked by recomputeSkill. */
+export async function discoverRecentSubmissionSkills(db: EvidenceDb, now: Date) {
+  const stamp = now.toISOString();
+  const floor = new Date(now.getTime() - 129_600_000).toISOString();
+  await db.prepare(`INSERT OR IGNORE INTO submission_skill_scan(id,window_start,window_end,cursor_at,cursor_id)
+    VALUES(1,?,?,?,'')`).bind(floor, stamp, floor).run();
+  const scan = await db.prepare('SELECT * FROM submission_skill_scan WHERE id=1 AND finished=0')
+    .first<{window_start:string;window_end:string;cursor_at:string;cursor_id:string}>();
+  if (!scan) return;
+  const { results = [] } = await db.prepare(`SELECT id,created_at FROM submissions INDEXED BY submissions_skill_scan
+    WHERE created_at>=? AND created_at<=? AND (created_at,id)>(?,?) ORDER BY created_at,id LIMIT 4`)
+    .bind(scan.window_start, scan.window_end, scan.cursor_at, scan.cursor_id).all<{id:string;created_at:string}>();
+  const last = results.at(-1);
+  if (!last) {
+    await db.prepare('UPDATE submission_skill_scan SET finished=1 WHERE id=1 AND cursor_at=? AND cursor_id=?')
+      .bind(scan.cursor_at, scan.cursor_id).run();
+    return;
+  }
+  await db.batch([
+    db.prepare(`${enqueueGradedSkills} AND a.submission_id IN (SELECT value FROM json_each(?))
+      AND EXISTS(SELECT 1 FROM submission_skill_scan WHERE id=1 AND finished=0 AND cursor_at=? AND cursor_id=?)`)
+      .bind(Math.floor(now.getTime()/1000), JSON.stringify(results.map(row=>row.id)), scan.cursor_at, scan.cursor_id),
+    db.prepare('UPDATE submission_skill_scan SET cursor_at=?,cursor_id=? WHERE id=1 AND finished=0 AND cursor_at=? AND cursor_id=?')
+      .bind(last.created_at, last.id, scan.cursor_at, scan.cursor_id),
+  ]);
+}
+
 type SubmissionSkill = { submission_id: string; skill_id: string; learner_id: string; lesson_id: string };
 
 async function completeSubmissionSkill(db: EvidenceDb, work: SubmissionSkill, now: Date) {

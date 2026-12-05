@@ -1,3 +1,4 @@
+import { assessmentMaintenanceCron } from '../lib/learner-model/skill-schedule.mjs';
 import { spawn } from 'node:child_process';
 import { readFileSync, createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -37,6 +38,26 @@ export default {
     const id = url.searchParams.get('submissionId');
     if (!id || !/^subm_[a-f0-9]{20}$/.test(id)) return new Response(null, { status: 400 });
     const pending = [];
+    if (url.searchParams.get('mode') === 'recover-skills') {
+      const now = new Date();
+      now.setUTCSeconds(0, 0);
+      now.setUTCMinutes(now.getUTCMinutes() + 2 - now.getUTCMinutes() % 5 + 5);
+      const submission = await env.DB.prepare("SELECT s.lesson_id,l.subject_id FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id AND l.user_id=s.learner_id WHERE s.id=? AND s.learner_id='demo-ech' AND s.status='graded'").bind(id).first();
+      if (!submission) return new Response(null, { status: 404 });
+      const { results: skills = [] } = await env.DB.prepare("SELECT DISTINCT sk.id FROM attempts a JOIN json_each(a.skill_ids) keys JOIN skills sk ON sk.id=keys.value AND sk.learner_id=a.learner_id WHERE a.submission_id=? AND a.learner_id='demo-ech' AND a.current_grade_id IS NOT NULL ORDER BY sk.id LIMIT 2").bind(id).all();
+      if (!skills.length) return new Response(null, { status: 422 });
+      await env.DB.batch(skills.map(skill =>
+        env.DB.prepare("INSERT OR REPLACE INTO submission_skill_work(submission_id,skill_id,learner_id,lesson_id,due_at) VALUES(?,?,'demo-ech',?,?)")
+          .bind(id, skill.id, submission.lesson_id, Math.floor(now.getTime() / 1000))));
+      await app.scheduled({ cron: ${JSON.stringify(assessmentMaintenanceCron)}, scheduledTime: now.getTime() }, env, {
+        waitUntil(promise) { pending.push(promise); },
+      });
+      await Promise.all(pending);
+      const work = await env.DB.prepare('SELECT count(*) AS pending FROM submission_skill_work WHERE submission_id=?').bind(id).first();
+      const refreshed = await env.DB.prepare("SELECT count(*) AS n FROM skill_states WHERE learner_id='demo-ech' AND updated_at=? AND skill_id IN (SELECT value FROM json_each(?))")
+        .bind(now.toISOString(), JSON.stringify(skills.map(skill=>skill.id))).first();
+      return Response.json({ testedSkills: skills.length, refreshed: refreshed.n, pending: work.pending });
+    }
     const dispatched = new Set();
     const queue = { async send(message) {
       await env.AI_QUEUE.send(message);

@@ -1,3 +1,4 @@
+import { latestPendingAttemptSql } from './assessment-status.ts';
 import { berlinDay } from '../daily-policy.ts';
 import {checkCoverage} from '../roadmap/coverage.ts';
 import {jobGapStatements} from '../knowledge/service.ts';
@@ -171,7 +172,8 @@ export async function applyResult(
       guards.push(
         db
           .prepare(
-            `INSERT INTO ai_apply_guards(token,valid) SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM attempts WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL) THEN 1 ELSE 0 END WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`,
+            `INSERT INTO ai_apply_guards(token,valid) SELECT ?,CASE WHEN EXISTS(SELECT 1 FROM attempts a WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL
+              ${'latestOnly' in prepared && prepared.latestOnly ? 'AND (' + latestPendingAttemptSql('a') + ')' : ''}) THEN 1 ELSE 0 END WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`,
           )
           .bind(token + ':' + attempt, attempt, job.learner_id, id, token),
       );

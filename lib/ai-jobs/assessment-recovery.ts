@@ -2,7 +2,7 @@ import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { randomId } from '../hash.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
-import { assessmentIdentitySql, assessmentJoins, assessmentKey, assessmentJobActiveSql, legacyAssessmentSeconds, legacyAssessmentWindowSql } from './assessment-status.ts';
+import { assessmentIdentitySql, assessmentJoins, assessmentKey, assessmentJobActiveSql, legacyAssessmentSeconds, legacyAssessmentWindowSql, latestPendingAttemptSql } from './assessment-status.ts';
 import type { QueueBindings } from './queue.ts';
 
 type Bindings = QueueBindings & { ASSESSMENT_ADMISSION_PAUSED?: string; OPENAI_API_KEY?: string };
@@ -153,11 +153,11 @@ async function createAssessmentJob(db: EvidenceDb, w: Work, day: string, dayStar
 // Only adopt still-live, ungraded attempts. No completed grades or expired history is replayed.
 export async function adoptUnqueuedAssessments(db: EvidenceDb) {
   await db.prepare(`INSERT INTO assessment_work(
-    submission_id,learner_id,lesson_id,subject_id,needs_vision,phase,due_at,handoff_deadline)
+    submission_id,learner_id,lesson_id,subject_id,needs_vision,legacy_adopted,phase,due_at,handoff_deadline)
     SELECT s.id,s.learner_id,s.lesson_id,l.subject_id,
       EXISTS(SELECT 1 FROM attempts photo WHERE photo.submission_id=s.id AND photo.learner_id=s.learner_id
-        AND photo.current_grade_id IS NULL AND photo.attachment_ids<>'[]'),
-      'handoff',unixepoch('now'),unixepoch(s.created_at)+${legacyAssessmentSeconds}
+        AND (${latestPendingAttemptSql('photo')}) AND photo.attachment_ids<>'[]'),
+      1,'handoff',unixepoch('now'),unixepoch(s.created_at)+${legacyAssessmentSeconds}
     FROM submissions s INDEXED BY submissions_unlinked_assessment
     JOIN learning_lessons l ON l.id=s.lesson_id AND l.user_id=s.learner_id
     JOIN subjects subject ON subject.id=l.subject_id AND subject.learner_id=s.learner_id
@@ -165,9 +165,7 @@ export async function adoptUnqueuedAssessments(db: EvidenceDb) {
     WHERE ${legacyAssessmentWindowSql('s')} AND assess_work.seq IS NULL
       AND (assess_job.id IS NULL OR (${assessmentJobActiveSql}))
       AND EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND a.learner_id=s.learner_id
-        AND a.lesson_id=s.lesson_id AND a.subject_id=l.subject_id AND a.status='pending' AND a.current_grade_id IS NULL
-        AND NOT EXISTS(SELECT 1 FROM attempts newer WHERE newer.lesson_id=a.lesson_id AND newer.item_id=a.item_id
-          AND newer.learner_id=a.learner_id AND newer.attempt_no>a.attempt_no))
+        AND a.lesson_id=s.lesson_id AND a.subject_id=l.subject_id AND (${latestPendingAttemptSql('a')}))
     ORDER BY s.created_at,s.id LIMIT 4
     ON CONFLICT(submission_id) DO NOTHING`).run();
 }
