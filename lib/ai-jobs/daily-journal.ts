@@ -91,7 +91,10 @@ function reconcileFromProof(db:EvidenceDb,day:string,proof:LanguageAudioProof) {
     status=CASE WHEN json_extract(outcome,'$.baselineMissing')=1 THEN 'failed'
       WHEN EXISTS(SELECT 1 FROM evidence WHERE result='missing') THEN CASE WHEN status='failed' THEN 'failed' ELSE 'pending' END
       WHEN EXISTS(SELECT 1 FROM evidence WHERE eligible=1) THEN 'verified' ELSE 'no_work' END,
-    outcome=json_object('baselineMissing',json(CASE WHEN json_extract(outcome,'$.baselineMissing')=1 THEN 'true' ELSE 'false' END),'hadPhaseFailure',json(CASE WHEN status='failed' OR json_extract(outcome,'$.hadPhaseFailure')=1 THEN 'true' ELSE 'false' END),'subjects',json(coalesce((SELECT json_group_array(json_patch(json_object('subjectId',subject_id,'status',result),CASE WHEN language_receipt IS NOT NULL THEN json_object('languageLanes',json_extract(language_receipt,'$.lanes')) WHEN saved_id IS NOT NULL THEN json_object('lessonId',saved_id) WHEN result='unchanged' AND previous_id IS NOT NULL THEN json_object('lessonId',previous_id) ELSE json('{}') END)) FROM evidence),'[]'))),
+    outcome=json_patch(
+      json_object('baselineMissing',json(CASE WHEN json_extract(outcome,'$.baselineMissing')=1 THEN 'true' ELSE 'false' END),'hadPhaseFailure',json(CASE WHEN status='failed' OR json_extract(outcome,'$.hadPhaseFailure')=1 THEN 'true' ELSE 'false' END),'subjects',json(coalesce((SELECT json_group_array(json_patch(json_object('subjectId',subject_id,'status',result),CASE WHEN language_receipt IS NOT NULL THEN json_object('languageLanes',json_extract(language_receipt,'$.lanes')) WHEN saved_id IS NOT NULL THEN json_object('lessonId',saved_id) WHEN result='unchanged' AND previous_id IS NOT NULL THEN json_object('lessonId',previous_id) ELSE json('{}') END)) FROM evidence),'[]'))),
+      CASE WHEN json_extract(outcome,'$.audioAlertRetry')=1 THEN json_object('audioAlertRetry',1) ELSE json('{}') END
+    ),
     finished_at=? WHERE learning_day=? AND status<>'running' AND NOT (${hasUncheckedLanguageAudio('daily_cron_runs.learning_day')})`)
     .bind(...languageAudioProofBindings(proof),day,new Date().toISOString(),day).run();
 }

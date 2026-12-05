@@ -21,7 +21,7 @@ import { applyPreparedDaily } from '../lib/ai-jobs/result';
 import { beginDailyCron, finishDailyCron, reconcileDailyCron, canRecoverDaily } from '../lib/ai-jobs/daily-journal';
 import { aiSubjects } from '../lib/ai-controls';
 import { maintainJobs } from "../lib/ai-jobs/lease";
-import { sendAlertDigest } from "../lib/alerts";
+import { sendAlertDigest, sendPendingNightlyAlertDigest } from "../lib/alerts";
 import directMcp from './direct-mcp-worker';
 import {isDirectMcpRoute, isMcpAccountSignIn} from './mcp-routing';
 import {householdGuard, householdMode} from '../lib/household';
@@ -114,6 +114,7 @@ export default {
             await recoverFailedPreparedDaily(db,env,actual);
             await recoverDailyFromSnapshot(db,env,actual);
             await reconcileDailyCron(db,actual,env.UPLOADS);
+            await sendPendingNightlyAlertDigest(db,env,actual);
           })());
         if (isBerlinCalibrationTime(scheduledAt))
           ctx.waitUntil(enqueueCalibration(db, env, 'weekly:' + berlinDay(scheduledAt), scheduledAt));

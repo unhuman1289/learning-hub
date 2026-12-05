@@ -7,7 +7,7 @@ import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { applyPreparedDaily, applyResult } from '../lib/ai-jobs/result.ts';
 import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
 import { beginDailyCron, finishDailyCron, reconcileDailyCron } from '../lib/ai-jobs/daily-journal.ts';
-import { collectAlerts } from '../lib/alerts.ts';
+import { collectAlerts, sendPendingNightlyAlertDigest } from '../lib/alerts.ts';
 import { createManualPlan, readManualPlan } from '../lib/ai-jobs/manual-plan.ts';
 import { finishStaleDailyLease } from '../lib/ai-jobs/daily-context.ts';
 import { todayFor } from '../lib/today.ts';
@@ -75,7 +75,7 @@ async function start(db, capability = request) {
 function result(context, assignments) {
   return {
     contract:'plan-result/1',contextHash:context.contextHash,summary:'Kế hoạch thử',subjects:[],explorations:[],
-    languagePlan:{protocol:1,subjectId:subject,expectedRevision:context.subjects[0].revision,assignments,reason:'Hẹn kỹ năng còn lại dịp sau.'},
+    languagePlan:{protocol:1,subjectId:context.subjects[0].subjectId,expectedRevision:context.subjects[0].revision,assignments,reason:'Hẹn kỹ năng còn lại dịp sau.'},
     usage:{model:'none',inputTokens:0,outputTokens:0,ms:0},
   };
 }
@@ -90,9 +90,24 @@ async function seedCachedVoices(db,job,context,entry) {
   const voice=context.tts.voices['de-DE'];
   for (const {audio} of entry.lesson.items) if (audio) for (const variant of ['f','m']) {
     const {hash}=await audioVariant(audio,voice,variant);
-    db.sqlite.prepare(`INSERT INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
+    db.sqlite.prepare(`INSERT OR IGNORE INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
       VALUES(?,?,?,'{}',1800,512,?,?,?)`).run(hash,audio.lang,audio.rate,'synthetic/'+hash,job.id,now.toISOString());
   }
+}
+function afterAudioProof(t,db,afterRead) {
+  const prepare=db.prepare;
+  return t.mock.method(db,'prepare',sql=>{
+    const statement=prepare(sql);
+    if (!sql.startsWith('SELECT DISTINCT j.id AS job_id')) return statement;
+    return {bind(...params){
+      const bound=statement.bind(...params);
+      return {...bound,all:async()=>{
+        const proof=await bound.all();
+        await afterRead(proof);
+        return proof;
+      }};
+    }};
+  });
 }
 
 test('one language job saves Read and Speak atomically while yesterday’s Write stays open', async t => {
@@ -395,22 +410,12 @@ test('all four language lanes fit one guarded batch and Listen requires both cac
   await finishDailyCron(db,now,false);
   let saved;
   let applyHeads=0;
-  const prepare=db.prepare;
-  const race=t.mock.method(db,'prepare',sql=>{
-    const statement=prepare(sql);
-    if (!sql.startsWith('SELECT DISTINCT j.id AS job_id')) return statement;
-    return {bind(...params){
-      const bound=statement.bind(...params);
-      return {...bound,all:async()=>{
-        const proof=await bound.all();
-        if (!saved) {
-          assert.equal(proof.results.length,0);
-          saved=await apply(result(context,selected),false);
-          applyHeads=counts.heads;
-        }
-        return proof;
-      }};
-    }};
+  const race=afterAudioProof(t,db,async proof=>{
+    if (!saved) {
+      assert.equal(proof.results.length,0);
+      saved=await apply(result(context,selected),false);
+      applyHeads=counts.heads;
+    }
   });
   const concurrentAlerts=await collectAlerts(db,{UPLOADS:bucket},now);
   race.mock.restore();
@@ -437,6 +442,59 @@ test('all four language lanes fit one guarded batch and Listen requires both cac
   db.sqlite.prepare("DELETE FROM lesson_items WHERE lesson_id=? AND item_id='i1'").run(readingId);
   await reconcileDailyCron(db,now,bucket);
   assert.equal(lanes().find(lane=>lane.skill==='read').status,'missing');
+});
+
+test('a later Berlin maintenance tick reports the missing notebook after two competing audio receipts',async t=>{
+  const db=setup(t);
+  const alternateSubjects=['sub_bbbbbbbbbbbbbbbbbbbb','sub_cccccccccccccccccccc'];
+  for (const id of alternateSubjects) {
+    db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
+      VALUES(?,?,?,'skill','active','language','de-DE',?,'t','t')`).run(id,learner,'Sổ ngôn ngữ '+id.at(-1),learner);
+    db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+      VALUES(?,?,?,'synthetic-language','Kỹ năng thử','active','user','t','t')`).run(id.replace('sub_','sk_'),id,learner);
+  }
+  db.sqlite.exec("INSERT INTO user(id,name,email,role,status,updated_at) VALUES('fixture-admin','Demo admin','admin@example.test','admin','active',1)");
+  await beginDailyCron(db,{},now);
+  await queueDaily(db,{},now);
+  const bucket={head:async()=>({size:512})};
+  const saves=[];
+  for (const id of alternateSubjects) {
+    const [lease]=await leaseJobs(db,client,{...request,subjectIds:[id],capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices},'test',now);
+    const job=await readJob(db,lease.jobId);
+    const context=JSON.parse(job.context_snapshot);
+    const entry=listening();
+    const skillId=id.replace('sub_','sk_');
+    entry.lesson.targetSkills=[skillId];
+    entry.lesson.reasonRefs=[skillId];
+    entry.lesson.items=entry.lesson.items.map(item=>({...item,skills:[skillId],
+      ...(item.rubric && {rubric:item.rubric.map(rule=>({...rule,skill:skillId}))})}));
+    await seedCachedVoices(db,job,context,entry);
+    saves.push(async()=>{
+      const applied=await applyResult(db,client,job.id,lease.leaseToken,result(context,[entry]),false,now,undefined,bucket);
+      assert.equal(applied.status,200,JSON.stringify(applied));
+    });
+  }
+  await finishDailyCron(db,now,false);
+  const previousJournal=db.sqlite.prepare('SELECT status,outcome FROM daily_cron_runs WHERE learning_day=?').get(day);
+  const race=afterAudioProof(t,db,async()=>await saves.shift()?.());
+  const opts={UPLOADS:bucket,RESEND_API_KEY:'synthetic-fixture',EMAIL_FROM:'Demo <out@example.test>'};
+  const first=await collectAlerts(db,opts,now);
+  race.mock.restore();
+  assert.equal(saves.length,0);
+  assert.ok(!first.some(alert=>alert.code.startsWith('nightly-')));
+  const journal=()=>db.sqlite.prepare('SELECT status,outcome FROM daily_cron_runs WHERE learning_day=?').get(day);
+  assert.equal(journal().status,previousJournal.status);
+  assert.equal(JSON.parse(journal().outcome).audioAlertRetry,1);
+  const later=new Date(now.getTime()+5*60000);
+  await reconcileDailyCron(db,later,bucket);
+  assert.equal(JSON.parse(journal().outcome).audioAlertRetry,1);
+  const sent=[];
+  const mail=async(_url,init)=>{sent.push(JSON.parse(init.body).html);return Response.json({id:'synthetic-email'});};
+  assert.equal((await sendPendingNightlyAlertDigest(db,opts,later,mail)).sent,true);
+  assert.equal(sent.filter(message=>message.includes('Có 1 sổ chưa được soạn bài')).length,1);
+  assert.deepEqual(JSON.parse(journal().outcome).subjects.filter(row=>row.status==='missing').map(row=>row.subjectId),[subject]);
+  assert.equal(JSON.parse(journal().outcome).audioAlertRetry,undefined);
+  assert.equal((await sendPendingNightlyAlertDigest(db,opts,later,mail)).sent,false);
 });
 
 test('a Knowledge API source with a UTC offset remains eligible and uses normalized reading metadata',async t=>{

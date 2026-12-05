@@ -11,6 +11,8 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
   const day = berlinDay(now),
     conditions: { code: string; message: string }[] = [];
   const hour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', hourCycle: 'h23' }).format(now);
+  let audioAlertRetry = false;
+  let checkedJournal = false;
   for (let retry=0;hour>='06' && retry<2;retry++) {
     const journalTable=await db.prepare("SELECT 1 AS present FROM sqlite_schema WHERE type='table' AND name='daily_cron_runs'").first<{present:number}>();
     const audio = await readVerifiedLanguageAudio(db,day,bindings.UPLOADS);
@@ -36,7 +38,9 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
       )
       .bind(...languageAudioProofBindings(audio),day,...(journal ? [journal.snapshot] : [bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day)]), day)
       .first<{ n: number; stale:number }>();
-    if (rows?.stale) continue;
+    audioAlertRetry=rows?.stale===1;
+    checkedJournal=!!journalTable;
+    if (audioAlertRetry) continue;
     if(journalTable && (!journal || journal.status==='running' || journal.status==='failed' || journal.status==='pending'))
       conditions.push({code:'nightly-check-missing',message:'Lượt kiểm tra lịch học chưa được xác nhận đầy đủ.'});
     if (rows?.n)
@@ -59,8 +63,23 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
       .prepare('INSERT OR IGNORE INTO alert_events(id,learning_day,code,message,created_at) VALUES(?,?,?,?,?)')
       .bind('alert_' + (await sha256Hex(day + ':' + c.code)).slice(0, 20), day, c.code, c.message, now.toISOString())
       .run();
+  if (checkedJournal && audioAlertRetry) {
+    await db.prepare(`INSERT INTO daily_cron_runs(learning_day,scheduled_at,captured_at,status,snapshot,outcome)
+      VALUES(?,?,?,'failed','[]',json_object('baselineMissing',json('true'),'audioAlertRetry',1))
+      ON CONFLICT(learning_day) DO UPDATE SET outcome=json_set(coalesce(daily_cron_runs.outcome,'{}'),'$.audioAlertRetry',1)`)
+      .bind(day,now.toISOString(),now.toISOString()).run();
+  } else if (checkedJournal) {
+    await db.prepare(`UPDATE daily_cron_runs SET outcome=json_remove(outcome,'$.audioAlertRetry')
+      WHERE learning_day=? AND json_extract(outcome,'$.audioAlertRetry')=1`).bind(day).run();
+  }
   return conditions;
 }
+export async function sendPendingNightlyAlertDigest(db: EvidenceDb, bindings: AlertBindings, now: Date, fetcher: typeof fetch = fetch) {
+  const pending = await db.prepare(`SELECT 1 FROM daily_cron_runs WHERE learning_day=?
+    AND json_extract(outcome,'$.audioAlertRetry')=1`).bind(berlinDay(now)).first();
+  return pending ? sendAlertDigest(db,bindings,now,fetcher) : {sent:false};
+}
+
 export async function sendAlertDigest(db: EvidenceDb, bindings: AlertBindings, now = new Date(), fetcher: typeof fetch = fetch) {
   await collectAlerts(db, bindings, now);
   const day = berlinDay(now),
