@@ -31,3 +31,15 @@ WHEN NEW.openai_calls>OLD.openai_calls AND NEW.kind='plan' AND NEW.purpose='init
 BEGIN
   SELECT RAISE(ABORT, 'Classified notebook call requires compatible context');
 END;
+
+-- Prior binaries have no capability marker. Leave their lease attempt queued.
+CREATE TRIGGER lease_classified_notebook_opening
+BEFORE UPDATE OF status ON ai_jobs
+WHEN OLD.status='queued' AND NEW.status='leased' AND NEW.kind='plan' AND NEW.purpose='initial'
+  AND EXISTS(SELECT 1 FROM subjects s WHERE s.id=NEW.subject_id AND s.learner_id=NEW.learner_id AND s.setup_protocol=2)
+  AND (json_extract(NEW.runner,'$.notebookIntentProtocol') IS NOT 2 OR NOT EXISTS(
+    SELECT 1 FROM subjects s WHERE s.id=NEW.subject_id AND s.learner_id=NEW.learner_id AND s.status='setup'
+  ))
+BEGIN
+  SELECT RAISE(IGNORE);
+END;

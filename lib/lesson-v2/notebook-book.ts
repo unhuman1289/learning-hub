@@ -21,8 +21,9 @@ export async function readNotebookBook(
     statusOnly ? null : readNotebookLessons(db, learner, id, view === 'history', offset, view === 'open'),
   ]);
   const setup = subject.status === 'setup';
+  // The caller can hold the pre-commit subject while the job query sees the saved result.
   const setupState = setup && subject.setup_protocol === 2 && offset === 0
-    ? initial && !['queued','leased'].includes(initial.status) ? 'error' as const : 'pending' as const
+    ? initial && !['queued','leased','succeeded'].includes(initial.status) ? 'error' as const : 'pending' as const
     : null;
   return { ...rows, adaptive, day, nightly, initial, setup, setupState };
 }

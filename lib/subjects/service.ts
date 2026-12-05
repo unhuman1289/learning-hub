@@ -92,8 +92,10 @@ const columns: Record<string, string> = {
 export async function updateSubject(db: Db, learnerId: string, id: string, patch: SubjectPatch, now = new Date()) {
   const current = await getSubject(db, learnerId, id);
   if (current.revision !== patch.revision) throw new ApiError(409, 'Sổ đã thay đổi ở nơi khác. Tải lại rồi sửa tiếp.');
-  if (patch.status === 'active' && current.setup_protocol === 2 && !current.learning_purpose)
-    throw new ApiError(409, 'Sổ cần có bài đầu tiên trước khi mở.');
+  if (patch.status === 'active' && current.setup_protocol === 2 && !current.learning_purpose) {
+    if (current.status !== 'paused') throw new ApiError(409, 'Sổ cần có bài đầu tiên trước khi mở.');
+    patch = { ...patch, status: 'setup' };
+  }
   const view = toView(current);
   const framework = patch.framework
     ? frameworkFor(patch.framework, current.title, current.opening_brief ?? current.goal, patch.curriculum ?? current.curriculum)

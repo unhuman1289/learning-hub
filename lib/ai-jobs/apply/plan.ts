@@ -3,7 +3,7 @@ import { openAiGermanVoices } from '../../audio/openai-voices.ts';
 import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
 import {applyRoadmapChanges,listSteps} from '../../roadmap/store.ts';
 import { RoadmapChangeError } from '../../roadmap/changes.ts';
-import { intentMatchesFramework, normalizeNotebookIntent } from '../../subjects/intent.ts';
+import { intentMatchesFramework, isClassifiedOpening, normalizeNotebookIntent } from '../../subjects/intent.ts';
 import { itemPolicy, listeningLanguage } from '../../subjects/item-kinds.ts';
 import {frameworkFor,inferFramework} from '../../roadmap/frameworks.ts';
 import {checkRoadmapLesson,guardRoadmapIntroduction,openRoadmapStep} from '../../roadmap/lesson.ts';
@@ -27,6 +27,8 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
   const issue = (path: string, code: string, message: string) => errors.push({ path, code, message });
   const ids = result.subjects.map((s) => s.subjectId),
     expected = context.subjects.map((s) => s.subjectId);
+  if (isClassifiedOpening(job) && (context.subjects.length !== 1 || context.subjects[0]?.subjectId !== job.subject_id || !context.subjects[0].opening))
+    issue('/subjects', 'notebook_intent', 'Lượt này cần một sổ đang chờ mở.');
   if (ids.length !== new Set(ids).size || ids.length !== expected.length || expected.some((id) => !ids.includes(id)))
     issue('/subjects', 'unknown_reference', 'Mỗi sổ trong ngữ cảnh phải xuất hiện đúng một lần.');
   const extra = await prepareExplorations(db, job, context, result, token, now, issue, audioBucket);
@@ -283,7 +285,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     const selected = initial || (task === 'replan' && !deferReplan)
       ? (setup?.framework
         ? lockedFramework ?? (classifiedOpening
-          ? frameworkFor(setup.framework, '', '', '')
+          ? frameworkFor(setup.framework, setup.framework.levelFrom ?? '', '', '')
           : frameworkFor(setup.framework,c.title,c.goal,c.curriculum))
         : inferFramework(c.title,c.goal,c.curriculum))
       : undefined;
@@ -491,10 +493,18 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
         SELECT ?,EXISTS(SELECT 1 FROM subjects n JOIN learning_lessons l
           ON l.subject_id=n.id AND l.user_id=n.learner_id AND l.origin_job_id=? AND l.slot='primary' AND l.kind='diagnostic'
           WHERE n.id=? AND n.learner_id=? AND n.status='active' AND n.learning_purpose=? AND n.target_language IS ?
-            AND n.revision=? AND (SELECT count(*) FROM lesson_items WHERE lesson_id=l.id)=?)
+            AND n.revision=? AND (SELECT count(*) FROM lesson_items WHERE lesson_id=l.id)=?
+            AND json(n.framework)=json(?) AND n.topic_key IS ?
+            AND NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS(
+              SELECT 1 FROM skills sk WHERE sk.id=expected.value AND sk.subject_id=n.id AND sk.learner_id=n.learner_id
+            ))
+            AND NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS(
+              SELECT 1 FROM roadmap_steps step WHERE step.id=expected.value AND step.subject_id=n.id AND step.learner_id=n.learner_id
+            )))
         WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
         .bind(token+':notebook-intent',job.id,s.subjectId,job.learner_id,intent.purpose,intent.targetLanguage,
-          s.expectedRevision+1,s.primaryLesson.items.length,job.id,token));
+          s.expectedRevision+1,s.primaryLesson.items.length,JSON.stringify(selected),selected?.topicKey ?? null,
+          JSON.stringify(added.map(skill=>keyMap.get(skill.key))), JSON.stringify(resultingSteps?.map(step=>step.id) ?? []),job.id,token));
     }
     for (const r of s.requestsHandled) {
       if (!c.requests.some((x) => x.requestId === r.requestId)) issue(path + '/requestsHandled', 'unknown_reference', 'Yêu cầu ngoài ngữ cảnh.');

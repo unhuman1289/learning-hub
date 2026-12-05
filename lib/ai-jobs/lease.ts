@@ -7,7 +7,7 @@ import { sha256Hex, type AutomationClient } from '../auth/automation.ts';
 import { buildPlanContext } from './context/plan.ts';
 import { AssessmentContextTooLarge, buildAssessContext } from './context/assess.ts';
 import type { Job } from './context/common.ts';
-import { notebookIntentCapability, openAiCallLimitSql } from '../subjects/intent.ts';
+import { classifiedOpeningSql, isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../subjects/intent.ts';
 import { pendingPrimaryAssessmentSql } from './daily-context.ts';
 import { AmbiguousRubricError } from './apply/rubric.ts';
 export async function readJob(db: EvidenceDb, id: string) {
@@ -24,6 +24,8 @@ export function permits(client: AutomationClient, job: Pick<Job, 'kind' | 'purpo
 export async function maintainJobs(db: EvidenceDb, now = new Date()) {
   const stamp = now.toISOString();
   await db.batch([
+    db.prepare(`UPDATE ai_jobs SET status='cancelled',error='Sổ đã được lưu trữ.',finished_at=?,updated_at=?
+      WHERE status='queued' AND (${classifiedOpeningSql('ai_jobs', "s.status='archived'")})`).bind(stamp, stamp),
     db.prepare(`UPDATE disputes SET status='needs_human' WHERE status='rechecking' AND EXISTS (
       SELECT 1 FROM ai_jobs j WHERE j.ref_id=disputes.id AND j.learner_id=disputes.learner_id
       AND j.purpose='recheck' AND j.status='leased' AND j.lease_client_id='openai-staging'
@@ -80,10 +82,9 @@ export async function leaseJobs(
       stamp = now.toISOString();
     const job = await db
       .prepare(
-        `UPDATE ai_jobs SET status='leased',learning_day=CASE WHEN kind='plan' AND purpose<>'daily' THEN ? ELSE learning_day END,lease_client_id=?,lease_token_sha256=?,lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',?,CASE WHEN kind='plan' THEN '+60 minutes' ELSE '+10 minutes' END),lease_count=lease_count+1,context_snapshot=NULL,context_hash=NULL,runner=?,updated_at=? WHERE id=(SELECT id FROM ai_jobs WHERE status='queued' AND kind IN (${placeholders(kinds)}) AND purpose IN (${placeholders(purposes)}) AND trigger IN (${placeholders(triggers)}) AND expires_at>? AND needs_vision<=? AND (adaptive=0 OR (kind='plan' AND ?=1) OR (kind='assess' AND purpose='submission' AND ?=1) OR (kind='assess' AND purpose='recheck' AND ?=1)) AND NOT (purpose='request' AND trigger='deferred' AND learning_day>=? AND created_at=updated_at AND EXISTS (SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id AND r.kind='extra_practice')) ${client.learnerIds ? 'AND learner_id IN (SELECT value FROM json_each(?))' : ''} ${input.subjectIds ? 'AND subject_id IN (' + placeholders(input.subjectIds) + ')' : ''} ${input.textOnly ? `AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.learner_id=ai_jobs.learner_id AND a.attachment_ids<>'[]' AND (a.submission_id=ai_jobs.ref_id OR a.id=(SELECT attempt_id FROM disputes WHERE id=ai_jobs.ref_id AND learner_id=ai_jobs.learner_id)))` : ''} ${input.jobId ? 'AND id=?' : ''} ${input.excludeSubjectIds?.length ? 'AND (subject_id IS NULL OR subject_id NOT IN (SELECT value FROM json_each(?)))' : ''} ${packageFilter}
-          AND (?=1 OR NOT (kind='plan' AND purpose='initial' AND EXISTS(
-            SELECT 1 FROM subjects s WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.setup_protocol=2
-          )))
+        `UPDATE ai_jobs SET status='leased',learning_day=CASE WHEN kind='plan' AND purpose<>'daily' THEN ? ELSE learning_day END,lease_client_id=?,lease_token_sha256=?,lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',?,CASE WHEN kind='plan' THEN '+60 minutes' ELSE '+10 minutes' END),lease_count=lease_count+1,context_snapshot=NULL,context_hash=NULL,
+          runner=CASE WHEN ${classifiedOpeningSql('ai_jobs')} THEN json_set(?,'$.notebookIntentProtocol',2) ELSE ? END,updated_at=? WHERE id=(SELECT id FROM ai_jobs WHERE status='queued' AND kind IN (${placeholders(kinds)}) AND purpose IN (${placeholders(purposes)}) AND trigger IN (${placeholders(triggers)}) AND expires_at>? AND needs_vision<=? AND (adaptive=0 OR (kind='plan' AND ?=1) OR (kind='assess' AND purpose='submission' AND ?=1) OR (kind='assess' AND purpose='recheck' AND ?=1)) AND NOT (purpose='request' AND trigger='deferred' AND learning_day>=? AND created_at=updated_at AND EXISTS (SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id AND r.kind='extra_practice')) ${client.learnerIds ? 'AND learner_id IN (SELECT value FROM json_each(?))' : ''} ${input.subjectIds ? 'AND subject_id IN (' + placeholders(input.subjectIds) + ')' : ''} ${input.textOnly ? `AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.learner_id=ai_jobs.learner_id AND a.attachment_ids<>'[]' AND (a.submission_id=ai_jobs.ref_id OR a.id=(SELECT attempt_id FROM disputes WHERE id=ai_jobs.ref_id AND learner_id=ai_jobs.learner_id)))` : ''} ${input.jobId ? 'AND id=?' : ''} ${input.excludeSubjectIds?.length ? 'AND (subject_id IS NULL OR subject_id NOT IN (SELECT value FROM json_each(?)))' : ''} ${packageFilter}
+          AND NOT (${classifiedOpeningSql('ai_jobs', "?=0 OR s.status<>'setup'")})
           AND NOT (kind='plan' AND purpose='daily' AND ${pendingPrimaryAssessmentSql})
           ORDER BY priority DESC,created_at,id LIMIT 1) AND status='queued' RETURNING *`,
       )
@@ -92,6 +93,7 @@ export async function leaseJobs(
         client.id,
         hash,
         stamp,
+        JSON.stringify(input.runner),
         JSON.stringify(input.runner),
         stamp,
         ...kinds,
@@ -113,6 +115,10 @@ export async function leaseJobs(
     if (!job) break;
     try {
       const context = job.kind === 'plan' ? await buildPlanContext(db, job, environment, roadmapV2, tts) : await buildAssessContext(db, job, environment, now);
+      if (isClassifiedOpening(job) && (!('subjects' in context) || context.subjects.length !== 1 || !context.subjects[0]?.opening)) {
+        await failLeasedJob(db, job, false, now, 'Sổ không còn chờ mở.');
+        continue;
+      }
       const changed = await db
         .prepare("UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=? AND status='leased' AND lease_token_sha256=?")
         .bind(JSON.stringify(context), context.contextHash, job.id, hash)

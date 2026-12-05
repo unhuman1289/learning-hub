@@ -2,6 +2,15 @@ import { z } from 'zod/v4';
 
 export const notebookIntentCapability = 'notebook-intent-v2';
 
+export const classifiedOpeningSql = (job: string, subjectCondition = '1=1') =>
+  `${job}.kind='plan' AND ${job}.purpose='initial' AND EXISTS(
+    SELECT 1 FROM subjects s WHERE s.id=${job}.subject_id AND s.learner_id=${job}.learner_id AND s.setup_protocol=2 AND (${subjectCondition})
+  )`;
+
+export function isClassifiedOpening(job: {kind: string; purpose: string; runner?: string | null}) {
+  return job.kind === 'plan' && job.purpose === 'initial' && JSON.parse(job.runner || '{}').notebookIntentProtocol === 2;
+}
+
 export const openAiCallLimitSql = (job: string) => `CASE WHEN ${job}.kind='plan' AND ${job}.purpose='initial'
   AND json_extract(${job}.context_snapshot,'$.subjects[0].opening.protocol')=2 THEN 1 ELSE 2 END`;
 

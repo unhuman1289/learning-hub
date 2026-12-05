@@ -1,3 +1,4 @@
+import { isClassifiedOpening } from '../subjects/intent.ts';
 import { latestPendingAttemptSql } from './assessment-status.ts';
 import { berlinDay } from '../daily-policy.ts';
 import {checkCoverage} from '../roadmap/coverage.ts';
@@ -242,8 +243,14 @@ export async function applyResult(
   const savedDailyLesson = `EXISTS(SELECT 1 FROM learning_lessons l WHERE l.origin_job_id=ai_jobs.id AND l.user_id=ai_jobs.learner_id AND l.assigned_date=ai_jobs.learning_day AND l.subject_id IN (SELECT json_extract(value,'$.subjectId') FROM json_each(ai_jobs.context_snapshot,'$.subjects')) AND (l.slot='primary' OR (l.slot='review' AND EXISTS(SELECT 1 FROM subjects s WHERE s.id=l.subject_id AND s.legacy_track IS NOT NULL) AND EXISTS(SELECT 1 FROM json_each(ai_jobs.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=l.subject_id AND json_extract(c.value,'$.slot.eligibleForPrimary')=0))))`;
   // A no-op is valid only if every subject update actually won its revision check in this batch.
   const committedNoop = validNoop ? `NOT EXISTS(SELECT 1 FROM json_each(ai_jobs.context_snapshot,'$.subjects') c WHERE NOT EXISTS(SELECT 1 FROM subjects s WHERE s.id=json_extract(c.value,'$.subjectId') AND s.learner_id=ai_jobs.learner_id AND s.revision=json_extract(c.value,'$.revision')+1 AND s.updated_at=?))` : '0';
-  const finalStatus = isDaily ? `CASE WHEN ${savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END` : "'succeeded'";
-  const finalError = isDaily ? `CASE WHEN ${savedDailyLesson} OR ${committedNoop} THEN NULL ELSE 'Không lưu được bài theo lịch.' END` : 'NULL';
+  const savedOpening = `EXISTS(SELECT 1 FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id
+    WHERE l.origin_job_id=ai_jobs.id AND l.user_id=ai_jobs.learner_id AND l.subject_id=ai_jobs.subject_id
+      AND l.slot='primary' AND l.kind='diagnostic' AND s.status='active' AND s.learning_purpose IS NOT NULL)`;
+  const classifiedOpening = isClassifiedOpening(job);
+  const finalStatus = isDaily ? `CASE WHEN ${savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END`
+    : classifiedOpening ? `CASE WHEN ${savedOpening} THEN 'succeeded' ELSE 'failed' END` : "'succeeded'";
+  const finalError = isDaily ? `CASE WHEN ${savedDailyLesson} OR ${committedNoop} THEN NULL ELSE 'Không lưu được bài theo lịch.' END`
+    : classifiedOpening ? `CASE WHEN ${savedOpening} THEN NULL ELSE 'Chưa lưu được bài đầu tiên.' END` : 'NULL';
   const finish = (params: unknown[]) => db
     .prepare(
       `UPDATE ai_jobs SET status=${finalStatus},error=${finalError},result_hash=?,outcome=${outcomeSql},usage=?,cost_usd=?,updated_at=?,finished_at=? WHERE id=? AND apply_token=?`,
