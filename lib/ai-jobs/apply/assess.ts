@@ -68,9 +68,14 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
       issue(path, 'auto_grade_locked', 'Không sửa điểm chấm tự động.');
       continue;
     }
-    const answer = latestOnly ? liveAnswers.get(a.attemptId) : (await db
-      .prepare("SELECT answer FROM attempts WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL")
-      .bind(a.attemptId, job.learner_id).first<{answer:string}>())?.answer;
+    let answer = liveAnswers.get(a.attemptId);
+    if (!latestOnly) {
+      const current = await db
+        .prepare('SELECT status,current_grade_id,answer FROM attempts WHERE id=? AND learner_id=?')
+        .bind(a.attemptId, job.learner_id)
+        .first<{status:string;current_grade_id:string|null;answer:string}>();
+      if (current?.status === 'pending' && !current.current_grade_id) answer = current.answer;
+    }
     if (answer === undefined) {
       issue(path, 'unknown_reference', 'Câu đã thay đổi hoặc không còn chờ chấm.');
       continue;
