@@ -12,7 +12,7 @@ import { useLiveRefresh } from "../use-live-refresh";
 
 export type BookLessons = {
   lessons: NotebookLessonRow[]; nextOffset: number | null; adaptive: boolean; day: string;
-  nightly: { status: string } | null; initial: { status: string } | null; setup: boolean;
+  nightly: { status: string } | null; initial: { status: string } | null; setup: boolean; setupState: 'pending' | 'error' | null;
 };
 type Overview = NotebookOverview & { report: NotebookReport };
 
@@ -57,10 +57,10 @@ export function useBook(subjectId: string, learner: string | null) {
     };
   }, [refresh, subjectId]);
 
-  const pending = [book?.initial?.status, book?.nightly?.status].some(status => status === "queued" || status === "leased");
+  const pending = book?.setupState === "pending" || [book?.initial?.status, book?.nightly?.status].some(status => status === "queued" || status === "leased");
   useLiveRefresh(async () => {
-    const status = await apiJson<Pick<BookLessons, "initial" | "nightly" | "setup">>(subjectUrl + "/lessons?view=status" + params);
-    if (status.setup !== book?.setup || status.initial?.status !== book?.initial?.status ||
+    const status = await apiJson<Pick<BookLessons, "initial" | "nightly" | "setup" | "setupState">>(subjectUrl + "/lessons?view=status" + params);
+    if (status.setup !== book?.setup || status.setupState !== book?.setupState || status.initial?.status !== book?.initial?.status ||
         status.nightly?.status !== book?.nightly?.status) await refresh();
   }, pending, 5000);
   const nextOffset = older ? older.nextOffset : data?.history.nextOffset;

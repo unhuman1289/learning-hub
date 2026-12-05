@@ -590,6 +590,37 @@
             ],
             "additionalProperties": false
           },
+          "opening": {
+            "type": "object",
+            "properties": {
+              "protocol": {
+                "type": "number",
+                "const": 2
+              },
+              "title": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "goal": {
+                "type": "string",
+                "maxLength": 2000
+              },
+              "frameworkLocked": {
+                "type": "boolean"
+              },
+              "explicitItemKinds": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "protocol",
+              "title",
+              "goal",
+              "frameworkLocked",
+              "explicitItemKinds"
+            ],
+            "additionalProperties": false
+          },
           "roadmap": {
             "maxItems": 80,
             "type": "array",

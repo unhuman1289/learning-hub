@@ -5714,6 +5714,46 @@
                 ],
                 "additionalProperties": false
               },
+              "intent": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "purpose": {
+                        "type": "string",
+                        "const": "knowledge"
+                      },
+                      "targetLanguage": {
+                        "type": "null"
+                      }
+                    },
+                    "required": [
+                      "purpose",
+                      "targetLanguage"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "purpose": {
+                        "type": "string",
+                        "const": "language"
+                      },
+                      "targetLanguage": {
+                        "type": "string",
+                        "minLength": 2,
+                        "maxLength": 35
+                      }
+                    },
+                    "required": [
+                      "purpose",
+                      "targetLanguage"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
               "goal": {
                 "type": "string",
                 "maxLength": 2000

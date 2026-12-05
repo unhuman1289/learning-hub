@@ -2,7 +2,7 @@ import {coverageState,stepQuery} from '../../roadmap/coverage.ts';
 import {listSteps} from '../../roadmap/store.ts';
 import {decideNext,roadmapSignals} from '../../roadmap/progress.ts';
 import { itemPolicy, listeningLanguage } from "../../subjects/item-kinds.ts";
-import {frameworks,inferFramework} from '../../roadmap/frameworks.ts';
+import {frameworkFor,frameworks,inferFramework} from '../../roadmap/frameworks.ts';
 import { contextExcerpt } from '../../knowledge/service.ts';
 import { DAILY_LESSON_MINUTES, EXTRA_LESSON_MINUTES, decideAdaptivePlan } from '../adaptive.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
@@ -79,7 +79,13 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       sensitivity = s.sensitivity as 'normal' | 'clinical' | 'child_dev',
       data = await skillContext(db, job.learner_id, id);
     const steps=await listSteps(db,job.learner_id,id);
-    const framework = s.framework ? JSON.parse(String(s.framework)) as ReturnType<typeof inferFramework> : inferFramework(String(s.title),String(s.opening_brief??s.goal??""),String(s.curriculum??""));
+    const { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, itemKinds } = JSON.parse(String(s.limits));
+    const opening = job.purpose === 'initial' && s.status === 'setup' && s.setup_protocol === 2
+      ? { protocol: 2, title: safeText(s.opening_title ?? s.title, sensitivity), goal: safeText(s.opening_brief ?? '', sensitivity),
+          frameworkLocked: Boolean(s.framework), explicitItemKinds: Boolean(itemKinds) }
+      : null;
+    const framework = s.framework ? JSON.parse(String(s.framework)) as ReturnType<typeof inferFramework> :
+      opening ? frameworkFor({key:'milestones'}, '', '', '') : inferFramework(String(s.title),String(s.opening_brief??s.goal??""),String(s.curriculum??""));
     const lang = listeningLanguage(framework.key);
     const legacyRoadmap=JSON.parse(String(s.roadmap??'[]'));
     if (job.adaptive) {
@@ -169,8 +175,8 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       SELECT *,row_number() OVER (PARTITION BY lesson_id ORDER BY updated_at DESC,created_at DESC,submission_id DESC) AS position
       FROM lesson_reflections WHERE learner_id=? AND subject_id=?
     ) WHERE position=1 ORDER BY updated_at DESC,created_at DESC,submission_id DESC LIMIT 10`).bind(job.learner_id,id).all<Record<string,unknown>>();
-    const { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, itemKinds } = JSON.parse(String(s.limits));
     list.push({
+      ...(opening ? { opening } : {}),
       framework: {key:framework.key,label:safeText(framework.label,sensitivity),
         ...(framework.levelFrom?{levelFrom:safeText(framework.levelFrom,sensitivity)}:{}),
         ...(framework.levelTo?{levelTo:safeText(framework.levelTo,sensitivity)}:{})},

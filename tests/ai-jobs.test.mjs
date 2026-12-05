@@ -1610,6 +1610,180 @@ test('the first saved lesson activates a new notebook and its nightly schedule',
   db.sqlite.close();
 });
 
+function notebookOpeningResult(context, intent, framework) {
+  const lesson = { ...structuredClone(fixture), kind: 'diagnostic' };
+  const result = plan(context, lesson);
+  const subject = result.subjects[0];
+  const base = subject.skillChanges[0];
+  const skills = Array.from({length: 8}, (_, index) => ({
+    ...base, key:'step-' + (index + 1), name:'Kỹ năng ' + (index + 1), pathOrder:index + 1,
+  }));
+  const ref = skill => 'key:' + skill.key;
+  subject.skillChanges = skills;
+  subject.openingSteps = skills.slice(0,5).map((skill,index) => ({
+    title:'Bước ' + (index + 1),objective:'Vận dụng kỹ năng ' + (index + 1),
+    situation:'Tình huống thử',skills:[ref(skill)],requires:[],band:2,kind:'new',
+  }));
+  subject.notebookSetup = {template:'skill',goal:'Mục tiêu thử',level:'',curriculum:'',instructions:'',framework:{key:framework},intent};
+  lesson.targetSkills = skills.slice(0,5).map(ref);
+  lesson.reasonRefs = [ref(skills[0])];
+  lesson.items.forEach((item,index) => {
+    const current = ref(skills[index % 5]);
+    item.skills = [current];
+    if (item.rubric) item.rubric = item.rubric.map(criterion => ({...criterion,skill:current}));
+  });
+  return result;
+}
+
+test('classified openings persist purpose, locale, and the diagnostic from the same initial result', async t => {
+  const { readNotebookBook } = await import('../lib/lesson-v2/notebook-book.ts');
+  for (const [title, goal, purpose, targetLanguage, framework] of [
+    ['Giao tiếp', 'Học tiếng Đức để đặt lịch ở Áo', 'language', 'de-AT', 'de-cefr'],
+    ['Deutsch tim mạch', 'Đọc tài liệu tiếng Đức để học kiến thức tim mạch', 'knowledge', null, 'milestones'],
+    ['Nói chuyện ở chợ', 'Luyện nói tiếng Trung và đọc chữ phồn thể', 'language', 'zh-Hant-TW', 'zh-hsk'],
+    ['Nhật ký', 'Luyện đọc tiếng Nhật', 'language', 'ja-JP', 'milestones'],
+    ['Dự án mới', 'Muốn thử một chủ đề mới', 'knowledge', null, 'milestones'],
+  ]) await t.test(title, async t => {
+    const db = seed();
+    t.after(() => db.sqlite.close());
+    const created = await openNotebook(db, {}, learner, learner,
+      parseSubjectInput({title, goal, learningPurpose:'language', targetLanguage:'en-US'}), now, {classifyOnOpen:true});
+    assert.equal(created.setupProtocol, 2);
+    assert.equal(created.learningPurpose, null);
+    assert.equal(created.targetLanguage, null);
+    const status = () => db.sqlite.prepare('SELECT * FROM subjects WHERE id=?').get(created.id);
+    assert.equal((await readNotebookBook(db, learner, created.id, status(), 'status', 0)).setupState, 'pending');
+    assert.throws(() => db.sqlite.prepare("UPDATE subjects SET status='active' WHERE id=?").run(created.id), /Classified notebook needs/);
+    const renamed = title + ' (đã đổi tên)';
+    await updateSubject(db, learner, created.id, {revision:0, title:renamed}, now);
+    const job = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE purpose='initial' AND subject_id=?").get(created.id);
+    const olderRunner = {...input, jobId: job.id, capabilities:['lesson-v3','roadmap-v2']};
+    assert.deepEqual(await leaseJobs(db, client, olderRunner, 'test', now), []);
+    const [lease] = await leaseJobs(db, client, {...olderRunner, capabilities:[...olderRunner.capabilities,'notebook-intent-v2']}, 'test', now);
+    const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
+    assert.deepEqual(context.subjects[0].opening, {protocol:2,title,goal,frameworkLocked:false,explicitItemKinds:false});
+    assert.equal(context.subjects[0].framework.key, 'milestones');
+    const result = notebookOpeningResult(context, {purpose,targetLanguage:targetLanguage?.toLowerCase() ?? null}, framework);
+    const invalid = structuredClone(result);
+    invalid.subjects[0].notebookSetup.intent = {purpose:'language', targetLanguage:'not_a_locale'};
+    const dryRun = body => applyResult(db, client, job.id, lease.leaseToken, body, true, now);
+    assert.equal((await dryRun(invalid)).status, 422);
+    delete invalid.subjects[0].notebookSetup.intent;
+    assert.equal((await dryRun(invalid)).status, 422);
+    const wrongFramework = structuredClone(result);
+    wrongFramework.subjects[0].notebookSetup.framework.key = 'en-cefr';
+    assert.equal((await dryRun(wrongFramework)).status, 422);
+    const dry = await dryRun(result);
+    assert.equal(dry.status, 200, JSON.stringify(dry));
+    assert.equal(status().learning_purpose, null);
+    assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE subject_id=?").get(created.id).n, 0);
+    const finish = () => applyResult(db, client, job.id, lease.leaseToken, result, false, now);
+    if (targetLanguage === 'de-AT') {
+      const originalBatch = db.batch;
+      const simulateMissingItem = t.mock.method(db, 'batch', statements => {
+        if (!statements.some(statement => statement.sql.includes('n.learning_purpose=?'))) return originalBatch(statements);
+        const firstItem = statements.findIndex(statement => statement.sql.includes('INSERT INTO lesson_items'));
+        assert.notEqual(firstItem, -1);
+        return originalBatch(statements.filter((_,index) => index !== firstItem));
+      });
+      await assert.rejects(finish(), {status:409});
+      simulateMissingItem.mock.restore();
+      assert.equal(status().status, 'setup');
+      assert.equal(status().learning_purpose, null);
+      assert.equal(db.sqlite.prepare("SELECT count(*) n FROM skills WHERE subject_id=?").get(created.id).n, 0);
+      assert.equal(db.sqlite.prepare("SELECT count(*) n FROM roadmap_steps WHERE subject_id=?").get(created.id).n, 0);
+    }
+    const saved = await finish();
+    assert.equal(saved.status, 200, JSON.stringify(saved));
+    assert.equal(status().status, 'active');
+    assert.equal(status().title, renamed);
+    assert.equal(status().learning_purpose, purpose);
+    assert.equal(status().target_language, targetLanguage);
+    assert.equal(JSON.parse(status().framework).key, framework);
+    assert.equal((await readNotebookBook(db, learner, created.id, status(), 'status', 0)).setupState, null);
+    const lesson = db.sqlite.prepare("SELECT id FROM learning_lessons WHERE subject_id=? AND slot='primary' AND kind='diagnostic'").get(created.id);
+    assert.deepEqual(saved.outcome.subjects[0].lessonIds, [lesson.id]);
+    assert.deepEqual((await finish()).outcome, saved.outcome);
+    if (targetLanguage === 'de-AT') {
+      const { createBackup } = await import('../lib/backup-store.ts');
+      const { buildRestoreSql } = await import('../lib/backup-contract.mjs');
+      const snapshot = await createBackup(db, learner, now);
+      const restored = memoryDb();
+      t.after(() => restored.sqlite.close());
+      restored.sqlite.exec(buildRestoreSql(snapshot));
+      const restoredSubject = restored.sqlite.prepare('SELECT * FROM subjects WHERE id=?').get(created.id);
+      assert.deepEqual(restoredSubject, status());
+      assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE id=?').get(lesson.id).n, 1);
+      const missingDiagnostic = {...snapshot,tables:{...snapshot.tables,learning_lessons:[],lesson_items:[]}};
+      const invalidRestore = memoryDb();
+      t.after(() => invalidRestore.sqlite.close());
+      assert.throws(() => invalidRestore.sqlite.exec(buildRestoreSql(missingDiagnostic)), /Classified notebook needs/);
+    }
+  });
+});
+
+test('classified setup recovers missing dispatch, makes one provider call and keeps invalid output as an error', async t => {
+  const { consumeOpenAi } = await import('../build/openai-queue.ts');
+  const { readNotebookBook } = await import('../lib/lesson-v2/notebook-book.ts');
+  const db = seed();
+  t.after(() => db.sqlite.close());
+  t.mock.timers.enable({ apis:['Date'], now });
+  const created = await createSubject(db, learner, learner,
+    parseSubjectInput({title:'Nghe và nói',goal:'Học tiếng Trung'}), now, {classifyOnOpen:true});
+  const subjectRow = () => db.sqlite.prepare('SELECT * FROM subjects WHERE id=?').get(created.id);
+  const state = () => readNotebookBook(db, learner, created.id, subjectRow(), 'status', 0);
+  assert.equal((await state()).initial, null);
+  assert.equal((await state()).setupState, 'pending');
+  await recoverInitialPlans(db, {}, now);
+  await recoverInitialPlans(db, {}, now);
+  const jobs = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE purpose='initial' AND subject_id=?").all(created.id);
+  assert.equal(jobs.length, 1);
+  const [job] = jobs;
+  const oldReservation = db.sqlite.prepare('UPDATE ai_jobs SET openai_calls=openai_calls+1 WHERE id=? AND openai_calls<2');
+  assert.throws(() => oldReservation.run(job.id), /Classified notebook call requires compatible context/);
+  let calls = 0, ack = 0;
+  const message = {body:{jobId:job.id},ack:()=>ack++,retry:()=>assert.fail('unexpected queue retry')};
+  const run = env => consumeOpenAi({messages:[message]}, env, () => 'Synthetic prompt', async (_url, request) => {
+    calls++;
+    const provider = JSON.parse(request.body);
+    const prompt = JSON.stringify(provider.input);
+    assert.match(prompt, /Học tiếng Trung/);
+    assert.match(prompt, /notebookSetup/);
+    const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
+    const result = notebookOpeningResult(context, {purpose:'language',targetLanguage:'malformed_locale'}, 'zh-hsk');
+    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+  });
+  const env = { DB:db,OPENAI_ENABLED:'false',OPENAI_API_KEY:'synthetic-fixture' };
+  await run(env);
+  assert.equal(calls, 0);
+  env.OPENAI_ENABLED = 'true';
+  await run(env);
+  await run(env);
+  assert.equal(calls, 1);
+  assert.equal(ack, 3);
+  assert.equal((await readJob(db, job.id)).status, 'failed');
+  assert.equal(db.sqlite.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').get(job.id).openai_calls, 1);
+  assert.throws(() => oldReservation.run(job.id), /Classified notebook call requires compatible context/);
+  assert.equal(subjectRow().learning_purpose, null);
+  assert.equal(subjectRow().status, 'setup');
+  assert.equal((await state()).setupState, 'error');
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE subject_id=?").get(created.id).n, 0);
+});
+
+test('classified setup does not re-lease a call reserved by an expired Worker', async t => {
+  const db = seed();
+  t.after(() => db.sqlite.close());
+  const created = await openNotebook(db, {}, learner, learner,
+    parseSubjectInput({title:'Ngữ pháp tiếng Đức',goal:'Học tiếng Đức'}), now, {classifyOnOpen:true});
+  const [lease] = await leaseJobs(db, {...client,id:'openai-staging'}, {
+    ...input,subjectIds:[created.id],capabilities:['lesson-v3','roadmap-v2','notebook-intent-v2'],
+  }, 'test', now);
+  db.sqlite.prepare('UPDATE ai_jobs SET openai_calls=1 WHERE id=?').run(lease.jobId);
+  await maintainJobs(db, new Date(+now + 3600001));
+  assert.equal((await readJob(db, lease.jobId)).status, 'failed');
+  assert.equal(db.sqlite.prepare('SELECT learning_purpose FROM subjects WHERE id=?').get(created.id).learning_purpose, null);
+});
+
 test('v3 planning requires runner support and does not write a new lesson after item kinds change', async () => {
   const db = seed();
   try {
@@ -2255,7 +2429,7 @@ test('identical submissions straddling midnight replay the saved outcome',async 
   const waiting=new Promise(resolve=>{reached=resolve;});const resume=new Promise(resolve=>{release=resolve;});
   db.prepare=sql=>{
     const statement=prepare(sql);
-    if(!intercepted && sql.includes('SELECT revision,status,system_kind,framework,legacy_track FROM subjects')) {
+    if(!intercepted && sql.startsWith('SELECT revision,status,system_kind,framework,legacy_track') && sql.includes('FROM subjects WHERE id=? AND learner_id=?')) {
       intercepted=true;const first=statement.first.bind(statement);
       statement.first=async()=>{reached();await resume;return first();};
     }

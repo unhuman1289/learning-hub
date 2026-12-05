@@ -10,6 +10,7 @@ import { applyResult } from '../lib/ai-jobs/result.ts';
 import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, DailyContextChanged, dailyContextChangedMessage, finishStaleDailyLease } from '../lib/ai-jobs/daily-context.ts';
 import { ApiError } from '../lib/api-error.ts';
 import { failLeasedJob, heartbeat, leasedJob, leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
+import { notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
 import { aiSubjectEnabled, aiSubjects } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
 import { dispatchLinkedAssessment, openAiLeaseClientId } from '../lib/ai-jobs/assessment-recovery.ts';
@@ -79,7 +80,7 @@ export async function failExpiredOpenAiJobs(db: NonNullable<Cloudflare.Env['DB']
     db.prepare(`UPDATE ai_jobs SET status='failed',error='Không hoàn tất được công việc sau khi gọi AI.',
       finished_at=?,updated_at=?,lease_token_sha256=NULL,lease_expires_at=NULL
       WHERE status='leased' AND lease_client_id=? AND lease_expires_at<=?
-        AND openai_calls>=2 AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`)
+        AND openai_calls>=${openAiCallLimitSql('ai_jobs')} AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`)
       .bind(stamp, stamp, client.id, stamp),
   ]);
 }
@@ -130,7 +131,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const tts = job.kind === 'plan' && ttsSubjectIds.includes(job.subject_id);
       const [lease] = await leaseJobs(db, client, {
         kinds: [job.kind], subjectIds: [job.subject_id], jobId: id, max: 1,
-        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', 'vision', ...(tts ? ['tts'] : [])],
+        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, 'vision', ...(tts ? ['tts'] : [])],
         ...(tts ? { ttsVoices: openAiGermanVoices } : {}),
         runner: { name: 'openai-staging', version: '1', model: 'openai' },
       }, 'staging');
@@ -150,13 +151,13 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         component: 'openai-queue-tts', jobId: id, leaseCount: active.lease_count, event, ...details,
       }));
       const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, beforeFetch: async () => {
-        const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1 WHERE id=? AND openai_calls<2
+        const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1 WHERE id=? AND openai_calls<${openAiCallLimitSql('ai_jobs')}
           AND status='leased' AND lease_token_sha256=? AND ?=1
           ${checkPlan ? 'AND ' + dailyContextMatchesSql : ''}`)
           .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...(checkPlan ? dailyContextBindings(active.learning_day) : [])).run();
         if (!counted.meta.changes) {
           await checkPlan?.();
-          throw new Error('Đã hết giới hạn 2 lần gọi hoặc quyền sử dụng đã thay đổi.');
+          throw new Error('Đã hết số lượt gọi hoặc quyền sử dụng đã thay đổi.');
         }
       } });
       const snapshot = JSON.parse(active.context_snapshot!);

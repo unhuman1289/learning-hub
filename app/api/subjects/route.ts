@@ -44,7 +44,7 @@ export async function POST(req: Request) {
     }
     if (input.limits.itemKinds && user.role !== 'admin')
       return Response.json({ error: 'Chỉ quản trị viên có thể đổi dạng câu.' }, { status: 403, headers });
-    const subject = await openNotebook(db, env, learnerId, user.id, input);
+    const subject = await openNotebook(db, env, learnerId, user.id, input, new Date(), { classifyOnOpen: true });
     return Response.json({ subject }, { status: 201, headers });
   } catch (error) {
     return apiFailure(error, 'Chưa mở được sổ mới.', headers);

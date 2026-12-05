@@ -97,8 +97,13 @@ test('backups carry the new tables and older format-3 snapshots still restore', 
     tables[table] = copy.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map((row) => ({ ...row }));
   }
   const restored = memoryDb({ through: "0025" }).sqlite;
-  restored.exec(read('0032_tutor.sql') + read('0041_tutor_address.sql'));
+  restored.exec(read('0032_tutor.sql') + read('0041_tutor_address.sql') + read('0045_notebook_intent.sql'));
   restored.exec(buildRestoreSql({ format: 3, tables }));
-  for (const [table, rows] of Object.entries(tables)) assert.deepEqual(restored.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map((row) => ({ ...row })), rows, table);
+  for (const [table, rows] of Object.entries(tables)) {
+    const expected = table === 'subjects' ? rows.map(row => ({
+      ...row, opening_title:null, setup_protocol:1, learning_purpose:null, target_language:null,
+    })) : rows;
+    assert.deepEqual(restored.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row => ({ ...row })), expected, table);
+  }
   copy.close(); restored.close();
 });

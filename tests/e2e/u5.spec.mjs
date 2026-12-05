@@ -179,7 +179,15 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   const fixture = JSON.parse(await readFile('fixtures/lessons/deutsch-modalverb.json', 'utf8'));
   fixture.items[0].audio = { lang: 'de-DE', rate: 0.8, maxPlays: 3, transcript: 'never',
     lines: [{ speaker: 'a', text: 'Guten Morgen.' }] };
-  const results = await runFake({ baseUrl: origin.replace('127.0.0.1', 'localhost'), credentials, fixture });
+  await expect(page.getByRole('status').filter({hasText:'Đang chuẩn bị bài đầu tiên.'})).toBeVisible();
+  const results = await runFake({
+    baseUrl: origin.replace('127.0.0.1', 'localhost'), credentials, fixture,
+    openingFixture: {framework:{key:'de-cefr'},intent:{purpose:'language',targetLanguage:'de-DE'}},
+  });
+  const notebookRoute = new URL(page.url()).searchParams.get('sach');
+  const opened = await (await page.request.get('/api/subjects/' + notebookRoute + '?view=book')).json();
+  expect(opened.subject).toMatchObject({status:'active',learningPurpose:'language',targetLanguage:'de-DE'});
+  expect(opened.book.setupState).toBeNull();
   const [savedLesson] = results.flatMap(result => result.outcome?.subjects?.flatMap(subject => subject.lessonIds) ?? []);
   expect(savedLesson).toBeTruthy();
   const response = await page.request.get('/api/lessons/' + savedLesson);

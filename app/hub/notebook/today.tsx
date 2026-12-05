@@ -33,7 +33,8 @@ export function NotebookToday({ subject, book, action, today, showingReview, lea
           {action.label} <span aria-hidden="true">→</span>
         </RouteLink>}
       </div> : <p role="status" className={pencil + " flex items-center gap-2"}>
-        {writing ? <><SketchIcon name="hourglass" size={20} />Bài hôm nay đang được soạn.</>
+        {book.setupState === "pending" ? <><SketchIcon name="hourglass" size={20} />Đang chuẩn bị bài đầu tiên.</>
+          : writing ? <><SketchIcon name="hourglass" size={20} />Bài hôm nay đang được soạn.</>
           : book.setup ? "Chưa lưu được bài đầu tiên." : "Bạn đã xong phần hôm nay."}
       </p>}
       {!!extras.length && <details className="mt-3"><summary className="min-h-11 cursor-pointer content-center font-hand text-lg text-accent-paper">{extras.some(row => row.slot === "primary") ? "Bài khác" : "Bài luyện thêm"} · {extras.length}</summary>

@@ -24,6 +24,7 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
   const [busy, setBusy] = useState(false);
+  const creating = useRef(false);
   const [error, setError] = useState("");
 
   function switchNotebookType() {
@@ -35,7 +36,8 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
   const canSubmit = usePrepared ? !!selectedTrack : !!title.trim() && !!goal.trim();
 
   async function submit() {
-    if (busy || !canSubmit) return;
+    if (creating.current || !canSubmit) return;
+    creating.current = true;
     setBusy(true);
     setError("");
     const input: NewSubject = usePrepared
@@ -46,6 +48,7 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
       onCreated(created);
     } catch (cause) {
       setError((cause as Error).message);
+      creating.current = false;
       setBusy(false);
     }
   }

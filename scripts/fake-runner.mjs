@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { uploadPlanAudio } from '../lib/ai/upload-plan-audio.mjs';
+import { notebookIntentCapability } from '../lib/subjects/intent.ts';
 import { pathToFileURL } from 'node:url';
 // Deterministic test runner only. Its server client MUST be restricted with learnerIds to QA accounts.
-export function fakeResult(context, fixture) {
+export function fakeResult(context, fixture, openingFixture) {
   const usage = { model: 'none', inputTokens: 0, outputTokens: 0, ms: 0 };
   if (context.contract === 'assess-context/1')
     return {
@@ -60,7 +61,25 @@ export function fakeResult(context, fixture) {
           skillChanges.push({ op: 'add', key, name: 'QA ' + key, description: 'Dữ liệu thử', pathOrder: skillChanges.length, prerequisites: [] });
         }
       }
+      let opening = {};
+      if (s.opening && assign) {
+        if (!openingFixture) throw Error('A classified opening needs an explicit synthetic intent fixture.');
+        const steps = lesson.items.map((item, index) => {
+          const key = 'key:' + skillChanges[index].key;
+          item.skills = [key];
+          if (item.rubric) item.rubric = item.rubric.map(criterion => ({...criterion,skill:key}));
+          return {title:'Bước QA ' + (index + 1),objective:'Mục tiêu QA ' + (index + 1),situation:'Dữ liệu thử',
+            skills:[key],requires:[],kind:'new',band:1};
+        });
+        lesson.targetSkills = steps.flatMap(step => step.skills);
+        lesson.reasonRefs = lesson.targetSkills.slice(0, 1);
+        opening = {
+          openingSteps: steps,
+          notebookSetup: {template:'skill',goal:'Mục tiêu QA',level:'',curriculum:'',instructions:'',...openingFixture},
+        };
+      }
       return {
+        ...opening,
         subjectId: s.subjectId,
         expectedRevision: s.revision,
         expectedOpenPrimaryLessonId: s.slot.openPrimaryLessonId,
@@ -102,7 +121,7 @@ function renderSample(audio, voices) {
   return readFileSync(new URL(`../tests/fixtures/audio/${audio.lang}-${variant}.m4a`, import.meta.url));
 }
 
-export async function runFake({ baseUrl, credentials, fixture, max = 5, fetcher = fetch }) {
+export async function runFake({ baseUrl, credentials, fixture, openingFixture, max = 5, fetcher = fetch }) {
   const url = new URL(baseUrl);
   if (!((url.protocol === 'http:' && url.hostname === 'localhost') || url.origin === 'https://learning-hub-staging.tranvu-812.workers.dev'))
     throw Error('Fake runner refuses production or unknown hosts.');
@@ -132,8 +151,8 @@ export async function runFake({ baseUrl, credentials, fixture, max = 5, fetcher 
     const leased = await call('/jobs/lease', 'POST', {
         kinds: ['assess', 'plan'],
         max: 1,
-        ...(url.hostname === 'localhost' || tts
-          ? { capabilities: ['lesson-v3', 'adaptive-plan', 'local-grading', ...(tts ? ['tts'] : [])] } : {}),
+        ...(url.hostname === 'localhost' || tts || openingFixture
+          ? { capabilities: ['lesson-v3', 'adaptive-plan', 'local-grading', ...(openingFixture ? ['roadmap-v2', notebookIntentCapability] : []), ...(tts ? ['tts'] : [])] } : {}),
         ...(tts ? { ttsVoices } : {}),
         runner: { name: 'h5-fake-runner', version: '1', model: 'none' },
       }),
@@ -144,7 +163,7 @@ export async function runFake({ baseUrl, credentials, fixture, max = 5, fetcher 
       await call('/jobs/' + job.jobId + '/fail', 'POST', { error: 'QA scope mismatch', retryable: true }, job.leaseToken);
       throw Error('Fake runner refuses non-QA learner.');
     }
-    const result = fakeResult(context, fixture);
+    const result = fakeResult(context, fixture, openingFixture);
     if (tts && job.kind === 'plan') {
       if (!context.tts) throw Error('Hub did not accept test TTS capabilities.');
       const hub = { putBinary: (lease, hash, bytes, spec) =>

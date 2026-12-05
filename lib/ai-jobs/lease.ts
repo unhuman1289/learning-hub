@@ -7,6 +7,7 @@ import { sha256Hex, type AutomationClient } from '../auth/automation.ts';
 import { buildPlanContext } from './context/plan.ts';
 import { AssessmentContextTooLarge, buildAssessContext } from './context/assess.ts';
 import type { Job } from './context/common.ts';
+import { notebookIntentCapability, openAiCallLimitSql } from '../subjects/intent.ts';
 import { pendingPrimaryAssessmentSql } from './daily-context.ts';
 import { AmbiguousRubricError } from './apply/rubric.ts';
 export async function readJob(db: EvidenceDb, id: string) {
@@ -30,7 +31,7 @@ export async function maintainJobs(db: EvidenceDb, now = new Date()) {
     db.prepare(`UPDATE ai_jobs SET status='failed',error='Không hoàn tất được công việc sau khi gọi AI.',
       finished_at=?,updated_at=?,lease_token_sha256=NULL,lease_expires_at=NULL
       WHERE status='leased' AND lease_client_id='openai-staging' AND lease_expires_at<=?
-      AND openai_calls>=2 AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`).bind(stamp, stamp, stamp),
+      AND openai_calls>=${openAiCallLimitSql('ai_jobs')} AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`).bind(stamp, stamp, stamp),
     db
       .prepare("UPDATE ai_jobs SET status='expired',finished_at=?,updated_at=? WHERE status IN ('queued','leased') AND expires_at<=? AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)")
       .bind(stamp, stamp, stamp),
@@ -60,6 +61,8 @@ export async function leaseJobs(
   const languages = Object.keys(input.ttsVoices ?? {}) as NonNullable<PlanContext['tts']>['languages'];
   const tts = input.capabilities?.includes('tts') && input.ttsVoices && languages.length
     ? { languages, voices: input.ttsVoices } : undefined;
+  const roadmapV2 = input.capabilities?.includes('roadmap-v2') ?? false;
+  const supportsNotebookIntent = roadmapV2 && input.capabilities?.includes(notebookIntentCapability);
   const vision = input.capabilities?.includes('vision') && client.scopes.includes('attachments:read') ? 1 : 0;
   const packageFilter = input.capabilities?.includes('lesson-v3') ? '' : `
     AND kind<>'plan'
@@ -78,6 +81,9 @@ export async function leaseJobs(
     const job = await db
       .prepare(
         `UPDATE ai_jobs SET status='leased',learning_day=CASE WHEN kind='plan' AND purpose<>'daily' THEN ? ELSE learning_day END,lease_client_id=?,lease_token_sha256=?,lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',?,CASE WHEN kind='plan' THEN '+60 minutes' ELSE '+10 minutes' END),lease_count=lease_count+1,context_snapshot=NULL,context_hash=NULL,runner=?,updated_at=? WHERE id=(SELECT id FROM ai_jobs WHERE status='queued' AND kind IN (${placeholders(kinds)}) AND purpose IN (${placeholders(purposes)}) AND trigger IN (${placeholders(triggers)}) AND expires_at>? AND needs_vision<=? AND (adaptive=0 OR (kind='plan' AND ?=1) OR (kind='assess' AND purpose='submission' AND ?=1) OR (kind='assess' AND purpose='recheck' AND ?=1)) AND NOT (purpose='request' AND trigger='deferred' AND learning_day>=? AND created_at=updated_at AND EXISTS (SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id AND r.kind='extra_practice')) ${client.learnerIds ? 'AND learner_id IN (SELECT value FROM json_each(?))' : ''} ${input.subjectIds ? 'AND subject_id IN (' + placeholders(input.subjectIds) + ')' : ''} ${input.textOnly ? `AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.learner_id=ai_jobs.learner_id AND a.attachment_ids<>'[]' AND (a.submission_id=ai_jobs.ref_id OR a.id=(SELECT attempt_id FROM disputes WHERE id=ai_jobs.ref_id AND learner_id=ai_jobs.learner_id)))` : ''} ${input.jobId ? 'AND id=?' : ''} ${input.excludeSubjectIds?.length ? 'AND (subject_id IS NULL OR subject_id NOT IN (SELECT value FROM json_each(?)))' : ''} ${packageFilter}
+          AND (?=1 OR NOT (kind='plan' AND purpose='initial' AND EXISTS(
+            SELECT 1 FROM subjects s WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.setup_protocol=2
+          )))
           AND NOT (kind='plan' AND purpose='daily' AND ${pendingPrimaryAssessmentSql})
           ORDER BY priority DESC,created_at,id LIMIT 1) AND status='queued' RETURNING *`,
       )
@@ -101,11 +107,12 @@ export async function leaseJobs(
         ...(input.subjectIds ?? []),
         ...(input.jobId ? [input.jobId] : []),
         ...(input.excludeSubjectIds?.length ? [JSON.stringify(input.excludeSubjectIds)] : []),
+        Number(!!supportsNotebookIntent),
       )
       .first<Job>();
     if (!job) break;
     try {
-      const context = job.kind === 'plan' ? await buildPlanContext(db, job, environment, input.capabilities?.includes('roadmap-v2') ?? false, tts) : await buildAssessContext(db, job, environment, now);
+      const context = job.kind === 'plan' ? await buildPlanContext(db, job, environment, roadmapV2, tts) : await buildAssessContext(db, job, environment, now);
       const changed = await db
         .prepare("UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=? AND status='leased' AND lease_token_sha256=?")
         .bind(JSON.stringify(context), context.contextHash, job.id, hash)

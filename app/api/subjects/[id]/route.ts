@@ -51,7 +51,7 @@ export async function GET(req: Request, context: Context) {
       const summary = { ...overview, report: { ...report, progress }, progress };
       if (view === 'book') {
         const [book, history, requests, today] = await Promise.all([
-          readNotebookBook(db, learnerId, id, { status: subject.status, legacy_track: subject.legacyTrack }, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
+          readNotebookBook(db, learnerId, id, { status: subject.status, legacy_track: subject.legacyTrack, setup_protocol: subject.setupProtocol }, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
           readNotebookLessons(db, learnerId, id, true, 0),
           user.id === learnerId && subject.status === 'active' ? listRequests(db, learnerId, id) : [],
           subject.status === 'active' ? todayForNotebook(db, learnerId, id, now) : [],
