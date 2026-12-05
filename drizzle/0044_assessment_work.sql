@@ -73,3 +73,11 @@ CREATE TABLE submission_skill_scan (
   cursor_id TEXT NOT NULL,
   finished INTEGER NOT NULL DEFAULT 0 CHECK (finished IN (0,1))
 );
+
+-- On return from a rollback, admit evidence saved by the prior Worker during
+-- its own recent window. Never reuse the previous transition's completed cursor.
+CREATE TRIGGER reset_skill_scan_on_reopen
+AFTER DELETE ON assessment_rollback_fence
+BEGIN
+  DELETE FROM submission_skill_scan WHERE id=1;
+END;

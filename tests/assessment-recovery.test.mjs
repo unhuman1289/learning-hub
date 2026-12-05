@@ -582,8 +582,8 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
   assert.equal(n(db, 'submissions'), 2);
 });
 
-test('a canonical job saves the remaining grade when a legacy attempt changes just before apply', async t => {
-  const { db, lesson } = await setup(t);
+test('a canonical job keeps the valid grade through successive supersessions in both apply batches', async t => {
+  const { db, lesson, env } = await setup(t);
   const old = 'subm_unlinked_job', newer = 'subm_newer_job';
   const insertSubmission = db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
     VALUES(?,?,?,'guided',?,?,'deferred',?)`);
@@ -599,46 +599,59 @@ test('a canonical job saves the remaining grade when a legacy attempt changes ju
   const kept = add(151, old, 'i3', 1);
   const replacedAfter = add(152, old, 'i5', 1);
   add(153, newer, 'i2', 2);
+  const replacedDuringFallback = add(155, old, 'i4', 1);
+  db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+    VALUES('sk_fallback',?,?,'fallback','Synthetic skill','active','user',?,?)`).run(subject, learner, start.toISOString(), start.toISOString());
+  db.sqlite.prepare(`UPDATE attempts SET skill_ids='["sk_fallback"]' WHERE id=?`).run(kept);
   const canonical = await enqueue(db, {}, { learnerId: learner, kind: 'assess', purpose: 'submission', subjectId: subject, refId: old }, start);
-  const client = {
-    id: 'legacy-worker-fixture', scopes: ['jobs:assess'], purposes: ['submission'],
-    triggers: ['on_demand', 'deferred'], learnerIds: [learner],
-  };
-  const [lease] = await leaseJobs(db, client, {
-    kinds: ['assess'], capabilities: ['lesson-v3'], max: 1,
-    runner: { name: 'synthetic', version: '1', model: 'none' },
-  }, 'test', start);
-  assert.equal(lease.jobId, canonical.id);
-  const context = JSON.parse((await readJob(db, lease.jobId)).context_snapshot);
-  assert.deepEqual(context.attempts.map(a=>a.attemptId), [kept, replacedAfter]);
-  assert.equal(n(db, 'assessment_work'), 0);
+  db.sqlite.prepare(`INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at)
+    VALUES(?,1,0,'synthetic',?)`).run(subject, start.toISOString());
   const batch = db.batch;
   let applyBatches = 0;
   t.mock.method(db, 'batch', statements => {
-    if (statements.some(statement => statement.sql.includes('INSERT INTO ai_apply_guards'))) {
+    if (statements[0]?.sql.includes('UPDATE ai_jobs SET apply_token=')) {
       applyBatches++;
       if (applyBatches === 1) add(154, newer, 'i5', 2);
+      if (applyBatches === 2) add(156, newer, 'i4', 2);
     }
     return batch(statements);
   });
-  const grades = context.attempts.map(attempt=>({
-    attemptId: attempt.attemptId, result: 'correct', score: 1, rubricScores: attempt.rubric.map(r=>({
-      criterion: r.criterion, points: r.points, max: r.points,
-    })), feedback: 'Đúng trong bài thử.', correction: attempt.answer, errors: [], checkItem: null,
-  }));
-  const response = await applyResult(db, client, lease.jobId, lease.leaseToken, {
-    contract: 'assess-result/1', contextHash: context.contextHash, summary: 'Bản tóm tắt từ lượt cũ', grades,
-    diagnosis: [], masteryProposals: [], errorPatternUpdates: [], reviewProposals: [], recheckDecision: null,
-    usage: { model: 'none', inputTokens: 0, outputTokens: 0, ms: 0 },
-  }, false, start);
-  assert.equal(response.status, 200);
-  assert.equal(response.outcome.summary, '');
+  const { consumeOpenAi } = await import('../build/openai-queue.ts');
+  let calls = 0, acknowledgements = 0, leasedAttempts, workAtLease;
+  await consumeOpenAi({messages:[{
+    body: {jobId: canonical.id}, ack: () => acknowledgements++, retry: () => assert.fail('Unexpected retry'),
+  }]}, env, () => 'Synthetic assessment', async () => {
+    calls++;
+    const context = JSON.parse((await readJob(db, canonical.id)).context_snapshot);
+    leasedAttempts = context.attempts.map(a=>a.attemptId);
+    workAtLease = n(db, 'assessment_work');
+    const grades = context.attempts.map(attempt=>({
+      attemptId: attempt.attemptId, result: 'correct', score: 1, rubricScores: attempt.rubric.map(r=>({
+        criterion: r.criterion, points: r.points, max: r.points,
+      })), feedback: 'Đúng trong bài thử.', correction: attempt.answer, errors: [], checkItem: null,
+    }));
+    const result = {
+      contract: 'assess-result/1', contextHash: context.contextHash, summary: 'Bản tóm tắt từ lượt cũ', grades,
+      diagnosis: [], masteryProposals: [], errorPatternUpdates: [], reviewProposals: [], recheckDecision: null,
+    };
+    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+  });
+  const saved = await readJob(db, canonical.id);
+  assert.equal(calls, 1);
+  assert.deepEqual(leasedAttempts?.sort(), [kept, replacedAfter, replacedDuringFallback].sort());
+  assert.equal(workAtLease, 0);
+  assert.equal(acknowledgements, 1);
+  assert.equal(saved.status, 'succeeded', saved.error);
+  assert.equal(JSON.parse(saved.outcome).summary, '');
   assert.equal(applyBatches, 2, 'the first guarded transaction rolls back and the saved result is retried once');
   assert.equal(jobCount(db), 1);
   assert.equal(n(db, 'grades'), 1);
   const graded = db.sqlite.prepare('SELECT attempt_id FROM grades').get();
   assert.equal(graded.attempt_id, kept);
-  assert.ok(![replacedBefore,replacedAfter].includes(graded.attempt_id));
+  assert.ok(![replacedBefore,replacedAfter,replacedDuringFallback].includes(graded.attempt_id));
+  assert.equal(db.sqlite.prepare("SELECT skill_id FROM submission_skill_work WHERE submission_id=?").get(old).skill_id, 'sk_fallback');
+  assert.deepEqual(await recoverSkillsTick(db, start), { refreshed: 1, failed: 0 });
+  assert.equal(n(db, 'submission_skill_work'), 0);
 });
 
 test('rollback readiness reports expired unlinked attempts without enrolling them', async t => {
@@ -766,6 +779,44 @@ test('explicit replay repairs a saved older skill without enrolling historical s
   assert.equal(n(db, 'submission_skill_work'), 0);
   assert.equal(n(db, 'attempts'), 1);
   assert.equal(n(db, 'grades'), 1);
+});
+
+test('reopening after rollback scans new legacy evidence and recovers a large atomic pattern batch', async t => {
+  const { db, lesson, tick } = await setup(t);
+  await recoverSkillsTick(db, start);
+  const check = () => db.prepare(rollbackReadiness).first();
+  assert.equal((await check()).skill_scan_open, 0);
+  db.sqlite.exec('INSERT INTO assessment_rollback_fence(id) VALUES(1)');
+
+  // Use the previous writer's columns, so its saved attempts have no work row or seeded marker.
+  const resume = plus(start, 3600);
+  const stamp = resume.toISOString();
+  db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+    VALUES('skill_many_errors',?,?,'many','Synthetic skill','active','user',?,?)`).run(subject, learner, stamp, stamp);
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES('subm_prior_worker',?,?,'whole-lesson','legacy-key','legacy-hash','graded',?)`).run(learner, lesson, stamp);
+  const writeAttempt = db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,
+    answer,support,context,status,day,created_at,current_grade_id) VALUES(?,'subm_prior_worker',?,?,'i3',?,'["skill_many_errors"]',
+    'transform',?,'Wir üben.','none','lesson','graded','2026-03-28',?,?)`);
+  const writeGrade = db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,errors,created_at)
+    VALUES(?,?,'ai','incorrect',0,'Bài thử.',?,?)`);
+  for (let attempt = 1; attempt <= 150; attempt++) {
+    const attemptId = 'att_fixture_' + attempt;
+    const gradeId = 'gr_fixture_' + attempt;
+    const errors = Array.from({length: 4}, (_, index) => ({label: 'Lỗi ' + attempt + ' ' + index, category: 'unknown'}));
+    writeAttempt.run(attemptId, learner, lesson, subject, attempt, stamp, gradeId);
+    writeGrade.run(gradeId, attemptId, JSON.stringify(errors), stamp);
+  }
+  assert.equal(n(db, 'submission_skill_work'), 0);
+  db.sqlite.exec('DELETE FROM assessment_rollback_fence WHERE id=1');
+  assert.equal((await check()).skill_scan_open, 1, 'a previous transition cannot certify the next rollback');
+  tick(resume);
+  assert.deepEqual(await recoverSkillsTick(db, resume), { refreshed: 1, failed: 0 });
+  assert.equal(n(db, 'error_patterns'), 600);
+  assert.equal(n(db, 'submission_skill_work'), 0);
+  await recoverSkillsTick(db, resume);
+  assert.equal((await check()).skill_scan_open, 0);
+  assert.equal(n(db, 'grades'), 150);
 });
 
 test('queued expiry and succeeded without grade both release the repair lock', async t => {

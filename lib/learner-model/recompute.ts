@@ -253,20 +253,20 @@ export async function discoverRecentSubmissionSkills(db: EvidenceDb, now: Date) 
     .bind(scan.window_start, scan.window_end, scan.cursor_at, scan.cursor_id).all<{id:string;created_at:string}>();
   const last = results.at(-1);
   if (!last) {
-    await db.prepare('UPDATE submission_skill_scan SET finished=1 WHERE id=1 AND cursor_at=? AND cursor_id=?')
-      .bind(scan.cursor_at, scan.cursor_id).run();
+    await db.prepare('UPDATE submission_skill_scan SET finished=1 WHERE id=1 AND window_end=? AND cursor_at=? AND cursor_id=?')
+      .bind(scan.window_end, scan.cursor_at, scan.cursor_id).run();
     return;
   }
   await db.batch([
     db.prepare(`${enqueueGradedSkills} AND s.skill_recovery_seeded=0 AND a.submission_id IN (SELECT value FROM json_each(?))
-      AND EXISTS(SELECT 1 FROM submission_skill_scan WHERE id=1 AND finished=0 AND cursor_at=? AND cursor_id=?)`)
-      .bind(Math.floor(now.getTime()/1000), JSON.stringify(results.map(row=>row.id)), scan.cursor_at, scan.cursor_id),
+      AND EXISTS(SELECT 1 FROM submission_skill_scan WHERE id=1 AND finished=0 AND window_end=? AND cursor_at=? AND cursor_id=?)`)
+      .bind(Math.floor(now.getTime()/1000), JSON.stringify(results.map(row=>row.id)), scan.window_end, scan.cursor_at, scan.cursor_id),
     db.prepare(`UPDATE submissions SET skill_recovery_seeded=1
       WHERE skill_recovery_seeded=0 AND id IN (SELECT value FROM json_each(?))
-        AND EXISTS(SELECT 1 FROM submission_skill_scan WHERE id=1 AND finished=0 AND cursor_at=? AND cursor_id=?)`)
-      .bind(JSON.stringify(results.map(row=>row.id)), scan.cursor_at, scan.cursor_id),
-    db.prepare('UPDATE submission_skill_scan SET cursor_at=?,cursor_id=? WHERE id=1 AND finished=0 AND cursor_at=? AND cursor_id=?')
-      .bind(last.created_at, last.id, scan.cursor_at, scan.cursor_id),
+        AND EXISTS(SELECT 1 FROM submission_skill_scan WHERE id=1 AND finished=0 AND window_end=? AND cursor_at=? AND cursor_id=?)`)
+      .bind(JSON.stringify(results.map(row=>row.id)), scan.window_end, scan.cursor_at, scan.cursor_id),
+    db.prepare('UPDATE submission_skill_scan SET cursor_at=?,cursor_id=? WHERE id=1 AND finished=0 AND window_end=? AND cursor_at=? AND cursor_id=?')
+      .bind(last.created_at, last.id, scan.window_end, scan.cursor_at, scan.cursor_id),
   ]);
 }
 

@@ -14,6 +14,7 @@ import { promptHash } from '../../lesson-v2/store.ts';
 export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessContext, result: AssessResult, token: string, now: Date) {
   const errors: ValidationIssue[] = [],
     statements: ReturnType<EvidenceDb['prepare']>[] = [],
+    gradeWrites: ReturnType<EvidenceDb['prepare']>[] = [],
     gradeIds: string[] = [],
     skillIds = new Set<string>();
   const issue = (path: string, code: string, message: string) => errors.push({ path, code, message });
@@ -108,7 +109,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     const id = 'gr_' + crypto.randomUUID().replaceAll('-', '').slice(0, 20);
     gradeIds.push(id);
     // Current-grade NULL is rechecked in the same batch: an older lease cannot replace a new grade.
-    statements.push(
+    gradeWrites.push(
       db
         .prepare(
           `INSERT INTO grades(id,attempt_id,grader,job_id,result,score,rubric_scores,feedback,correction,errors,created_at) SELECT ?,?,'ai',?,?,?,?,?,?,?,? WHERE ${gate} AND EXISTS(SELECT 1 FROM attempts a WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL
@@ -131,7 +132,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
           job.learner_id,
         ),
     );
-    statements.push(
+    gradeWrites.push(
       db
         .prepare(
           `UPDATE attempts SET status='graded',current_grade_id=? WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL AND EXISTS(SELECT 1 FROM grades WHERE id=?) AND ${gate}`,
@@ -254,22 +255,29 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
   for (const p of result.errorPatternUpdates)
     if (!context.openErrorPatterns.some((e) => e.patternId === p.patternId) || p.evidenceAttemptIds.some((id) => !evidenceIds.has(id)))
       issue('/errorPatternUpdates', 'unknown_reference', 'Mẫu lỗi/bằng chứng ngoài ngữ cảnh.');
-  statements.push(
-    db
-      .prepare(
-        `UPDATE submissions SET status=CASE WHEN EXISTS(SELECT 1 FROM attempts WHERE submission_id=submissions.id AND status='pending') THEN 'deferred' ELSE 'graded' END,graded_at=? WHERE id=? AND learner_id=? AND ${gate}`,
-      )
-      .bind(now.toISOString(), job.ref_id, job.learner_id, job.id, token),
-  );
+  const updateSubmission = db.prepare(
+    `UPDATE submissions SET status=CASE WHEN EXISTS(SELECT 1 FROM attempts WHERE submission_id=submissions.id AND status='pending') THEN 'deferred' ELSE 'graded' END,graded_at=? WHERE id=? AND learner_id=? AND ${gate}`,
+  ).bind(now.toISOString(), job.ref_id, job.learner_id, job.id, token);
   const state = errors.length ? { statements: [], guards: [], clipped: [] } : await prepareJobStates(db, job, context, result, token, now);
   return {
     errors,
-    statements: [...statements, ...state.statements, roadmapProgressWrite(db,job.learner_id,context.lesson.lessonId,now,gate,[job.id,token])],
+    statements: [...gradeWrites, ...statements, updateSubmission, ...state.statements, roadmapProgressWrite(db,job.learner_id,context.lesson.lessonId,now,gate,[job.id,token])],
     gradeIds,
     skillIds: [...skillIds],
     stateGuards: state.guards,
     clipped: state.clipped,
     lessonGuard: checks ? { id: context.lesson.lessonId, payload: original!.payload } : null,
     latestOnly, omitStaleSummary: changed, attemptGuards: result.grades.map((g) => g.attemptId),
+    lateSupersession: latestOnly && result.grades.length ? {
+      attemptIds: result.grades.map(grade => grade.attemptId),
+      writes: [...gradeWrites, updateSubmission, db.prepare(`INSERT OR IGNORE INTO submission_skill_work
+        (submission_id,skill_id,learner_id,lesson_id,due_at)
+        SELECT DISTINCT a.submission_id,sk.id,a.learner_id,a.lesson_id,?
+        FROM attempts a JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id AND g.job_id=?
+        JOIN json_each(a.skill_ids) keys JOIN skills sk
+          ON sk.id=keys.value AND sk.learner_id=a.learner_id AND sk.subject_id=a.subject_id
+        WHERE a.submission_id=? AND a.learner_id=? AND ${gate}`)
+        .bind(Math.floor(now.getTime()/1000), job.id, job.ref_id, job.learner_id, job.id, token)],
+    } : null,
   };
 }

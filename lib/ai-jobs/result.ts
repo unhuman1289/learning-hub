@@ -19,25 +19,7 @@ import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, Daily
 import { schemaIssueMessage } from '../contracts/schema-issue.ts';
 import { ambiguousRubricMessage, hasAmbiguousRubric } from './apply/rubric.ts';
 
-class SupersededAssessment extends Error {}
-
-export async function applyResult(...args: Parameters<typeof applyResultOnce>) {
-  try {
-    return await applyResultOnce(...args);
-  } catch (error) {
-    if (!(error instanceof SupersededAssessment)) throw error;
-  }
-  // The earlier transaction rolled back. Apply the same result against the current
-  // attempts once, without another model call or a new lease.
-  try {
-    return await applyResultOnce(...args);
-  } catch (error) {
-    if (!(error instanceof SupersededAssessment)) throw error;
-    throw new ApiError(409, 'Lượt chấm vừa thay đổi; đọc lại job trước khi gửi lại.');
-  }
-}
-
-async function applyResultOnce(
+export async function applyResult(
   db: EvidenceDb,
   client: AutomationClient,
   id: string,
@@ -262,28 +244,32 @@ async function applyResultOnce(
   const committedNoop = validNoop ? `NOT EXISTS(SELECT 1 FROM json_each(ai_jobs.context_snapshot,'$.subjects') c WHERE NOT EXISTS(SELECT 1 FROM subjects s WHERE s.id=json_extract(c.value,'$.subjectId') AND s.learner_id=ai_jobs.learner_id AND s.revision=json_extract(c.value,'$.revision')+1 AND s.updated_at=?))` : '0';
   const finalStatus = isDaily ? `CASE WHEN ${savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END` : "'succeeded'";
   const finalError = isDaily ? `CASE WHEN ${savedDailyLesson} OR ${committedNoop} THEN NULL ELSE 'Không lưu được bài theo lịch.' END` : 'NULL';
-  const finish = db
+  const finish = (params: unknown[]) => db
     .prepare(
       `UPDATE ai_jobs SET status=${finalStatus},error=${finalError},result_hash=?,outcome=${outcomeSql},usage=?,cost_usd=?,updated_at=?,finished_at=? WHERE id=? AND apply_token=?`,
     )
-    .bind(...(validNoop ? [now.toISOString(),now.toISOString()] : []), hash, ...outcomeParams, JSON.stringify(usage), estimateCost(usage, priceTable), now.toISOString(), now.toISOString(), id, token);
+    .bind(...(validNoop ? [now.toISOString(),now.toISOString()] : []), hash, ...params, JSON.stringify(usage), estimateCost(usage, priceTable), now.toISOString(), now.toISOString(), id, token);
   const cleanup = db.prepare('DELETE FROM ai_apply_guards WHERE token LIKE ?').bind(token + ':%');
   let claimed = false;
   try {
     const gaps = await jobGapStatements(db, job, parsed.data.knowledgeGaps ?? [], token);
-    const results = await db.batch([claim, ...guards, ...prepared.statements, ...gaps, finish, ...(internalPreparedJob ? [db.prepare('DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)').bind(id,id,token)] : []), cleanup]) as {meta:{changes?:number}}[];
+    const results = await db.batch([claim, ...guards, ...prepared.statements, ...gaps, finish(outcomeParams), ...(internalPreparedJob ? [db.prepare('DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)').bind(id,id,token)] : []), cleanup]) as {meta:{changes?:number}}[];
     claimed = !!results[0]?.meta.changes;
   } catch (error) {
-    if (String(error).includes('CHECK') && 'latestOnly' in prepared && prepared.latestOnly && prepared.attemptGuards.length) {
-      const current = await db.prepare(`SELECT count(*) AS pending FROM attempts a
-        WHERE a.id IN (SELECT value FROM json_each(?)) AND a.learner_id=? AND a.submission_id=?
-          AND (${latestPendingAttemptSql('a')})`)
-        .bind(JSON.stringify(prepared.attemptGuards), job.learner_id, job.ref_id).first<{pending:number}>();
-      if (current && current.pending < prepared.attemptGuards.length) throw new SupersededAssessment();
-    }
-    if (String(error).includes('CHECK') || String(error).includes('UNIQUE'))
+    if (!String(error).includes('CHECK') && !String(error).includes('UNIQUE')) throw error;
+    const fallback = 'lateSupersession' in prepared ? prepared.lateSupersession : null;
+    const current = (fallback && String(error).includes('CHECK'))
+      ? await db.prepare(`SELECT count(*) AS pending FROM attempts a
+          WHERE a.id IN (SELECT value FROM json_each(?)) AND a.learner_id=? AND a.submission_id=?
+            AND (${latestPendingAttemptSql('a')})`)
+        .bind(JSON.stringify(fallback.attemptIds), job.learner_id, job.ref_id).first<{pending:number}>()
+      : null;
+    if (!fallback || !current || current.pending === fallback.attemptIds.length)
       throw new ApiError(409, 'Dữ liệu vừa thay đổi; đọc lại job trước khi gửi lại.');
-    throw error;
+    // Each legacy grade checks its own attempt in this transaction. Drop the
+    // stale cross-attempt proposals and recover skills from the grades that land.
+    const results = await db.batch([claim, ...fallback.writes, finish([id, '[]', '']), cleanup]) as {meta:{changes?:number}}[];
+    claimed = !!results[0]?.meta.changes;
   }
   const saved = await readJob(db, id);
   if (!claimed && saved?.prepared_result_hash) {

@@ -42,7 +42,9 @@ export async function refreshSkills(db: EvidenceDb, now: Date, limit = NIGHTLY_S
 
 export async function recoverSkillsTick(db: EvidenceDb, now: Date) {
   await discoverRecentSubmissionSkills(db, now);
-  return recoverSubmissionSkills(db, now, 2, postCommitBudget(db, 38, () => 38));
+  // D1 counts a batch as one query. Each skill runs at most three attempts of
+  // two reads and one atomic batch, plus the acknowledgement or reschedule.
+  return recoverSubmissionSkills(db, now, 2);
 }
 
 export async function expireAttachments(db: EvidenceDb, now: Date) {
