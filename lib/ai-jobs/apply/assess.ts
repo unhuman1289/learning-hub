@@ -270,13 +270,15 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     latestOnly, omitStaleSummary: changed, attemptGuards: result.grades.map((g) => g.attemptId),
     lateSupersession: latestOnly && result.grades.length ? {
       attemptIds: result.grades.map(grade => grade.attemptId),
-      writes: [...gradeWrites, updateSubmission, db.prepare(`INSERT OR IGNORE INTO submission_skill_work
+      writes: [...gradeWrites, updateSubmission, db.prepare(`INSERT INTO submission_skill_work
         (submission_id,skill_id,learner_id,lesson_id,due_at)
         SELECT DISTINCT a.submission_id,sk.id,a.learner_id,a.lesson_id,?
         FROM attempts a JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id AND g.job_id=?
         JOIN json_each(a.skill_ids) keys JOIN skills sk
           ON sk.id=keys.value AND sk.learner_id=a.learner_id AND sk.subject_id=a.subject_id
-        WHERE a.submission_id=? AND a.learner_id=? AND ${gate}`)
+        WHERE a.submission_id=? AND a.learner_id=? AND ${gate}
+        ON CONFLICT(submission_id,skill_id) DO UPDATE SET
+          generation=excluded.generation,due_at=min(submission_skill_work.due_at,excluded.due_at)`)
         .bind(Math.floor(now.getTime()/1000), job.id, job.ref_id, job.learner_id, job.id, token)],
     } : null,
   };

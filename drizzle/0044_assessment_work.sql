@@ -49,6 +49,7 @@ CREATE TABLE submission_skill_work (
   learner_id TEXT NOT NULL,
   lesson_id TEXT NOT NULL,
   due_at INTEGER NOT NULL,
+  generation TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
   PRIMARY KEY (submission_id, skill_id)
 );
 

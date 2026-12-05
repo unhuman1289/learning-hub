@@ -270,17 +270,17 @@ export async function discoverRecentSubmissionSkills(db: EvidenceDb, now: Date) 
   ]);
 }
 
-type SubmissionSkill = { submission_id: string; skill_id: string; learner_id: string; lesson_id: string };
+type SubmissionSkill = { submission_id: string; skill_id: string; learner_id: string; lesson_id: string; generation: string };
 
 async function completeSubmissionSkill(db: EvidenceDb, work: SubmissionSkill, now: Date) {
   await recomputeSkill(db, work.learner_id, work.skill_id, now, work.lesson_id);
-  await db.prepare('DELETE FROM submission_skill_work WHERE submission_id=? AND skill_id=? AND learner_id=?')
-    .bind(work.submission_id, work.skill_id, work.learner_id).run();
+  await db.prepare('DELETE FROM submission_skill_work WHERE submission_id=? AND skill_id=? AND learner_id=? AND generation=?')
+    .bind(work.submission_id, work.skill_id, work.learner_id, work.generation).run();
 }
 
 export async function recomputeSubmission(db: EvidenceDb, learnerId: string, submissionId: string, now = new Date()) {
   const { results = [] } = await db
-    .prepare(`SELECT submission_id,skill_id,learner_id,lesson_id FROM submission_skill_work
+    .prepare(`SELECT submission_id,skill_id,learner_id,lesson_id,generation FROM submission_skill_work
       WHERE submission_id=? AND learner_id=? ORDER BY skill_id`)
     .bind(submissionId, learnerId).all<SubmissionSkill>();
   for (const work of results) await completeSubmissionSkill(db, work, now);
@@ -288,7 +288,7 @@ export async function recomputeSubmission(db: EvidenceDb, learnerId: string, sub
 
 export async function recoverSubmissionSkills(db: EvidenceDb, now: Date, limit: number, budgeted: EvidenceDb = db) {
   const stamp = Math.floor(now.getTime() / 1000);
-  const { results = [] } = await db.prepare(`SELECT submission_id,skill_id,learner_id,lesson_id
+  const { results = [] } = await db.prepare(`SELECT submission_id,skill_id,learner_id,lesson_id,generation
     FROM submission_skill_work WHERE due_at<=? ORDER BY due_at,submission_id,skill_id LIMIT ?`)
     .bind(stamp, limit).all<SubmissionSkill>();
   let failed = 0;
@@ -297,8 +297,8 @@ export async function recoverSubmissionSkills(db: EvidenceDb, now: Date, limit: 
       await completeSubmissionSkill(budgeted, work, now);
     } catch {
       failed++;
-      await db.prepare(`UPDATE submission_skill_work SET due_at=? WHERE submission_id=? AND skill_id=? AND learner_id=? AND due_at<=?`)
-        .bind(stamp + 3600, work.submission_id, work.skill_id, work.learner_id, stamp).run();
+      await db.prepare(`UPDATE submission_skill_work SET due_at=? WHERE submission_id=? AND skill_id=? AND learner_id=? AND generation=? AND due_at<=?`)
+        .bind(stamp + 3600, work.submission_id, work.skill_id, work.learner_id, work.generation, stamp).run();
     }
   }
   return { refreshed: results.length - failed, failed };

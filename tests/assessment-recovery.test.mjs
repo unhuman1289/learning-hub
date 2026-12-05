@@ -582,7 +582,7 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
   assert.equal(n(db, 'submissions'), 2);
 });
 
-test('a canonical job keeps the valid grade through successive supersessions in both apply batches', async t => {
+test('a canonical job keeps the valid grade through two supersessions and an overlapping skill refresh', async t => {
   const { db, lesson, env } = await setup(t);
   const old = 'subm_unlinked_job', newer = 'subm_newer_job';
   const insertSubmission = db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
@@ -602,7 +602,15 @@ test('a canonical job keeps the valid grade through successive supersessions in 
   const replacedDuringFallback = add(155, old, 'i4', 1);
   db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
     VALUES('sk_fallback',?,?,'fallback','Synthetic skill','active','user',?,?)`).run(subject, learner, start.toISOString(), start.toISOString());
-  db.sqlite.prepare(`UPDATE attempts SET skill_ids='["sk_fallback"]' WHERE id=?`).run(kept);
+  const autoGraded = add(157, old, 'i1', 1);
+  db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+    VALUES('gr_before_fallback',?,'auto','correct',1,'Bài thử.',?)`).run(autoGraded,start.toISOString());
+  db.sqlite.prepare(`UPDATE attempts SET status='graded',current_grade_id='gr_before_fallback' WHERE id=?`).run(autoGraded);
+  db.sqlite.prepare(`UPDATE attempts SET skill_ids='["sk_fallback"]' WHERE id IN (?,?)`).run(kept,autoGraded);
+  db.sqlite.prepare(`INSERT INTO submission_skill_work(submission_id,skill_id,learner_id,lesson_id,due_at)
+    VALUES(?,'sk_fallback',?,?,?)`).run(old,learner,lesson,+start/1000);
+  const skillWork = db.sqlite.prepare("SELECT generation FROM submission_skill_work WHERE submission_id=?");
+  const originalGeneration = skillWork.get(old).generation;
   const canonical = await enqueue(db, {}, { learnerId: learner, kind: 'assess', purpose: 'submission', subjectId: subject, refId: old }, start);
   db.sqlite.prepare(`INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at)
     VALUES(?,1,0,'synthetic',?)`).run(subject, start.toISOString());
@@ -618,7 +626,7 @@ test('a canonical job keeps the valid grade through successive supersessions in 
   });
   const { consumeOpenAi } = await import('../build/openai-queue.ts');
   let calls = 0, acknowledgements = 0, leasedAttempts, workAtLease;
-  await consumeOpenAi({messages:[{
+  const runQueue = () => consumeOpenAi({messages:[{
     body: {jobId: canonical.id}, ack: () => acknowledgements++, retry: () => assert.fail('Unexpected retry'),
   }]}, env, () => 'Synthetic assessment', async () => {
     calls++;
@@ -636,6 +644,33 @@ test('a canonical job keeps the valid grade through successive supersessions in 
     };
     return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
   });
+  const prepare = db.prepare;
+  let observedOldEvidence = false;
+  const overlap = t.mock.method(db, 'prepare', sql => {
+    const statement = prepare(sql);
+    if (!sql.includes('SELECT a.id,a.submission_id,a.created_at,a.activity')) return statement;
+    const bind = statement.bind;
+    statement.bind = (...args) => {
+      const bound = bind(...args), all = bound.all;
+      bound.all = async () => {
+        const rows = await all();
+        if (!observedOldEvidence && args[1] === 'sk_fallback') {
+          observedOldEvidence = rows.results.length === 1;
+          assert.equal(observedOldEvidence, true);
+          await runQueue();
+        }
+        return rows;
+      };
+      return bound;
+    };
+    return statement;
+  });
+  assert.deepEqual(await recoverSubmissionSkills(db, start, 1), { refreshed: 1, failed: 0 });
+  overlap.mock.restore();
+  assert.equal(observedOldEvidence, true);
+  assert.notEqual(skillWork.get(old).generation, originalGeneration, 'old snapshot must not acknowledge newly created work');
+  const state = db.sqlite.prepare("SELECT attempts_total FROM skill_states WHERE skill_id='sk_fallback'");
+  assert.equal(state.get().attempts_total, 1);
   const saved = await readJob(db, canonical.id);
   assert.equal(calls, 1);
   assert.deepEqual(leasedAttempts?.sort(), [kept, replacedAfter, replacedDuringFallback].sort());
@@ -645,13 +680,14 @@ test('a canonical job keeps the valid grade through successive supersessions in 
   assert.equal(JSON.parse(saved.outcome).summary, '');
   assert.equal(applyBatches, 2, 'the first guarded transaction rolls back and the saved result is retried once');
   assert.equal(jobCount(db), 1);
-  assert.equal(n(db, 'grades'), 1);
-  const graded = db.sqlite.prepare('SELECT attempt_id FROM grades').get();
+  assert.equal(n(db, 'grades'), 2);
+  const graded = db.sqlite.prepare('SELECT attempt_id FROM grades WHERE job_id=?').get(canonical.id);
   assert.equal(graded.attempt_id, kept);
   assert.ok(![replacedBefore,replacedAfter,replacedDuringFallback].includes(graded.attempt_id));
   assert.equal(db.sqlite.prepare("SELECT skill_id FROM submission_skill_work WHERE submission_id=?").get(old).skill_id, 'sk_fallback');
   assert.deepEqual(await recoverSkillsTick(db, start), { refreshed: 1, failed: 0 });
   assert.equal(n(db, 'submission_skill_work'), 0);
+  assert.equal(state.get().attempts_total, 2);
 });
 
 test('rollback readiness reports expired unlinked attempts without enrolling them', async t => {
