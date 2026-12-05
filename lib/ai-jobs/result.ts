@@ -19,7 +19,25 @@ import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, Daily
 import { schemaIssueMessage } from '../contracts/schema-issue.ts';
 import { ambiguousRubricMessage, hasAmbiguousRubric } from './apply/rubric.ts';
 
-export async function applyResult(
+class SupersededAssessment extends Error {}
+
+export async function applyResult(...args: Parameters<typeof applyResultOnce>) {
+  try {
+    return await applyResultOnce(...args);
+  } catch (error) {
+    if (!(error instanceof SupersededAssessment)) throw error;
+  }
+  // The earlier transaction rolled back. Apply the same result against the current
+  // attempts once, without another model call or a new lease.
+  try {
+    return await applyResultOnce(...args);
+  } catch (error) {
+    if (!(error instanceof SupersededAssessment)) throw error;
+    throw new ApiError(409, 'Lượt chấm vừa thay đổi; đọc lại job trước khi gửi lại.');
+  }
+}
+
+async function applyResultOnce(
   db: EvidenceDb,
   client: AutomationClient,
   id: string,
@@ -256,6 +274,13 @@ export async function applyResult(
     const results = await db.batch([claim, ...guards, ...prepared.statements, ...gaps, finish, ...(internalPreparedJob ? [db.prepare('DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)').bind(id,id,token)] : []), cleanup]) as {meta:{changes?:number}}[];
     claimed = !!results[0]?.meta.changes;
   } catch (error) {
+    if (String(error).includes('CHECK') && 'latestOnly' in prepared && prepared.latestOnly && prepared.attemptGuards.length) {
+      const current = await db.prepare(`SELECT count(*) AS pending FROM attempts a
+        WHERE a.id IN (SELECT value FROM json_each(?)) AND a.learner_id=? AND a.submission_id=?
+          AND (${latestPendingAttemptSql('a')})`)
+        .bind(JSON.stringify(prepared.attemptGuards), job.learner_id, job.ref_id).first<{pending:number}>();
+      if (current && current.pending < prepared.attemptGuards.length) throw new SupersededAssessment();
+    }
     if (String(error).includes('CHECK') || String(error).includes('UNIQUE'))
       throw new ApiError(409, 'Dữ liệu vừa thay đổi; đọc lại job trước khi gửi lại.');
     throw error;

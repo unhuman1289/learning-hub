@@ -228,12 +228,13 @@ const enqueueGradedSkills = `INSERT OR IGNORE INTO submission_skill_work(submiss
   WHERE a.status='graded'`;
 
 export async function recoverEvidenceOnReplay(db: EvidenceDb, learnerId: string, submissionId: string, now: Date) {
-  // The learner is reopening this exact saved request. Enrol it once regardless of age.
+  // Confirm saved work during rollback without admitting new derived work.
+  const admissionOpen = 'NOT EXISTS(SELECT 1 FROM assessment_rollback_fence WHERE id=1)';
   await db.batch([
     db.prepare(`${enqueueGradedSkills}
-      AND a.submission_id=? AND a.learner_id=? AND s.skill_recovery_seeded=0`)
+      AND a.submission_id=? AND a.learner_id=? AND s.skill_recovery_seeded=0 AND ${admissionOpen}`)
       .bind(Math.floor(now.getTime()/1000), submissionId, learnerId),
-    db.prepare('UPDATE submissions SET skill_recovery_seeded=1 WHERE id=? AND learner_id=? AND skill_recovery_seeded=0')
+    db.prepare(`UPDATE submissions SET skill_recovery_seeded=1 WHERE id=? AND learner_id=? AND skill_recovery_seeded=0 AND ${admissionOpen}`)
       .bind(submissionId, learnerId),
   ]);
 }

@@ -14,7 +14,7 @@ import { createBackup } from '../lib/backup-store.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { applyResult } from '../lib/ai-jobs/result.ts';
 import { recoverSkillsTick } from '../lib/learner-model/nightly.ts';
-import { recoverSubmissionSkills } from '../lib/learner-model/recompute.ts';
+import { recomputeSkill, recoverSubmissionSkills } from '../lib/learner-model/recompute.ts';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/contracts/lesson-v2/deutsch-modalverb.json', import.meta.url)));
@@ -538,11 +538,15 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
   db.sqlite.exec('INSERT INTO assessment_rollback_fence(id) VALUES(1)');
   const readiness = () => db.prepare(rollbackReadiness).first();
   assert.equal((await readiness()).unclaimed_recent, 1);
+  assert.equal((await readiness()).skill_scan_open, 1);
+  await recoverSkillsTick(db, start);
+  assert.equal((await readiness()).skill_scan_open, 1, 'a page of the transition sweep is not a completed sweep');
+  await recoverSkillsTick(db, start);
   await recoverAssessmentHandoff(db, env, start);
   const linked = work(db, 'subm_pending_legacy');
   assert.equal(linked.phase, 'linked');
   assert.deepEqual({ ...await readiness() }, {
-    submissions_frozen: 1, skill_work: 0, handoffs: 0, pending_without_compatible_job: 1, unclaimed_recent: 0, unclaimed_expired: 0, active_legacy_jobs: 1,
+    submissions_frozen: 1, skill_work: 0, skill_scan_open: 0, handoffs: 0, pending_without_compatible_job: 1, unclaimed_recent: 0, unclaimed_expired: 0, active_legacy_jobs: 1,
   });
   assert.equal(n(db, 'attempts'), 3);
   assert.equal(jobCount(db), 1);
@@ -578,7 +582,7 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
   assert.equal(n(db, 'submissions'), 2);
 });
 
-test('an unlinked canonical job ignores superseded work before and after the same lease', async t => {
+test('a canonical job saves the remaining grade when a legacy attempt changes just before apply', async t => {
   const { db, lesson } = await setup(t);
   const old = 'subm_unlinked_job', newer = 'subm_newer_job';
   const insertSubmission = db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
@@ -608,7 +612,15 @@ test('an unlinked canonical job ignores superseded work before and after the sam
   const context = JSON.parse((await readJob(db, lease.jobId)).context_snapshot);
   assert.deepEqual(context.attempts.map(a=>a.attemptId), [kept, replacedAfter]);
   assert.equal(n(db, 'assessment_work'), 0);
-  add(154, newer, 'i5', 2);
+  const batch = db.batch;
+  let applyBatches = 0;
+  t.mock.method(db, 'batch', statements => {
+    if (statements.some(statement => statement.sql.includes('INSERT INTO ai_apply_guards'))) {
+      applyBatches++;
+      if (applyBatches === 1) add(154, newer, 'i5', 2);
+    }
+    return batch(statements);
+  });
   const grades = context.attempts.map(attempt=>({
     attemptId: attempt.attemptId, result: 'correct', score: 1, rubricScores: attempt.rubric.map(r=>({
       criterion: r.criterion, points: r.points, max: r.points,
@@ -621,6 +633,8 @@ test('an unlinked canonical job ignores superseded work before and after the sam
   }, false, start);
   assert.equal(response.status, 200);
   assert.equal(response.outcome.summary, '');
+  assert.equal(applyBatches, 2, 'the first guarded transaction rolls back and the saved result is retried once');
+  assert.equal(jobCount(db), 1);
   assert.equal(n(db, 'grades'), 1);
   const graded = db.sqlite.prepare('SELECT attempt_id FROM grades').get();
   assert.equal(graded.attempt_id, kept);
@@ -655,7 +669,14 @@ test('rollback readiness reports expired unlinked attempts without enrolling the
     .run(learner, lesson, subject, start.toISOString());
   const replaced = await db.prepare(rollbackReadiness).first();
   assert.equal(replaced.unclaimed_expired, 0);
-  assert.equal(replaced.active_legacy_jobs, 1, 'a runnable legacy job still blocks rollback after all its attempts were replaced');
+  assert.equal(replaced.active_legacy_jobs, 1, 'an unlinked job still blocks rollback after all its attempts were replaced');
+  db.sqlite.prepare("UPDATE submissions SET ai_job_id=? WHERE id='subm_expired_legacy'").run(active.id);
+  db.sqlite.prepare(`INSERT INTO assessment_work(
+    submission_id,learner_id,lesson_id,subject_id,needs_vision,phase,legacy_adopted,
+    due_at,handoff_deadline,job_id,job_expires_at,slot)
+    VALUES('subm_expired_legacy',?,?,?,0,'linked',1,?,?,?,?,1)`)
+    .run(learner, lesson, subject, +start / 1000, +start / 1000 + 300, active.id, +start / 1000 + 300);
+  assert.equal((await db.prepare(rollbackReadiness).first()).active_legacy_jobs, 1, 'a linked adopted job blocks rollback too');
 });
 
 test('bounded recovery tick retries a failed skill from recent saved legacy evidence', async t => {
@@ -718,10 +739,31 @@ test('explicit replay repairs a saved older skill without enrolling historical s
   db.sqlite.exec(migration);
   assert.deepEqual(await recoverSkillsTick(db, start), { refreshed: 0, failed: 0 });
   assert.equal(n(db, 'skill_states'), 0);
+  const newer = plus(start, 60);
+  await recomputeSkill(db, learner, 'skill_old', newer);
+  const state = db.sqlite.prepare("SELECT evidence_hash,revision,updated_at FROM skill_states WHERE skill_id='skill_old'");
+  const correctHash = state.get().evidence_hash;
+  db.sqlite.prepare("UPDATE skill_states SET evidence_hash='fixture-stale' WHERE skill_id='skill_old'").run();
+  assert.equal(state.get().updated_at, newer.toISOString());
+  db.sqlite.exec('INSERT INTO assessment_rollback_fence(id) VALUES(1)');
+  const readiness = await db.prepare(rollbackReadiness).first();
+  assert.equal(readiness.skill_work, 0);
+  assert.equal(readiness.skill_scan_open, 0);
+  const frozenReplay = await submit(packet);
+  assert.equal(frozenReplay.status, 200);
+  assert.equal((await frozenReplay.json()).submission.id, 'subm_old_saved');
+  assert.equal(state.get().evidence_hash, 'fixture-stale');
+  assert.equal(n(db, 'submission_skill_work'), 0);
+  assert.equal(db.sqlite.prepare("SELECT skill_recovery_seeded FROM submissions WHERE id='subm_old_saved'").get().skill_recovery_seeded, 0);
+  db.sqlite.exec('DELETE FROM assessment_rollback_fence WHERE id=1');
   const replay = await submit(packet);
   assert.equal(replay.status, 200);
   assert.equal((await replay.json()).submission.id, 'subm_old_saved');
-  assert.equal(n(db, 'skill_states'), 1);
+  const recovered = state.get();
+  assert.equal(recovered.evidence_hash, correctHash);
+  assert.equal((await submit(packet)).status, 200);
+  assert.deepEqual(state.get(), recovered);
+  assert.equal(n(db, 'submission_skill_work'), 0);
   assert.equal(n(db, 'attempts'), 1);
   assert.equal(n(db, 'grades'), 1);
 });

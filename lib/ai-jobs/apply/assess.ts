@@ -28,14 +28,15 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     .first<{ payload: string; legacy_adopted: number }>();
   const appended = JSON.parse(original!.payload), checkIds = new Set<string>();
   const latestOnly = !!original!.legacy_adopted;
+  const liveAnswers = new Map<string, string>();
   let changed = false;
   if (latestOnly && context.attempts.length) {
-    const { results: latest = [] } = await db.prepare(`SELECT a.id FROM attempts a
+    const { results: latest = [] } = await db.prepare(`SELECT a.id,a.answer FROM attempts a
       WHERE a.id IN (SELECT value FROM json_each(?)) AND a.learner_id=? AND a.submission_id=?
         AND (${latestPendingAttemptSql('a')})`)
-      .bind(JSON.stringify(context.attempts.map(a=>a.attemptId)), job.learner_id, job.ref_id).all<{id:string}>();
-    const valid = new Set(latest.map(a=>a.id));
-    const obsolete = new Set(context.attempts.filter(a=>!valid.has(a.attemptId)).map(a=>a.attemptId));
+      .bind(JSON.stringify(context.attempts.map(a=>a.attemptId)), job.learner_id, job.ref_id).all<{id:string;answer:string}>();
+    for (const row of latest) liveAnswers.set(row.id, row.answer);
+    const obsolete = new Set(context.attempts.filter(a=>!liveAnswers.has(a.attemptId)).map(a=>a.attemptId));
     changed = obsolete.size > 0;
     if (changed) {
       const current = context.attempts.filter(a=>!obsolete.has(a.attemptId));
@@ -67,12 +68,10 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
       issue(path, 'auto_grade_locked', 'Không sửa điểm chấm tự động.');
       continue;
     }
-    const current = await db
-      .prepare(`SELECT status,current_grade_id,answer FROM attempts a WHERE id=? AND learner_id=?
-        ${latestOnly ? 'AND (' + latestPendingAttemptSql('a') + ')' : ''}`)
-      .bind(a.attemptId, job.learner_id)
-      .first<{ status: string; current_grade_id: string | null; answer: string }>();
-    if (!current || current.status !== 'pending' || current.current_grade_id) {
+    const answer = latestOnly ? liveAnswers.get(a.attemptId) : (await db
+      .prepare("SELECT answer FROM attempts WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL")
+      .bind(a.attemptId, job.learner_id).first<{answer:string}>())?.answer;
+    if (answer === undefined) {
       issue(path, 'unknown_reference', 'Câu đã thay đổi hoặc không còn chờ chấm.');
       continue;
     }
@@ -89,7 +88,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     }
     if (g.errors.filter(e => e.category === 'extra').length > 2)
       issue(path + '/errors', 'schema', 'Tối đa hai lỗi ngoài rubric.');
-    const evidence = checkGradeEvidence(g, current.answer, a.attachments.some((img) => !img.expired));
+    const evidence = checkGradeEvidence(g, answer, a.attachments.some((img) => !img.expired));
     if (evidence.invalid)
       issue(path + '/errors', 'schema', 'Trích dẫn bằng chứng phải có thật trong câu trả lời văn bản.');
     for (const e of g.errors) {

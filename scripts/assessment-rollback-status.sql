@@ -2,6 +2,7 @@
 SELECT
   EXISTS(SELECT 1 FROM assessment_rollback_fence WHERE id=1) AS submissions_frozen,
   (SELECT count(*) FROM submission_skill_work) AS skill_work,
+  NOT EXISTS(SELECT 1 FROM submission_skill_scan WHERE id=1 AND finished=1) AS skill_scan_open,
   (SELECT count(*) FROM assessment_work WHERE phase='handoff') AS handoffs,
   (SELECT count(*) FROM assessment_work w
      WHERE w.phase IN ('linked','settled','stopped')
