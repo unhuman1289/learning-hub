@@ -43,3 +43,10 @@ WHEN OLD.status='queued' AND NEW.status='leased' AND NEW.kind='plan' AND NEW.pur
 BEGIN
   SELECT RAISE(IGNORE);
 END;
+
+CREATE TRIGGER keep_classified_notebook_opened
+BEFORE UPDATE OF status ON subjects
+WHEN OLD.setup_protocol=2 AND OLD.learning_purpose IS NOT NULL AND NEW.status='setup'
+BEGIN
+  SELECT RAISE(ABORT, 'Classified notebook already opened');
+END;

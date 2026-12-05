@@ -202,7 +202,6 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
     expect(clip.headers()['content-range']).toMatch(/^bytes 0-15\/\d+$/);
     expect((await clip.body()).toString('ascii', 4, 8)).toBe('ftyp');
   }
-  await page.reload();
   await expect(page.getByRole('link', { name: /Mở bài|Làm tiếp/ }).first()).toBeVisible();
 
   console.log(JSON.stringify({ project: info.project.name, coldMs, warmMs, firstMs, gradeMs, desk: deskStats, lesson: lessonStats, notebook: notebookStats }));

@@ -1702,6 +1702,8 @@ test('classified openings persist purpose, locale, and the diagnostic from the s
     assert.equal(status().title, renamed);
     assert.equal(status().learning_purpose, purpose);
     assert.equal(status().target_language, targetLanguage);
+    await assert.rejects(updateSubject(db, learner, created.id, {revision:status().revision,status:'setup'}, now), {status:409});
+    assert.throws(() => db.sqlite.prepare("UPDATE subjects SET status='setup' WHERE id=?").run(created.id), /already opened/);
     assert.equal(JSON.parse(status().framework).key, framework);
     assert.equal((await readNotebookBook(db, learner, created.id, status(), 'status', 0)).setupState, null);
     const racingRead = await readNotebookBook(db, learner, created.id, setupSnapshot, 'status', 0);
@@ -1733,7 +1735,7 @@ test('classified openings persist purpose, locale, and the diagnostic from the s
 
 test('classified initial jobs reject the old lease SQL and do not call a model after archive', async t => {
   const { consumeOpenAi } = await import('../build/openai-queue.ts');
-  for (const archiveAt of ['before lease','after lease']) await t.test(archiveAt, async t => {
+  for (const archiveAt of ['before lease','during context','before reservation']) await t.test(archiveAt, async t => {
     const db = seed();
     t.after(() => db.sqlite.close());
     t.mock.timers.enable({apis:['Date'],now});
@@ -1749,7 +1751,10 @@ test('classified initial jobs reject the old lease SQL and do not call a model a
       const prepare = db.prepare;
       let changed = false;
       t.mock.method(db,'prepare',sql=>{
-        if (!changed && sql.includes("SELECT * FROM subjects WHERE learner_id=? AND (?='daily'")) {
+        const point = archiveAt === 'during context'
+          ? sql.includes("SELECT * FROM subjects WHERE learner_id=? AND (?='daily'")
+          : sql.startsWith('UPDATE ai_jobs SET openai_calls=openai_calls+1');
+        if (!changed && point) {
           changed = true;
           archive();
         }
@@ -1759,9 +1764,11 @@ test('classified initial jobs reject the old lease SQL and do not call a model a
     let calls = 0;
     await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>{}}]},
       {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture'},()=>'',async()=>{calls++;return Response.json({});});
+    await maintainJobs(db, now);
     const current = await readJob(db, job.id);
     assert.equal(calls,0);
-    assert.equal(current.status, archiveAt === 'before lease' ? 'cancelled' : 'failed');
+    assert.equal(current.openai_calls,0);
+    assert.equal(current.status, archiveAt === 'during context' ? 'failed' : 'cancelled');
     assert.equal(current.outcome,null);
     assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE subject_id=?").get(created.id).n,0);
   });
@@ -1815,6 +1822,30 @@ test('classified setup recovers missing dispatch, makes one provider call and ke
   assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE subject_id=?").get(created.id).n, 0);
 });
 
+function completeWrittenOpening(result, mixFormats) {
+  const lesson = result.subjects[0].primaryLesson;
+  lesson.gradingMode = 'whole-lesson';
+  lesson.estMinutes = 15;
+  lesson.items = lesson.items.slice(0, 5);
+  const itemIds = new Set(lesson.items.map(item => item.id));
+  for (const stage of lesson.stages) stage.itemIds = stage.itemIds.filter(id=>itemIds.has(id));
+  lesson.items.forEach((item,index)=>{
+    item.input = mixFormats && index === 4 ? 'long' : 'short';
+    item.estMinutes = 3;
+    item.attachment = 'optional';
+    item.rubric = ['Nêu cách làm','Giải thích kết quả'].map(criterion=>({criterion,points:1,skill:item.skills[0]}));
+    delete item.choices;
+    delete item.key;
+  });
+}
+
+function providerOpeningPolicy(request, framework) {
+  const schema = JSON.parse(JSON.parse(request.body).input.split('\n')[1]);
+  return schema.properties.subjects.items.allOf.find(rule=>
+    rule.if.properties.notebookSetup.properties.framework.properties.key.enum.includes(framework))
+    .then.properties.primaryLesson.properties.items;
+}
+
 test('classified GDPT survives reply loss and honours two written formats from the provider schema', async t => {
   const { consumeOpenAi } = await import('../build/openai-queue.ts');
   const db = seed();
@@ -1839,26 +1870,11 @@ test('classified GDPT survives reply loss and honours two written formats from t
   await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>ack++,retry:()=>assert.fail('unexpected retry')}]},
     {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture'},()=>'',async(_url, request)=>{
       calls++;
-      const schema = JSON.parse(JSON.parse(request.body).input.split('\n')[1]);
-      offeredKinds = schema.properties.subjects.items.properties.primaryLesson.properties.items.prefixItems[0].anyOf
-        .map(choice=>choice.properties.input.const);
+      offeredKinds = providerOpeningPolicy(request,'vn-gdpt-2018-toan').items.properties.input.enum;
       const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
       const result = notebookOpeningResult(context,{purpose:'knowledge',targetLanguage:null},'vn-gdpt-2018-toan');
       result.subjects[0].notebookSetup.framework.levelFrom = 'Lớp 7';
-      const lesson = result.subjects[0].primaryLesson;
-      lesson.gradingMode = 'whole-lesson';
-      lesson.estMinutes = 15;
-      lesson.items = lesson.items.slice(0, 5);
-      const itemIds = new Set(lesson.items.map(item => item.id));
-      for (const stage of lesson.stages) stage.itemIds = stage.itemIds.filter(id=>itemIds.has(id));
-      lesson.items.forEach((item,index)=>{
-        item.input = index === 4 ? 'long' : 'short';
-        item.estMinutes = 3;
-        item.attachment = 'optional';
-        item.rubric = ['Nêu cách làm','Giải thích kết quả'].map(criterion=>({criterion,points:1,skill:item.skills[0]}));
-        delete item.choices;
-        delete item.key;
-      });
+      completeWrittenOpening(result, true);
       return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
     });
   const saved = await readJob(db, job.id);
@@ -1871,6 +1887,31 @@ test('classified GDPT survives reply loss and honours two written formats from t
   assert.deepEqual({...row},{status:'active',learning_purpose:'knowledge',topic_key:'vn-gdpt-toan-7'});
   const lesson = db.sqlite.prepare('SELECT id FROM learning_lessons WHERE subject_id=?').get(created.id);
   assert.deepEqual(JSON.parse(saved.outcome).subjects[0].lessonIds,[lesson.id]);
+});
+
+test('classified language opening applies the same one-format policy in schema and writer', async t => {
+  const { consumeOpenAi } = await import('../build/openai-queue.ts');
+  const db = seed();
+  t.after(() => db.sqlite.close());
+  t.mock.timers.enable({apis:['Date'],now});
+  const created = await openNotebook(db, {}, learner, learner,
+    parseSubjectInput({title:'Nghe và nói thử',goal:'Học tiếng Đức',limits:{itemKinds:['choice']}}),
+    now,{classifyOnOpen:true});
+  const job = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE purpose='initial' AND subject_id=?").get(created.id);
+  let calls = 0, kinds = [];
+  await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>assert.fail('unexpected retry')}]},
+    {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture'},()=>'',async(_url,request)=>{
+      calls++;
+      kinds = providerOpeningPolicy(request,'de-cefr').items.properties.input.enum;
+      const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
+      const result = notebookOpeningResult(context,{purpose:'language',targetLanguage:'de-DE'},'de-cefr');
+      completeWrittenOpening(result, false);
+      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+    });
+  const saved = await readJob(db, job.id);
+  assert.deepEqual(kinds,['short']);
+  assert.equal(calls,1);
+  assert.equal(saved.status,'succeeded',saved.error);
 });
 
 test('classified setup does not re-lease a call reserved by an expired Worker', async t => {

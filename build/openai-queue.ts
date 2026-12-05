@@ -10,7 +10,7 @@ import { applyResult } from '../lib/ai-jobs/result.ts';
 import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, DailyContextChanged, dailyContextChangedMessage, finishStaleDailyLease } from '../lib/ai-jobs/daily-context.ts';
 import { ApiError } from '../lib/api-error.ts';
 import { failLeasedJob, heartbeat, leasedJob, leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
-import { notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
+import { isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
 import { aiSubjectEnabled, aiSubjects } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
 import { dispatchLinkedAssessment, openAiLeaseClientId } from '../lib/ai-jobs/assessment-recovery.ts';
@@ -146,6 +146,9 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const active = await leasedJob(db, client, id, token);
       ownedLeaseHash = active.lease_token_sha256;
       const checkPlan = job.kind === 'plan' && job.purpose === 'daily' ? () => assertDailyContext(db, active) : undefined;
+      const openingStillCurrent = isClassifiedOpening(active) ? `AND EXISTS(SELECT 1 FROM subjects s
+        WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.status='setup' AND s.setup_protocol=2
+          AND s.revision=json_extract(ai_jobs.context_snapshot,'$.subjects[0].revision'))` : '';
       let speechLimit = false;
       const logAudioFailure = (event: string, details: object) => console.warn(JSON.stringify({
         component: 'openai-queue-tts', jobId: id, leaseCount: active.lease_count, event, ...details,
@@ -153,11 +156,15 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, beforeFetch: async () => {
         const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1 WHERE id=? AND openai_calls<${openAiCallLimitSql('ai_jobs')}
           AND status='leased' AND lease_token_sha256=? AND ?=1
+          ${openingStillCurrent}
           ${checkPlan ? 'AND ' + dailyContextMatchesSql : ''}`)
           .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...(checkPlan ? dailyContextBindings(active.learning_day) : [])).run();
         if (!counted.meta.changes) {
           await checkPlan?.();
-          throw new Error('Đã hết số lượt gọi hoặc quyền sử dụng đã thay đổi.');
+          const error = new Error('Sổ hoặc quyền chạy vừa thay đổi, hay đã hết số lượt gọi.');
+          // No reservation was recorded by this attempt. The fail handler retries
+          // only a job whose counters still confirm that no model call was made.
+          throw openingStillCurrent ? Object.assign(error, { retryable: true }) : error;
         }
       } });
       const snapshot = JSON.parse(active.context_snapshot!);
