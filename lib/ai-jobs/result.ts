@@ -330,6 +330,11 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
       // Internal execution still uses the same validator, eligibility checks and atomic writer.
       const payload = JSON.parse(job.result) as {subjects?: {primaryLesson?: unknown}[]};
       const applied = await applyResult(db, {} as AutomationClient, job.id, null, payload, false, now, priceTable, audioBucket, ttsSubjectIds, { internalPreparedJob: job });
+      if (job.language_plan === 1 && applied.status === 422 && 'errors' in applied && applied.errors?.length &&
+        applied.errors.every(issue=>issue.code==='language_audio_missing')) {
+        await finishStalePreparedDaily(db,job,job.prepared_hash,now);
+        continue;
+      }
       if (applied.status === 422) await db.batch([
         db.prepare(`UPDATE ai_jobs SET status='failed',error='Bản soạn không còn hợp lệ',
           result_hash=?,outcome=CASE WHEN language_plan=1 THEN json_object('reason','prepared_invalid','languagePlanProtocol',1)

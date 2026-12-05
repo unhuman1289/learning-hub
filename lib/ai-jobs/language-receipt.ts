@@ -1,3 +1,26 @@
+import type { EvidenceDb } from '../evidence/submit.ts';
+
+/** Reconciliation checks storage at the same time as the D1 receipt. */
+export async function readVerifiedLanguageAudio(db:EvidenceDb, day:string, bucket?:Pick<R2Bucket,'head'>) {
+  if (!bucket) return [];
+  const {results=[]} = await db.prepare(`SELECT DISTINCT a.hash,a.r2_key,a.bytes
+    FROM ai_jobs j JOIN json_each(j.outcome,'$.languagePlan.lanes') lane
+    JOIN json_each(lane.value,'$.artifact.audioRefs') asset
+    JOIN audio_assets a ON a.hash IN (json_extract(asset.value,'$[1]'),json_extract(asset.value,'$[2]'))
+    WHERE j.learning_day=? AND j.language_plan=1 AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
+      AND j.status='succeeded' AND json_extract(lane.value,'$.status')='saved'`)
+    .bind(day).all<{hash:string;r2_key:string;bytes:number}>();
+  const verified:string[]=[];
+  for (let offset=0;offset<results.length;offset+=8) {
+    const matches = await Promise.all(results.slice(offset,offset+8).map(async row=>{
+      try { return (await bucket.head(row.r2_key))?.size===row.bytes ? row.hash : null; }
+      catch { return null; }
+    }));
+    verified.push(...matches.filter(hash=>hash!==null));
+  }
+  return verified;
+}
+
 // The job is aliased as j and the JSON lane as lane.
 export const languageArtifactSavedSql = `EXISTS(
   SELECT 1 FROM language_assignments a LEFT JOIN learning_lessons l ON l.id=a.reader_lesson_id
@@ -19,7 +42,8 @@ export const languageArtifactSavedSql = `EXISTS(
       AND NOT EXISTS(SELECT 1 FROM json_each(lane.value,'$.artifact.audioRefs') asset WHERE NOT EXISTS(
         SELECT 1 FROM lesson_items i JOIN audio_assets f ON f.hash=i.audio_hash_f JOIN audio_assets m ON m.hash=i.audio_hash_m
         WHERE i.lesson_id=l.id AND i.item_id=json_extract(asset.value,'$[0]')
-          AND f.hash=json_extract(asset.value,'$[1]') AND m.hash=json_extract(asset.value,'$[2]')))))
+          AND f.hash=json_extract(asset.value,'$[1]') AND m.hash=json_extract(asset.value,'$[2]')
+          AND f.hash IN (SELECT value FROM verified_audio) AND m.hash IN (SELECT value FROM verified_audio)))))
 )`;
 
 // Check the full planned set in both directions, including calls with no reader.

@@ -136,7 +136,7 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
     const audio = requestedAudio.length ? await resolveLessonAudio(db,validated,context.tts,bucket)
       : {lesson:validated,assets:new Map<string,LessonAudio>()};
     if (requestedAudio.length !== audio.assets.size) {
-      issue(path+'/lesson/items','language_audio','Chưa lưu đủ hai giọng cho bài Nghe.');
+      issue(path+'/lesson/items','language_audio_missing','Chưa lưu đủ hai giọng cho bài Nghe.');
       continue;
     }
     const readerId = await stableId('les_',job.id,entry.skill);

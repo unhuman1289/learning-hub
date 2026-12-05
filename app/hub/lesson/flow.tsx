@@ -35,6 +35,7 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
   const paper = useRef<HTMLDivElement>(null);
   const paperId = useId();
   const positioned = useRef<string>(undefined);
+  const pendingTurn = useRef(false);
   const questionStarted = useRef<number | undefined>(undefined);
   const measuredQuestion = useRef(false);
   const touch = useRef<{ x: number; y: number; corner: Corner } | null>(null);
@@ -48,6 +49,7 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
   const question = index > 0 && !end;
 
   useLayoutEffect(() => { performance.mark("f3:flow-commit"); }, []);
+  useLayoutEffect(() => { pendingTurn.current = false; }, [selected]);
 
   useEffect(() => {
     const leaf = paper.current;
@@ -75,7 +77,8 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
   }, [question]);
 
   function jump(next: number, curl = 0, corner: Corner = "bottom") {
-    if (locked || next < 0 || next > count + 1 || next === target) return;
+    if (locked || pendingTurn.current || document.documentElement.dataset.lessonTurn ||
+      next < 0 || next > count + 1 || next === target) return;
     const nextPosition = positions[next];
     const direction = next > target ? "next" : "previous";
     const update = () => {
@@ -86,9 +89,13 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
     };
     if (current.includes(next)) update();
     else {
+      pendingTurn.current = true;
       void import("./turn-leaf").then(({ turnLeaf, turnPrepared }) => {
         const leaf = document.getElementById(paperId);
-        if (!leaf) return;
+        if (!leaf || document.documentElement.dataset.lessonTurn) {
+          pendingTurn.current = false;
+          return;
+        }
         const nextFirst = groups.find(group => group.includes(next))?.[0];
         const outgoing = leaf.querySelector<HTMLElement>(`[data-question-page="${first}"]`);
         const incoming = nextFirst === undefined ? null : leaf.querySelector<HTMLElement>(`[data-question-page="${nextFirst}"]`);
@@ -100,6 +107,7 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
         } else turnLeaf(paperId, direction, update, curl, corner);
       }, () => {
         if (document.getElementById(paperId)) update();
+        else pendingTurn.current = false;
       });
     }
   }

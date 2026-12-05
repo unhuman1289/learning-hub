@@ -3,6 +3,7 @@ import { ApiError } from '../api-error.ts';
 import type { EvidenceDb as Db } from '../evidence/submit.ts';
 import { parse, requirePublicText, sourceInput, text, validateSource } from './policy.ts';
 import { terms } from './terms.ts';
+import { lessonSource } from '../contracts/lesson-items.ts';
 
 export type KnowledgePrincipal = { clientId: string };
 type Version = { seq: number; id: string; status: string; parent_seq: number | null; created_by: string; created_at: string };
@@ -89,7 +90,12 @@ export async function readExcerptSources(db:Db, excerpt:NonNullable<Awaited<Retu
     .bind(excerpt.versionSeq,JSON.stringify([...new Set(excerpt.notes.map(note=>note.sourceId))])).all<{
       id:string;url:string;title:string;readScope:string;retrievedAt:string;publishedAt:string|null;
     }>();
-  return results;
+  return results.flatMap(({id,...source})=>{
+    const time = new Date(source.retrievedAt);
+    if (!Number.isFinite(time.getTime())) return [];
+    const normalized = lessonSource.safeParse({...source,retrievedAt:time.toISOString()});
+    return normalized.success ? [{id,...normalized.data}] : [];
+  });
 }
 
 export async function upsertSource(db: Db, principal: KnowledgePrincipal, input: unknown) {

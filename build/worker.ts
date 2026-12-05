@@ -59,7 +59,7 @@ function hub2Steps(db: D1Database, env: Cloudflare.Env, at: Date): [string, () =
         try { const queued=await queueDaily(db,env,at); failed ||= !!queued.failed; }
         catch(error) { failed=true; console.error('Queue daily plans failed:',error instanceof Error ? error.message : error); }
         if(journal) await finishDailyCron(db,at,failed).catch(()=>console.error('Daily check status not saved.'));
-        if(journal) await reconcileDailyCron(db,at).catch(()=>console.error('Daily check could not be verified.'));
+        if(journal) await reconcileDailyCron(db,at,env.UPLOADS).catch(()=>console.error('Daily check could not be verified.'));
       }], ["check roadmap sources", () => checkNightlyCoverage(db, berlinDay(at))]]:[];
     case "04":
       return [["refresh skills", () => refreshSkills(db, at)], ["expire attachments", () => expireAttachments(db, at)]];
@@ -113,7 +113,7 @@ export default {
               env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true) : []);
             await recoverFailedPreparedDaily(db,env,actual);
             await recoverDailyFromSnapshot(db,env,actual);
-            await reconcileDailyCron(db,actual);
+            await reconcileDailyCron(db,actual,env.UPLOADS);
           })());
         if (isBerlinCalibrationTime(scheduledAt))
           ctx.waitUntil(enqueueCalibration(db, env, 'weekly:' + berlinDay(scheduledAt), scheduledAt));

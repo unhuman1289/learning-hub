@@ -1,7 +1,7 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { dailySubjectEligibleSql } from './daily-eligibility.ts';
-import { completeLanguageReceiptSql, languageArtifactSavedSql } from './language-receipt.ts';
+import { completeLanguageReceiptSql, languageArtifactSavedSql, readVerifiedLanguageAudio } from './language-receipt.ts';
 import type { QueueBindings } from './queue.ts';
 
 /** Capture the first midnight eligibility snapshot; repeated invocations keep it unchanged. */
@@ -32,9 +32,11 @@ export async function finishDailyCron(db: EvidenceDb, at: Date, failed: boolean)
 }
 
 /** Reconcile all notebooks in one atomic statement against the current saved rows. */
-export async function reconcileDailyCron(db: EvidenceDb, at: Date) {
+export async function reconcileDailyCron(db: EvidenceDb, at: Date, bucket?:Pick<R2Bucket,'head'>,
+  checkedAudio?:readonly string[]) {
   const day=berlinDay(at);
-  return db.prepare(`WITH targets AS MATERIALIZED (
+  const audio = checkedAudio ?? await readVerifiedLanguageAudio(db,day,bucket);
+  return db.prepare(`WITH verified_audio AS MATERIALIZED (SELECT value FROM json_each(?)),targets AS MATERIALIZED (
     SELECT json_extract(v.value,'$.subjectId') AS subject_id,
       json_extract(v.value,'$.learnerId') AS learner_id,
       json_extract(v.value,'$.eligible') AS eligible,
@@ -84,5 +86,5 @@ export async function reconcileDailyCron(db: EvidenceDb, at: Date) {
       WHEN EXISTS(SELECT 1 FROM evidence WHERE eligible=1) THEN 'verified' ELSE 'no_work' END,
     outcome=json_object('baselineMissing',json(CASE WHEN json_extract(outcome,'$.baselineMissing')=1 THEN 'true' ELSE 'false' END),'hadPhaseFailure',json(CASE WHEN status='failed' OR json_extract(outcome,'$.hadPhaseFailure')=1 THEN 'true' ELSE 'false' END),'subjects',json(coalesce((SELECT json_group_array(json_patch(json_object('subjectId',subject_id,'status',result),CASE WHEN language_receipt IS NOT NULL THEN json_object('languageLanes',json_extract(language_receipt,'$.lanes')) WHEN saved_id IS NOT NULL THEN json_object('lessonId',saved_id) WHEN result='unchanged' AND previous_id IS NOT NULL THEN json_object('lessonId',previous_id) ELSE json('{}') END)) FROM evidence),'[]'))),
     finished_at=? WHERE learning_day=? AND status<>'running'`)
-    .bind(day,new Date().toISOString(),day).run();
+    .bind(JSON.stringify(audio),day,new Date().toISOString(),day).run();
 }
