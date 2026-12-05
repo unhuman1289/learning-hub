@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import '../../scripts/wrangler-env.mjs';
 import { ASSISTED_LESSONS, AUDIO, DICTATION_RETRY_LESSON, LISTENING_LESSON, VOICE_HASHES } from './fixtures/listening.mjs';
 import { runLocalD1 } from '../../scripts/local-db.mjs';
+import { berlinDay } from '../../lib/daily-policy.ts';
 
 const state = process.env.LEARNING_HUB_DEMO_STATE;
 if (!state?.startsWith('.wrangler/e2e-')) throw new Error('Expected an isolated local E2E database.');
@@ -14,6 +15,29 @@ runLocalD1(['execute', 'learning-hub', '--command', `
  INSERT OR IGNORE INTO ai_control_initialization(id,initialized_at) VALUES(1,'2026-01-01T00:00:00Z');
 `]);
 if (process.env.E2E_TUTOR === '1') process.env.E2E_AI_CONTROLS='1';
+if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
+  const day=berlinDay();
+  runLocalD1(['execute','learning-hub','--command',`
+    INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
+      VALUES('sub_88888888888888888888','demo-adult','Sổ Đức thử','reading','active','language','de-DE','demo-adult','t','t');
+    INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,language_plan)
+      VALUES('job_88888888888888888888','plan','daily','scheduled','demo-adult','sub_88888888888888888888','${day}',40,'succeeded','synthetic-e2e-language','t','t','2099',1);
+    INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,origin_job_id,language_skill,est_minutes)
+      SELECT 'les_88888888888888888888',user_id,'sub_88888888888888888888',
+        json_set(payload,'$.contract','lesson-package/3','$.knowledge',json('[]'),'$.title','Đọc thông báo thư viện'),
+        '${day}',updated,'3',template,'new','primary','job_88888888888888888888','read',15
+      FROM learning_lessons WHERE id='les_00000000000000000007';
+    INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at)
+      SELECT 'les_88888888888888888888',item_id,learner_id,'sub_88888888888888888888',stage,activity,input_kind,skill_ids,
+        difficulty,auto_gradable,prompt_hash,origin,payload,created_at
+      FROM lesson_items WHERE lesson_id='les_00000000000000000007';
+    INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,reader_lesson_id,est_minutes,created_at)
+      VALUES('la_88888888888888888888','demo-adult','sub_88888888888888888888','${day}','read','job_88888888888888888888','les_88888888888888888888',15,'t');
+    INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+      VALUES('la_99999999999999999999','demo-adult','sub_88888888888888888888','${day}','speak','job_88888888888888888888',
+        '{"locale":"de-DE","title":"Đổi giờ hẹn","situation":"Cuộc hẹn với thư viện","learnerRole":"Người đặt hẹn","partnerRole":"Nhân viên thư viện","goal":"Nêu yêu cầu và xác nhận giờ hẹn","criteria":["Nêu yêu cầu","Xác nhận giờ"],"maxSeconds":300}',5,'t');
+  `]);
+}
 // The fixture starts with several open lessons. Give the fake runner room for one more.
 runLocalD1(['execute', 'learning-hub', '--command',
   "UPDATE learner_settings SET daily_target_minutes=120 WHERE user_id='demo-ech'"]);

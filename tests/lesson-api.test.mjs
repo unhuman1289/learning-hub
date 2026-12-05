@@ -12,7 +12,7 @@ import { parseSubmission, reconcileLessonSubmission, submitLesson } from '../lib
 import { todayFor, todayForNotebook } from '../lib/today.ts';
 import { resolveLearner } from '../lib/access.ts';
 import { pendingRequestHash } from '../app/hub/lesson/local-work.ts';
-import { nextActions } from '../app/hub/next-action.ts';
+import { nextActions, rankedActions } from '../app/hub/next-action.ts';
 import { lessonDraftKey, writeOfflineDraft } from '../app/hub/lesson-v2/offline-draft.ts';
 
 const fixture = validateLessonPackage(JSON.parse(readFileSync(new URL('../fixtures/contracts/lesson-v2/deutsch-modalverb.json', import.meta.url), 'utf8'))).lesson;
@@ -112,7 +112,7 @@ test('one request saves the draft and submits, with idempotent replay and revisi
 });
 
 
-test('today reads its four independent datasets in one concurrent round', async () => {
+test('today reads all six independent datasets in one concurrent round', async () => {
   const { db } = await seeded();
   const pending = [];
   const hold = read => new Promise(resolve => pending.push(() => resolve(read())));
@@ -127,7 +127,7 @@ test('today reads its four independent datasets in one concurrent round', async 
     },
   };
   const today = todayFor(counted, 'ech', new Date('2026-10-12T12:00:00Z'), 'ly');
-  assert.equal(pending.length, 4);
+  assert.equal(pending.length, 6);
   pending.forEach(release => release());
   assert.equal((await today).items.length, 1);
   db.sqlite.close();
@@ -302,10 +302,10 @@ test('desk and notebook leave a correction first when a code draft is restored t
   const { NotebookToday } = await tsImport('../app/hub/notebook/today.tsx', import.meta.url);
   const go = () => {};
   const deskMarkup = renderToStaticMarkup(createElement(TodayBoard, {
-    actions: nextActions(desk, 'ech', null, {}), go, preparing: [], learner: null,
+    actions: nextActions(desk, 'ech', null, {}), go, preparing: [], summaries: [], learner: null,
   }));
   const bookMarkup = renderToStaticMarkup(createElement(NotebookToday, {
-    action: nextActions(book, 'ech', null, {}).get(subject), today: book, go, learner: null,
+    actions: rankedActions(book, 'ech', null, {}), go, learner: null,
     subject: { id: subject, status: 'active' }, book: { lessons: [{ id }, { id: codeId }] },
   }));
   for (const markup of [deskMarkup, bookMarkup]) {

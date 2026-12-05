@@ -3,7 +3,9 @@ import { cutoffFor } from '../daily-policy.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { Job } from './context/common.ts';
 import { primaryBlocksDailySql, primarySnapshotSql } from './daily-eligibility.ts';
+import { languageSnapshotMatchesSql } from './language-eligibility.ts';
 import { assessmentActiveSql, assessmentJoins } from './assessment-status.ts';
+import { openAiCallLimitSql } from '../subjects/intent.ts';
 
 export const dailyContextChangedMessage = 'Sổ hoặc bài đang học đã thay đổi; cần soạn lại với ngữ cảnh mới.';
 
@@ -25,14 +27,21 @@ export const pendingPrimaryAssessmentSql = `ai_jobs.ref_id IS NOT NULL AND EXIST
 
 // Checks the lease's stored snapshot. Reuse this predicate when storing a prepared result.
 export const dailyContextMatchesSql = `ai_jobs.context_snapshot IS NOT NULL
-  AND NOT (${pendingPrimaryAssessmentSql})
+  AND (ai_jobs.language_plan=1 OR NOT (${pendingPrimaryAssessmentSql}))
   AND (ai_jobs.subject_id IS NULL OR json_array_length(ai_jobs.context_snapshot,'$.subjects')=1)
   AND NOT EXISTS (
     SELECT 1 FROM json_each(ai_jobs.context_snapshot,'$.subjects') c
     LEFT JOIN subjects s ON s.id=json_extract(c.value,'$.subjectId') AND s.learner_id=ai_jobs.learner_id
     WHERE s.id IS NULL OR s.status<>'active' OR s.system_kind='explore'
       OR s.revision<>json_extract(c.value,'$.revision')
-      OR (CASE WHEN s.legacy_track IS NULL OR ai_jobs.adaptive=1
+      OR (ai_jobs.language_plan=1 AND (s.learning_purpose IS NOT 'language'
+          OR s.target_language IS NOT json_extract(ai_jobs.context_snapshot,'$.languagePlan.targetLanguage')
+          OR NOT EXISTS(SELECT 1 FROM user u WHERE u.id=s.learner_id AND u.status='active')
+          OR (json_type(ai_jobs.context_snapshot,'$.languagePlan.speakingLocale')='text' AND
+            (s.sensitivity<>'normal' OR NOT EXISTS(SELECT 1 FROM learner_settings st WHERE st.user_id=s.learner_id AND st.role='adult')))
+          OR NOT (${languageSnapshotMatchesSql})))
+      OR (ai_jobs.language_plan=0 AND (
+          (CASE WHEN s.legacy_track IS NULL OR ai_jobs.adaptive=1
         THEN (${primarySnapshotSql(true, 's.learner_id', 's.id')})
         ELSE (${primarySnapshotSql(false, 's.learner_id', 's.id')}) END)
         IS NOT json_extract(c.value,'$.slot.openPrimaryLessonId')
@@ -43,7 +52,7 @@ export const dailyContextMatchesSql = `ai_jobs.context_snapshot IS NOT NULL
       OR (SELECT CASE WHEN completed_at IS NULL THEN id END FROM learning_lessons
         WHERE user_id=s.learner_id AND subject_id=s.id AND slot='review'
         ORDER BY assigned_date DESC,updated DESC,id DESC LIMIT 1)
-        IS NOT json_extract(c.value,'$.slot.openReviewSetId')
+        IS NOT json_extract(c.value,'$.slot.openReviewSetId')))
   )`;
 
 export function dailyContextBindings(day: string) {
@@ -57,16 +66,40 @@ export async function assertDailyContext(db: EvidenceDb, job: Job) {
   if (!current) throw new DailyContextChanged();
 }
 
-/** A lease that spent nothing can be rebuilt. An already generated draft ends here. */
+const canReplanLanguageSql = `ai_jobs.language_plan=1 AND ai_jobs.lease_count<3
+  AND ai_jobs.openai_calls<${openAiCallLimitSql('ai_jobs')}
+  AND NOT EXISTS(SELECT 1 FROM language_assignments a WHERE a.job_id=ai_jobs.id)
+  AND NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.origin_job_id=ai_jobs.id)`;
+
+/** Rebuild the same job from a new snapshot while the lease and call budget allow it. */
 export async function finishStaleDailyLease(db: EvidenceDb, job: Job, now = new Date()) {
   const stamp = now.toISOString();
+  const canRetry = `(ai_jobs.language_plan=0 AND openai_calls=0) OR (${canReplanLanguageSql})`;
   const saved = await db.prepare(`UPDATE ai_jobs SET
-    status=CASE WHEN openai_calls=0 THEN 'queued' ELSE 'failed' END,
-    finished_at=CASE WHEN openai_calls=0 THEN NULL ELSE ? END, error=?, updated_at=?,
+    status=CASE WHEN ${canRetry} THEN 'queued' ELSE 'failed' END,
+    finished_at=CASE WHEN ${canRetry} THEN NULL ELSE ? END, error=?, updated_at=?,
     lease_token_sha256=NULL, lease_expires_at=NULL
-    WHERE id=? AND status='leased' AND lease_token_sha256=? AND apply_token IS NULL
+    WHERE id=? AND status='leased' AND lease_token_sha256=? AND apply_token IS NULL AND expires_at>?
       AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)
-    RETURNING status`).bind(stamp, dailyContextChangedMessage, stamp, job.id, job.lease_token_sha256).first<{ status: string }>();
+    RETURNING status`).bind(stamp, dailyContextChangedMessage, stamp, job.id, job.lease_token_sha256, stamp).first<{ status: string }>();
   if (!saved) throw new ApiError(409, 'Lease vừa thay đổi.');
   return saved;
+}
+
+export async function finishStalePreparedDaily(db: EvidenceDb, job: Job, preparedHash: string, now: Date) {
+  const stamp = now.toISOString();
+  return db.batch([
+    db.prepare(`UPDATE ai_jobs SET status=CASE WHEN ${canReplanLanguageSql} THEN 'queued' ELSE 'failed' END,
+      finished_at=CASE WHEN ${canReplanLanguageSql} THEN NULL ELSE ? END,
+      result_hash=CASE WHEN ${canReplanLanguageSql} THEN NULL ELSE ? END,
+      outcome=CASE WHEN ${canReplanLanguageSql} THEN NULL ELSE json_object('reason','daily_context_changed') END,
+      error=?,updated_at=?,lease_token_sha256=NULL,lease_expires_at=NULL
+      WHERE id=? AND status='leased' AND apply_token IS NULL AND expires_at>?
+      AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND p.result_hash=?)`)
+      .bind(stamp,preparedHash,dailyContextChangedMessage,stamp,job.id,stamp,preparedHash),
+    db.prepare(`DELETE FROM prepared_daily_plans WHERE job_id=? AND result_hash=?
+      AND EXISTS(SELECT 1 FROM ai_jobs j WHERE j.id=prepared_daily_plans.job_id AND
+        ((j.status='queued' AND j.error=? AND j.updated_at=?) OR (j.status='failed' AND j.result_hash=prepared_daily_plans.result_hash)))`)
+      .bind(job.id,preparedHash,dailyContextChangedMessage,stamp),
+  ]);
 }

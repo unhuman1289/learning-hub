@@ -8,6 +8,7 @@ export const dailyLessons = sqliteTable('learning_lessons', {
  slot:text('slot').notNull().default('primary'), reason:text('reason').notNull().default(''), reasonRefs:text('reason_refs').notNull().default('[]'), estMinutes:integer('est_minutes'),
  draft:text('draft').notNull().default('{}'), draftRevision:integer('draft_revision').notNull().default(0), support:text('support').notNull().default('{}'),
  snoozedUntil:text('snoozed_until'), originJobId:text('origin_job_id'),
+ languageSkill:text('language_skill',{enum:['read','write','listen']}),
 }, table => [
  uniqueIndex('learning_lessons_user_id_unique').on(table.userId, table.id),
 ]);

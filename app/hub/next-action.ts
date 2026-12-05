@@ -20,7 +20,15 @@ const rank = { correction: 1, review: 2, unfinished: 3, new: 4, exploration: 5 }
 
 /** Today owns eligibility and tie order. A draft can promote only a lesson already in that list. */
 export function nextActions(items: TodayItem[], owner: string, learner: string | null, memory: Record<string, string>) {
-  const choices = items.map(item => {
+  const bySubject = new Map<string, NextAction>();
+  for (const action of rankedActions(items,owner,learner,memory)) {
+    if (!bySubject.has(action.item.subjectId)) bySubject.set(action.item.subjectId, action);
+  }
+  return bySubject;
+}
+
+export function rankedActions(items: TodayItem[], owner: string, learner: string | null, memory: Record<string, string>) {
+  return items.map(item => {
     const key = !learner && item.lessonId ? lessonDraftKey(owner, item.lessonId) : null;
     const keys = key ? editorKeys(key) : [];
     const pending = keys.some(editor => {
@@ -44,16 +52,11 @@ export function nextActions(items: TodayItem[], owner: string, learner: string |
       });
     });
     const resume = !!(pending || localWork || item.hasDraft);
-    const route: Route = item.lessonId
+    const route: Route = item.speakingId ? {view:"speaking",id:item.speakingId} : item.lessonId
       ? { view: "lesson", id: item.lessonId, correction: item.category === "correction" ? true : undefined }
       : { view: "book", id: item.subjectId, page: "tien-do" };
-    const label = resume ? "Học tiếp" : item.category === "correction" ? "Sửa bài" : !item.lessonId ? "Xem phần ôn" :
+    const label = resume ? "Học tiếp" : item.category === "correction" ? "Sửa bài" : item.speakingId ? "Mở bài Nói" : !item.lessonId ? "Xem phần ôn" :
       item.hasWork ? "Học tiếp" : "Mở bài";
     return { item, route, label, priority: resume ? 0 : rank[item.category] };
-  });
-  const bySubject = new Map<string, NextAction>();
-  for (const action of choices.sort((a, b) => a.priority - b.priority)) {
-    if (!bySubject.has(action.item.subjectId)) bySubject.set(action.item.subjectId, action);
-  }
-  return bySubject;
+  }).sort((a,b)=>a.priority-b.priority);
 }

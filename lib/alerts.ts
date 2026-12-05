@@ -4,6 +4,7 @@ import { sendAuthEmail, type ResendBindings } from './auth/email.ts';
 import { sha256Hex } from './auth/automation.ts';
 import { dailySubjectEligibleSql } from './ai-jobs/daily-eligibility.ts';
 import { reconcileDailyCron } from './ai-jobs/daily-journal.ts';
+import { completeLanguageReceiptSql } from './ai-jobs/language-receipt.ts';
 export type AlertBindings = ResendBindings & { AI_COST_ALERT_USD?: string; ADAPTIVE_PILOT_SUBJECT_ID?: string; ENVIRONMENT?: string };
 export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now = new Date()) {
   const day = berlinDay(now),
@@ -21,7 +22,7 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
         `SELECT count(*) AS n FROM ${journal ? "json_each(?) snapshot JOIN subjects s ON s.id=json_extract(snapshot.value,'$.subjectId') JOIN user u ON u.id=s.learner_id" : 'subjects s JOIN user u ON u.id=s.learner_id'}
          WHERE ${journal ? "json_extract(snapshot.value,'$.eligible')=1 AND s.learner_id=json_extract(snapshot.value,'$.learnerId') AND s.status='active' AND u.status='active' AND s.system_kind IS NOT 'explore' AND (s.legacy_track IS NULL OR s.ai_enabled=1)" : dailySubjectEligibleSql} AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=s.learner_id
            AND (j.subject_id=s.id OR j.subject_id IS NULL) AND j.learning_day=? AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
-           AND ((j.status='succeeded' AND EXISTS(SELECT 1 FROM learning_lessons l JOIN json_each(j.outcome,'$.subjects') o
+           AND ((${completeLanguageReceiptSql}) OR (j.language_plan=0 AND ((j.status='succeeded' AND EXISTS(SELECT 1 FROM learning_lessons l JOIN json_each(j.outcome,'$.subjects') o
              JOIN json_each(o.value,'$.lessonIds') saved ON saved.value=l.id
              WHERE l.origin_job_id=j.id AND l.user_id=s.learner_id AND l.subject_id=s.id AND json_extract(o.value,'$.subjectId')=s.id
              AND l.assigned_date=j.learning_day AND (l.slot='primary' OR (l.slot='review' AND s.legacy_track IS NOT NULL
@@ -30,7 +31,7 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
              OR (j.status IN ('succeeded','cancelled') AND (json_extract(j.context_snapshot,'$.adaptive.mode')='none' OR EXISTS(
                SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=s.id AND json_extract(c.value,'$.slot.eligibleForPrimary')=0))
                AND EXISTS(SELECT 1 FROM json_each(j.outcome,'$.subjects') o WHERE json_extract(o.value,'$.subjectId')=s.id
-                 AND json_extract(o.value,'$.status')='no_action'))))`,
+                 AND json_extract(o.value,'$.status')='no_action'))))))`,
       )
       .bind(...(journal ? [journal.snapshot] : [bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day)]), day)
       .first<{ n: number }>();

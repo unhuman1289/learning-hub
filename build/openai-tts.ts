@@ -32,6 +32,10 @@ export class QueueAudioError extends Error {
   }
 }
 
+const speechLanguage: Record<AudioSpec['lang'],string> = {
+  'de-DE':'German','en-US':'American English','zh-CN':'Mandarin Chinese','vi-VN':'Vietnamese',
+};
+
 export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number], voice: string, apiKey: string,
   fetcher: typeof fetch, signal: AbortSignal, location: Pick<AudioDiagnostic, 'path' | 'variant'>, db?: EvidenceDb, jobId?: string, maxPerJob = 12) {
   const speechError = (code: string, httpStatus?: number) => new QueueAudioError({
@@ -63,7 +67,7 @@ export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number],
         model: OPENAI_SPEECH_MODEL,
         voice: voice.slice(OPENAI_VOICE_PREFIX.length),
         input: line.text,
-        instructions: 'Read the provided text verbatim in German, with clear, natural pronunciation. Do not add words.',
+        instructions: 'Read the provided text verbatim in ' + speechLanguage[audio.lang] + ', with clear, natural pronunciation. Do not add words.',
         speed: audio.rate,
         response_format: 'aac',
       }),
@@ -108,11 +112,17 @@ export async function uploadOpenAiPlanAudio(
     ...result.subjects.flatMap((entry, index) => (['primaryLesson', 'reviewSet'] as const)
       .map(field => ({ lesson: entry[field], subjectId: entry.subjectId, path: `/subjects/${index}/${field}` }))),
     ...result.explorations.map((entry, index) => ({ ...entry, path: `/explorations/${index}/lesson` })),
+    ...(result.languagePlan?.assignments ?? []).flatMap((entry,index)=>entry.type==='reader'
+      ? [{lesson:entry.lesson,subjectId:result.languagePlan!.subjectId,path:`/languagePlan/assignments/${index}/lesson`,skill:entry.skill}]
+      : []),
   ];
   const audios: { audio: AudioSpec; path: string }[] = [];
-  for (const { lesson, subjectId, path } of drafts) {
+  for (const draft of drafts) {
+    const {lesson,subjectId,path} = draft;
+    const lane = 'skill' in draft ? draft.skill : null;
     if (!lesson?.items.some(item => item.audio)) continue;
-    if (!context.adaptive?.listening?.max)
+    const locale = lane ? context.languagePlan?.listeningLocale : 'de-DE';
+    if (lane ? lane!=='listen' || !locale : !context.adaptive?.listening?.max)
       return [{ path: path + '/items', code: 'listening_count', message: 'Hub không cấp câu nghe cho bài này.' }];
     const subject = context.subjects.find(subject => subject.subjectId === subjectId);
     const contentError = (field: string, code: string) => new QueueAudioError({
@@ -121,13 +131,14 @@ export async function uploadOpenAiPlanAudio(
     if (!subject || subject.sensitivity !== 'normal') throw contentError('', 'tts_subject_scope');
     for (const [index, item] of lesson.items.entries()) {
       if (!item.audio) continue;
-      if (item.audio.lang !== 'de-DE' || !context.tts?.voices[item.audio.lang])
+      if (item.audio.lang !== locale || !context.tts?.voices[item.audio.lang])
         throw contentError(`/items/${index}/audio/lang`, 'tts_language_scope');
       if (containsContactDetails(item.audio.lines.map(line => line.text).join('\n')))
         throw contentError(`/items/${index}/audio/lines`, 'privacy');
     }
     const validated = validateLessonPackage(lesson, {
-      adaptive: true, aiSizes: true, listening: context.adaptive?.listening, frameworkKey: subject.framework?.key,
+      adaptive: true, aiSizes: true, listening: lane ? {min:1,max:4} : context.adaptive?.listening,
+      listeningLocale: lane ? locale ?? undefined : undefined, frameworkKey: subject.framework?.key,
       minDifficulty: context.adaptive?.difficulty?.min, maxDifficulty: context.adaptive?.difficulty?.max ?? subject.limits.maxDifficulty,
       itemKinds: subject.limits.itemKinds, sensitivity: subject.sensitivity, subjectTitle: subject.title,
     });

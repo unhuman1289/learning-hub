@@ -6,14 +6,17 @@ import type { NextAction } from "./next-action";
 import { apiJson } from "./api";
 import { buttonClass, RouteLink } from "./ui";
 import type { Route } from "./use-route";
+import type { AssignmentSummary } from "../../lib/lesson-v2/assignment-summary";
+import { languageSkillLabels } from "./language-labels";
 
-export function TodayBoard({ learner, go, actions, loading, onSnoozed, preparing, loadError, reload, animate }: {
+export function TodayBoard({ learner, go, actions, loading, onSnoozed, preparing, summaries, loadError, reload, animate }: {
   learner: string | null;
   go: (route: Route) => void;
   actions: ReadonlyMap<string, NextAction>;
   loading: boolean;
   onSnoozed: (id: string) => void;
   preparing: { subjectId: string; title: string; writing: boolean }[];
+  summaries: AssignmentSummary[];
   loadError: string;
   reload: () => Promise<void>;
   animate: boolean;
@@ -35,6 +38,7 @@ export function TodayBoard({ learner, go, actions, loading, onSnoozed, preparing
   }
 
   const waiting = preparing.filter(job => !actions.has(job.subjectId));
+  const summaryBySubject = new Map(summaries.map(summary=>[summary.subjectId,summary]));
 
   return (
     <section aria-label="Bài tiếp theo" aria-busy={loading}>
@@ -44,30 +48,45 @@ export function TodayBoard({ learner, go, actions, loading, onSnoozed, preparing
         </p>
       )}
       <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-4 px-1 py-2">
-        {[...actions.values()].map(({ item, route, label }, index) => (
+        {[...actions.values()].map(({ item, route, label }, index) => {
+          const summary = summaryBySubject.get(item.subjectId);
+          const skill = item.languageSkill && languageSkillLabels[item.languageSkill];
+          return (
           <PostIt key={item.id} color="bg-postit-yellow" index={index} animate={animate} compact>
-            <p className="font-hand text-base leading-5">{item.subjectTitle}{item.minutes > 0 ? ` · ${item.minutes} phút` : ""}</p>
+            <p className="font-hand text-base leading-5">{[item.subjectTitle,skill,item.minutes > 0 && `${item.minutes} phút`].filter(Boolean).join(" · ")}</p>
             <p className="mt-1 break-words font-hand text-[22px] leading-6">{item.title}</p>
             {item.reason && <p className="mt-1 font-hand text-base leading-5">{item.reason}</p>}
+            {summary && <AssignmentCounts summary={summary} />}
             <div className="mt-auto flex flex-wrap items-center gap-x-3 pt-2">
               <RouteLink route={route} go={go}
-                className={buttonClass(index === 0 ? "primary" : "secondary", index > 0 ? "text-postit-ink" : undefined)}>
+                className={buttonClass(index === 0 ? "primary" : "secondary","lh-glass-control")}>
                 {label}{index === 0 && <span aria-hidden="true">→</span>}
               </RouteLink>
               {item.lessonId && !learner && (
                 <button type="button" disabled={busy !== null}
-                  className={buttonClass("secondary", "text-postit-ink")}
+                  className={buttonClass("secondary", "lh-glass-control")}
                   onClick={() => void snooze(item.lessonId!)}>{words.action.later}</button>
               )}
             </div>
           </PostIt>
-        ))}
+        );})}
         {waiting.map(({ subjectId, title, writing }, index) => (
           <PostIt key={subjectId} color="bg-postit-yellow" index={actions.size + index} compact>
             <p className="font-hand text-xl" role="status">{writing ? "Đang soạn bài" : "Đang chờ soạn bài"} · {title}</p>
           </PostIt>
         ))}
       </ul>
+      {!loading && !actions.size && !waiting.length && !loadError && <p className="px-3 py-2 text-oak-ink">Không có bài đang mở.</p>}
     </section>
   );
+}
+
+function AssignmentCounts({summary}:{summary:AssignmentSummary}) {
+  const states = [[summary.notStarted,"chưa làm"],[summary.inProgress,"đang làm"],
+    [summary.grading,"chờ chấm"],[summary.correction,"cần sửa"],[summary.completed,"đã xong"]] as const;
+  const text = states.filter(([n])=>n>0).map(([n,label])=>n+" "+label).join(" · ");
+  return <div className="mt-2 space-y-0.5 text-sm leading-5 tabular-nums">
+    {text && <p>{text}</p>}
+    {summary.weekAssigned>0 && <p>Tuần này {summary.weekCompleted}/{summary.weekAssigned} bài</p>}
+  </div>;
 }

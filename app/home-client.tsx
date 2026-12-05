@@ -25,13 +25,14 @@ const AuthControls = lazy(() => import("../components/auth-controls"));
 const NotebookView = lazy(() => import("./hub/notebook-view").then(module => ({ default: module.NotebookView })));
 const LessonReader = lazy(() => import("./hub/lesson-v2/reader").then(module => ({ default: module.LessonReader })));
 const SubjectView = lazy(() => import("./hub/subject-view").then(module => ({ default: module.SubjectView })));
+const SpeakingBriefing = lazy(() => import("./hub/speaking").then(module => ({ default: module.SpeakingBriefing })));
 const AdminView = lazy(() => import("./hub/pages").then(module => ({ default: module.AdminView })));
 
 export default function Home({ userId, userEmail, userName, userRole,profileMode=false,profileAvatar="" }: { userId: string; userEmail: string; userName: string; userRole: string;profileMode?:boolean;profileAvatar?:string }) {
   const isAdmin = userRole === "admin";
   const ReadyLessonReader = typeof window !== "undefined" && window.__lhLessonReader ? window.__lhLessonReader : LessonReader;
   useEffect(() => { if (profileMode && !localStorage.getItem("lh-offline-profile")) void changeOfflineProfile(userId).catch(() => {}); }, [profileMode, userId]);
-  const { route: requested, go, ready: routeReady } = useRoute();
+  const { route: requested, go, ready: routeReady, studyOrigin } = useRoute();
   // Only the admin page reads /api/daily, for the backup status.
   const daily = useDaily(requested.view === "admin");
   // Whose shelf the desk shows: the signed-in account, or (guardian/admin) another learner, read-only.
@@ -82,7 +83,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
     viewingId === null && route.view === "lesson" && lessonClock?.id === route.id
       ? lessonClock.subjectId
       : route.view === "notebook" ? route.track : route.view === "book" && viewingId === null ? route.id : null,
-    routeReady && !deskStudy && route.view !== "admin" && route.view !== "lesson",
+    routeReady && !deskStudy && route.view !== "admin" && route.view !== "lesson" && route.view !== "speaking",
     deskStudy && viewingId === null ? shelf.today?.study : undefined,
     deskStudy && viewingId === null ? shelf.load : undefined,
     route.view === "lesson" && lessonClock?.id === route.id ? lessonClock.study : undefined,
@@ -91,7 +92,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
 
   const name = userName.trim() || userEmail.split("@")[0];
   const nav: { route: Route; label: string; icon: "house" | "key"; on: boolean }[] = [
-    { route: { view: "desk" }, label: "Bàn học", icon: "house", on: route.view === "desk" || route.view === "notebook" || route.view === "book" || route.view === "lesson" },
+    { route: { view: "desk" }, label: "Bàn học", icon: "house", on: route.view !== "admin" },
     ...(isAdmin ? [{ route: { view: "admin" } as Route, label: "Quản trị", icon: "key" as const, on: route.view === "admin" }] : []),
   ];
 
@@ -137,8 +138,9 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
           />
         )}
         <Suspense fallback={<p role="status">Đang mở sổ…</p>}>
-          {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, viewingId, route.id, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} onLoaded={onLessonLoaded} onClosed={onLessonClosed}/>}
+          {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, viewingId, route.id, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} returnTo={studyOrigin} onLoaded={onLessonLoaded} onClosed={onLessonClosed}/>}
           {route.view === "book" && <SubjectView ownerId={userId} drafts={draftValues} id={route.id} page={route.page} shelf={shelf} canEdit={canEditNotebook} canDelete={canOpenNotebook} canManage={isAdmin} go={go} />}
+          {route.view === "speaking" && <SpeakingBriefing key={JSON.stringify([viewingId,route.id])} id={route.id} learner={viewingId} go={go} returnTo={studyOrigin} />}
           {route.view === "notebook" && <NotebookView track={route.track} tab={route.tab} pageId={route.page} go={go} />}
         </Suspense>
         {route.view === "admin" && (isAdmin ? <Suspense fallback={<p role="status">Đang mở Quản trị…</p>}><AdminView daily={daily} profileMode={profileMode} /></Suspense> : <p className="mx-auto max-w-4xl text-muted">Trang này chỉ dành cho quản trị viên.</p>)}

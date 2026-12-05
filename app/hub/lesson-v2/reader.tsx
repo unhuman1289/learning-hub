@@ -41,7 +41,7 @@ function LocalAnswers({ answers }: { answers: import("../../../lib/lesson-v2/act
 }
 
 export function LessonReader({
-  id, ownerId, correction = false, learner, drafts, onLoaded, onClosed, onCompleted, go,
+  id, ownerId, correction = false, learner, drafts, onLoaded, onClosed, onCompleted, go, returnTo,
 }: {
   id: string;
   ownerId: string;
@@ -50,6 +50,7 @@ export function LessonReader({
   correction?: boolean;
   onLoaded?: (id: string, subject: string, study: StudyDay) => void;
   onClosed?: (id: string) => void;
+  returnTo?: Route;
   go: (route: Route) => void;
   onCompleted?: () => Promise<void>;
 }) {
@@ -83,7 +84,7 @@ export function LessonReader({
     {session.verification === "failed" && <button className={pencilLink} onClick={session.retryReader}>Thử kết nối lại</button>}
   </div>;
   if (!lesson) return <>{!error && <p role="status" className="mx-auto max-w-4xl p-6">Đang mở bài…</p>}{recovery}</>;
-  if (!session.verification && session.workChoices.length) return <Book id={lesson.subjectId} title={lesson.subjectTitle || lesson.title} page="lesson" go={go} focusedLesson>
+  if (!session.verification && session.workChoices.length) return <Book id={lesson.subjectId} title={lesson.subjectTitle || lesson.title} page="lesson" go={go} returnTo={returnTo} focusedLesson>
     <section className="bg-paper p-3">
       <h1 className="font-hand text-xl">Chọn bản bài làm</h1>
       {session.workChoices.map(({ key, local, queued }, index) => {
@@ -163,7 +164,7 @@ export function LessonReader({
   const comparison = !session.verification && session.conflict?.canResolve ? session.conflict : null;
 
   performance.mark("f3:reader-render-ready");
-  return <Book id={lesson.subjectId} title={subject} page="lesson" go={go} focusedLesson>
+  return <Book id={lesson.subjectId} title={subject} page="lesson" go={go} returnTo={returnTo} focusedLesson>
     {session.offline && <p role="status" className="mb-1 bg-[#f5ebd8] px-3 py-1 text-sm text-[#6e4a10]">Mất mạng</p>}
     {session.verification === "loading" && <p role="status" className="mb-1 text-sm text-oak-ink">Đang cập nhật…</p>}
     {readonly && <p className="mb-1 font-hand text-lg text-oak-ink">Bạn đang xem bài của người học.</p>}

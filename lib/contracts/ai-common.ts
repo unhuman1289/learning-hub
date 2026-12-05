@@ -6,6 +6,7 @@ import { lessonItem } from './lesson-items.ts';
 import { notebookIntent } from '../subjects/intent.ts';
 import { itemKindsInput } from '../subjects/item-kinds.ts';
 import { lessonPackageV3 } from './lesson-package-v3.ts';
+import { languagePlanContext, languagePlanResult } from './language-plan.ts';
 z.config({ jitless: true });
 export const text = (max: number) => z.string().max(max);
 export const ref = z.string().regex(/^(sk_|key:)[a-zA-Z0-9_-]{1,80}$/);
@@ -89,6 +90,7 @@ export const planResult = z
   .object({
     contract: z.literal('plan-result/1'),
     contextHash: hash,
+    languagePlan: languagePlanResult.optional(),
     knowledgeGaps,
     summary: text(3000),
     subjects: z
@@ -317,6 +319,7 @@ export const planContext = z
     planningGuidance: text(2000).optional(),
     adaptive: adaptiveDecision.optional(),
     roadmapProtocol: z.literal(2).optional(),
+    languagePlan: languagePlanContext.optional(),
     tts: z.object({ languages: z.array(audioLanguage).min(1).max(4), voices: ttsVoices }).strict().optional(),
     frameworks: z.array(z.object({key:z.string(),label:z.string(),levels:z.array(z.string())}).strict()).optional(),
     subjects: z.array(subject).max(30),

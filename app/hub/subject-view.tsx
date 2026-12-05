@@ -5,7 +5,7 @@ import { RuledPage } from "../../components/notebook/paper";
 import type { BookPage, Route } from "./use-route";
 import type { ShelfApi } from "./use-shelf";
 import { Book } from "./notebook/book";
-import { nextActions } from "./next-action";
+import { rankedActions } from "./next-action";
 import { NotebookToday } from "./notebook/today";
 import { NotebookPath } from "./notebook/path";
 import { NotebookHistory } from "./notebook/history";
@@ -29,13 +29,13 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
     ? <p role="alert" className="mx-auto max-w-4xl">Chưa mở được sổ. <button className={pencilLink} onClick={() => void data.refresh()}>Thử lại</button></p>
     : <p className="mx-auto max-w-4xl text-muted">{shelf.error || "Đang mở sổ…"}</p>;
   const today = data.today ?? [];
-  const action = nextActions(today, ownerId, shelf.learner, drafts).get(id);
+  const actions = rankedActions(today,ownerId,shelf.learner,drafts);
   const practice = () => document.getElementById("notebook-today")?.scrollIntoView({ block: "start" });
   return <Book id={id} title={subject.title} page={page} go={go} paged compactNotebook>
     <div className="notebook-u3">
       <RuledPage as="aside" className="notebook-u3-today">
         <h1 className="mb-4 break-words font-print text-4xl leading-tight lg:hidden">{subject.title}</h1>
-        {data.book ? <NotebookToday subject={subject} book={data.book} action={action} today={today} showingReview={page === "tien-do"}
+        {data.book ? <NotebookToday subject={subject} book={data.book} actions={actions} showingReview={page === "tien-do"}
           learner={shelf.learner} go={go} refresh={data.refresh} requests={data.requests} />
           : data.error ? <p role="alert">Chưa tải được bài học. <button className={pencilLink} onClick={() => void data.refresh()}>Thử lại</button></p>
           : <p role="status">Đang mở bài hôm nay…</p>}

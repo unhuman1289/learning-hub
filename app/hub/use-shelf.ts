@@ -6,6 +6,7 @@ import type { LearnerSummary } from "../../lib/learners/list";
 import type { TutorAddress } from "../../lib/tutor/address";
 import type { Greeting } from "../../lib/greeting";
 import type { TodayItem } from "../../lib/today";
+import type { AssignmentSummary } from "../../lib/lesson-v2/assignment-summary";
 import type { StudyDay } from "../../lib/study-sql";
 import type { SubjectView } from "../../lib/subjects/service";
 
@@ -28,6 +29,7 @@ type TodayData = {
   greeting: Greeting;
   tutor?: (TutorAddress & { enabled: boolean }) | null;
   items: TodayItem[];
+  assignmentSummaries?: AssignmentSummary[];
   study: StudyDay;
   preparing: { subjectId: string; title: string; writing: boolean }[];
   gradingActive?: boolean;

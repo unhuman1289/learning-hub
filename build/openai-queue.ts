@@ -3,13 +3,14 @@ import { consumeCalibration, recoverCalibrationJobs } from './calibration-queue.
 import { answerTutor } from '../lib/tutor/openai.ts';
 import { QueueAudioError, speechJobLimit, uploadOpenAiPlanAudio } from './openai-tts.ts';
 import { uploadAudio } from '../lib/audio/upload.ts';
-import { openAiGermanVoices } from '../lib/audio/openai-voices.ts';
+import { openAiGermanVoices, openAiLanguageVoices } from '../lib/audio/openai-voices.ts';
 import { openAiEngine } from '../lib/ai/openai.mjs';
 import { contractFor, processJob } from '../lib/ai/job.mjs';
 import { applyResult } from '../lib/ai-jobs/result.ts';
 import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, DailyContextChanged, dailyContextChangedMessage, finishStaleDailyLease } from '../lib/ai-jobs/daily-context.ts';
 import { ApiError } from '../lib/api-error.ts';
 import { failLeasedJob, heartbeat, leasedJob, leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
+import { languagePlanCapability } from '../lib/contracts/language-plan.ts';
 import { isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
 import { aiSubjectEnabled, aiSubjects } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
@@ -131,8 +132,8 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const tts = job.kind === 'plan' && ttsSubjectIds.includes(job.subject_id);
       const [lease] = await leaseJobs(db, client, {
         kinds: [job.kind], subjectIds: [job.subject_id], jobId: id, max: 1,
-        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, 'vision', ...(tts ? ['tts'] : [])],
-        ...(tts ? { ttsVoices: openAiGermanVoices } : {}),
+        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, 'vision', ...(tts ? ['tts'] : [])],
+        ...(tts ? { ttsVoices: job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
         runner: { name: 'openai-staging', version: '1', model: 'openai' },
       }, 'staging');
       if (!lease) {

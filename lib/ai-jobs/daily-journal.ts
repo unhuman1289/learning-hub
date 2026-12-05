@@ -1,6 +1,7 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { dailySubjectEligibleSql } from './daily-eligibility.ts';
+import { completeLanguageReceiptSql, languageArtifactSavedSql } from './language-receipt.ts';
 import type { QueueBindings } from './queue.ts';
 
 /** Capture the first midnight eligibility snapshot; repeated invocations keep it unchanged. */
@@ -41,34 +42,47 @@ export async function reconcileDailyCron(db: EvidenceDb, at: Date) {
     FROM daily_cron_runs j, json_each(j.snapshot) v WHERE j.learning_day=?
   ), facts AS MATERIALIZED (
     SELECT t.*,
+      (SELECT json_object('complete',CASE WHEN ${completeLanguageReceiptSql} THEN 1 ELSE 0 END,
+        'lanes',json(coalesce((SELECT json_group_array(json(CASE WHEN json_extract(lane.value,'$.status')='saved'
+          AND NOT (${languageArtifactSavedSql}) THEN json_set(lane.value,'$.status','missing') ELSE lane.value END))
+          FROM json_each(j.outcome,'$.languagePlan.lanes') lane),'[]'))) FROM ai_jobs j
+        WHERE j.learner_id=t.learner_id AND j.subject_id=t.subject_id AND j.learning_day=t.day
+        AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
+        AND j.language_plan=1 AND j.status IN ('succeeded','cancelled')) AS language_receipt,
       (SELECT l.id FROM learning_lessons l JOIN ai_jobs j ON j.id=l.origin_job_id
         JOIN json_each(j.outcome,'$.subjects') o JOIN json_each(o.value,'$.lessonIds') ids ON ids.value=l.id
         WHERE l.user_id=t.learner_id AND l.subject_id=t.subject_id AND l.assigned_date=t.day
         AND (l.slot='primary' OR (l.slot='review' AND EXISTS(SELECT 1 FROM subjects s WHERE s.id=t.subject_id AND s.legacy_track IS NOT NULL)
           AND EXISTS(SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=t.subject_id AND json_extract(c.value,'$.slot.eligibleForPrimary')=0)))
         AND j.learner_id=t.learner_id AND (j.subject_id=t.subject_id OR j.subject_id IS NULL)
-        AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled' AND j.learning_day=t.day AND j.status='succeeded'
+        AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled' AND j.learning_day=t.day AND j.status='succeeded' AND j.language_plan=0
         AND json_extract(o.value,'$.subjectId')=t.subject_id LIMIT 1) AS saved_id,
       EXISTS(SELECT 1 FROM ai_jobs j JOIN json_each(j.outcome,'$.subjects') o
         WHERE j.learner_id=t.learner_id AND (j.subject_id=t.subject_id OR j.subject_id IS NULL)
         AND j.learning_day=t.day AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
-        AND j.status IN ('succeeded','cancelled') AND (json_extract(j.context_snapshot,'$.adaptive.mode')='none' OR EXISTS(
+        AND j.language_plan=0 AND j.status IN ('succeeded','cancelled') AND (json_extract(j.context_snapshot,'$.adaptive.mode')='none' OR EXISTS(
           SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=t.subject_id AND json_extract(c.value,'$.slot.eligibleForPrimary')=0))
         AND json_extract(o.value,'$.subjectId')=t.subject_id AND json_extract(o.value,'$.status')='no_action') AS no_action,
       (t.previous_id IS NULL OR EXISTS(SELECT 1 FROM learning_lessons l WHERE l.id=t.previous_id AND l.user_id=t.learner_id AND l.subject_id=t.subject_id))
         AND NOT EXISTS(SELECT 1 FROM learning_lessons l JOIN ai_jobs j ON j.id=l.origin_job_id
           WHERE l.user_id=t.learner_id AND l.subject_id=t.subject_id AND l.assigned_date=t.day AND l.slot='primary'
-          AND l.id IS NOT t.previous_id AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled') AS unchanged
+          AND l.id IS NOT t.previous_id AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled')
+        AND NOT EXISTS(SELECT 1 FROM language_assignments a JOIN ai_jobs j ON j.id=a.job_id
+          WHERE a.learner_id=t.learner_id AND a.subject_id=t.subject_id AND a.learning_day=t.day
+          AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled') AS unchanged
     FROM targets t
   ), evidence AS MATERIALIZED (
     SELECT *,CASE WHEN eligible=0 THEN CASE WHEN unchanged THEN 'unchanged' ELSE 'missing' END
+      WHEN language_receipt IS NOT NULL THEN CASE WHEN json_extract(language_receipt,'$.complete')=0 THEN 'missing'
+        WHEN EXISTS(SELECT 1 FROM json_each(language_receipt,'$.lanes') lane WHERE json_extract(lane.value,'$.status')='saved')
+        THEN 'assigned' ELSE 'no_action' END
       WHEN saved_id IS NOT NULL THEN 'assigned' WHEN no_action THEN 'no_action' ELSE 'missing' END AS result FROM facts
   )
   UPDATE daily_cron_runs SET
     status=CASE WHEN json_extract(outcome,'$.baselineMissing')=1 THEN 'failed'
       WHEN EXISTS(SELECT 1 FROM evidence WHERE result='missing') THEN CASE WHEN status='failed' THEN 'failed' ELSE 'pending' END
       WHEN EXISTS(SELECT 1 FROM evidence WHERE eligible=1) THEN 'verified' ELSE 'no_work' END,
-    outcome=json_object('baselineMissing',json(CASE WHEN json_extract(outcome,'$.baselineMissing')=1 THEN 'true' ELSE 'false' END),'hadPhaseFailure',json(CASE WHEN status='failed' OR json_extract(outcome,'$.hadPhaseFailure')=1 THEN 'true' ELSE 'false' END),'subjects',json(coalesce((SELECT json_group_array(json_patch(json_object('subjectId',subject_id,'status',result),CASE WHEN saved_id IS NOT NULL THEN json_object('lessonId',saved_id) WHEN result='unchanged' AND previous_id IS NOT NULL THEN json_object('lessonId',previous_id) ELSE json('{}') END)) FROM evidence),'[]'))),
+    outcome=json_object('baselineMissing',json(CASE WHEN json_extract(outcome,'$.baselineMissing')=1 THEN 'true' ELSE 'false' END),'hadPhaseFailure',json(CASE WHEN status='failed' OR json_extract(outcome,'$.hadPhaseFailure')=1 THEN 'true' ELSE 'false' END),'subjects',json(coalesce((SELECT json_group_array(json_patch(json_object('subjectId',subject_id,'status',result),CASE WHEN language_receipt IS NOT NULL THEN json_object('languageLanes',json_extract(language_receipt,'$.lanes')) WHEN saved_id IS NOT NULL THEN json_object('lessonId',saved_id) WHEN result='unchanged' AND previous_id IS NOT NULL THEN json_object('lessonId',previous_id) ELSE json('{}') END)) FROM evidence),'[]'))),
     finished_at=? WHERE learning_day=? AND status<>'running'`)
     .bind(day,new Date().toISOString(),day).run();
 }

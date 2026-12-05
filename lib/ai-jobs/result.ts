@@ -11,12 +11,13 @@ import { ApiError } from '../api-error.ts';
 import { sha256Hex, type AutomationClient } from '../auth/automation.ts';
 import { canonical } from './context/common.ts';
 import { failLeasedJob, leasedJob, readJob, recheckEscalation } from './lease.ts';
+import { prepareLanguagePlan } from './apply/language-plan.ts';
 import { preparePlan } from './apply/plan.ts';
 import { prepareAssess } from './apply/assess.ts';
 import { deriveAssessScores } from './apply/derive-score.ts';
 import { prepareRecheck } from './apply/recheck.ts';
 import { recomputeSkill } from '../learner-model/recompute.ts';
-import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, DailyContextChanged } from './daily-context.ts';
+import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, DailyContextChanged, finishStalePreparedDaily } from './daily-context.ts';
 import { schemaIssueMessage } from '../contracts/schema-issue.ts';
 import { ambiguousRubricMessage, hasAmbiguousRubric } from './apply/rubric.ts';
 
@@ -46,7 +47,7 @@ export async function applyResult(
   }
   const preparingDaily = !internalPreparedJob && job.kind === 'plan' && job.purpose === 'daily' && job.ref_id && job.learning_day > berlinDay(now);
   const checkDailyContext = job.kind === 'plan' && job.purpose === 'daily' &&
-    (preparingDaily || internalPreparedJob || options.checkDailyContext);
+    (preparingDaily || internalPreparedJob || options.checkDailyContext || job.language_plan === 1);
   if (checkDailyContext) {
     try { await assertDailyContext(db, job); }
     catch (error) {
@@ -78,7 +79,9 @@ export async function applyResult(
   const token = crypto.randomUUID();
   let prepared = parsed.success
     ? job.kind === 'plan'
-      ? await preparePlan(db, job, JSON.parse(job.context_snapshot!) as PlanContext, parsed.data as typeof planResult._output, token, now, false, audioBucket, ttsSubjectIds)
+      ? job.language_plan === 1
+        ? await prepareLanguagePlan(db, job, JSON.parse(job.context_snapshot!) as PlanContext, parsed.data as typeof planResult._output, token, now, audioBucket)
+        : await preparePlan(db, job, JSON.parse(job.context_snapshot!) as PlanContext, parsed.data as typeof planResult._output, token, now, false, audioBucket, ttsSubjectIds)
       : job.purpose === 'recheck'
         ? await prepareRecheck(db, job, JSON.parse(job.context_snapshot!) as AssessContext, parsed.data as typeof assessResult._output, token, now)
         : await prepareAssess(db, job, JSON.parse(job.context_snapshot!) as AssessContext, parsed.data as typeof assessResult._output, token, now)
@@ -195,7 +198,7 @@ export async function applyResult(
           )
           .bind(token + ':' + g.skillId, g.skillId, job.learner_id, g.revision, id, token),
       );
-  if ('outcomes' in prepared) guards.push(...prepared.guards);
+  if ('guards' in prepared) guards.push(...prepared.guards);
   const isDaily = job.kind === 'plan' && job.purpose === 'daily';
   const dailyContext = isDaily ? JSON.parse(job.context_snapshot!) as PlanContext : null;
   const validNoop = !!dailyContext && 'outcomes' in prepared && prepared.outcomes.length > 0 && prepared.outcomes.every(o =>
@@ -210,7 +213,17 @@ export async function applyResult(
         ${guardDailyClaim ? 'AND ' + dailyContextMatchesSql : ''}`)
       .bind(token, id, job.lease_token_sha256, now.toISOString(), now.toISOString(), ...(guardDailyClaim ? dailyContextBindings(job.learning_day) : []));
   let outcomeSql: string, outcomeParams: unknown[];
-  if ('outcomes' in prepared) {
+  const languageOutcome = 'languageOutcome' in prepared ? prepared.languageOutcome : null;
+  const hasLanguageAssignments = languageOutcome?.lanes.some(lane=>lane.status==='saved') ?? false;
+  if (languageOutcome) {
+    outcomeSql = 'json(?)';
+    outcomeParams = [JSON.stringify({
+      languagePlan: languageOutcome,
+      subjects: [{subjectId:languageOutcome.subjectId,status:hasLanguageAssignments ? 'applied' : 'no_action',
+        lessonIds:languageOutcome.lanes.flatMap(lane=>lane.readerLessonId ? [lane.readerLessonId] : []),reason:languageOutcome.reason}],
+      extraLessonIds:[],
+    })];
+  } else if ('outcomes' in prepared) {
     const fragments = prepared.outcomes.map(
       () =>
         `json_object('subjectId',?,'status',CASE WHEN ? IN ('stale','rejected','unchanged') THEN ? WHEN EXISTS(SELECT 1 FROM subjects WHERE id=? AND learner_id=? AND updated_at=? AND revision=?) AND (?='no_action' OR EXISTS(SELECT 1 FROM learning_lessons WHERE origin_job_id=? AND subject_id=?)) THEN ? ELSE 'stale' END,'lessonIds',json(coalesce((SELECT json_group_array(id) FROM learning_lessons WHERE origin_job_id=? AND subject_id=?),'[]')),'reason',?)`,
@@ -236,7 +249,7 @@ export async function applyResult(
   } else {
     outcomeSql =
       "json_object('gradeIds',json(coalesce((SELECT json_group_array(id) FROM grades WHERE job_id=?),'[]')),'clipped',json(?),'summary',?)";
-    outcomeParams = [id, JSON.stringify(prepared.clipped),
+    outcomeParams = [id, JSON.stringify('clipped' in prepared ? prepared.clipped : []),
       'omitStaleSummary' in prepared && prepared.omitStaleSummary ? '' : parsed.data.summary];
   }
   const usage = parsed.data.usage;
@@ -247,9 +260,9 @@ export async function applyResult(
     WHERE l.origin_job_id=ai_jobs.id AND l.user_id=ai_jobs.learner_id AND l.subject_id=ai_jobs.subject_id
       AND l.slot='primary' AND l.kind='diagnostic' AND s.status='active' AND s.learning_purpose IS NOT NULL)`;
   const classifiedOpening = isClassifiedOpening(job);
-  const finalStatus = isDaily ? `CASE WHEN ${savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END`
+  const finalStatus = languageOutcome ? (hasLanguageAssignments ? "'succeeded'" : "'cancelled'") : isDaily ? `CASE WHEN ${savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END`
     : classifiedOpening ? `CASE WHEN ${savedOpening} THEN 'succeeded' ELSE 'failed' END` : "'succeeded'";
-  const finalError = isDaily ? `CASE WHEN ${savedDailyLesson} OR ${committedNoop} THEN NULL ELSE 'Không lưu được bài theo lịch.' END`
+  const finalError = languageOutcome ? 'NULL' : isDaily ? `CASE WHEN ${savedDailyLesson} OR ${committedNoop} THEN NULL ELSE 'Không lưu được bài theo lịch.' END`
     : classifiedOpening ? `CASE WHEN ${savedOpening} THEN NULL ELSE 'Chưa lưu được bài đầu tiên.' END` : 'NULL';
   const finish = (params: unknown[]) => db
     .prepare(
@@ -311,7 +324,7 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
     db.prepare("UPDATE ai_jobs SET status='expired',error='Bản soạn quá hạn',finished_at=?,updated_at=? WHERE id IN (SELECT p.job_id FROM prepared_daily_plans p JOIN ai_jobs j ON j.id=p.job_id WHERE j.learning_day<? OR j.expires_at<=?) AND status='leased' AND apply_token IS NULL").bind(stamp,stamp,day,stamp),
     db.prepare("DELETE FROM prepared_daily_plans WHERE job_id IN (SELECT id FROM ai_jobs WHERE status='expired')"),
   ]);
-  const {results=[]} = await db.prepare("SELECT j.*,p.result FROM ai_jobs j JOIN prepared_daily_plans p ON p.job_id=j.id WHERE j.learning_day=? AND j.status='leased' ORDER BY j.id").bind(day).all<Job & {result:string}>();
+  const {results=[]} = await db.prepare("SELECT j.*,p.result,p.result_hash AS prepared_hash FROM ai_jobs j JOIN prepared_daily_plans p ON p.job_id=j.id WHERE j.learning_day=? AND j.status='leased' ORDER BY j.id").bind(day).all<Job & {result:string;prepared_hash:string}>();
   for (const job of results) {
     try {
       // Internal execution still uses the same validator, eligibility checks and atomic writer.
@@ -324,6 +337,10 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
       if (applied.status === 422) failed++;
     } catch (error) {
       if (error instanceof DailyContextChanged) {
+        if (job.language_plan === 1) {
+          await finishStalePreparedDaily(db,job,job.prepared_hash,now);
+          continue;
+        }
         await db.batch([
           db.prepare(`UPDATE ai_jobs SET status='failed',error=?,result_hash=(SELECT result_hash FROM prepared_daily_plans WHERE job_id=ai_jobs.id),outcome=json_object('reason','daily_context_changed'),finished_at=?,updated_at=?
             WHERE id=? AND status='leased' AND apply_token IS NULL

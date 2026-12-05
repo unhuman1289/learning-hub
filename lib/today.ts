@@ -5,9 +5,14 @@ import { readDaySql, toStudyDay } from './study-sql.ts';
 import { berlinDay } from './daily-policy.ts';
 import { hasLessonAnswer } from './lesson-v2/answer.ts';
 import type { LessonItemAny } from './contracts/lesson-package-v3.ts';
+import type { LanguageSkill } from './contracts/language-plan.ts';
+import { openCorrectionSql, readAssignmentSummaries, type AssignmentSummary } from './lesson-v2/assignment-summary.ts';
+import { readOpenSpeakingAssignments } from './lesson-v2/language-assignments.ts';
 export type TodayItem = {
   id: string;
   lessonId: string | null;
+  speakingId?: string;
+  languageSkill?: LanguageSkill;
   subjectId: string;
   title: string;
   subjectTitle: string;
@@ -31,11 +36,11 @@ export function sortToday(rows: WeightedTodayItem[], minutes: number, target: nu
 }
 /** Both entry points use the same open, active, unsnoozed lessons and due reviews. */
 async function todayRows(db: EvidenceDb, learner: string, day: string, subject?: string) {
-  const [{ results = [] }, { results: due = [] }] = await Promise.all([
+  const [{ results = [] }, { results: due = [] }, speaking] = await Promise.all([
     db
     .prepare(
-      `SELECT l.id,l.subject_id,json_extract(l.payload,'$.title') AS title,l.assigned_date,l.slot,l.est_minutes,s.title AS subject_title,s.weight,s.system_kind,
- EXISTS(SELECT 1 FROM attempts a JOIN grades g ON g.id=a.current_grade_id WHERE a.lesson_id=l.id AND a.status='graded' AND g.result IN ('incorrect','partial') AND NOT EXISTS(SELECT 1 FROM attempts newer WHERE newer.lesson_id=a.lesson_id AND newer.item_id=a.item_id AND newer.attempt_no>a.attempt_no)) AS correction,
+      `SELECT l.id,l.subject_id,json_extract(l.payload,'$.title') AS title,l.assigned_date,l.slot,l.est_minutes,s.title AS subject_title,s.weight,s.system_kind,l.language_skill,
+ ${openCorrectionSql} AS correction,
  EXISTS(SELECT 1 FROM attempts a WHERE a.lesson_id=l.id) AS has_work,
  (SELECT json_group_object(i.item_id,json_extract(i.payload,'$.starter'))
   FROM lesson_items i WHERE i.lesson_id=l.id AND i.learner_id=l.user_id AND i.input_kind='code') AS code_starters,
@@ -67,10 +72,12 @@ async function todayRows(db: EvidenceDb, learner: string, day: string, subject?:
     )
     .bind(learner, day, day, ...(subject ? [subject] : []))
     .all<{ subject_id: string; title: string; weight: number; n: number }>(),
+    readOpenSpeakingAssignments(db,learner,day,subject),
   ]);
   const rows: WeightedTodayItem[] = results.map((r) => ({
     id: String(r.id),
     lessonId: String(r.id),
+    ...(r.language_skill ? { languageSkill: r.language_skill as LanguageSkill } : {}),
     subjectId: String(r.subject_id),
     title: String(r.title),
     subjectTitle: String(r.subject_title),
@@ -105,6 +112,10 @@ async function todayRows(db: EvidenceDb, learner: string, day: string, subject?:
     assignedDay: String(r.assigned_date),
     weight: Number(r.weight),
   }));
+  for (const { id,subjectId,subjectTitle,title,assignedDay,minutes,weight } of speaking) {
+    rows.push({ id,subjectId,subjectTitle,title,assignedDay,minutes,weight,lessonId:null,speakingId:id,languageSkill:'speak',
+      category:assignedDay===day ? 'new' : 'unfinished',reason:'Tình huống luyện nói',optional:false });
+  }
   for (const r of due)
     rows.push({
       id: 'due:' + r.subject_id,
@@ -129,7 +140,7 @@ export async function todayForNotebook(db: EvidenceDb, learner: string, subject:
 /** `hour` is the learner's own clock hour (greeting words only); without it the greeting follows Berlin. */
 export async function todayFor(db: EvidenceDb, learner: string, now = new Date(), viewer = learner, hour: number | null = null) {
   const day = berlinDay(now);
-  const [setting, { results: studyRows = [] }, rows, facts] = await Promise.all([
+  const [setting, { results: studyRows = [] }, rows, summaries, facts] = await Promise.all([
     db
       .prepare(`SELECT st.daily_target_minutes, st.role, coalesce(nullif(trim(st.display_name),''),u.name) name,
         st.tutor_self, st.tutor_call, coalesce(st.tutor_enabled,1) AS tutor_enabled,
@@ -146,9 +157,15 @@ export async function todayFor(db: EvidenceDb, learner: string, now = new Date()
     .bind(learner, day)
     .all<{ track: string; seconds: number }>(),
     todayRows(db, learner, day),
+    readAssignmentSummaries(db,learner,day),
     viewer === learner ? readGreetingFacts(db, learner, now) : null,
   ]);
   const study = toStudyDay(day, studyRows, setting?.daily_target_minutes);
+  const drafts = new Set(rows.filter(row=>row.hasDraft).map(row=>row.lessonId));
+  const assignmentSummaries: AssignmentSummary[] = summaries.map(({maybeDrafts,...summary})=>{
+    const entered = (JSON.parse(maybeDrafts) as string[]).filter(id=>drafts.has(id)).length;
+    return {...summary,notStarted:summary.notStarted-entered,inProgress:summary.inProgress+entered};
+  });
   const minutes = Object.values(study.seconds).reduce<number>((sum, seconds) => sum + (seconds ?? 0), 0) / 60;
   const { targetMinutes } = study;
   const name = setting?.name ?? "bạn";
@@ -165,5 +182,6 @@ export async function todayFor(db: EvidenceDb, learner: string, now = new Date()
     targetMinutes,
     study,
     items: sortToday(rows, minutes, targetMinutes),
+    assignmentSummaries,
   };
 }

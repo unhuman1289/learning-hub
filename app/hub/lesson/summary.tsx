@@ -31,8 +31,8 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, 
     setNextError("");
     try {
       const { items } = await apiJson<{ items: TodayItem[] }>("/api/today" + learnerQuery(learner));
-      const next = items.find(item => item.subjectId === subjectId && item.lessonId && item.lessonId !== lessonId);
-      go(next?.lessonId
+      const next = items.find(item => item.subjectId === subjectId && (item.speakingId || item.lessonId && item.lessonId !== lessonId));
+      go(next?.speakingId ? {view:"speaking",id:next.speakingId} : next?.lessonId
         ? { view: "lesson", id: next.lessonId, correction: next.category === "correction" ? true : undefined }
         : { view: "book", id: subjectId, page: "hom-nay" });
     } catch (cause) {
@@ -104,10 +104,10 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, 
       <div className="mt-5 flex flex-wrap items-center gap-3">
         {(pending || !waiting) && submission}
         {!pending && !completed && waiting && <p role="status" className={pencil}>{words.status.grading}</p>}
-        {correctNext && <button type="button" className={buttonClass("primary")} onClick={() => onQuestion?.(correctNext)}>
+        {correctNext && <button type="button" className={buttonClass("primary","lh-glass-control")} onClick={() => onQuestion?.(correctNext)}>
           Sửa bài<span className="sr-only"> · Làm lại {corrections.length} câu cần sửa</span>
         </button>}
-        {completed && <button type="button" disabled={opening} className={buttonClass(submission ? "secondary" : "primary")} onClick={() => void openNext()}>
+        {completed && <button type="button" disabled={opening} className={buttonClass(submission ? "secondary" : "primary","lh-glass-control")} onClick={() => void openNext()}>
           {opening ? "Đang tìm bài…" : "Bài tiếp theo"}
         </button>}
         {finish(!submission && !correctNext)}

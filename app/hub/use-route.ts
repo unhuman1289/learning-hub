@@ -12,6 +12,7 @@ export type Route =
   | { view: "admin" }
   | { view: "notebook"; track: TrackId; tab: NotebookTab; page?: string }
   | { view: "book"; id: string; page?: BookPage }
+  | { view: "speaking"; id: string }
   | { view: "lesson"; id: string; correction?: true };
 
 const tabs: NotebookTab[] = ["bai", "muc-luc", "muc-tieu"];
@@ -20,6 +21,8 @@ export function parseRoute(search: string): Route {
   const params = new URLSearchParams(search);
   const v2=params.get("bai2");
   if(v2&&/^les_[0-9a-f]{20}$/.test(v2))return params.get("xem") === "sua" ? { view: "lesson", id: v2, correction: true } : { view: "lesson", id: v2 };
+  const speaking = params.get("noi");
+  if (speaking && /^la_[0-9a-f]{20}$/.test(speaking)) return { view: "speaking", id: speaking };
   const legacyLesson = params.get("lesson");
   if (legacyLesson) {
     const track = findStaticTrack(legacyLesson);
@@ -47,6 +50,7 @@ export function routeHref(route: Route) {
     if (route.correction) params.set("xem", "sua");
   }
   if (route.view === "admin") params.set("trang", "quan-tri");
+  if (route.view === "speaking") params.set("noi", route.id);
   if (route.view === "book") {
     params.set("sach", route.id);
     if (route.page && route.page !== "hom-nay") params.set("trang", route.page);
@@ -72,6 +76,8 @@ function transitionKind(from: Route, to: Route): "open" | "close" | "turn" | "fa
 }
 
 type ViewTransitionDocument = Document & { startViewTransition?: (update: () => void) => { finished: Promise<void> } };
+type StudyOrigin = { route:Route; scroll:number; href:string|null };
+const isStudy = (route:Route) => route.view==="lesson" || route.view==="speaking";
 
 const deskRoute: Route = { view: "desk" };
 
@@ -79,8 +85,11 @@ const deskRoute: Route = { view: "desk" };
 export function useRoute() {
   useEffect(() => observeInp(), []);
   const [matched, setRoute] = useState<Route | null>(null);
+  const [studyOrigin,setStudyOrigin] = useState<Route>();
   const route = matched ?? deskRoute;
   const current = useRef(route);
+  const origin = useRef<StudyOrigin | null>(null);
+  const restore = useRef<StudyOrigin | null>(null);
   useEffect(() => {
     current.current = route;
   }, [route]);
@@ -89,6 +98,11 @@ export function useRoute() {
     const sync = (event?: PopStateEvent) => {
       const next = parseRoute(window.location.search);
       if (event) markNavigation(next);
+      if (event && !isStudy(next) && origin.current) {
+        if (routeHref(next)===routeHref(origin.current.route)) restore.current=origin.current;
+        origin.current=null;
+        setStudyOrigin(undefined);
+      }
       setRoute(next);
     };
     sync();
@@ -100,10 +114,19 @@ export function useRoute() {
     if (next.view === "lesson") performance.mark("f3:go");
     markNavigation(next);
     const href = routeHref(next);
+    if (isStudy(next) && !isStudy(current.current)) {
+      origin.current={route:current.current,scroll:window.scrollY,href:document.activeElement?.closest("a")?.getAttribute("href") ?? href};
+    } else if (!isStudy(next) && origin.current) {
+      if (href===routeHref(origin.current.route)) restore.current=origin.current;
+      origin.current=null;
+    }
     if (href !== `${window.location.pathname}${window.location.search}${window.location.hash}`) window.history.pushState({}, "", href);
     const update = () => {
-      flushSync(() => setRoute(next));
-      window.scrollTo({ top: 0 });
+      flushSync(() => {
+        setStudyOrigin(isStudy(next) ? origin.current?.route : undefined);
+        setRoute(next);
+      });
+      if (!restore.current) window.scrollTo({ top: 0 });
     };
     const doc = document as ViewTransitionDocument;
     if ((next.view === "lesson" && document.documentElement.dataset.prefetchedLesson === next.id) || !doc.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -117,7 +140,31 @@ export function useRoute() {
     });
   }, []);
 
-  return { route, go, ready: matched !== null };
+  useEffect(()=>{
+    const saved = restore.current;
+    if (!saved) return;
+    restore.current=null;
+    let restored=false;
+    const apply = () => {
+      if (restored) return;
+      const link = saved.href && document.querySelector<HTMLElement>("main a[href="+CSS.escape(saved.href)+"]");
+      if (!link && saved.href) return;
+      restored=true;
+      window.scrollTo({top:saved.scroll});
+      if (link) link.focus({preventScroll:true});
+      observer.disconnect();
+    };
+    const observer = new MutationObserver(apply);
+    observer.observe(document.querySelector("main") ?? document.body,{childList:true,subtree:true});
+    const frame = requestAnimationFrame(apply);
+    const timer = window.setTimeout(()=>{
+      if (!restored) window.scrollTo({top:saved.scroll});
+      observer.disconnect();
+    },3000);
+    return ()=>{ cancelAnimationFrame(frame); clearTimeout(timer); observer.disconnect(); };
+  },[route]);
+
+  return { route, go, ready: matched !== null, studyOrigin };
 }
 
 function markNavigation(route: Route) {

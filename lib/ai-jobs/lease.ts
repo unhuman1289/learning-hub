@@ -1,4 +1,5 @@
 import type { TtsVoices } from '../contracts/lesson-package-v3.ts';
+import { languageCallCapability, languagePlanCapability } from '../contracts/language-plan.ts';
 import type { PlanContext } from '../contracts/ai-common.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinDay } from '../daily-policy.ts';
@@ -65,6 +66,8 @@ export async function leaseJobs(
     ? { languages, voices: input.ttsVoices } : undefined;
   const roadmapV2 = input.capabilities?.includes('roadmap-v2') ?? false;
   const supportsNotebookIntent = roadmapV2 && input.capabilities?.includes(notebookIntentCapability);
+  const supportsLanguagePlan = input.capabilities?.includes(languagePlanCapability) ?? false;
+  const supportsLanguageCall = input.capabilities?.includes(languageCallCapability) ?? false;
   const vision = input.capabilities?.includes('vision') && client.scopes.includes('attachments:read') ? 1 : 0;
   const packageFilter = input.capabilities?.includes('lesson-v3') ? '' : `
     AND kind<>'plan'
@@ -83,9 +86,11 @@ export async function leaseJobs(
     const job = await db
       .prepare(
         `UPDATE ai_jobs SET status='leased',learning_day=CASE WHEN kind='plan' AND purpose<>'daily' THEN ? ELSE learning_day END,lease_client_id=?,lease_token_sha256=?,lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',?,CASE WHEN kind='plan' THEN '+60 minutes' ELSE '+10 minutes' END),lease_count=lease_count+1,context_snapshot=NULL,context_hash=NULL,
-          runner=CASE WHEN ${classifiedOpeningSql('ai_jobs')} THEN json_set(?,'$.notebookIntentProtocol',2) ELSE ? END,updated_at=? WHERE id=(SELECT id FROM ai_jobs WHERE status='queued' AND kind IN (${placeholders(kinds)}) AND purpose IN (${placeholders(purposes)}) AND trigger IN (${placeholders(triggers)}) AND expires_at>? AND needs_vision<=? AND (adaptive=0 OR (kind='plan' AND ?=1) OR (kind='assess' AND purpose='submission' AND ?=1) OR (kind='assess' AND purpose='recheck' AND ?=1)) AND NOT (purpose='request' AND trigger='deferred' AND learning_day>=? AND created_at=updated_at AND EXISTS (SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id AND r.kind='extra_practice')) ${client.learnerIds ? 'AND learner_id IN (SELECT value FROM json_each(?))' : ''} ${input.subjectIds ? 'AND subject_id IN (' + placeholders(input.subjectIds) + ')' : ''} ${input.textOnly ? `AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.learner_id=ai_jobs.learner_id AND a.attachment_ids<>'[]' AND (a.submission_id=ai_jobs.ref_id OR a.id=(SELECT attempt_id FROM disputes WHERE id=ai_jobs.ref_id AND learner_id=ai_jobs.learner_id)))` : ''} ${input.jobId ? 'AND id=?' : ''} ${input.excludeSubjectIds?.length ? 'AND (subject_id IS NULL OR subject_id NOT IN (SELECT value FROM json_each(?)))' : ''} ${packageFilter}
+          runner=CASE WHEN ${classifiedOpeningSql('ai_jobs')} THEN json_set(?,'$.notebookIntentProtocol',2)
+            WHEN language_plan=1 THEN json_set(?,'$.languagePlanProtocol',1) ELSE ? END,updated_at=? WHERE id=(SELECT id FROM ai_jobs WHERE status='queued' AND kind IN (${placeholders(kinds)}) AND purpose IN (${placeholders(purposes)}) AND trigger IN (${placeholders(triggers)}) AND expires_at>? AND needs_vision<=? AND (adaptive=0 OR (kind='plan' AND ?=1) OR (kind='assess' AND purpose='submission' AND ?=1) OR (kind='assess' AND purpose='recheck' AND ?=1)) AND NOT (purpose='request' AND trigger='deferred' AND learning_day>=? AND created_at=updated_at AND EXISTS (SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id AND r.kind='extra_practice')) ${client.learnerIds ? 'AND learner_id IN (SELECT value FROM json_each(?))' : ''} ${input.subjectIds ? 'AND subject_id IN (' + placeholders(input.subjectIds) + ')' : ''} ${input.textOnly ? `AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.learner_id=ai_jobs.learner_id AND a.attachment_ids<>'[]' AND (a.submission_id=ai_jobs.ref_id OR a.id=(SELECT attempt_id FROM disputes WHERE id=ai_jobs.ref_id AND learner_id=ai_jobs.learner_id)))` : ''} ${input.jobId ? 'AND id=?' : ''} ${input.excludeSubjectIds?.length ? 'AND (subject_id IS NULL OR subject_id NOT IN (SELECT value FROM json_each(?)))' : ''} ${packageFilter}
+          AND (language_plan=0 OR ?=1)
           AND NOT (${classifiedOpeningSql('ai_jobs', "?=0 OR s.status<>'setup' OR NOT EXISTS(SELECT 1 FROM user u WHERE u.id=s.learner_id AND u.status='active')")})
-          AND NOT (kind='plan' AND purpose='daily' AND ${pendingPrimaryAssessmentSql})
+          AND NOT (language_plan=0 AND kind='plan' AND purpose='daily' AND ${pendingPrimaryAssessmentSql})
           ORDER BY priority DESC,created_at,id LIMIT 1) AND status='queued' RETURNING *`,
       )
       .bind(
@@ -93,6 +98,7 @@ export async function leaseJobs(
         client.id,
         hash,
         stamp,
+        JSON.stringify(input.runner),
         JSON.stringify(input.runner),
         JSON.stringify(input.runner),
         stamp,
@@ -109,14 +115,19 @@ export async function leaseJobs(
         ...(input.subjectIds ?? []),
         ...(input.jobId ? [input.jobId] : []),
         ...(input.excludeSubjectIds?.length ? [JSON.stringify(input.excludeSubjectIds)] : []),
+        Number(supportsLanguagePlan),
         Number(!!supportsNotebookIntent),
       )
       .first<Job>();
     if (!job) break;
     try {
-      const context = job.kind === 'plan' ? await buildPlanContext(db, job, environment, roadmapV2, tts) : await buildAssessContext(db, job, environment, now);
+      const context = job.kind === 'plan' ? await buildPlanContext(db, job, environment, roadmapV2, tts, supportsLanguageCall) : await buildAssessContext(db, job, environment, now);
       if (isClassifiedOpening(job) && (!('subjects' in context) || context.subjects.length !== 1 || !context.subjects[0]?.opening)) {
         await failLeasedJob(db, job, false, now, 'Sổ không còn chờ mở.');
+        continue;
+      }
+      if (job.language_plan === 1 && (!('languagePlan' in context) || !context.languagePlan)) {
+        await failLeasedJob(db, job, false, now, 'Sổ không còn đủ điều kiện giao bài theo kỹ năng.');
         continue;
       }
       const changed = await db

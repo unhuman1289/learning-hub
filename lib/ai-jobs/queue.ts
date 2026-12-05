@@ -4,6 +4,7 @@ import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { ApiError } from '../api-error.ts';
 import { dailySubjectEligibleSql, primaryBlocksDailySql, wholeLessonSubmissionSql } from './daily-eligibility.ts';
+import { languageSubjectEligibleSql } from './language-eligibility.ts';
 import { usesAdaptivePlan } from '../subjects/sql.ts';
 
 const initialSubjectEligibleSql = `s.status='setup' AND s.legacy_track IS NULL AND s.system_kind IS NULL AND u.status='active'
@@ -55,16 +56,17 @@ export async function enqueue(
   now = new Date(),
 ) {
   const subject = input.subjectId && (input.purpose === 'daily' || input.adaptiveRequest)
-    ? await db.prepare('SELECT id,legacy_track FROM subjects WHERE id=? AND learner_id=?')
-      .bind(input.subjectId, input.learnerId).first<{ id: string; legacy_track: string | null }>()
+    ? await db.prepare('SELECT id,legacy_track,learning_purpose FROM subjects WHERE id=? AND learner_id=?')
+      .bind(input.subjectId, input.learnerId).first<{ id: string; legacy_track: string | null; learning_purpose: string | null }>()
     : null;
   const adaptive = input.kind === 'assess'
     ? !!input.subjectId && input.subjectId === bindings.ADAPTIVE_PILOT_SUBJECT_ID
     : !!subject && usesAdaptivePlan(subject.id, subject.legacy_track, bindings.ADAPTIVE_PILOT_SUBJECT_ID);
+  const languagePlan = input.purpose === 'daily' && subject?.learning_purpose === 'language';
   const day = input.learningDay ?? berlinDay(now),
     stamp = now.toISOString(),
-    dailyKey = input.manualRunId ? 'manual:' + input.manualRunId : input.subjectId && adaptive ? day : input.dailyRunId ?? stamp,
-    dedupe = input.scheduledDaily ? input.scheduledDaily.dedupeKey + ':r1' :
+    dailyKey = languagePlan ? day : input.manualRunId ? 'manual:' + input.manualRunId : input.subjectId && adaptive ? day : input.dailyRunId ?? stamp,
+    dedupe = input.scheduledDaily && !languagePlan ? input.scheduledDaily.dedupeKey + ':r1' :
       input.kind +
       ':' +
       input.purpose +
@@ -72,10 +74,14 @@ export async function enqueue(
       input.learnerId +
       ':' +
       (input.purpose === 'daily' ? (input.subjectId ? input.subjectId + ':' : '') + dailyKey : (input.refId ?? input.subjectId ?? day));
-  const existing = await db
-    .prepare('SELECT id,status,trigger,kind,purpose,priority FROM ai_jobs WHERE dedupe_key=?')
-    .bind(dedupe)
-    .first<Record<string, unknown>>();
+  const sameDaily = `j.learner_id=? AND j.subject_id=? AND j.learning_day=? AND ${scheduledPlanSql}`;
+  const sameDailyBindings = [input.learnerId,input.subjectId,day];
+  const findJob = () => db
+    .prepare(`SELECT id,status,trigger,kind,purpose,priority FROM ai_jobs j WHERE j.dedupe_key=?
+      ${languagePlan ? 'OR ('+sameDaily+') ORDER BY j.dedupe_key=? DESC,j.created_at,j.id LIMIT 1' : ''}`)
+    .bind(dedupe,...(languagePlan ? [...sameDailyBindings,dedupe] : []))
+    .first<{id:string;status:string;trigger:string;kind:string;purpose:string;priority:number}>();
+  const existing = await findJob();
   if (existing) return { ...existing, created: false };
   const setting = await db
     .prepare('SELECT role,ai_budget FROM learner_settings WHERE user_id=?')
@@ -138,11 +144,14 @@ export async function enqueue(
   // Bound both system and per-learner budgets in SQL to prevent concurrent requests exceeding caps.
   const result = await db
     .prepare(
-      `INSERT OR IGNORE INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,needs_vision,adaptive)
- SELECT ?,?,?,CASE WHEN ?='on_demand' AND (SELECT count(*) FROM ai_jobs WHERE learner_id=? AND learning_day=? AND purpose=? AND trigger='on_demand')>=? THEN 'deferred' ELSE ? END,?,?,?,?,?, 'queued',?,?,?,?,?,? WHERE (SELECT count(*) FROM ai_jobs WHERE learning_day=?)<? AND (? IS NULL OR EXISTS(SELECT 1 FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id JOIN user u ON u.id=l.user_id WHERE l.id=? AND l.user_id=? AND l.subject_id=? AND l.slot='primary' AND (${wholeLessonSubmissionSql})<?
+      `INSERT OR IGNORE INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,needs_vision,adaptive,language_plan)
+ SELECT ?,?,?,CASE WHEN ?='on_demand' AND (SELECT count(*) FROM ai_jobs WHERE learner_id=? AND learning_day=? AND purpose=? AND trigger='on_demand')>=? THEN 'deferred' ELSE ? END,?,?,?,?,?, 'queued',?,?,?,?,?,?,? WHERE (SELECT count(*) FROM ai_jobs WHERE learning_day=?)<? AND (? IS NULL OR EXISTS(SELECT 1 FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id JOIN user u ON u.id=l.user_id WHERE l.id=? AND l.user_id=? AND l.subject_id=? AND l.slot='primary' AND (${wholeLessonSubmissionSql})<?
    AND s.legacy_track IS NULL AND s.status='active' AND s.system_kind IS NOT 'explore' AND u.status='active'
-   AND NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.user_id=s.learner_id AND l.subject_id=s.id AND l.slot='primary'
-     AND (${primaryBlocksDailySql(true)}))))${scheduledGuard}${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}`,
+   AND (CASE WHEN s.learning_purpose='language' THEN EXISTS(SELECT 1 FROM (SELECT ? AS day,? AS cutoff) cfg WHERE ${languageSubjectEligibleSql('s','cfg.day','cfg.cutoff')})
+     ELSE NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.user_id=s.learner_id AND l.subject_id=s.id AND l.slot='primary'
+       AND (${primaryBlocksDailySql(true)})) END)))${scheduledGuard}
+       ${languagePlan ? 'AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE '+sameDaily+')' : ''}
+       ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}`,
     )
     .bind(
       id,
@@ -165,17 +174,16 @@ export async function enqueue(
       expires,
       vision,
       Number(adaptive),
+      Number(languagePlan),
       day,
       cap,
-      input.submittedPrimaryId ?? null, input.submittedPrimaryId ?? null, input.learnerId, input.subjectId ?? null, cutoffFor(day), day, cutoffFor(day),
+      input.submittedPrimaryId ?? null, input.submittedPrimaryId ?? null, input.learnerId, input.subjectId ?? null, cutoffFor(day), day, cutoffFor(day), day, cutoffFor(day),
       ...scheduledBindings,
+      ...(languagePlan ? sameDailyBindings : []),
       ...openingBindings,
     )
     .run();
-  const saved = await db
-    .prepare('SELECT id,status,trigger,kind,purpose,priority FROM ai_jobs WHERE dedupe_key=?')
-    .bind(dedupe)
-    .first<{ id: string; status: string; trigger: string; kind: string; purpose: string; priority: number }>();
+  const saved = await findJob();
   if (!saved && input.submittedPrimaryId) return { id: null, status: 'unchanged', trigger, created: false };
   if (!saved && input.openingNotebook &&
       !await db.prepare(openingEligible).bind(...openingBindings).first())
@@ -222,7 +230,7 @@ export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: D
       `SELECT s.id,s.learner_id,j.id AS prior_id,j.dedupe_key AS prior_key
        FROM subjects s JOIN user u ON u.id=s.learner_id
        LEFT JOIN ai_jobs j ON j.learner_id=s.learner_id AND j.subject_id=s.id AND j.learning_day=? AND ${scheduledPlanSql}
-       WHERE ${dailySubjectEligibleSql} AND (j.id IS NULL OR (${replaceableDailySql}
+       WHERE ${dailySubjectEligibleSql} AND (j.id IS NULL OR (s.learning_purpose IS NOT 'language' AND ${replaceableDailySql}
          AND NOT EXISTS(SELECT 1 FROM ai_jobs other WHERE other.learner_id=j.learner_id
            AND other.subject_id=j.subject_id AND other.learning_day=j.learning_day
            AND other.kind='plan' AND other.purpose='daily' AND other.trigger='scheduled' AND other.id<>j.id)))

@@ -25,6 +25,10 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     applyGuards: ReturnType<EvidenceDb['prepare']>[] = [],
     outcomes: { subjectId: string; status: string; lessonIds: string[]; reason: string }[] = [];
   const issue = (path: string, code: string, message: string) => errors.push({ path, code, message });
+  if (result.languagePlan || context.languagePlan) {
+    issue('/languagePlan','language_protocol','Lượt này dùng hợp đồng giao bài đơn.');
+    return { errors, statements, guards:applyGuards, outcomes, savedIds:[] };
+  }
   const ids = result.subjects.map((s) => s.subjectId),
     expected = context.subjects.map((s) => s.subjectId);
   if (isClassifiedOpening(job) && (context.subjects.length !== 1 || context.subjects[0]?.subjectId !== job.subject_id || !context.subjects[0].opening))

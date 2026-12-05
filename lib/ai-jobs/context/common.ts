@@ -7,6 +7,8 @@ import { wholeLessonSubmissionSql } from '../daily-eligibility.ts';
 export { safeText } from '../../automation/privacy.ts';
 export type Job = {
   adaptive?: number;
+  language_plan?: number;
+  runner?: string | null;
   id: string;
   kind: 'plan' | 'assess';
   purpose: string;

@@ -106,7 +106,7 @@ export function Desk({ name, ownerId, go, shelf, drafts, viewing, canOpenNoteboo
     if (ownDeskReady) return rumAfterPaint("desk", rumNavigationStart("desk"));
   }, [ownDeskReady]);
   const animate = postItsDay === today;
-  const activeSubjects = new Set(data?.items.filter(item => item.lessonId).map(item => item.subjectId));
+  const activeSubjects = new Set(data?.items.filter(item => item.lessonId || item.speakingId).map(item => item.subjectId));
   const feedbackSubjects = new Set(data?.items.filter(item => item.hasFeedback).map(item => item.subjectId));
   const subjects = shelf.subjects ?? [];
   const spineBooks: SpineBook[] = subjects.map((subject) => ({
@@ -152,6 +152,7 @@ export function Desk({ name, ownerId, go, shelf, drafts, viewing, canOpenNoteboo
                   <TodayBoard key={`${viewing.id ?? "self"}:${data?.study.day ?? today}`} learner={viewing.id} go={go} actions={actions}
                     onSnoozed={shelf.hideLesson} loading={!data && !shelf.error}
                     preparing={data?.preparing ?? []}
+                    summaries={data?.assignmentSummaries ?? []}
                     animate={animate}
                     loadError={shelf.error} reload={shelf.load} />
                 </div>
