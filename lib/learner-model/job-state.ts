@@ -2,6 +2,7 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 import type { AssessContext, AssessResult } from '../contracts/ai-common.ts';
 import {
   computeSkillState,
+  computeListening,
   evidenceFingerprint,
   clampMastery,
   clampReviewDays,
@@ -29,9 +30,10 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
     clipped: unknown[] = [];
   for (const id of ids) {
     const old = await db
-      .prepare('SELECT revision FROM skill_states WHERE skill_id=? AND learner_id=?')
+      .prepare('SELECT revision,review_step_day,next_review_day,review_kind,review_source FROM skill_states WHERE skill_id=? AND learner_id=?')
       .bind(id, job.learner_id)
-      .first<{ revision: number }>();
+      .first<{ revision: number; review_step_day: string | null; next_review_day: string | null;
+        review_kind: 'retention' | 'remediation' | null; review_source: string }>();
     guards.push({ skillId: id, revision: old?.revision ?? -1 });
     const rows = await skillEvidence(db, job.learner_id, id),
       byId = new Map(rows.map((r) => [r.id, r]));
@@ -39,9 +41,9 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
       const a = context.attempts.find((a) => a.attemptId === g.attemptId);
       if (!a?.skills.includes(id)) continue;
       const row = await db
-        .prepare('SELECT created_at,submission_id,context,status,answer FROM attempts WHERE id=? AND learner_id=?')
+        .prepare('SELECT created_at,submission_id,context,status,answer,stimulus FROM attempts WHERE id=? AND learner_id=?')
         .bind(a.attemptId, job.learner_id)
-        .first<{ created_at: string; submission_id: string; context: Evidence['context']; status: string; answer: string }>();
+        .first<{ created_at: string; submission_id: string; context: Evidence['context']; status: string; answer: string; stimulus: Evidence['stimulus'] }>();
       if (!row) continue;
       byId.set(a.attemptId, {
         id: a.attemptId,
@@ -51,6 +53,7 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
         result: g.result,
         support: a.support as Evidence['support'],
         attemptNo: a.attemptNo,
+        stimulus: row.stimulus,
         status: 'graded',
         context: row.context,
         stage: a.stage,
@@ -78,12 +81,24 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
     }
     let next = state.review.nextReviewDay,
       kind = state.review.kind;
+    if (next && old?.review_source === 'ai' && old.review_step_day === state.review.stepDay &&
+      old.next_review_day && old.next_review_day < next) {
+      next = old.next_review_day;
+      kind = old.review_kind;
+    }
     const review = result.reviewProposals.find((p) => p.skillId === id);
-    if (review && state.review.intervalDays && !state.review.maintained) {
+    if (review && next && state.review.intervalDays) {
       const days = clampReviewDays(review.inDays, state.review.intervalDays);
-      next = addDays(berlinDay(now), days);
-      kind = review.kind;
-      if (days !== review.inDays) clipped.push({ skillId: id, field: 'review', requested: review.inDays, applied: days });
+      const day = berlinDay(now);
+      const proposed = addDays(day, days);
+      if (proposed <= next) {
+        next = proposed;
+        kind = review.kind;
+      }
+      if (days !== review.inDays || proposed > next) {
+        const applied = Math.max(0, (Date.parse(next) - Date.parse(day)) / 86400000);
+        clipped.push({ skillId: id, field: 'review', requested: review.inDays, applied });
+      }
     }
     const columns = [
       'skill_id',
@@ -109,6 +124,7 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
       'review_step_day',
       'maintained',
       'review_source',
+      'listening',
       'evidence_hash',
       'recompute_token',
       'updated_at',
@@ -137,7 +153,8 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
       kind,
       state.review.stepDay,
       state.review.maintained ? 1 : 0,
-      review && next !== state.review.nextReviewDay ? 'ai' : 'rules',
+      next !== state.review.nextReviewDay || kind !== state.review.kind ? 'ai' : 'rules',
+      JSON.stringify(computeListening(evidence, now)),
       await sha256Hex(evidenceFingerprint(evidence)),
       token,
       now.toISOString(),

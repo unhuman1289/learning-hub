@@ -30,10 +30,34 @@ test('câu có đáp án và câu mở được chấm trong cùng lượt nộp
   const local = new URL(baseURL);
   local.hostname = 'localhost';
   const scheduled = new URL('/api/__e2e/assessment-tick', local);
-  expect((await page.request.post(scheduled.href)).status()).toBe(204);
+  scheduled.searchParams.set('submissionId', submission.id);
+  const admission = await (await page.request.post(scheduled.href)).json();
+  expect(admission).toMatchObject({ phase: 'linked', status: 'queued', jobId: expect.any(String) });
+  const assessment = admission.dispatched ? admission : await (await page.request.post(scheduled.href)).json();
+  expect(assessment).toMatchObject({ jobId: admission.jobId, status: 'queued', sends: 1, dispatched: true });
   const credentials = JSON.parse(await readFile('.wrangler/demo-runner.json', 'utf8'));
-  expect(await runFake({ baseUrl: local.href, credentials, max: 1 })).toEqual([
-    expect.objectContaining({ status: 'succeeded' }),
+  let jobId;
+  await expect(runFake({ baseUrl: local.href, credentials, max: 1, fetcher: async (url, init) => {
+    const leased = await fetch(url, init);
+    if (!url.endsWith('/jobs/lease')) return leased;
+    const { jobs } = await leased.json();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].kind).toBe('assess');
+    jobId = jobs[0].jobId;
+    expect(jobId).toBe(assessment.jobId);
+    const failed = await fetch(url.replace(/\/lease$/, '/' + jobId + '/fail'), {
+      ...init,
+      headers: { ...init.headers, 'X-Lease-Token': jobs[0].leaseToken },
+      body: JSON.stringify({ error: 'Synthetic recoverable runner failure', retryable: true }),
+    });
+    expect(failed.ok).toBe(true);
+    expect(await failed.json()).toMatchObject({ status: 'queued' });
+    throw new Error('Simulated runner interruption');
+  } })).rejects.toThrow('Simulated runner interruption');
+
+  const recovered = await runFake({ baseUrl: local.href, credentials, max: 1 });
+  expect(recovered).toEqual([
+    expect.objectContaining({ jobId, status: 'succeeded', outcome: expect.objectContaining({ gradeIds: [expect.any(String)] }) }),
   ]);
   await expect(summary.getByText('Đã có kết quả bài làm.', { exact: true })).toBeVisible({ timeout: 40_000 });
   const feedback = await (await page.request.get(response.url().replace(/\/submissions$/, '/feedback'))).json();
@@ -87,6 +111,7 @@ test('mất phản hồi sau khi lưu: đọc lại trước khi thử, không t
   const item = lesson.items.find(i => i.input === 'short');
   const saved = await page.request.put(api + '/draft', { headers: { origin: new URL(page.url()).origin }, data: { revision: lesson.draftRevision, answers: { [item.id]: { answer: 'Haus' } } } });
   expect(saved.ok()).toBeTruthy();
+  const oldHistory = await (await page.request.get(api + '/feedback')).json();
   let posts = 0, key;
   await page.route(`**${api}/submissions`, async route => {
     if (route.request().method() !== 'POST') return route.continue();
@@ -109,7 +134,11 @@ test('mất phản hồi sau khi lưu: đọc lại trước khi thử, không t
   await expect.poll(() => posts).toBe(1);
   await expect(page.getByText(/kiểm tra lại khi có mạng/)).toHaveCount(0);
   const history = await (await page.request.get(api + '/feedback')).json();
-  expect(history.submissions.filter(s => s.attempts.some(a => a.item_id === item.id))).toHaveLength(1);
+  const previous = new Set(oldHistory.submissions.map(entry => entry.id));
+  const created = history.submissions.filter(entry => !previous.has(entry.id));
+  const reconciled = await (await page.request.get(api + '/submissions?clientSubmissionId=' + key)).json();
+  expect(created.map(entry => entry.id)).toEqual([reconciled.submission.id]);
+  expect(created[0].attempts).toEqual([expect.objectContaining({ item_id: item.id, answer: 'Haus' })]);
 });
 
 test('mất mạng trước POST: tự gửi một lần khi có mạng', async ({ page, context }) => {
@@ -130,7 +159,7 @@ test('mất mạng trước POST: tự gửi một lần khi có mạng', async 
   const summary = await openLessonSummary(page);
   await context.setOffline(true);
   await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
-  await expect(summary.getByText(/Chưa nộp được vì mất mạng/)).toBeVisible();
+  await expect(summary.getByText(/Mất mạng nên chưa xác nhận được lượt nộp/)).toBeVisible();
   expect(posts).toHaveLength(0);
   await context.setOffline(false);
   await expect.poll(() => posts.length).toBe(1);
@@ -157,7 +186,7 @@ test('nháp đổi trên máy khác: giữ bài và không ghi đè khi nối m�
   await question.getByRole('textbox', { name: 'Bài làm của bạn' }).fill('Bài trên máy này');
   const summary = await openLessonSummary(page);
   await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
-  await expect(summary.getByText(/Chưa nộp được vì mất mạng/)).toBeVisible();
+  await expect(summary.getByText(/Mất mạng nên chưa xác nhận được lượt nộp/)).toBeVisible();
   const other = await page.request.put(api + '/draft', { headers: { origin: new URL(page.url()).origin }, data: { revision, answers: { [item.id]: { answer: 'Bản từ máy khác' } } } });
   expect(other.ok()).toBeTruthy();
   await context.setOffline(false);
@@ -250,7 +279,9 @@ test('Tổng kết giữ mốc nộp đầu và góp ý khi nộp sửa lại', 
   await page.unroute('**/api/submissions/*/reflection');
   await save.tap();
   await expect(saved).toBeDisabled();
-  await expect(page.getByText(/^Đã lưu\.?$/)).toHaveCount(1);
+  const savedNote = await page.request.get('/api/submissions/' + first.id + '/reflection');
+  expect(savedNote.ok()).toBe(true);
+  expect(await savedNote.json()).toMatchObject({ reflection: expect.objectContaining({ note: 'Thêm ví dụ với kein.' }) });
 
   await summary.getByRole('button', {name:'Mở lại bài'}).tap();
   await expect(reflection).toHaveCount(0);

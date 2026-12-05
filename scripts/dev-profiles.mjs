@@ -34,12 +34,26 @@ export default {
         env.ENVIRONMENT !== 'local' || !['localhost', '127.0.0.1'].includes(url.hostname)) {
       return app.fetch(request, env, ctx);
     }
+    const id = url.searchParams.get('submissionId');
+    if (!id || !/^subm_[a-f0-9]{20}$/.test(id)) return new Response(null, { status: 400 });
     const pending = [];
-    await app.scheduled({ cron: '*/5 * * * *', scheduledTime: Date.now() }, env, {
+    const dispatched = new Set();
+    const queue = { async send(message) {
+      await env.AI_QUEUE.send(message);
+      if (message.jobId) dispatched.add(message.jobId);
+    } };
+    // Exercise Queue admission and dispatch. The HTTP automation client stays in
+    // local fake-runner mode and the fixture Queue has no consumer.
+    const scheduledEnv = { ...env, OPENAI_ENABLED: 'true', OPENAI_API_KEY: 'synthetic-f4-admission', AI_QUEUE: queue };
+    await app.scheduled({ cron: '*/5 * * * *', scheduledTime: Date.now() }, scheduledEnv, {
       waitUntil(promise) { pending.push(promise); },
     });
     await Promise.all(pending);
-    return new Response(null, { status: 204 });
+    const assessment = await env.DB.prepare(
+      "SELECT w.phase,w.reason,w.job_id AS jobId,w.sends,j.status FROM assessment_work w " +
+      "LEFT JOIN ai_jobs j ON j.id=w.job_id WHERE w.submission_id=? AND w.learner_id='demo-ech'"
+    ).bind(id).first();
+    return Response.json(assessment && { ...assessment, dispatched: dispatched.has(assessment.jobId) });
   },
 };
 `);
@@ -57,9 +71,8 @@ const args = [
   '--var', 'PROFILE_COOKIE_SECRET:' + config.cookieSecret,
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
-if (process.env.E2E_AI_CONTROLS === '1' || testAssessment) args.push('--var', 'OPENAI_ENABLED:true');
+if (process.env.E2E_AI_CONTROLS === '1' && !testAssessment) args.push('--var', 'OPENAI_ENABLED:true');
 // The fixture has a Queue producer and no consumer. The fake runner applies the result through Job API v2.
-if (testAssessment) args.push('--var', 'OPENAI_API_KEY:synthetic-f4-admission');
 const diagnostics = process.env.E2E_DIAG === '1';
 const server = spawn(process.execPath, args, { stdio: diagnostics ? ['ignore', 'pipe', 'pipe'] : 'inherit' });
 if (diagnostics) {

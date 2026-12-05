@@ -5,6 +5,7 @@ import { RuledPage } from "../../components/notebook/paper";
 import type { BookPage, Route } from "./use-route";
 import type { ShelfApi } from "./use-shelf";
 import { Book } from "./notebook/book";
+import { nextActions } from "./next-action";
 import { NotebookToday } from "./notebook/today";
 import { NotebookPath } from "./notebook/path";
 import { NotebookHistory } from "./notebook/history";
@@ -13,11 +14,11 @@ import { pencilLink } from "./paper-bits";
 
 const Settings = lazy(() => import("./notebook/subject-settings").then(module => ({ default: module.SubjectSettings })));
 
-export function SubjectView(props: { id: string; page?: BookPage; shelf: ShelfApi; canEdit: boolean; canDelete?: boolean; canManage: boolean; go: (route: Route) => void }) {
-  return <SubjectBook key={props.id + ":" + (props.shelf.learner ?? "self")} {...props} />;
+export function SubjectView(props: { id: string; ownerId: string; drafts: Record<string, string>; page?: BookPage; shelf: ShelfApi; canEdit: boolean; canDelete?: boolean; canManage: boolean; go: (route: Route) => void }) {
+  return <SubjectBook key={JSON.stringify([props.ownerId, props.shelf.learner, props.id])} {...props} />;
 }
 
-function SubjectBook({ id, page = "hom-nay", shelf, canEdit, canDelete = false, canManage, go }: Parameters<typeof SubjectView>[0]) {
+function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, canDelete = false, canManage, go }: Parameters<typeof SubjectView>[0]) {
   const data = useBook(id, shelf.learner);
   const subject = data.subject;
   const child = data.child ?? false;
@@ -27,12 +28,15 @@ function SubjectBook({ id, page = "hom-nay", shelf, canEdit, canDelete = false, 
   if (!subject) return data.error
     ? <p role="alert" className="mx-auto max-w-4xl">Chưa mở được sổ. <button className={pencilLink} onClick={() => void data.refresh()}>Thử lại</button></p>
     : <p className="mx-auto max-w-4xl text-muted">{shelf.error || "Đang mở sổ…"}</p>;
+  const today = data.today ?? [];
+  const action = nextActions(today, ownerId, shelf.learner, drafts).get(id);
   const practice = () => document.getElementById("notebook-today")?.scrollIntoView({ block: "start" });
   return <Book id={id} title={subject.title} page={page} go={go} paged compactNotebook>
     <div className="notebook-u3">
       <RuledPage as="aside" className="notebook-u3-today">
         <h1 className="mb-4 break-words font-print text-4xl leading-tight lg:hidden">{subject.title}</h1>
-        {data.book ? <NotebookToday subject={subject} book={data.book} learner={shelf.learner} go={go} refresh={data.refresh} requests={data.requests} />
+        {data.book ? <NotebookToday subject={subject} book={data.book} action={action} today={today} showingReview={page === "tien-do"}
+          learner={shelf.learner} go={go} refresh={data.refresh} requests={data.requests} />
           : data.error ? <p role="alert">Chưa tải được bài học. <button className={pencilLink} onClick={() => void data.refresh()}>Thử lại</button></p>
           : <p role="status">Đang mở bài hôm nay…</p>}
       </RuledPage>

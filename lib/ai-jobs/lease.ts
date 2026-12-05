@@ -8,6 +8,7 @@ import { buildPlanContext } from './context/plan.ts';
 import { AssessmentContextTooLarge, buildAssessContext } from './context/assess.ts';
 import type { Job } from './context/common.ts';
 import { pendingPrimaryAssessmentSql } from './daily-context.ts';
+import { AmbiguousRubricError } from './apply/rubric.ts';
 export async function readJob(db: EvidenceDb, id: string) {
   return db.prepare("SELECT j.*, CASE WHEN EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=j.id) THEN 'prepared' ELSE j.status END AS status, (SELECT p.result_hash FROM prepared_daily_plans p WHERE p.job_id=j.id) AS prepared_result_hash FROM ai_jobs j WHERE id=?").bind(id).first<Job>();
 }
@@ -121,6 +122,10 @@ export async function leaseJobs(
         contextUrl: `/api/automation/v2/jobs/${job.id}/context`,
       });
     } catch (error) {
+      if (error instanceof AmbiguousRubricError) {
+        await failLeasedJob(db, job, false, now, error.message);
+        continue;
+      }
       const fixedFailure = error instanceof AssessmentContextTooLarge;
       await db
         .prepare(
@@ -171,15 +176,15 @@ export function recheckEscalation(db: EvidenceDb, job: Job, minimumValidationFai
     .bind(job.ref_id, job.learner_id, job.id, job.lease_token_sha256, minimumValidationFailures);
 }
 
-export async function failLeasedJob(db: EvidenceDb, job: Job, retryable: boolean, now = new Date()) {
+export async function failLeasedJob(db: EvidenceDb, job: Job, retryable: boolean, now = new Date(), reason = 'Runner báo thất bại') {
   const status = retryable && job.lease_count < 3 ? 'queued' : 'failed';
   const stamp = now.toISOString();
   // Runner text may contain answers or credentials.
   const update = db
     .prepare(
-      "UPDATE ai_jobs SET status=?,error='Runner báo thất bại',updated_at=?,finished_at=?,lease_token_sha256=NULL,lease_expires_at=NULL WHERE id=? AND status='leased' AND lease_token_sha256=? AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)",
+      "UPDATE ai_jobs SET status=?,error=?,updated_at=?,finished_at=?,lease_token_sha256=NULL,lease_expires_at=NULL WHERE id=? AND status='leased' AND lease_token_sha256=? AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)",
     )
-    .bind(status, stamp, status === 'failed' ? stamp : null, job.id, job.lease_token_sha256);
+    .bind(status, reason, stamp, status === 'failed' ? stamp : null, job.id, job.lease_token_sha256);
   const changed = status === 'failed' && job.purpose === 'recheck'
     ? (await db.batch([recheckEscalation(db, job, 0), update]) as { meta: { changes?: number } }[])[1]
     : await update.run();

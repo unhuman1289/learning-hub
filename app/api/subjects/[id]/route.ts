@@ -6,6 +6,7 @@ import { measureStorage } from '../../../../db/timing';
 import { env } from 'cloudflare:workers';
 import { readNotebookOverview } from '../../../../lib/learner-model/overview';
 import { readNotebookReport } from '../../../../lib/notebook-report';
+import { todayForNotebook } from '../../../../lib/today';
 import { berlinDay } from '../../../../lib/daily-policy';
 import { addDays } from '../../../../lib/learner-model/rules';
 import {readSubjectSkills,readSubjectEffort} from '../../../../lib/learner-model/recompute';
@@ -49,12 +50,13 @@ export async function GET(req: Request, context: Context) {
       ]);
       const summary = { ...overview, report: { ...report, progress }, progress };
       if (view === 'book') {
-        const [book, history, requests] = await Promise.all([
+        const [book, history, requests, today] = await Promise.all([
           readNotebookBook(db, learnerId, id, { status: subject.status, legacy_track: subject.legacyTrack }, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
           readNotebookLessons(db, learnerId, id, true, 0),
           user.id === learnerId && subject.status === 'active' ? listRequests(db, learnerId, id) : [],
+          subject.status === 'active' ? todayForNotebook(db, learnerId, id, now) : [],
         ]);
-        return Response.json({ subject, child: facts.learnerRole === 'child', overview: summary, book, history, requests },
+        return Response.json({ subject, child: facts.learnerRole === 'child', overview: summary, book, history, requests, today },
           { headers: { ...headers, "Server-Timing": timing.header() } });
       }
       return Response.json(summary, { headers: { ...headers, "Server-Timing": timing.header() } });

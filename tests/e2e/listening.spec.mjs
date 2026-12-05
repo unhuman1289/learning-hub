@@ -1,5 +1,5 @@
 import { openLessonSummary } from './lesson-summary.mjs';
-import { ASSISTED_LESSONS, LISTENING_LESSON, TRANSCRIPT, VOICE_HASHES } from './fixtures/listening.mjs';
+import { ASSISTED_LESSONS, DICTATION_RETRY_LESSON, LISTENING_LESSON, TRANSCRIPT, VOICE_HASHES } from './fixtures/listening.mjs';
 import { expect, test } from '@playwright/test';
 import { routeMetrics } from './route-metrics.mjs';
 
@@ -179,6 +179,45 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
     expect.objectContaining({ item_id: 'i1', support: 'hint2' }),
     expect.objectContaining({ item_id: 'i2', support: 'hint2' }),
   ]);
+});
+
+test('dictation gives a hint in the summary and shows the fix only after a retry', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: /Người học thử/ }).tap();
+  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await page.goto('/?bai2=' + DICTATION_RETRY_LESSON);
+  await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
+  const article = page.locator('article.lesson-item:visible');
+  const media = article.locator('audio');
+  await media.evaluate(node => { node.play = async () => node.dispatchEvent(new Event('playing')); });
+  await article.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
+  await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
+  await media.dispatchEvent('ended');
+  await expect(article.getByText('Còn 1 lượt nghe')).toBeVisible();
+  const submit = async answer => {
+    await article.getByRole('textbox', { name: 'Bài làm của bạn' }).fill(answer);
+    const summary = await openLessonSummary(page);
+    const saved = page.waitForResponse(response => response.url().endsWith(DICTATION_RETRY_LESSON + '/submissions') &&
+      response.request().method() === 'POST' && response.ok());
+    await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+    return { summary, attempt: (await (await saved).json()).submission.attempts[0] };
+  };
+  const first = await submit('Guten Abend.');
+  expect(first.attempt.correction).toBeNull();
+  await expect(first.summary.getByText(/chỗ nghe chưa đúng/)).toBeVisible();
+  await expect(first.summary.getByText(/morgen/i)).toHaveCount(0);
+  await first.summary.getByRole('button', { name: /^Sửa bài/ }).tap();
+  const feedback = article.getByRole('region', { name: 'Lời phê', exact: true });
+  await article.getByText('Chi tiết lời phê', { exact: true }).tap();
+  await expect(feedback).toBeVisible();
+  await expect(feedback).not.toContainText(/morgen/i);
+  const retry = await submit('Guten Tag.');
+  await expect(retry.summary.getByText(/tag → morgen/i)).toBeVisible();
+  expect(retry.attempt.correction).toBeTruthy();
+  await retry.summary.getByRole('button', { name: /^Sửa bài/ }).tap();
+  const details = article.getByText('Chi tiết lời phê', { exact: true });
+  if (!(await feedback.isVisible())) await details.tap();
+  await expect(feedback).toContainText(/tag → morgen/i);
 });
 
 test('a child can save their own voice and cannot change other settings', async ({ page, context }) => {

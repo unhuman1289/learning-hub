@@ -35,11 +35,11 @@ export async function learnerStatus(db: EvidenceDb, learnerId: string, now = new
       notebook: s.title,
       openLesson: open?.title ?? null,
       due: skills
-        .filter((k) => k.next_review_day && String(k.next_review_day) <= today)
+        .filter((k) => k.status === 'active' && k.next_review_day && String(k.next_review_day) <= today)
         .map((k) => String(k.name))
         .slice(0, 15),
       needsReview: skills
-        .filter((k) => k.mastery === 'needs_review')
+        .filter((k) => k.status === 'active' && k.mastery === 'needs_review')
         .map((k) => String(k.name))
         .slice(0, 15),
       openErrors: errors

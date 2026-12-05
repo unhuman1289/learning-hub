@@ -6,6 +6,7 @@ import type { SubjectSensitivity } from '../subjects/sql.ts';
 import {isChemicalFormula,isChemistryNotebook} from '../chemistry.ts';
 import { parseNumericAnswer } from './numeric.ts';
 import { schemaIssueMessage } from '../contracts/schema-issue.ts';
+import { ambiguousCriteria } from './rubric.ts';
 
 /** One problem with a lesson package; codes match docs/hub2/AI-API.md §4. */
 export type LessonIssue = { path: string; code: string; message: string };
@@ -46,6 +47,8 @@ export function itemIssues(item: LessonItemAny, path: string, maxDifficulty: num
   const issues: LessonIssue[] = [];
   const issue = (field: string, code: string, message: string) => issues.push({ path: `${path}/${field}`, code, message });
   if (!item.key && !item.rubric) issue('key', 'schema', 'Each item needs a key (auto-graded) or a rubric (AI-graded).');
+  for (const index of ambiguousCriteria(item.rubric ?? []))
+    issue(`rubric/${index}/criterion`, 'rubric_identity', 'Mỗi tiêu chí cần một tên riêng.');
   if (item.difficulty > maxDifficulty)
     issue('difficulty', 'difficulty_limit', `Difficulty ${item.difficulty} exceeds the notebook limit ${maxDifficulty}.`);
   if (item.input === 'choice') {

@@ -74,6 +74,9 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
   // Time with a notebook open counts as study time; nothing has to be logged by hand.
   const [lessonClock,setLessonClock]=useState<{id:string;subjectId:string;study:StudyDay}|null>(null);
   const onLessonLoaded=useCallback((id:string,subjectId:string,study:StudyDay)=>setLessonClock({id,subjectId,study}),[]);
+  const onLessonClosed = useCallback((id: string) => {
+    setLessonClock(current => current?.id === id ? null : current);
+  }, []);
   const deskStudy = route.view === "desk";
   const clock = useStudyClock(
     viewingId === null && route.view === "lesson" && lessonClock?.id === route.id
@@ -127,14 +130,15 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
             ownerId={userId}
             go={go}
             shelf={shelf}
+            drafts={draftValues}
             viewing={{ learners: shelf.learners, id: viewingId, set: setViewingId }}
             canOpenNotebook={canOpenNotebook}
             onNewNotebook={() => setNewNotebook(true)}
           />
         )}
         <Suspense fallback={<p role="status">Đang mở sổ…</p>}>
-          {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, route.id, viewingId, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} onLoaded={onLessonLoaded}/>}
-          {route.view === "book" && <SubjectView id={route.id} page={route.page} shelf={shelf} canEdit={canEditNotebook} canDelete={canOpenNotebook} canManage={isAdmin} go={go} />}
+          {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, viewingId, route.id, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} onLoaded={onLessonLoaded} onClosed={onLessonClosed}/>}
+          {route.view === "book" && <SubjectView ownerId={userId} drafts={draftValues} id={route.id} page={route.page} shelf={shelf} canEdit={canEditNotebook} canDelete={canOpenNotebook} canManage={isAdmin} go={go} />}
           {route.view === "notebook" && <NotebookView track={route.track} tab={route.tab} pageId={route.page} go={go} />}
         </Suspense>
         {route.view === "admin" && (isAdmin ? <Suspense fallback={<p role="status">Đang mở Quản trị…</p>}><AdminView daily={daily} profileMode={profileMode} /></Suspense> : <p className="mx-auto max-w-4xl text-muted">Trang này chỉ dành cho quản trị viên.</p>)}

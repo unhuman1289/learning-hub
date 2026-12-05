@@ -1,6 +1,8 @@
 const prefix = "lh:lesson-draft:";
 export const offlineLessonViewKey = "lh:verified-lesson-view";
 
+export const lessonDraftKey = (owner: string, lesson: string) => "v2:" + owner + ":" + lesson;
+
 type RecordState = { blocked?: string; retryAt?: number; rejected?: boolean };
 export type OfflineRecord = RecordState & { raw: string; draft: string };
 export type RecordIdentity = { key: string; raw: string };

@@ -10,7 +10,7 @@ import { containsContactDetails, containsPossibleClinicalIdentifier } from '../a
 import { autoGrade, autoGradeStructured } from './autograde.ts';
 import { hasLessonAnswer, parseStructuredAnswer } from '../lesson-v2/answer.ts';
 import { evidenceStrength } from './strength.ts';
-import { assessmentJoins, assessmentActiveSql, assessmentJobActiveSql, attemptAssessmentSql, missingAssessmentGradeSql, type AssessmentState } from '../ai-jobs/assessment-status.ts';
+import { assessmentJoins, assessmentActiveSql, assessmentJobActiveSql, assessmentJobStatusSql, attemptAssessmentSql, missingAssessmentGradeSql, type AssessmentState } from '../ai-jobs/assessment-status.ts';
 import { submissionBatch } from './submission-batch.ts';
 export type EvidenceDb = Db & { batch(statements: unknown[]): Promise<unknown> };
 export type SubmissionInput = { clientSubmissionId: string; draftRevision: number; stage: string | null; itemIds: string[] | null; answers?: DraftAnswers };
@@ -60,7 +60,7 @@ export function hiddenCorrection(a: Record<string, unknown>, lessonSupport: Reco
 async function readSubmittedLesson(db: Db, learnerId: string, id: string) {
   const row = await db
     .prepare(`SELECT s.id,s.lesson_id,nullif(s.stage,'whole-lesson') AS stage,s.status,s.created_at,s.graded_at,
-      l.support,l.draft_revision,l.draft,l.completed_at,assess_job.status AS job_status,assess_job.trigger AS job_trigger,
+      l.support,l.draft_revision,l.draft,l.completed_at,${assessmentJobStatusSql} AS job_status,assess_job.trigger AS job_trigger,
       CASE WHEN assess_job.status='succeeded' THEN json_extract(assess_job.outcome,'$.summary') END AS summary
       FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id AND l.user_id=s.learner_id
       ${assessmentJoins('s', 'l.subject_id')} WHERE s.id=? AND s.learner_id=?`)
@@ -120,7 +120,7 @@ export async function readLessonSubmissions(db:Db,learnerId:string,lessonId:stri
  const owner=await db.prepare("SELECT id,support FROM learning_lessons WHERE id=? AND user_id=? AND package_version IN ('2','3')").bind(lessonId,learnerId).first<{id:string;support:string|null}>();
  if(!owner)throw new ApiError(404,'Không tìm thấy bài.');
  const support=JSON.parse(owner.support??'{}') as Record<string,string>;
- const {results:rows=[]}=await db.prepare(`SELECT s.id,nullif(s.stage,'whole-lesson') AS stage,s.status,s.created_at,assess_job.status AS job_status,CASE WHEN assess_job.status='succeeded' THEN json_extract(assess_job.outcome,'$.summary') END AS summary FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id ${assessmentJoins('s','l.subject_id')} WHERE s.lesson_id=? AND s.learner_id=? AND (s.id IN (SELECT id FROM submissions WHERE lesson_id=s.lesson_id AND learner_id=s.learner_id ORDER BY created_at DESC,rowid DESC LIMIT 30) OR EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND (SELECT count(*) FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id AND b.attempt_no>a.attempt_no)<2) OR EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND a.current_grade_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id AND b.current_grade_id IS NOT NULL AND b.attempt_no>a.attempt_no))) ORDER BY s.created_at DESC,s.rowid DESC`).bind(lessonId,learnerId).all<Record<string,unknown>>();
+ const {results:rows=[]}=await db.prepare(`SELECT s.id,nullif(s.stage,'whole-lesson') AS stage,s.status,s.created_at,${assessmentJobStatusSql} AS job_status,CASE WHEN assess_job.status='succeeded' THEN json_extract(assess_job.outcome,'$.summary') END AS summary FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id ${assessmentJoins('s','l.subject_id')} WHERE s.lesson_id=? AND s.learner_id=? AND (s.id IN (SELECT id FROM submissions WHERE lesson_id=s.lesson_id AND learner_id=s.learner_id ORDER BY created_at DESC,rowid DESC LIMIT 30) OR EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND (SELECT count(*) FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id AND b.attempt_no>a.attempt_no)<2) OR EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND a.current_grade_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id AND b.current_grade_id IS NOT NULL AND b.attempt_no>a.attempt_no))) ORDER BY s.created_at DESC,s.rowid DESC`).bind(lessonId,learnerId).all<Record<string,unknown>>();
  if(!rows.length)return [];
  const {results:attempts=[]}=await db.prepare(`SELECT a.submission_id,a.id,a.item_id,a.answer,a.attachment_ids,a.attempt_no,a.support,a.status,g.result,g.score,g.feedback,g.correction,${attemptAssessmentSql('a')} AS assessment_state,
  (SELECT json_object('id',d.id,'status',d.status,'note',d.resolution_note) FROM disputes d WHERE d.attempt_id=a.id ORDER BY d.created_at DESC LIMIT 1) AS dispute
@@ -294,7 +294,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     const item = JSON.parse(row.payload) as LessonItemAny,
       answer = draft[row.item_id]?.answer ?? '',
       photos = draft[row.item_id]?.attachmentIds ?? [];
-    const answered = hasLessonAnswer(item.input, answer) && !(item.input === 'code' && answer === item.starter);
+    const answered = hasLessonAnswer(item.input, answer, item.input === 'code' ? item.starter : undefined);
     const skip = wholeLesson && support[row.item_id] === 'solution' && (item.input === 'short' || !answered);
     // Blank questions stay unanswered; their omission must not prevent submitting the rest.
     if (wholeLesson && !answered && !photos.length && !skip) continue;
@@ -315,7 +315,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     const key = item.key;
     const grade = skip ? { result: 'incorrect', score: 0, feedback: 'Đã xem đáp án.' } : !photos.length && key && answer.trim()
       ? key.type === 'choice' || key.type === 'numeric' || key.type === 'text' || key.type === 'dictation'
-        ? autoGrade(key, answer, item.audio?.lang) : autoGradeStructured(key, answer)
+        ? autoGrade(key, answer, item.audio?.lang, number > 1 || itemSupport === 'solution') : autoGradeStructured(key, answer)
       : null;
     if (!grade) pending = true;
     vision ||= photos.length > 0;
@@ -335,7 +335,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
               .filter((c) => c.errorLabel && chosen.includes(c.id))
               .map((c) => ({ skillId: item.skills[0], label: c.errorLabel, category: 'unknown', evidence: answer.slice(0, 200) }))
           : [];
-      incorrect += Number(grade.result === 'incorrect');
+      incorrect += Number(grade.result === 'incorrect' && item.key?.type !== 'dictation');
       grades.push([gradeId, attemptId, 'auto', grade.result, grade.score, grade.feedback, item.solution, JSON.stringify(labels), stamp]);
     }
   }

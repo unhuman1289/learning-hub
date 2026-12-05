@@ -49,7 +49,8 @@ export async function recomputeSkill(db: EvidenceDb, learnerId: string, skillId:
     const row = await db
       .prepare(
         `SELECT sk.subject_id,st.skill_id AS state_skill,st.revision,st.evidence_hash,st.mastery,st.mastery_source,st.mastery_reason,st.review_source,
-           st.next_review_day,st.review_kind,st.mastery_ceiling,st.dim_retention,st.recent_exposure,st.stuck_on,st.listening
+           st.next_review_day,st.review_kind,st.review_interval_days,st.review_step_day,st.maintained,
+           st.mastery_ceiling,st.dim_retention,st.recent_exposure,st.stuck_on,st.listening
          FROM skills sk LEFT JOIN skill_states st ON st.skill_id=sk.id WHERE sk.id=? AND sk.learner_id=?`,
       )
       .bind(skillId, learnerId)
@@ -64,6 +65,9 @@ export async function recomputeSkill(db: EvidenceDb, learnerId: string, skillId:
         review_source: string;
         next_review_day: string | null;
         review_kind: string | null;
+        review_interval_days: number | null;
+        review_step_day: string | null;
+        maintained: number;
         mastery_ceiling: string;
         dim_retention: number;
         recent_exposure: string;
@@ -81,7 +85,9 @@ export async function recomputeSkill(db: EvidenceDb, learnerId: string, skillId:
     // date it proposed, and the error patterns it resolved. New evidence recomputes everything.
     const unchanged = !!old && old.evidence_hash === hash;
     const preserve = unchanged && old.mastery_source !== 'rules' && !clampMastery(old.mastery, state.masteryCeiling).clipped;
-    const keepReview = unchanged && old.review_source === 'ai';
+    const keepReview = old?.review_source === 'ai' && (unchanged ||
+      (old.review_step_day === state.review.stepDay && old.next_review_day !== null &&
+        state.review.nextReviewDay !== null && old.next_review_day < state.review.nextReviewDay));
     // The nightly refresh only matters when time moved a value (overdue review, 14-day exposure); skip no-op writes.
     if (
       unchanged &&
@@ -91,6 +97,9 @@ export async function recomputeSkill(db: EvidenceDb, learnerId: string, skillId:
       state.dimensions.retention === old.dim_retention &&
       JSON.stringify(state.recentExposure) === old.recent_exposure &&
       (state.stuckOn ?? null) === old.stuck_on &&
+      state.review.intervalDays === old.review_interval_days &&
+      state.review.stepDay === old.review_step_day &&
+      Number(state.review.maintained) === old.maintained &&
       (keepReview || state.review.nextReviewDay === old.next_review_day)
     ) {
       // Mark it checked so the nightly refresh moves on to other skills.

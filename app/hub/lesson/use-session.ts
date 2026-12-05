@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { feedbackForItems } from "../../../lib/feedback-history";
+import { feedbackForItems, gradingPending } from "../../../lib/feedback-history";
 import type { StudyDay } from "../../../lib/study-sql";
 import type { DraftAnswers } from "../../../lib/lesson-v2/actions";
 import type { readLessonV2 } from "../../../lib/lesson-v2/store";
@@ -10,7 +10,7 @@ import { startFeedbackPolling } from "./feedback-poll";
 import { rumAfterPaint } from "../rum";
 import type { SubmissionView } from "../lesson-v2/feedback";
 import {
-  editorKeys, newEditorKey, offlineLessonViewKey, readEditorChoice, readOfflineRecord, readTabRejection,
+  editorKeys, lessonDraftKey, newEditorKey, offlineLessonViewKey, readEditorChoice, readOfflineRecord, readTabRejection,
   rememberEditorChoice, rememberTabRejection, type RecordIdentity, writeOfflineRecord,
 } from "../lesson-v2/offline-draft";
 import { parseLocalDraft, parseLocalSubmission, pendingRequestHash, sameAnswers, type PendingSubmission } from "./local-work";
@@ -19,7 +19,7 @@ import { takePrefetched } from "./prefetch";
 export function waitingForFeedback(submission?: SubmissionView) {
   return !!submission && submission.attempts.some(attempt =>
     (attempt.assessment_state ? attempt.assessment_state === "handoff" || attempt.assessment_state === "grading"
-      : !attempt.result && !["cancelled", "failed", "expired"].includes(submission.job_status ?? "")) ||
+      : !attempt.result && gradingPending(submission.job_status)) ||
     attempt.dispute?.status === "rechecking",
   );
 }
@@ -55,7 +55,7 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(url, { cache: "no-store", ...init });
   } catch {
-    throw new RequestError("Mất kết nối. Bài làm vẫn còn trên trang.", 0);
+    throw new RequestError("Mất kết nối.", 0);
   }
   const value = (await response.json().catch(() => null)) as (T & { error?: string; code?: string }) | null;
   if (!response.ok || !value) {
@@ -94,14 +94,16 @@ function readIdentifiedDraft(identity: RecordIdentity | null) {
   if (record && record.raw === identity.raw) return parseLocalDraft(record.draft);
 }
 
-export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCompleted }: {
+export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClosed, onCompleted }: {
   id: string;
   ownerId: string;
   learner: string | null;
   drafts: Drafts;
   onLoaded?: (id: string, subject: string, study: StudyDay) => void;
+  onClosed?: (id: string) => void;
   onCompleted?: () => Promise<void>;
 }) {
+  useEffect(() => () => onClosed?.(id), [id, onClosed]);
   const [prefetched] = useState(() => takePrefetched(ownerId, learner, id) as ReaderPayload | undefined);
   const [verification, setVerification] = useState<"loading" | "failed" | null>("loading");
   const [lesson, setLesson] = useState<Lesson | null>(prefetched?.lesson ?? null);
@@ -143,7 +145,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
     window.addEventListener("offline", update);
     return () => { window.removeEventListener("online", update); window.removeEventListener("offline", update); };
   }, []);
-  const cacheKey = "v2:" + ownerId + ":" + id,
+  const cacheKey = lessonDraftKey(ownerId, id),
     readonly = learner !== null,
     url = `/api/lessons/${id}`,
     suffix = learner ? "?learner=" + encodeURIComponent(learner) : "";
@@ -455,13 +457,13 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
     return () => clearTimeout(timer);
   }, [answers, lesson, readonly, busy, pending, conflict, save]);
   useEffect(() => {
-    if (!lesson || readonly || busy || pending) return;
+    if (!lesson || readonly || verification || busy || pending) return;
     function reconnect() {
       if (JSON.stringify(latest.current) !== saved.current) void save();
     }
     window.addEventListener("online", reconnect);
     return () => window.removeEventListener("online", reconnect);
-  }, [lesson, readonly, busy, pending, save]);
+  }, [lesson, readonly, verification, busy, pending, save]);
   useEffect(() => {
     const leave = (e: BeforeUnloadEvent) => {
       if (pendingSubmission.current || JSON.stringify(latest.current) !== saved.current) {

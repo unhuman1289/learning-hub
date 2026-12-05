@@ -1,14 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { tsImport } from 'tsx/esm/api';
 import { memoryDb } from './d1-adapter.mjs';
 import { insertLessonV2, itemView, readLessonV2 } from '../lib/lesson-v2/store.ts';
 import { parseDraft, reveal, saveDraft, snooze } from '../lib/lesson-v2/actions.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import { parseSubmission, reconcileLessonSubmission, submitLesson } from '../lib/evidence/submit.ts';
-import { todayFor } from '../lib/today.ts';
+import { todayFor, todayForNotebook } from '../lib/today.ts';
 import { resolveLearner } from '../lib/access.ts';
 import { pendingRequestHash } from '../app/hub/lesson/local-work.ts';
+import { nextActions } from '../app/hub/next-action.ts';
+import { lessonDraftKey, writeOfflineDraft } from '../app/hub/lesson-v2/offline-draft.ts';
 
 const fixture = validateLessonPackage(JSON.parse(readFileSync(new URL('../fixtures/contracts/lesson-v2/deutsch-modalverb.json', import.meta.url), 'utf8'))).lesson;
 const status = async (promise) => { try { await promise; } catch (error) { return error.status; } return 200; };
@@ -190,4 +195,122 @@ test('reconcile sees the key and draft revision in one read and performs no writ
   assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM submissions').get().n, 1);
   assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM attempts').get().n, 1);
   db.sqlite.close();
+});
+
+test('desk and notebook distinguish saved drafts, historical answers and eligible lessons', async () => {
+  const { db, id } = await seeded();
+  const subject = 'sub_aaaaaaaaaaaaaaaaaaaa';
+  const now = new Date('2026-10-12T12:00:00Z');
+  async function items() {
+    const desk = (await todayFor(db, 'ech', now, 'ly')).items;
+    assert.deepEqual(await todayForNotebook(db, 'ech', subject, now), desk);
+    assert.deepEqual(await todayForNotebook(db, 'other', subject, now), []);
+    return desk;
+  }
+  try {
+    const answers = { i2: { answer: 'Lena kann heute Suppe kochen.' } };
+    await saveDraft(db, 'ech', id, parseDraft({ revision: 0, answers }));
+    const [draft] = await items();
+    assert.equal(draft.hasDraft, true);
+    assert.equal(draft.hasWork, false);
+    await submitLesson(db, 'ech', id, parseSubmission({ clientSubmissionId: crypto.randomUUID(), draftRevision: 1, itemIds: ['i2'] }));
+    const [submitted] = await items();
+    assert.equal(submitted.hasDraft, false);
+    assert.equal(submitted.hasWork, true);
+    await saveDraft(db, 'ech', id, parseDraft({ revision: 1, answers: { i2: { answer: 'Geänderte Antwort' } } }));
+    assert.equal((await items())[0].hasDraft, true);
+    db.sqlite.prepare("UPDATE learning_lessons SET snoozed_until='2026-10-13' WHERE id=?").run(id);
+    assert.deepEqual((await items()).filter(item => item.lessonId === id), []);
+  } finally { db.sqlite.close(); }
+});
+
+test('Today counts only active due skills and keeps a single entry for an existing review', async t => {
+  const { db } = await seeded();
+  t.after(() => db.sqlite.close());
+  const subject = 'sub_aaaaaaaaaaaaaaaaaaaa';
+  const now = new Date('2026-10-12T12:00:00Z');
+  const insertSkill = db.sqlite.prepare(`INSERT INTO skills
+    (id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+    VALUES(? ,?,'ech',?, ?,?,'user','t','t')`);
+  const insertState = db.sqlite.prepare(`INSERT INTO skill_states
+    (skill_id,learner_id,subject_id,mastery,mastery_ceiling,dim_knowledge,dim_recognition,dim_application,
+     dim_retention,attempts_total,next_review_day,evidence_hash,recompute_token,updated_at)
+    VALUES(?,'ech',?,'developing','developing',0,0,1,0,1,'2026-10-12','t','t','t')`);
+  for (const status of ['active', 'planned', 'retired']) {
+    insertSkill.run('sk-' + status, subject, status, status, status);
+    insertState.run('sk-' + status, subject);
+  }
+  const today = async () => {
+    const items = (await todayFor(db, 'ech', now, 'ly')).items;
+    assert.deepEqual(await todayForNotebook(db, 'ech', subject, now), items);
+    return items;
+  };
+  assert.deepEqual((await today()).filter(item => item.category === 'review').map(item => item.title), ['Ôn lại 1 kỹ năng']);
+  const review = await insertLessonV2(db, { learnerId: 'ech', subjectId: subject, day: '2026-10-12', lesson: { ...fixture, kind: 'review' }, now });
+  await submitLesson(db, 'ech', review, parseSubmission({
+    clientSubmissionId: crypto.randomUUID(), draftRevision: 0, itemIds: ['i1'],
+    answers: { i1: { answer: '["a"]' } },
+  }), now);
+  const items = await today();
+  assert.ok(items.some(item => item.lessonId === review && item.category === 'correction'));
+  assert.ok(!items.some(item => item.id === 'due:' + subject));
+});
+
+test('desk and notebook leave a correction first when a code draft is restored to its starter', async t => {
+  const { db, id } = await seeded();
+  t.after(() => db.sqlite.close());
+  const subject = 'sub_aaaaaaaaaaaaaaaaaaaa';
+  const now = new Date('2026-10-12T12:00:00Z');
+  await submitLesson(db, 'ech', id, parseSubmission({
+    clientSubmissionId: crypto.randomUUID(), draftRevision: 0, itemIds: ['i1'],
+    answers: { i1: { answer: '["a"]' } },
+  }), now);
+  const starter = '  // Your code\n';
+  const codeId = await insertLessonV2(db, {
+    learnerId: 'ech', subjectId: subject, day: '2026-10-12', now,
+    lesson: { ...fixture, kind: 'exploration', items: fixture.items.map(item => item.id === 'i5'
+      ? { ...item, input: 'code', language: 'javascript', starter } : item) },
+  });
+  const answers = { i5: { answer: starter } };
+  await saveDraft(db, 'ech', codeId, parseDraft({ revision: 0, answers }));
+  const desk = (await todayFor(db, 'ech', now, 'ly')).items;
+  const book = await todayForNotebook(db, 'ech', subject, now);
+  const key = lessonDraftKey('ech', codeId);
+  const local = (answer, attachmentIds) => JSON.stringify({ revision: 1, answers: { i5: { answer, attachmentIds } } });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const entries = new Map();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => entries.get(key) ?? null,
+    setItem: (key, value) => entries.set(key, value),
+  } });
+  t.after(() => previous ? Object.defineProperty(globalThis, 'localStorage', previous) : delete globalThis.localStorage);
+
+  for (const items of [desk, book]) {
+    const pick = (drafts = {}) => nextActions(items, 'ech', null, drafts).get(subject);
+    assert.equal(items.find(item => item.lessonId === codeId).hasDraft, false);
+    assert.equal(pick({ [key]: local(starter) }).item.lessonId, id);
+    assert.equal(pick({ [key]: local(starter + 'return 1;') }).item.lessonId, codeId);
+    assert.equal(pick({ [key]: local(starter, ['img_fixture']) }).item.lessonId, codeId);
+    assert.equal(writeOfflineDraft(key, local(starter)), true);
+    assert.deepEqual(pick().route, { view: 'lesson', id, correction: true });
+  }
+  const { TodayBoard } = await tsImport('../app/hub/today-board.tsx', import.meta.url);
+  const { NotebookToday } = await tsImport('../app/hub/notebook/today.tsx', import.meta.url);
+  const go = () => {};
+  const deskMarkup = renderToStaticMarkup(createElement(TodayBoard, {
+    actions: nextActions(desk, 'ech', null, {}), go, preparing: [], learner: null,
+  }));
+  const bookMarkup = renderToStaticMarkup(createElement(NotebookToday, {
+    action: nextActions(book, 'ech', null, {}).get(subject), today: book, go, learner: null,
+    subject: { id: subject, status: 'active' }, book: { lessons: [{ id }, { id: codeId }] },
+  }));
+  for (const markup of [deskMarkup, bookMarkup]) {
+    const links = [...markup.matchAll(/<a class="[^"]*notebook-primary[^"]*" href="([^"]+)">([^<]+)/g)];
+    assert.deepEqual(links.map(([, href, label]) => [href, label.trim()]), [[`/?bai2=${id}&amp;xem=sua`, 'Sửa bài']]);
+  }
+  const submitted = await submitLesson(db, 'ech', codeId, parseSubmission({
+    clientSubmissionId: crypto.randomUUID(), draftRevision: 1,
+    answers: { ...answers, i1: { answer: '["a"]' } },
+  }), now);
+  assert.deepEqual(submitted.attempts.map(attempt => attempt.item_id), ['i1']);
 });

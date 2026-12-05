@@ -11,8 +11,10 @@ type Corner = "top" | "bottom";
 /** A swipe this far (px) turns the page; shorter pulls spring back. */
 const SWIPE = 64;
 
-export function LessonFlow({ initialItem, groups, count, subject, materials, page, status, workError, locked, tutor, hint = false, onHintSeen = () => {} }: {
-  initialItem: number;
+export function LessonFlow({ initialItem, positions, onPosition, groups, count, subject, materials, page, status, workError, locked, tutor, hint = false, onHintSeen = () => {} }: {
+  initialItem: () => number;
+  positions: string[];
+  onPosition?: (position: string) => void;
   groups: number[][];
   count: number;
   subject: string;
@@ -27,17 +29,18 @@ export function LessonFlow({ initialItem, groups, count, subject, materials, pag
   onHintSeen?: () => void;
 }) {
   performance.mark("f3:flow-render-start");
-  const [selected, setSelected] = useState<number | "summary">(initialItem === count + 1 ? "summary" : initialItem);
+  const [selected, setSelected] = useState(() => positions[initialItem()]);
   const [direction, setDirection] = useState<"next" | "previous">();
   const root = useRef<HTMLDivElement>(null);
   const paper = useRef<HTMLDivElement>(null);
   const paperId = useId();
+  const positioned = useRef<string>(undefined);
   const questionStarted = useRef<number | undefined>(undefined);
   const measuredQuestion = useRef(false);
   const touch = useRef<{ x: number; y: number; corner: Corner } | null>(null);
   const pageHeights = useRef(new Map<number, number>());
   const pages = [[0], ...groups, [count + 1]];
-  const target = selected === "summary" ? count + 1 : selected;
+  const target = Math.max(0, positions.indexOf(selected));
   const index = Math.max(0, pages.findIndex(numbers => numbers.includes(target)));
   const end = index === pages.length - 1;
   const current = pages[index];
@@ -61,7 +64,7 @@ export function LessonFlow({ initialItem, groups, count, subject, materials, pag
   }, [index, groups]);
 
   useEffect(() => {
-    const started = questionStarted.current ?? (initialItem > 0 && initialItem <= count ? rumNavigationStart("first_question") : undefined);
+    const started = questionStarted.current ?? rumNavigationStart("first_question");
     if (question && started !== undefined && !measuredQuestion.current) {
       performance.mark("f3:flow-effect");
       requestAnimationFrame(() => performance.mark("f3:question-frame"));
@@ -69,14 +72,17 @@ export function LessonFlow({ initialItem, groups, count, subject, materials, pag
         measuredQuestion.current = true;
       });
     }
-  }, [question, initialItem, count]);
+  }, [question]);
 
   function jump(next: number, curl = 0, corner: Corner = "bottom") {
-    if (next < 0 || next > count + 1 || next === target) return;
+    if (locked || next < 0 || next > count + 1 || next === target) return;
+    const nextPosition = positions[next];
     const direction = next > target ? "next" : "previous";
     const update = () => {
+      if (!paper.current) return;
       setDirection(direction);
-      setSelected(next === count + 1 ? "summary" : next);
+      setSelected(nextPosition);
+      onPosition?.(nextPosition);
     };
     if (current.includes(next)) update();
     else {
@@ -104,8 +110,10 @@ export function LessonFlow({ initialItem, groups, count, subject, materials, pag
   }
 
   useEffect(() => {
-    if (!direction && target === first) return;
+    if (positioned.current === selected) return;
+    if (!direction && target === first) { positioned.current = selected; return; }
     const position = () => {
+      positioned.current = selected;
       const section = root.current;
       const heading = section?.querySelector<HTMLElement>(`[data-question-number="${target}"]`) ??
         section?.querySelector<HTMLElement>("[data-lesson-heading]");
@@ -118,7 +126,7 @@ export function LessonFlow({ initialItem, groups, count, subject, materials, pag
       return () => document.removeEventListener("lesson-turn-finished", position);
     }
     position();
-  }, [direction, first, target]);
+  }, [direction, first, target, selected]);
 
   const edges = useRef(new Map<string, HTMLElement>());
   function keepEdge(key: string, element: HTMLElement | null) {
@@ -171,6 +179,12 @@ export function LessonFlow({ initialItem, groups, count, subject, materials, pag
   const interactive = "input, textarea, select, button:not([data-turn-edge]), a, summary, [contenteditable], [role=dialog]";
   return <div ref={root} className="lesson-flow scroll-mt-24" tabIndex={-1}
     aria-label="Các trang bài học"
+    onFocus={event => {
+      if (locked || !(event.target instanceof HTMLElement) || !event.target.matches("input, textarea, select, [contenteditable], [role=radio], [role=checkbox]")) return;
+      const heading = event.target.closest("article")?.querySelector<HTMLElement>("[data-question-number]");
+      const number = Number(heading?.dataset.questionNumber);
+      if (current.includes(number)) onPosition?.(positions[number]);
+    }}
     onKeyDown={event => {
       if (locked || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
           !(event.target instanceof Element) || event.target.closest(interactive)) return;
@@ -217,7 +231,7 @@ export function LessonFlow({ initialItem, groups, count, subject, materials, pag
         const pageFirst = numbers[0];
         const pageLast = numbers.at(-1);
         const pageIsQuestion = pageFirst > 0 && pageFirst <= count;
-        return <div key={pageFirst} data-question-page={pageIsQuestion ? pageFirst : undefined}
+        return <div key={positions[pageFirst]} data-question-page={pageIsQuestion ? pageFirst : undefined}
           data-active={active ? "" : undefined} inert={!active} aria-hidden={active ? undefined : true}
           className="lesson-flow-window-page">
       <RuledPage as="section" className="lesson-flow-page">
@@ -226,11 +240,11 @@ export function LessonFlow({ initialItem, groups, count, subject, materials, pag
           {materials}
         </>}
         <div className="lesson-flow-questions">
-          {numbers.map(number => <div key={number} className="min-w-0">{page(number, jump, active)}</div>)}
+          {numbers.map(number => <div key={positions[number]} className="min-w-0">{page(number, jump, active)}</div>)}
         </div>
         {active && !end && workError && <p role="alert" className="mt-2 text-brick">{workError}</p>}
         {hint && !end && <p className="lesson-flow-hint font-hand">Chạm mép giấy để lật</p>}
-        {status && (!end || status !== "Đã lưu") && <p role="status" className="mt-5 border-t border-rule pt-2 text-sm text-muted-paper">{status}</p>}
+        {status && <p role="status" className="mt-5 border-t border-rule pt-2 text-sm text-muted-paper">{status}</p>}
         {active && <nav aria-label="Lật trang bài học">
           {index > 0 && <>
             <button type="button" ref={element => keepEdge("left-bottom", element)} data-turn-edge="left" data-side="left" data-corner="bottom"

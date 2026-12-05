@@ -8,7 +8,7 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 import { ApiError } from '../api-error.ts';
 import { sha256Hex, type AutomationClient } from '../auth/automation.ts';
 import { canonical } from './context/common.ts';
-import { leasedJob, readJob, recheckEscalation } from './lease.ts';
+import { failLeasedJob, leasedJob, readJob, recheckEscalation } from './lease.ts';
 import { preparePlan } from './apply/plan.ts';
 import { prepareAssess } from './apply/assess.ts';
 import { deriveAssessScores } from './apply/derive-score.ts';
@@ -16,6 +16,7 @@ import { prepareRecheck } from './apply/recheck.ts';
 import { recomputeSkill } from '../learner-model/recompute.ts';
 import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, DailyContextChanged } from './daily-context.ts';
 import { schemaIssueMessage } from '../contracts/schema-issue.ts';
+import { ambiguousRubricMessage, hasAmbiguousRubric } from './apply/rubric.ts';
 
 export async function applyResult(
   db: EvidenceDb,
@@ -58,7 +59,15 @@ export async function applyResult(
       throw error;
     }
   }
-  if (job.kind === 'assess' && job.purpose === 'submission') input = deriveAssessScores(input, JSON.parse(job.context_snapshot!) as AssessContext, code => console.info(JSON.stringify({component:'assess',jobId:id,event:'assess_cleanup',code})));
+  if (job.kind === 'assess') {
+    const snapshot = JSON.parse(job.context_snapshot!) as AssessContext;
+    if (hasAmbiguousRubric(snapshot.attempts, job.purpose === 'recheck')) {
+      if (!dryRun) await failLeasedJob(db, job, false, now, ambiguousRubricMessage);
+      return { status: 422, errors: [{ path: '/grades', code: 'rubric_identity', message: ambiguousRubricMessage }] };
+    }
+    if (job.purpose === 'submission')
+      input = deriveAssessScores(input, snapshot, code => console.info(JSON.stringify({component:'assess',jobId:id,event:'assess_cleanup',code})));
+  }
   const parsed = (job.kind === 'plan' ? planResult : assessResult).safeParse(input);
   let issues = parsed.success ? [] : parsed.error.issues.map((e) => ({
     path: '/' + e.path.join('/'), code: 'schema', message: job.kind === 'plan' ? schemaIssueMessage(e) : e.message,

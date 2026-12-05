@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { TodayItem } from "../../../lib/today";
 import type { NotebookOverview } from "../../../lib/learner-model/overview";
 import type { NotebookLessonRow } from "../../../lib/lesson-v2/notebook-list";
 import type { NotebookReport } from "../../../lib/notebook-report";
@@ -15,7 +16,7 @@ export type BookLessons = {
 };
 type Overview = NotebookOverview & { report: NotebookReport };
 
-type BookData = { subject: SubjectView; child: boolean; overview: Overview; book: BookLessons; history: Pick<BookLessons, "lessons" | "nextOffset">; requests: Awaited<ReturnType<typeof listRequests>> };
+type BookData = { today: TodayItem[]; subject: SubjectView; child: boolean; overview: Overview; book: BookLessons; history: Pick<BookLessons, "lessons" | "nextOffset">; requests: Awaited<ReturnType<typeof listRequests>> };
 
 export function useBook(subjectId: string, learner: string | null) {
   const [data, setData] = useState<BookData | null>(null);
@@ -77,5 +78,5 @@ export function useBook(subjectId: string, learner: string | null) {
       setLoadingOlder(false);
     }
   }
-  return { subject: data?.subject, child: data?.child, requests: data?.requests ?? [], book, overview: data?.overview, rows, error, refresh, loadMore, hasMore: nextOffset != null, loadingOlder };
+  return { today: data?.today, subject: data?.subject, child: data?.child, requests: data?.requests ?? [], book, overview: data?.overview, rows, error, refresh, loadMore, hasMore: nextOffset != null, loadingOlder };
 }

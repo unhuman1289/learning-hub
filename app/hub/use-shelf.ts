@@ -29,7 +29,6 @@ type TodayData = {
   tutor?: (TutorAddress & { enabled: boolean }) | null;
   items: TodayItem[];
   study: StudyDay;
-  adaptiveSubjects: string[];
   preparing: { subjectId: string; title: string; writing: boolean }[];
   gradingActive?: boolean;
 };
@@ -38,11 +37,11 @@ type TodayData = {
 export function useShelf(learner: string | null, desk: boolean, ready: boolean, profileId: string) {
   const [offline, setOffline] = useState(false);
   const [learners, setLearners] = useState<LearnerSummary[]>([]);
-  const [snapshot, setSnapshot] = useState<{ learner: string | null; subjects: ShelfSubject[]; today?: TodayData }>();
-  const [failure, setFailure] = useState<{ learner: string | null; message: string }>();
+  const [snapshot, setSnapshot] = useState<{ learner: string | null; owner: string; subjects: ShelfSubject[]; today?: TodayData }>();
+  const [failure, setFailure] = useState<{ learner: string | null; owner: string; message: string }>();
   const inFlight = useRef<AbortController>(undefined);
-  const current = snapshot?.learner === learner ? snapshot : undefined;
-  const error = failure?.learner === learner ? failure.message : "";
+  const current = snapshot?.owner === profileId && snapshot.learner === learner ? snapshot : undefined;
+  const error = failure?.owner === profileId && failure.learner === learner ? failure.message : "";
 
   const load = useCallback(async () => {
     inFlight.current?.abort();
@@ -56,18 +55,18 @@ export function useShelf(learner: string | null, desk: boolean, ready: boolean, 
         params.set("hour", String(new Date().getHours()));
         const response = await fetch(`/api/today?${params}`, { ...init, headers: { "X-LH-Profile": profileId } });
         const data = await readJson<TodayData>(response, "Chưa tải được bàn học.");
-        setOffline(response.headers.get("X-LH-Offline") === "1");
         if (signal.aborted) return;
+        setOffline(response.headers.get("X-LH-Offline") === "1");
         setLearners(data.learners);
-        setSnapshot({ learner, subjects: data.subjects, today: data });
+        setSnapshot({ owner: profileId, learner, subjects: data.subjects, today: data });
       } else {
         const data = await readJson<{ subjects: ShelfSubject[] }>(await fetch(`/api/subjects${query(learner)}`, init), "Chưa tải được tủ sách.");
         if (signal.aborted) return;
-        setSnapshot({ learner, subjects: data.subjects });
+        setSnapshot({ owner: profileId, learner, subjects: data.subjects });
       }
       setFailure(undefined);
     } catch {
-      if (!signal.aborted) setFailure({ learner, message: desk ? "Chưa tải được bàn học." : "Chưa tải được kệ sách." });
+      if (!signal.aborted) setFailure({ owner: profileId, learner, message: desk ? "Chưa tải được bàn học." : "Chưa tải được kệ sách." });
     }
   }, [desk, learner, profileId]);
 
@@ -103,13 +102,13 @@ export function useShelf(learner: string | null, desk: boolean, ready: boolean, 
       body: JSON.stringify(input),
     }), "Chưa mở được sổ mới.");
     setSnapshot((current) => ({
-      learner,
-      subjects: [...(current?.learner === learner ? current.subjects : []), body.subject],
-      today: current?.learner === learner ? current.today : undefined,
+      owner: profileId, learner,
+      subjects: [...(current?.owner === profileId && current.learner === learner ? current.subjects : []), body.subject],
+      today: current?.owner === profileId && current.learner === learner ? current.today : undefined,
     }));
     if (desk && learner) await load();
     return body.subject;
-  }, [desk, learner, load]);
+  }, [desk, learner, load, profileId]);
 
   const update = useCallback(async (id: string, patch: Record<string, unknown>) => {
     const body = await readJson<{ subject: ShelfSubject }>(await fetch(`/api/subjects/${id}${query(learner)}`, {
@@ -117,14 +116,18 @@ export function useShelf(learner: string | null, desk: boolean, ready: boolean, 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     }), "Chưa lưu được thay đổi.");
-    setSnapshot((current) => current?.learner === learner
+    setSnapshot((current) => current?.owner === profileId && current.learner === learner
       ? { ...current, subjects: current.subjects.map(item => item.id === id ? body.subject : item) }
       : current);
     return body.subject;
-  }, [learner]);
+  }, [learner, profileId]);
 
+  const hideLesson = (id: string) => setSnapshot(current =>
+    current?.owner === profileId && current.learner === learner && current.today
+      ? { ...current, today: { ...current.today, items: current.today.items.filter(item => item.lessonId !== id) } }
+      : current);
   const self = learners.find((item) => item.relation === "self") ?? null;
-  return { offline, learner, learners, self, subjects: current?.subjects ?? null, today: desk ? current?.today : undefined, error, load, create, update };
+  return { offline, learner, learners, self, subjects: current?.subjects ?? null, today: desk ? current?.today : undefined, error, load, create, update, hideLesson };
 }
 
 export type ShelfApi = ReturnType<typeof useShelf>;

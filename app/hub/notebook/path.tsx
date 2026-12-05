@@ -82,7 +82,10 @@ type Props = Omit<ComponentProps<typeof RoadmapProgressView>, "progress"> & { da
 
 export function NotebookPath({ data, child, roadmap, showProgress, ...actions }: Props) {
   const progressDetails = useCallback((element: HTMLDetailsElement | null) => {
-    if (element && showProgress) element.open = true;
+    if (!element || !showProgress) return;
+    element.open = true;
+    const frame = requestAnimationFrame(() => element.scrollIntoView({ block: "start" }));
+    return () => cancelAnimationFrame(frame);
   }, [showProgress]);
   const correct = data.days.reduce((sum, day) => sum + day.correct, 0);
   const graded = data.days.reduce((sum, day) => sum + day.graded, 0);
@@ -103,7 +106,7 @@ export function NotebookPath({ data, child, roadmap, showProgress, ...actions }:
       <h2 className="font-print text-2xl text-ok">Đã làm được</h2>
       <ul className="mt-1 list-inside list-disc">{data.report.solid.map(skill => <li key={skill}>{skillLabel(skill)}</li>)}</ul>
     </section>}
-    <details ref={progressDetails}>
+    <details ref={progressDetails} className="scroll-mt-24">
       <summary className="min-h-11 cursor-pointer content-center font-hand text-xl text-accent-paper">Tiến độ chi tiết</summary>
       <div className="grid gap-4">
         <section aria-label={words.place.days}>

@@ -16,6 +16,9 @@ export const assessmentJoins = (s: string, subject: string) => `
 
 export const assessmentJobActiveSql = `assess_job.status IN ('queued','leased')
   AND assess_job.expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
+export const assessmentJobStatusSql = `CASE
+  WHEN assess_job.status IN ('queued','leased') AND NOT (${assessmentJobActiveSql}) THEN 'expired'
+  ELSE assess_job.status END`;
 const handoffActiveSql = `assess_job.id IS NULL AND assess_work.phase='handoff'
   AND assess_work.handoff_deadline>unixepoch('now')`;
 export const assessmentActiveSql = `((${assessmentJobActiveSql}) OR (${handoffActiveSql}))`;

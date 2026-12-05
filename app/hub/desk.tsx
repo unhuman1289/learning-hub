@@ -6,6 +6,7 @@ import { workerMessage } from "./offline-client";
 import { LazyProfileSettings } from "./profile-settings-loader";
 import { PaperDialog } from "./paper-dialog";
 import { TutorPet } from "./lesson/tutor-pet";
+import { nextActions } from "./next-action";
 import { TodayBoard } from "./today-board";
 import { rumAfterPaint, rumNavigationStart } from "./rum";
 import { Bookcase, OakDesk } from "../../components/notebook/house";
@@ -49,11 +50,12 @@ export type Viewing = {
   set: (id: string | null) => void;
 };
 
-export function Desk({ name, ownerId, go, shelf, viewing, canOpenNotebook, onNewNotebook }: {
+export function Desk({ name, ownerId, go, shelf, drafts, viewing, canOpenNotebook, onNewNotebook }: {
   ownerId: string;
   name: string;
   go: (route: Route) => void;
   shelf: ShelfApi;
+  drafts: Record<string, string>;
   viewing: Viewing;
   canOpenNotebook: boolean;
   onNewNotebook: () => void;
@@ -82,7 +84,8 @@ export function Desk({ name, ownerId, go, shelf, viewing, canOpenNotebook, onNew
   }, [today]);
   const data = shelf.today;
   const ownDeskReady = !readOnly && !!data;
-  const prefetchId = data?.items.find(item => item.lessonId)?.lessonId;
+  const actions = nextActions(data?.items ?? [], ownerId, viewing.id, drafts);
+  const prefetchId = actions.values().next().value?.item.lessonId;
   useEffect(() => {
     if (!prefetchId || shelf.offline) return;
     let cancelled = false;
@@ -146,9 +149,9 @@ export function Desk({ name, ownerId, go, shelf, viewing, canOpenNotebook, onNew
             <OakDesk lamp={darkness * 0.5} apron>
               <div className="flex min-w-0 items-end gap-2 sm:items-center sm:gap-4">
                 <div className="min-w-0 flex-1">
-                  <TodayBoard key={`${viewing.id ?? "self"}:${data?.study.day ?? today}`} learner={viewing.id} go={go} items={data?.items ?? []}
-                    loading={!data && !shelf.error}
-                    adaptiveSubjects={data?.adaptiveSubjects ?? []} preparing={data?.preparing ?? []}
+                  <TodayBoard key={`${viewing.id ?? "self"}:${data?.study.day ?? today}`} learner={viewing.id} go={go} actions={actions}
+                    onSnoozed={shelf.hideLesson} loading={!data && !shelf.error}
+                    preparing={data?.preparing ?? []}
                     animate={animate}
                     loadError={shelf.error} reload={shelf.load} />
                 </div>

@@ -14,13 +14,14 @@ import type { DraftAnswers } from "../../../lib/lesson-v2/actions";
 import { hasLessonAnswer } from "../../../lib/lesson-v2/answer";
 import { summaryScore, summaryState } from "../../../lib/lesson-v2/summary-state";
 import { feedbackForItems } from "../../../lib/feedback-history";
+import { words } from "../words";
 import { SubmissionDate } from "./submission-date";
 import type { TodayItem } from "../../../lib/today";
 
-export function LessonSummary({ lessonId, subjectId, learner, waiting, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, history, child, offlinePending, workError }: {
-  lessonId: string; learner: string | null; waiting: boolean; progressKey?: string; onQuestion?: (id: string) => void;
+export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, readOnly, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, history, child, offlinePending, workError }: {
+  lessonId: string; learner: string | null; waiting: boolean; pending: boolean; readOnly: boolean; progressKey?: string; onQuestion?: (id: string) => void;
   items: ItemView[]; answers: DraftAnswers; history: SubmissionView[]; child: boolean; offlinePending: boolean; workError?: string;
-  completed?: boolean; justCompleted?: boolean; subjectId: string; go: (route: Route) => void; submission: ReactNode; finish: ReactNode; children: ReactNode;
+  completed?: boolean; justCompleted?: boolean; subjectId: string; go: (route: Route) => void; submission: ReactNode; finish: (primary: boolean) => ReactNode; children: ReactNode;
 }) {
   const [data, setData] = useState<LessonSummaryData | null>(null), [error, setError] = useState("");
   const [opening, setOpening] = useState(false);
@@ -48,22 +49,26 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, progressK
     return () => { live = false; };
   }, [url, waiting, progressKey, offlinePending]);
   const needsWork = data && (data.needsCorrection > 0 || data.unanswered > 0 || data.incomplete > 0);
-  const results = items.map(item => feedbackForItems(history, [item.id])[0]?.attempts[0]);
-  const blanks = items.filter((item, index) => !results[index] && !item.revealed.solutionSeen && !hasLessonAnswer(item.input, answers[item.id]?.answer ?? "") && !answers[item.id]?.attachmentIds?.length);
+  const entries = items.map(item => feedbackForItems(history, [item.id])[0]);
+  const results = entries.map(entry => entry?.attempts[0]);
+  const answeredItems = items.map(item => !!answers[item.id]?.attachmentIds?.length ||
+    hasLessonAnswer(item.input, answers[item.id]?.answer ?? "", item.input === "code" ? item.starter : undefined));
+  const blanks = items.filter((item, index) => !results[index] && !item.revealed.solutionSeen && !answeredItems[index]);
+  const answeredCount = answeredItems.filter(Boolean).length;
   const result = summaryState(results, waiting);
   const gradedCount = results.filter(a => !!a?.result).length;
   const corrections = result.corrections.map(i => items[i].id);
   const graded = result.graded;
-  const firstBlank = items.findIndex(item => item.id === blanks[0]?.id);
+  const correctNext = !readOnly && !completed && !submission && !waiting && corrections[0];
   return (
     <section aria-label="Tổng kết bài">
       <h1 tabIndex={-1} data-lesson-heading className="mb-3 font-print text-4xl leading-tight">Tổng kết bài</h1>
-      {offlinePending && <p role="alert" className="my-5 rounded bg-[#f5ebd8] px-3 py-2 text-[#5e3f0e]">Chưa nộp được vì mất mạng ạ. Bài còn trên trang; có mạng lại con sẽ kiểm tra và nộp tiếp.</p>}
+      {offlinePending && <p role="alert" className="my-5 rounded bg-[#f5ebd8] px-3 py-2 text-[#5e3f0e]">Mất mạng nên chưa xác nhận được lượt nộp. Khi có mạng, lượt nộp sẽ được kiểm tra lại.</p>}
       {!offlinePending && error && <p role="alert">{error}</p>}
       {!offlinePending && !data && !error && <p role="status" className={pencil}>Đang đọc tổng kết…</p>}
       {data && <>
         {data.submission && <SubmissionDate {...data.submission} />}
-        {!history.length && <p>Đã làm {items.filter(item => hasLessonAnswer(item.input, answers[item.id]?.answer ?? "") || !!answers[item.id]?.attachmentIds?.length).length}/{items.length} câu. {items.filter(item => !hasLessonAnswer(item.input, answers[item.id]?.answer ?? "") && !answers[item.id]?.attachmentIds?.length).length ? "Vẫn còn câu trống; bạn vẫn có thể nộp." : ""}</p>}
+        {!history.length && <p>Đã làm {answeredCount}/{items.length} câu. {answeredCount < items.length ? "Vẫn còn câu trống; bạn vẫn có thể nộp." : ""}</p>}
         {waiting && <p className="font-hand text-lg text-muted-paper">{results.filter(a => !!a?.result).length} câu đã có kết quả.</p>}
         {graded && <p className="font-hand text-lg text-muted-paper">Đã có kết quả bài làm.</p>}
         {graded && <p className="font-hand text-3xl text-brick">{summaryScore(result.correct, gradedCount, items.length, blanks.length)}</p>}
@@ -72,7 +77,7 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, progressK
         <ul aria-label="Từng câu" className="divide-y divide-rule">
           {items.map((item, index) => {
             const attempt = results[index];
-            const answered = hasLessonAnswer(item.input, answers[item.id]?.answer ?? "") || !!answers[item.id]?.attachmentIds?.length;
+            const answered = answeredItems[index];
             const mark = attempt?.result === "correct" ? "ĐÚNG" : attempt?.result === "incorrect" || attempt?.result === "partial" ? "SỬA LẠI" : attempt ? "· · ·" : answered ? "✓" : "–";
             const comment = attempt?.feedback || (attempt ? (attempt.result ? "Đã chấm" :
               assessmentMessage(attempt.assessment_state) ?? "Chờ lời phê") : answered ? "Đã làm" : "Chưa làm");
@@ -97,13 +102,15 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, progressK
         </section>}
       </>}
       <div className="mt-5 flex flex-wrap items-center gap-3">
-        {submission}
-        {!waiting && firstBlank >= 0 && <button type="button" className={buttonClass("secondary")} onClick={() => onQuestion?.(blanks[0].id)}>Làm tiếp câu {firstBlank + 1}</button>}
-        {graded && blanks.length === 0 && corrections.length > 0 && <button type="button" className={buttonClass("secondary")} onClick={() => onQuestion?.(corrections[0])}>Làm lại {corrections.length} câu cần sửa</button>}
+        {(pending || !waiting) && submission}
+        {!pending && !completed && waiting && <p role="status" className={pencil}>{words.status.grading}</p>}
+        {correctNext && <button type="button" className={buttonClass("primary")} onClick={() => onQuestion?.(correctNext)}>
+          Sửa bài<span className="sr-only"> · Làm lại {corrections.length} câu cần sửa</span>
+        </button>}
         {completed && <button type="button" disabled={opening} className={buttonClass(submission ? "secondary" : "primary")} onClick={() => void openNext()}>
           {opening ? "Đang tìm bài…" : "Bài tiếp theo"}
         </button>}
-        {finish}
+        {finish(!submission && !correctNext)}
       </div>
       {workError && <p role="alert" className="mt-2 text-brick">{workError}</p>}
       {children}

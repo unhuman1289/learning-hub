@@ -4,6 +4,8 @@ import type { EvidenceDb } from '../../evidence/submit.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { assessContext, type AssessContext } from '../../contracts/ai-common.ts';
 import { contextHash, learnerContext, skillContext, safeText, canonical, type Job } from './common.ts';
+import { AmbiguousRubricError, hasAmbiguousRubric } from '../apply/rubric.ts';
+import { criterionIdentity } from '../../lesson-v2/rubric.ts';
 
 export class AssessmentContextTooLarge extends Error {
   constructor() {
@@ -66,8 +68,11 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     : {};
   const imagesById = new Map(images.map(image => [image.id, image]));
   const items = [];
+  const rawRubrics: AssessContext['attempts'][number]['rubric'][] = [];
   for (const a of attempts) {
     const item = JSON.parse(String(a.payload));
+    // Dictation already has deterministic feedback. Keep answer keys out of a submission's AI diagnosis.
+    if (!dispute && a.grader === 'auto' && item.key?.type === 'dictation') continue;
     const photos = (JSON.parse(String(a.attachment_ids)) as string[]).map(id => {
       const image = imagesById.get(id);
       return {
@@ -85,6 +90,7 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
       .all<{ answer: string; result: string | null; feedback: string | null }>();
     const transcript = item.audio && (item.input === 'long' || lesson.gradingMode === 'whole-lesson')
       ? audioSpec.shape.lines.safeParse(item.audio.lines) : undefined;
+    rawRubrics.push(item.rubric ?? null);
     items.push({
       ...(transcript?.success ? { transcript: transcript.data.map(line => ({ ...line, text: safeText(line.text, sensitivity) })) } : {}),
       attemptId: a.id,
@@ -206,5 +212,10 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   }
   if (bytes() > 96 * 1024) throw new AssessmentContextTooLarge();
   safe.contextHash = await contextHash({ ...safe, contextHash: undefined });
-  return assessContext.parse(safe);
+  const parsed = assessContext.parse(safe);
+  if (hasAmbiguousRubric(parsed.attempts, !!dispute) || parsed.attempts.some((attempt, index) =>
+    (!!dispute || !attempt.autoGrade) && attempt.rubric?.some((criterion, at) =>
+      criterionIdentity(criterion.criterion) !== criterionIdentity(rawRubrics[index]![at].criterion))))
+    throw new AmbiguousRubricError();
+  return parsed;
 }

@@ -43,3 +43,20 @@ test('over-long verbatim evidence is shortened to a prefix instead of rejecting 
  assert.ok(evidence.length<=80);assert.ok(long.startsWith(evidence));assert.deepEqual(codes,['evidence_trim']);
  assert.equal(a.attemptId,derived.grades[0].attemptId);
 });
+
+test('reversed and canonically equivalent labels preserve points for their own criteria', async () => {
+  const context = await calibrationContext(fixture, fixture.submissions[0], 'job_00000000000000000000');
+  const [attempt] = context.attempts;
+  attempt.rubric = [{ criterion: 'Đúng ý', points: 4 }, { criterion: 'Rõ ràng', points: 1 }];
+  const input = { grades: [{ attemptId: attempt.attemptId, result: 'correct', score: 1, rubricScores: [
+    { criterion: '  RÕ   RÀNG. '.normalize('NFD'), points: 1, max: 1 },
+    { criterion: 'đúng ý', points: 0, max: 4 },
+  ] }] };
+  const [grade] = deriveAssessScores(input, context).grades;
+  assert.equal(grade.score, 0.2);
+  assert.equal(grade.result, 'partial');
+  assert.deepEqual(grade.rubricScores, [
+    { criterion: 'Rõ ràng', points: 1, max: 1 },
+    { criterion: 'Đúng ý', points: 0, max: 4 },
+  ]);
+});

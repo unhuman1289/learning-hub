@@ -56,7 +56,11 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     )
       issue(path, 'privacy', 'Lời phê có thể chứa định danh.');
     const solutionSeen = appended.gradingMode === 'whole-lesson' && a.support === 'solution';
-    errors.push(...rubricIssues(g, a, path));
+    const rubricErrors = rubricIssues(g, a, path);
+    if (rubricErrors.length) {
+      errors.push(...rubricErrors);
+      continue;
+    }
     if (g.errors.filter(e => e.category === 'extra').length > 2)
       issue(path + '/errors', 'schema', 'Tối đa hai lỗi ngoài rubric.');
     const evidence = checkGradeEvidence(g, current.answer, a.attachments.some((img) => !img.expired));
@@ -85,7 +89,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
           job.id,
           solutionSeen ? 'incorrect' : g.result,
           solutionSeen ? 0 : g.score,
-          JSON.stringify(solutionSeen ? [] : matchRubricScores(g, a)),
+          JSON.stringify(solutionSeen || !g.rubricScores.length ? [] : matchRubricScores(g, a)!.map(({score}) => score)),
           solutionSeen ? 'Đã xem lời giải. ' + evidence.feedback : evidence.feedback,
           g.correction,
           JSON.stringify(solutionSeen ? [] : evidence.errors),

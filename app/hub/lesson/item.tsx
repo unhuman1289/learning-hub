@@ -57,7 +57,9 @@ export function LessonItem({
     if (!active) return;
     if (lastResult.current === feedbackResult) return;
     lastResult.current = feedbackResult;
-    result.current?.scrollIntoView({ block: "nearest" });
+    const editing = document.activeElement?.matches("input, textarea, select, [contenteditable]") &&
+      result.current?.closest("[data-active]")?.contains(document.activeElement);
+    if (!editing) result.current?.scrollIntoView({ block: "nearest" });
   }, [active, feedbackResult]);
 
   function jumpToLine(line: number) {

@@ -54,7 +54,7 @@ export function decideNext(state:NextInput) {
  const confirmed=new Set(state.errors.filter(e=>e.confidence==='confirmed'&&e.status!=='resolved').map(e=>e.skillId));
  const knownSkills=new Set(steps.filter(step=>step.status!=='planned').flatMap(step=>step.skills));
  const errors=[...confirmed].filter(id=>knownSkills.has(id));
- const due=live.filter(skill=>skill.nextReviewDay&&skill.nextReviewDay<=state.day);
+ const due=live.filter(skill=>skill.status==='active'&&skill.nextReviewDay&&skill.nextReviewDay<=state.day);
  const urgent=due.length>=3||due.some(skill=>skill.nextReviewDay!<=addDays(state.day,-7));
  const challenge=current?.status==='practising'&&!state.challenged.has(current.id)&&current.band<state.maxDifficulty&&
    current.skills.every(skill=>state.independentSkills.has(skill)&&!confirmed.has(skill));

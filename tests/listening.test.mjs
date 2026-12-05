@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { gradeDictation } from '../lib/evidence/dictation.ts';
 import { autoGrade } from '../lib/evidence/autograde.ts';
 import { insertLessonV2, itemView, readLessonV2 } from '../lib/lesson-v2/store.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import { itemPolicy } from '../lib/subjects/item-kinds.ts';
 import { DEFAULT_LIMITS } from '../lib/subjects/sql.ts';
-import { parseSubmission, submitLesson } from '../lib/evidence/submit.ts';
+import { parseSubmission, readLessonSubmissions, submitLesson } from '../lib/evidence/submit.ts';
 import { recordListeningPlay, recordSupport, reveal, revealListening } from '../lib/lesson-v2/actions.ts';
 import { setListeningVoice, updateSettings } from '../lib/learners/settings.ts';
 import { memoryDb } from './d1-adapter.mjs';
@@ -69,7 +70,7 @@ const audio = { lang: 'de-DE', rate: 0.8, maxPlays: 3, transcript: 'after_answer
   lines: [{ speaker: 'a', text: 'Wir gehen nach Hause.' }] };
 const item = {
   ...original.items[0], id: 'i1', input: 'short', difficulty: 1, attachment: 'none',
-  choices: undefined, rubric: undefined, prompt: 'Chép lại câu em nghe.', key: german, audio,
+  choices: undefined, rubric: undefined, prompt: 'Chép lại câu em nghe.', key: german, audio, solution: german.text,
 };
 
 function lesson(items) {
@@ -131,7 +132,7 @@ async function listeningLesson(t, items = [item]) {
   return { db, id, learnerId, subjectId, now };
 }
 
-test('D1 submission saves dictation feedback and partial credit', async t => {
+test('dictation feedback is progressive across submission, reader and saved history', async t => {
   const { db, id, learnerId, now } = await listeningLesson(t);
   const before = await readLessonV2(db, learnerId, id);
   assert.ok(!('lines' in before.items[0].audio));
@@ -143,8 +144,86 @@ test('D1 submission saves dictation feedback and partial credit', async t => {
   assert.equal(submitted.status, 'graded');
   assert.equal(submitted.attempts[0].result, 'partial');
   assert.equal(submitted.attempts[0].score, 0.75);
-  assert.match(submitted.attempts[0].feedback, /Thiếu: nach/);
+  assert.match(submitted.attempts[0].feedback, /chỗ còn thiếu/);
+  assert.doesNotMatch(submitted.attempts[0].feedback, /nach/);
+  assert.equal(submitted.attempts[0].correction, null);
+  assert.ok(!('solution' in (await readLessonV2(db, learnerId, id, new Set(['i1']))).items[0].revealed));
+  const savedGrade = db.sqlite.prepare('SELECT * FROM grades WHERE attempt_id=?');
+  const firstGrade = savedGrade.get(submitted.attempts[0].id);
+  const retry = await submitLesson(db, learnerId, id, parseSubmission({
+    clientSubmissionId: crypto.randomUUID(), draftRevision: 1,
+    answers: { i1: { answer: 'Wir fahren nach Hause.' } },
+  }), new Date(now.getTime() + 1000));
+  assert.match(retry.attempts[0].feedback, /fahren → gehen/);
+  assert.equal(retry.attempts[0].support, 'none');
+  const history = await readLessonSubmissions(db, learnerId, id);
+  assert.deepEqual(history.map(entry => entry.attempts[0].feedback), [retry.attempts[0].feedback, submitted.attempts[0].feedback]);
+  assert.equal(history[1].attempts[0].correction, null);
+  assert.deepEqual(savedGrade.get(submitted.attempts[0].id), firstGrade);
+  assert.equal((await reveal(db, learnerId, id, 'i1', 'solution')).support, 'solution');
+  assert.equal((await readLessonV2(db, learnerId, id)).items[0].revealed.solutionSeen, true);
   assert.equal(autoGrade({ ...german, text: 'Wort' }, 'viele andere ganz falsche Wörter').score, 0);
+});
+
+test('Chinese pinyin hints hide the expected syllable until a retry, with identical credit', () => {
+  const first = autoGrade(chinese, 'ni3 hao4', 'zh-CN');
+  const retry = autoGrade(chinese, 'ni3 hao4', 'zh-CN', true);
+  assert.deepEqual({ ...first, feedback: retry.feedback }, retry);
+  assert.doesNotMatch(first.feedback, /hao3|好/);
+  assert.match(retry.feedback, /hao4 → hao3/);
+  assert.equal(autoGrade(chinese, 'nǐhǎo', 'zh-CN').score, 1);
+});
+
+test('lesson route, submission, feedback history and summary agree on dictation retry', async t => {
+  const { db, id, learnerId } = await listeningLesson(t);
+  const bindings = Symbol.for('listening-route-test');
+  globalThis[bindings] = { env: { DB: db }, getHubUser: async () => ({ id: learnerId, learnerRole: 'adult' }) };
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      const fixture = 'globalThis[Symbol.for("listening-route-test")]';
+      if (specifier === 'cloudflare:workers')
+        return { url: 'data:text/javascript,export const env=' + fixture + '.env', shortCircuit: true };
+      if (specifier.endsWith('/lib/auth/session'))
+        return { url: 'data:text/javascript,export const getHubUser=' + fixture + '.getHubUser', shortCircuit: true };
+      return next(/^\.{1,2}\//.test(specifier) && !/\.[cm]?[jt]sx?$/.test(specifier) ? specifier + '.ts' : specifier, context);
+    },
+  });
+  t.after(() => { hooks.deregister(); delete globalThis[bindings]; });
+  const [reader, submissions, feedback, summary] = await Promise.all([
+    import('../app/api/lessons/[id]/route.ts'),
+    import('../app/api/lessons/[id]/submissions/route.ts'),
+    import('../app/api/lessons/[id]/feedback/route.ts'),
+    import('../app/api/lessons/[id]/summary/route.ts'),
+  ]);
+  const params = { params: Promise.resolve({ id }) };
+  const origin = 'http://learning-hub.test';
+  const url = origin + '/api/lessons/' + id;
+  const check = async response => {
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    return body;
+  };
+  const post = (answer, draftRevision) => submissions.POST(new Request(url + '/submissions', {
+    method: 'POST', headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ clientSubmissionId: crypto.randomUUID(), draftRevision, answers: { i1: { answer } } }),
+  }), params).then(check);
+  const get = (route, path) => route.GET(new Request(url + path), params).then(check);
+  const first = await post('Wir gehen Hause.', 0);
+  assert.equal(first.aiPending, false);
+  const opened = await get(reader, '?view=reader');
+  const history = await get(feedback, '/feedback');
+  const remark = first.submission.attempts[0].feedback;
+  assert.match(remark, /chỗ còn thiếu/);
+  assert.doesNotMatch(JSON.stringify({ first, opened, history }), /\bnach\b/);
+  assert.equal(opened.submissions[0].attempts[0].feedback, remark);
+  assert.equal(history.submissions[0].attempts[0].feedback, remark);
+  assert.equal((await get(summary, '/summary')).summary.needsCorrection, 1);
+  const retry = await post('Wir fahren zur Hause.', 1);
+  assert.equal(retry.aiPending, false);
+  assert.match(retry.submission.attempts[0].feedback, /fahren → gehen/);
+  const after = await get(feedback, '/feedback');
+  assert.equal(after.submissions[1].attempts[0].feedback, remark);
+  assert.equal(after.submissions[1].attempts[0].correction, null);
 });
 
 const attempt = (db, itemId) => ({ ...db.sqlite.prepare('SELECT support,stimulus FROM attempts WHERE item_id=?').get(itemId) });
