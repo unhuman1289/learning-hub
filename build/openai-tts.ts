@@ -9,6 +9,7 @@ import { containsContactDetails } from '../lib/automation/privacy.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import type { PlanContext, PlanResult } from '../lib/contracts/ai-common.ts';
 import type { AudioSpec } from '../lib/contracts/lesson-package-v3.ts';
+import { sha256Hex } from '../lib/hash.ts';
 
 export function speechJobLimit(value: string | undefined): number {
   if (value === undefined) return 12;
@@ -35,6 +36,8 @@ export class QueueAudioError extends Error {
 const speechLanguage: Record<AudioSpec['lang'],string> = {
   'de-DE':'German','en-US':'American English','zh-CN':'Mandarin Chinese','vi-VN':'Vietnamese',
 };
+const speechTurnHash = (audio:AudioSpec,line:AudioSpec['lines'][number],voice:string) =>
+  sha256Hex(JSON.stringify([OPENAI_SPEECH_MODEL,audio.lang,audio.rate,voice,line.text,'aac']));
 
 export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number], voice: string, apiKey: string,
   fetcher: typeof fetch, signal: AbortSignal, location: Pick<AudioDiagnostic, 'path' | 'variant'>, db?: EvidenceDb, jobId?: string, maxPerJob = 12) {
@@ -42,9 +45,7 @@ export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number],
     ...location, stage: 'speech_api', code, ...(httpStatus !== undefined ? { httpStatus } : {}),
   });
   if (db) {
-    const bytes = new TextEncoder().encode(JSON.stringify([OPENAI_SPEECH_MODEL,audio.lang,audio.rate,voice,line.text,'aac']));
-    const digest = await crypto.subtle.digest('SHA-256',bytes);
-    const hash = Array.from(new Uint8Array(digest), x=>x.toString(16).padStart(2,'0')).join('');
+    const hash = await speechTurnHash(audio,line,voice);
     await db.prepare('INSERT OR IGNORE INTO ai_speech_calls(hash,openai_calls) VALUES(?,0)').bind(hash).run();
     // Reserve job budget first. This conditional UPDATE serializes concurrent
     // turns and persists across leases. A rejected per-file reservation may use
@@ -106,7 +107,7 @@ type Upload = (req: Request, hash: string) => ReturnType<typeof uploadAudio>;
 export async function uploadOpenAiPlanAudio(
   context: PlanContext, result: PlanResult, apiKey: string, upload: Upload,
   fetched: Set<string>, log: (entry: { variant: string; ms: number; count: number }) => void, fetcher = fetch, db?: EvidenceDb, jobId?: string, maxPerJob = 12,
-  checkPlan?: () => Promise<void>,
+  checkPlan?: () => Promise<void>, bucket?: Pick<R2Bucket,'head'>,
 ) {
   const drafts = [
     ...result.subjects.flatMap((entry, index) => (['primaryLesson', 'reviewSet'] as const)
@@ -145,19 +146,47 @@ export async function uploadOpenAiPlanAudio(
     if (!validated.lesson) return validated.issues.map(issue => ({ ...issue, path: path + issue.path }));
     for (const [index, item] of lesson.items.entries()) if (item.audio) audios.push({ audio: item.audio, path: `${path}/items/${index}/audio` });
   }
-  for (const variant of ['f', 'm'] as const) {
-    const start = Date.now();
+  const variants = await Promise.all((['f','m'] as const).map(async variant=>{
     const pending = new Map<string, { audio: AudioSpec; voices: string[]; path: string }>();
     for (const { audio, path } of audios) {
       const pair = context.tts?.voices[audio.lang];
       if (!pair) continue;
       const { hash, voices } = await audioVariant(audio, pair, variant);
-      if (!fetched.has(hash)) pending.set(hash, { audio, voices, path });
+      if (fetched.has(hash) || pending.has(hash)) continue;
+      if (result.languagePlan && db && bucket) {
+        const cached = await db.prepare('SELECT r2_key,bytes FROM audio_assets WHERE hash=?')
+          .bind(hash).first<{r2_key:string;bytes:number}>();
+        if (cached && (await bucket.head(cached.r2_key))?.size === cached.bytes) {
+          fetched.add(hash);
+          continue;
+        }
+      }
+      pending.set(hash, { audio, voices, path });
     }
-    if (!pending.size) continue;
-    const signal = AbortSignal.timeout(18_000);
     const turns = [...pending].flatMap(([hash, { audio, voices, path }]) =>
       audio.lines.map((line, index) => ({ hash, audio, line, path: `${path}/lines/${index}/text`, voice: voices[line.speaker === 'a' ? 0 : 1] })));
+    return {variant,pending,turns};
+  }));
+  if (result.languagePlan && db) {
+    const allTurns = variants.flatMap(group=>group.turns);
+    const hashes = await Promise.all(allTurns.map(({audio,line,voice})=>speechTurnHash(audio,line,voice)));
+    const job = await db.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').bind(jobId).first<{speech_calls:number}>();
+    const {results:existing=[]} = hashes.length ? await db.prepare(`SELECT hash,openai_calls FROM ai_speech_calls
+      WHERE hash IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(hashes)).all<{hash:string;openai_calls:number}>() : {};
+    const counts = new Map(existing.map(row=>[row.hash,row.openai_calls]));
+    const callBudgetExceeded = hashes.some(hash=>{
+      const count = (counts.get(hash) ?? 0)+1;
+      counts.set(hash,count);
+      return count>2;
+    });
+    if (!job || job.speech_calls+allTurns.length>maxPerJob || callBudgetExceeded)
+      return [{path:'/languagePlan/assignments',code:'speech_job_limit',
+        message:'Không đủ lượt tạo hai giọng. Rút ngắn hội thoại hoặc bỏ bài Nghe trong lượt này.'}];
+  }
+  for (const {variant,pending,turns} of variants) {
+    if (!pending.size) continue;
+    const start = Date.now();
+    const signal = AbortSignal.timeout(18_000);
     const clips = new Map<string, Uint8Array[]>();
     for (let offset = 0; offset < turns.length; offset += 4) {
       await checkPlan?.();

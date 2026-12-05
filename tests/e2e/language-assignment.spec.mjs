@@ -9,8 +9,11 @@ test('one notebook page opens both saved artifacts and restores the originating 
   await page.getByRole('button',{name:'Người học thử'}).tap();
   const desk=page.getByRole('region',{name:'Bài tiếp theo'});
   const card=desk.getByRole('listitem').filter({hasText:'Sổ Đức thử'});
-  await expect(card).toContainText('2 chưa làm');
-  await expect(card).toContainText('Tuần này 0/2 bài');
+  await expect(card.first()).toContainText('2 chưa làm');
+  await expect(card.first()).toContainText('Tuần này 0/2 bài');
+  await expect(card.first().getByRole('status')).toHaveText('Đang chờ soạn thêm bài');
+  await expect(card.first().locator('a[href="/?bai2='+reader+'"]')).toHaveCount(1);
+  await expect(card.first().locator('a[href="/?noi='+speaking+'"]')).toHaveCount(1);
   const response=await context.request.get('/api/today');
   expect(response.ok()).toBe(true);
   const summary=await response.json();

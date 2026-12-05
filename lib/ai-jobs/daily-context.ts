@@ -92,7 +92,7 @@ export async function finishStalePreparedDaily(db: EvidenceDb, job: Job, prepare
     db.prepare(`UPDATE ai_jobs SET status=CASE WHEN ${canReplanLanguageSql} THEN 'queued' ELSE 'failed' END,
       finished_at=CASE WHEN ${canReplanLanguageSql} THEN NULL ELSE ? END,
       result_hash=CASE WHEN ${canReplanLanguageSql} THEN NULL ELSE ? END,
-      outcome=CASE WHEN ${canReplanLanguageSql} THEN NULL ELSE json_object('reason','daily_context_changed') END,
+      outcome=json_object('reason','daily_context_changed','languagePlanProtocol',1),
       error=?,updated_at=?,lease_token_sha256=NULL,lease_expires_at=NULL
       WHERE id=? AND status='leased' AND apply_token IS NULL AND expires_at>?
       AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND p.result_hash=?)`)

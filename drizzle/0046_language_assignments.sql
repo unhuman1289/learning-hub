@@ -8,6 +8,15 @@ BEGIN
   SELECT RAISE(IGNORE);
 END;
 
+CREATE TRIGGER protect_prepared_language_plan
+BEFORE UPDATE OF status ON ai_jobs
+WHEN OLD.language_plan=1 AND OLD.status='leased' AND NEW.status IN ('failed','queued')
+  AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=OLD.id)
+  AND json_extract(NEW.outcome,'$.languagePlanProtocol') IS NOT 1
+BEGIN
+  SELECT RAISE(IGNORE);
+END;
+
 ALTER TABLE learning_lessons ADD COLUMN language_skill TEXT CHECK(
   language_skill IS NULL OR (language_skill IN ('read','write','listen') AND slot='primary' AND package_version='3')
 );

@@ -56,6 +56,9 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
           reason: assignment ? null : lane.available ? plan?.reason : lane.reason,
           assignmentId: assignment?.id ?? null,
           readerLessonId: assignment?.readerId ?? null,
+          ...(assignment && {artifact:{
+            scenario:assignment.scenario,itemIds:assignment.itemIds,audioRefs:assignment.audioRefs,
+          }}),
         };
       }),
       reason: plan?.reason ?? '',
@@ -90,12 +93,22 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       planned.push({id,skill:entry.skill,readerId:null,scenario:JSON.stringify(entry.scenario),minutes:speakingMinutes,itemIds:[],audioRefs:[]});
       continue;
     }
-    const lesson = entry.lesson;
+    let lesson = entry.lesson;
     if (lesson.kind !== 'new') issue(path+'/lesson/kind','language_lane','Bài chính mới cần đúng loại bài.');
     if (lesson.items.length<3 || lesson.items.length>10)
       issue(path+'/lesson/items','size_limit','Mỗi bài theo kỹ năng có từ 3 đến 10 câu.');
-    if (entry.skill === 'read' && (lesson.template !== 'reading' || !lesson.sections.some(section=>section.text.trim()) || !lesson.sources.length))
-      issue(path+'/lesson','language_reading','Bài Đọc cần ngữ liệu và nguồn.');
+    if (entry.skill === 'read') {
+      const ids = new Set(entry.sourceIds ?? []);
+      const sources = language.readingSources.filter(source=>ids.has(source.id));
+      if (lesson.template !== 'reading' || !lesson.sections.some(section=>section.text.trim()) || lesson.sources.length ||
+        !ids.size || ids.size !== entry.sourceIds?.length || sources.length !== ids.size) {
+        issue(path+'/lesson','language_reading','Bài Đọc cần ngữ liệu và ID nguồn đã mở do Hub cấp.');
+        continue;
+      }
+      lesson = {...lesson,sources:sources.map(({title,url,readScope,retrievedAt,publishedAt})=>({title,url,readScope,retrievedAt,publishedAt}))};
+    } else if (entry.sourceIds?.length) {
+      issue(path+'/sourceIds','language_reading','Chỉ bài Đọc chọn nguồn cho lượt này.');
+    }
     if (entry.skill === 'write' && (lesson.gradingMode !== 'whole-lesson' ||
       !lesson.items.some(item=>(item.input==='short' || item.input==='long') && item.rubric?.length)))
       issue(path+'/lesson/gradingMode','language_writing','Bài Viết cần câu trả lời tự nhập và rubric chấm cuối bài.');

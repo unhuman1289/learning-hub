@@ -6,7 +6,7 @@ import { workerMessage } from "./offline-client";
 import { LazyProfileSettings } from "./profile-settings-loader";
 import { PaperDialog } from "./paper-dialog";
 import { TutorPet } from "./lesson/tutor-pet";
-import { nextActions } from "./next-action";
+import { nextActions, rankedActions } from "./next-action";
 import { TodayBoard } from "./today-board";
 import { rumAfterPaint, rumNavigationStart } from "./rum";
 import { Bookcase, OakDesk } from "../../components/notebook/house";
@@ -85,6 +85,8 @@ export function Desk({ name, ownerId, go, shelf, drafts, viewing, canOpenNoteboo
   const data = shelf.today;
   const ownDeskReady = !readOnly && !!data;
   const actions = nextActions(data?.items ?? [], ownerId, viewing.id, drafts);
+  const otherLanguageActions = rankedActions((data?.items ?? []).filter(item=>
+    item.languageSkill && actions.get(item.subjectId)?.item.id!==item.id),ownerId,viewing.id,drafts);
   const prefetchId = actions.values().next().value?.item.lessonId;
   useEffect(() => {
     if (!prefetchId || shelf.offline) return;
@@ -153,6 +155,7 @@ export function Desk({ name, ownerId, go, shelf, drafts, viewing, canOpenNoteboo
                     onSnoozed={shelf.hideLesson} loading={!data && !shelf.error}
                     preparing={data?.preparing ?? []}
                     summaries={data?.assignmentSummaries ?? []}
+                    otherLanguageActions={otherLanguageActions}
                     animate={animate}
                     loadError={shelf.error} reload={shelf.load} />
                 </div>

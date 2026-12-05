@@ -5,11 +5,21 @@ export const languageArtifactSavedSql = `EXISTS(
     AND a.learning_day=j.learning_day AND a.slot='primary'
     AND a.id=json_extract(lane.value,'$.assignmentId') AND a.skill=json_extract(lane.value,'$.skill')
     AND a.reader_lesson_id IS json_extract(lane.value,'$.readerLessonId')
-    AND ((a.skill='speak' AND a.reader_lesson_id IS NULL
+    AND ((a.skill='speak' AND a.reader_lesson_id IS NULL AND a.scenario=json_extract(lane.value,'$.artifact.scenario')
       AND json_extract(a.scenario,'$.locale')=json_extract(j.context_snapshot,'$.languagePlan.speakingLocale')
       AND json_extract(a.scenario,'$.maxSeconds')=300)
     OR (a.skill<>'speak' AND l.origin_job_id=j.id AND l.user_id=j.learner_id AND l.subject_id=j.subject_id
-      AND l.assigned_date=j.learning_day AND l.slot='primary' AND l.language_skill=a.skill))
+      AND l.assigned_date=j.learning_day AND l.slot='primary' AND l.language_skill=a.skill
+      AND json_array_length(lane.value,'$.artifact.itemIds') BETWEEN 3 AND 10
+      AND (SELECT count(*) FROM lesson_items i WHERE i.lesson_id=l.id)=json_array_length(lane.value,'$.artifact.itemIds')
+      AND NOT EXISTS(SELECT 1 FROM json_each(lane.value,'$.artifact.itemIds') item WHERE NOT EXISTS(
+        SELECT 1 FROM lesson_items i WHERE i.lesson_id=l.id AND i.item_id=item.value
+          AND i.learner_id=a.learner_id AND i.subject_id=a.subject_id))
+      AND (a.skill<>'listen' OR json_array_length(lane.value,'$.artifact.audioRefs') BETWEEN 1 AND 4)
+      AND NOT EXISTS(SELECT 1 FROM json_each(lane.value,'$.artifact.audioRefs') asset WHERE NOT EXISTS(
+        SELECT 1 FROM lesson_items i JOIN audio_assets f ON f.hash=i.audio_hash_f JOIN audio_assets m ON m.hash=i.audio_hash_m
+        WHERE i.lesson_id=l.id AND i.item_id=json_extract(asset.value,'$[0]')
+          AND f.hash=json_extract(asset.value,'$[1]') AND m.hash=json_extract(asset.value,'$[2]')))))
 )`;
 
 // Check the full planned set in both directions, including calls with no reader.

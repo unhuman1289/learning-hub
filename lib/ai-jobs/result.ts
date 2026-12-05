@@ -331,7 +331,12 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
       const payload = JSON.parse(job.result) as {subjects?: {primaryLesson?: unknown}[]};
       const applied = await applyResult(db, {} as AutomationClient, job.id, null, payload, false, now, priceTable, audioBucket, ttsSubjectIds, { internalPreparedJob: job });
       if (applied.status === 422) await db.batch([
-        db.prepare("UPDATE ai_jobs SET status='failed',error='Bản soạn không còn hợp lệ',result_hash=(SELECT result_hash FROM prepared_daily_plans WHERE job_id=ai_jobs.id),outcome=json_object('reason','prepared_invalid'),finished_at=?,updated_at=? WHERE id=? AND status='leased' AND apply_token IS NULL AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)").bind(stamp,stamp,job.id),
+        db.prepare(`UPDATE ai_jobs SET status='failed',error='Bản soạn không còn hợp lệ',
+          result_hash=?,outcome=CASE WHEN language_plan=1 THEN json_object('reason','prepared_invalid','languagePlanProtocol',1)
+            ELSE json_object('reason','prepared_invalid') END,finished_at=?,updated_at=?
+          WHERE id=? AND status='leased' AND apply_token IS NULL
+            AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND p.result_hash=?)`)
+          .bind(job.prepared_hash,stamp,stamp,job.id,job.prepared_hash),
         db.prepare("DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND status='failed' AND result_hash=prepared_daily_plans.result_hash)").bind(job.id,job.id),
       ]);
       if (applied.status === 422) failed++;

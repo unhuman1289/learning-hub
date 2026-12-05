@@ -22,6 +22,8 @@ if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
       VALUES('sub_88888888888888888888','demo-adult','Sổ Đức thử','reading','active','language','de-DE','demo-adult','t','t');
     INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,language_plan)
       VALUES('job_88888888888888888888','plan','daily','scheduled','demo-adult','sub_88888888888888888888','${day}',40,'succeeded','synthetic-e2e-language','t','t','2099',1);
+    INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
+      VALUES('job_99999999999999999999','plan','request','on_demand','demo-adult','sub_88888888888888888888','${day}',60,'queued','synthetic-e2e-preparing','t','t','2099');
     INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,origin_job_id,language_skill,est_minutes)
       SELECT 'les_88888888888888888888',user_id,'sub_88888888888888888888',
         json_set(payload,'$.contract','lesson-package/3','$.knowledge',json('[]'),'$.title','Đọc thông báo thư viện'),

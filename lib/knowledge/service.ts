@@ -80,6 +80,18 @@ export async function contextExcerpt(db: Db, {subjectId, query, maxBytes = 4096,
   return excerpt.notes.length||excerpt.missingForStepIds?.length ? excerpt : undefined;
 }
 
+export async function readExcerptSources(db:Db, excerpt:NonNullable<Awaited<ReturnType<typeof contextExcerpt>>>) {
+  if (!excerpt.versionSeq || !excerpt.notes.length) return [];
+  const {results=[]} = await db.prepare(`${lineage}
+    SELECT s.id,s.url,s.title,s.read_scope AS readScope,s.retrieved_at AS retrievedAt,s.published_at AS publishedAt
+    FROM knowledge_sources s WHERE ${visibleSource} AND s.read_scope IN ('full','partial')
+    AND s.id IN (SELECT value FROM json_each(?)) ORDER BY s.id`)
+    .bind(excerpt.versionSeq,JSON.stringify([...new Set(excerpt.notes.map(note=>note.sourceId))])).all<{
+      id:string;url:string;title:string;readScope:string;retrievedAt:string;publishedAt:string|null;
+    }>();
+  return results;
+}
+
 export async function upsertSource(db: Db, principal: KnowledgePrincipal, input: unknown) {
   const data = parse(sourceInput,input);
   const checked = await replay(db,principal,data.clientChangeId,data);

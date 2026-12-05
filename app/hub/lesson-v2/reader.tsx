@@ -76,7 +76,7 @@ export function LessonReader({
   const [savingPlays, setSavingPlays] = useState<string[]>([]);
   const [uploadingPhotos, setUploadingPhotos] = useState<string[]>([]);
   const recovery = session.verification && <div className="mx-auto max-w-4xl px-3 py-2">
-    {error && <p role="alert" className="text-brick">{error}</p>}
+    {error && <p role="alert" className="text-brick">{error}{lesson && session.verification==="failed" && " Chưa xác nhận được bài đã lưu, bản đang xem chỉ để đọc."}</p>}
     {(session.localWork || pending) && <details open className="my-2 bg-paper p-3">
       <summary className="font-hand text-xl">{pending ? "Lượt nộp còn trên máy này" : "Bài làm còn trên máy này"}</summary>
       {session.localWork && <LocalAnswers answers={session.localWork} />}

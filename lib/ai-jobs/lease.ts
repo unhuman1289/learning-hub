@@ -1,5 +1,5 @@
 import type { TtsVoices } from '../contracts/lesson-package-v3.ts';
-import { languageCallCapability, languagePlanCapability } from '../contracts/language-plan.ts';
+import { languageScenarioCapability, languagePlanCapability } from '../contracts/language-plan.ts';
 import type { PlanContext } from '../contracts/ai-common.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinDay } from '../daily-policy.ts';
@@ -67,7 +67,7 @@ export async function leaseJobs(
   const roadmapV2 = input.capabilities?.includes('roadmap-v2') ?? false;
   const supportsNotebookIntent = roadmapV2 && input.capabilities?.includes(notebookIntentCapability);
   const supportsLanguagePlan = input.capabilities?.includes(languagePlanCapability) ?? false;
-  const supportsLanguageCall = input.capabilities?.includes(languageCallCapability) ?? false;
+  const supportsLanguageScenario = input.capabilities?.includes(languageScenarioCapability) ?? false;
   const vision = input.capabilities?.includes('vision') && client.scopes.includes('attachments:read') ? 1 : 0;
   const packageFilter = input.capabilities?.includes('lesson-v3') ? '' : `
     AND kind<>'plan'
@@ -121,7 +121,7 @@ export async function leaseJobs(
       .first<Job>();
     if (!job) break;
     try {
-      const context = job.kind === 'plan' ? await buildPlanContext(db, job, environment, roadmapV2, tts, supportsLanguageCall) : await buildAssessContext(db, job, environment, now);
+      const context = job.kind === 'plan' ? await buildPlanContext(db, job, environment, roadmapV2, tts, supportsLanguageScenario) : await buildAssessContext(db, job, environment, now);
       if (isClassifiedOpening(job) && (!('subjects' in context) || context.subjects.length !== 1 || !context.subjects[0]?.opening)) {
         await failLeasedJob(db, job, false, now, 'Sổ không còn chờ mở.');
         continue;

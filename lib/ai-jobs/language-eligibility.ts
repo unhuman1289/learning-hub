@@ -38,6 +38,7 @@ export const languageLaneCtes = (values = '?,?,?,?,?') => `WITH notebook(learner
         WHEN a.learning_day>=n.day THEN 'assigned_today'
         WHEN ${primaryBeforeLanguages('n.learner_id','n.subject_id','n.day','n.cutoff')} THEN 'initial_incomplete'
         WHEN a.id IS NOT NULL AND coalesce(l.completed_at,a.completed_at,'9999')>=n.cutoff THEN 'prior_incomplete'
+        WHEN k.value='read' AND NOT EXISTS(SELECT 1 FROM json_each(n.enabled) WHERE value=k.value) THEN 'no_source'
         WHEN k.value='listen' AND NOT EXISTS(SELECT 1 FROM json_each(n.enabled) WHERE value=k.value) THEN 'audio_unavailable'
         WHEN k.value='speak' AND NOT EXISTS(SELECT 1 FROM json_each(n.enabled) WHERE value=k.value) THEN 'call_unavailable'
         ELSE 'eligible'
@@ -64,7 +65,8 @@ export const languageSnapshotMatchesSql = `json_extract(ai_jobs.context_snapshot
   AND NOT EXISTS(
     ${languageLaneCtes(`ai_jobs.learner_id,ai_jobs.subject_id,ai_jobs.learning_day,
       json_extract(ai_jobs.context_snapshot,'$.languagePlan.cutoff'),
-      json_array('read','write',
+      json_array('write',
+        CASE WHEN json_array_length(ai_jobs.context_snapshot,'$.languagePlan.readingSources')>0 THEN 'read' END,
         CASE WHEN json_type(ai_jobs.context_snapshot,'$.languagePlan.listeningLocale')='text' THEN 'listen' END,
         CASE WHEN json_type(ai_jobs.context_snapshot,'$.languagePlan.speakingLocale')='text' THEN 'speak' END)`)}
     SELECT 1 FROM lane_states current
