@@ -564,7 +564,8 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
         latest.current = draft;
         setAnswers(draft);
         setConflict(null);
-        setState("Đã lưu");
+        // The submission summary owns the confirmed result. Clear the draft status.
+        setState("");
       }
       if (submittedAnswers && !sameAnswers(submittedAnswers, draft)) {
         setError("Lượt nộp đã lưu. Có bản nháp mới hơn.");
