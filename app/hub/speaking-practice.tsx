@@ -10,7 +10,7 @@ import "./speaking-practice.css";
 const clockLabel=(seconds:number)=>Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0");
 const questionOptions=[["thu-5-1030","Thứ Năm, 10:30"],["thu-5-1130","Thứ Năm, 11:30"],["thu-6-1030","Thứ Sáu, 10:30"]] as const;
 const levels:Record<string,string>={independent:"Độc lập",assisted:"Có hỗ trợ",insufficient:"Chưa đủ dữ liệu"};
-type PreviousCall={pending:boolean;uncertain?:boolean};
+type PreviousCall={pending:boolean;uncertain?:boolean;canClose?:boolean};
 const previousEndpoint="/api/speaking/calls/pending";
 const monthFormat=new Intl.DateTimeFormat("en",{timeZone:"Europe/Berlin",month:"numeric"});
 
@@ -31,11 +31,11 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
     }).catch(()=>{});
     return ()=>controller.abort();
   },[call.phase,call.error]);
-  async function endPrevious() {
+  async function checkPrevious(end:boolean) {
     setChecking(true);
     setPreviousError("");
     try {
-      const current=await apiJson<PreviousCall>(previousEndpoint,{method:"POST",json:{action:"end"}});
+      const current=await apiJson<PreviousCall>(previousEndpoint,end ? {method:"POST",json:{action:"end"}} : undefined);
       setPrevious(current);
     } catch {setPreviousError("Chưa kiểm tra được phiên cũ.");}
     finally {setChecking(false);}
@@ -61,7 +61,7 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
       {previous?.pending ? <div className="space-y-2">
         <p role="status">{previous.uncertain ? "Chưa xác nhận được cuộc gọi cũ đã đóng. Mic ở trang này đang tắt." : "Hồ sơ còn một cuộc gọi đang mở."}</p>
         <button type="button" className={buttonClass("secondary","lh-cta")} disabled={checking}
-          onClick={()=>void endPrevious()}>{checking ? "Đang kiểm tra…" : previous.uncertain ? "Thử đóng phiên cũ" : "Kết thúc cuộc gọi cũ"}</button>
+          onClick={()=>void checkPrevious(previous.canClose===true)}>{checking ? "Đang kiểm tra…" : previous.canClose ? "Kết thúc cuộc gọi cũ" : "Kiểm tra lại"}</button>
         {!!previousError && <p role="alert">{previousError}</p>}
       </div> : <button type="button" className={buttonClass("primary","lh-cta")} disabled={!consent}
         onClick={()=>{if (consent) void call.connect();}}>Bắt đầu gọi</button>}

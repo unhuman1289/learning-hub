@@ -36,7 +36,7 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
       : <p role="status">Đang mở bài Nói…</p> : <>
       <section className="lh-panel lh-sheet lh-call-brief">
         <header className="lh-call-brief-title">
-          <h1 ref={title} tabIndex={-1} className="lh-title">{topic ? "Gọi Bột" : task.title}</h1>
+          <h1 ref={title} tabIndex={-1} className="lh-title">{topic ? "Luyện nói" : task.title}</h1>
           <p>{language} · {task.maxSeconds/60} phút</p>
         </header>
         {topic && <h2>{task.title}</h2>}

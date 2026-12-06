@@ -20,8 +20,8 @@ async function pending(request?:Request) {
     // Ask the original room to reconcile. Never rewrite a provider-unknown row or create a new call.
     const response=await speakRoom(user.id,call.id,request ? 'end' : 'status');
     if (!response.ok) return response;
-    const state=await response.json() as {phase:string};
-    return json({pending:state.phase!=='closed',uncertain:state.phase==='uncertain'});
+    const state=await response.json() as {phase:string;canClose?:boolean};
+    return json({pending:state.phase!=='closed',uncertain:state.phase==='uncertain',canClose:state.canClose===true});
   } catch(error) {
     return apiFailure(error,'Chưa kiểm tra được cuộc gọi cũ.',privateHeaders);
   }

@@ -133,7 +133,7 @@ export class SpeakingCallRoom extends RealRoom {
       async attach(id) { const socket = new FixtureSocket(locales.get(id)); sockets.set(id, socket); return socket; },
       async hangup(id) {
         sockets.get(id)?.dispatchEvent(new MessageEvent('message', {
-          data: JSON.stringify({ type: 'session.closed', usage: { seconds: 1 } }),
+          data: JSON.stringify({ type: 'session.closed', session: { id }, usage: { seconds: 1 } }),
         }));
         return true;
       },

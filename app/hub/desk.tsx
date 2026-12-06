@@ -134,7 +134,7 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, drafts, viewing, can
           </ul>}
       </section> : <div className="lh-spread">
         <TodayBoard go={go} actions={actions} subjects={subjects}
-          loading={!data && !shelf.error} speakingReady={!readOnly && data?.speakingReady === true && !shelf.offline} preparing={data?.preparing ?? []} summaries={data?.assignmentSummaries}
+          loading={!data && !shelf.error} preparing={data?.preparing ?? []} summaries={data?.assignmentSummaries}
           loadError={shelf.error} reload={shelf.load} />
         <figure className="lh-window-figure" role="img" aria-label={clock ? `Cửa sổ Lübeck, tháng ${clock.month}` : "Cửa sổ Lübeck"}>
           <div className="lh-scene">
