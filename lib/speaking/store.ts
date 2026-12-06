@@ -49,6 +49,11 @@ export function readCall(db:EvidenceDb,learner:string,id:string) {
   return db.prepare('SELECT * FROM speaking_calls WHERE id=? AND learner_id=?').bind(id,learner).first<StoredCall>();
 }
 
+export function findPendingSpeakingCall(db:EvidenceDb,learner:string) {
+  return db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND status IN ('open','uncertain')")
+    .bind(learner).first<{id:string}>();
+}
+
 export function findExpiredOpenCall(db:EvidenceDb,learner:string,now:number) {
   return db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND status='open' AND deadline_at<=?")
     .bind(learner,now).first<{id:string}>();
@@ -92,7 +97,7 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   if (row) return {call:row,created:true};
   const concurrent=await findReplay();
   if (concurrent) return concurrent;
-  const pending=await db.prepare("SELECT 1 FROM speaking_calls WHERE learner_id=? AND status IN ('open','uncertain')").bind(learner).first();
+  const pending=await findPendingSpeakingCall(db,learner);
   if (pending) throw new ApiError(409,'Hồ sơ đang có một cuộc gọi chưa kết thúc.');
   throw new ApiError(429,'Đã hết lượt gọi hôm nay hoặc sổ vừa thay đổi.');
 }

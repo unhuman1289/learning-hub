@@ -1,6 +1,5 @@
 "use client";
 
-import { words } from "./words";
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { LubeckWindow, useSkyClock } from "./lubeck/window";
 import { workerMessage } from "./offline-client";
@@ -17,9 +16,6 @@ import type { ShelfApi } from "./use-shelf";
 import { buttonClass, RouteLink } from "./ui";
 import type { Route } from "./use-route";
 
-const deskDate = new Intl.DateTimeFormat("vi", { weekday: "long", day: "2-digit", month: "long", timeZone: "Europe/Berlin" });
-
-const DeskProgress = lazy(() => import("./desk-progress").then(module => ({ default: module.DeskProgress })));
 const LearnedLessons = lazy(() => import("./notebook/history").then(module => ({ default: module.LearnedLessons })));
 const ContactBook = lazy(() => import("./guardian/contact-book").then(module => ({ default: module.ContactBook })));
 
@@ -65,7 +61,6 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, drafts, viewing, can
   const readOnly = viewing.id !== null;
   // The date, the hour and the greeting are the learner's own; sun, moon and weather are Lübeck's.
   const clock = useSkyClock();
-  const [showProgress, setShowProgress] = useState(false);
   const [showContactBook, setShowContactBook] = useState(false);
   const [drawer, setDrawer] = useState<"learned" | "settings" | null>(null);
   const selfId = viewing.learners.find((item) => item.relation === "self")?.id;
@@ -99,10 +94,13 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, drafts, viewing, can
   const day = data?.study.day ?? today;
   return (
     <div>
-      <header className="lh-hero">
-        <p className="lh-kicker">{shelfOnly ? words.place.brand : deskDate.format(new Date(day + "T12:00:00Z"))}</p>
-        <h1 className="lh-title">{shelfOnly ? "Tủ sách" : readOnly ? `Bàn của ${viewedName}` : "Bàn học"}</h1>
-        <p>{shelfOnly ? "Mở một sổ hoặc tạo sổ từ mục tiêu mới." : "Một chỗ xem bài chờ và tiến độ của từng sổ."}</p>
+      <header className="lh-hero lh-room-heading">
+        <div className="lh-heading-line">
+          <h1 className="lh-title">{shelfOnly ? (readOnly ? `Tủ sách · ${viewedName}` : "Tủ sách") : readOnly ? `Bàn của ${viewedName}` : "Bàn học"}</h1>
+          {shelfOnly ? canOpenNotebook && <button type="button" onClick={onNewNotebook}
+            className={buttonClass("primary", "lh-cta")}><span aria-hidden="true">+</span> Sổ mới</button>
+            : <small className="lh-week">{weekLabel(day)}</small>}
+        </div>
           {viewing.learners.length > 1 && (
             <label className="mt-3 inline-flex items-center gap-2 text-sm text-muted">Xem bàn của
               <select value={viewing.id ?? ""} onChange={(event) => { window.dispatchEvent(new Event("lh:profile-change")); viewing.set(event.target.value || null); }} className="min-h-11 rounded-md border border-rule bg-paper px-2 py-1 text-ink-paper">
@@ -115,20 +113,15 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, drafts, viewing, can
       </header>
 
       {(!online || shelf.offline) && <p role="status" className="rounded-sm bg-paper px-4 py-3 text-sm text-ink-paper shadow-page">
-        Đang mất mạng. Kết nối lại để cập nhật bàn học.
+        Đang mất mạng.
       </p>}
 
-      {shelfOnly ? <section aria-labelledby="shelf-heading">
-        <div className="lh-section-top">
-          <h2 id="shelf-heading">Sổ của {readOnly ? viewedName : name}</h2>
-          {canOpenNotebook && <button type="button" onClick={onNewNotebook}
-            className={buttonClass("primary", "lh-cta")}><span aria-hidden="true">+</span> Tạo sổ mới</button>}
-        </div>
-        {shelf.subjects === null ? <p role="status">{shelf.error || "Đang mở tủ sách…"}</p> :
-          subjects.length === 0 ? <p>Chưa có sổ trong tủ sách.</p> :
-          <ul className="lh-panel lh-list">
+      {shelfOnly ? <section aria-label={`Sổ của ${readOnly ? viewedName : name}`}>
+        {shelf.subjects === null ? <p role="status">{shelf.error || "Đang tải…"}</p> :
+          subjects.length === 0 ? <p>Chưa có sổ.</p> :
+          <ul className="lh-panel lh-list lh-oak-shelf">
             {subjects.map(subject => {
-              const type = notebookLanguage(subject) ? "Sổ ngôn ngữ" : subject.learningPurpose === "knowledge" ? "Sổ kiến thức" : "";
+              const type = notebookLanguage(subject) ? "Ngôn ngữ" : subject.learningPurpose === "knowledge" ? "Kiến thức" : "";
               const detail = [type, subject.level, subject.status === "paused" ? "Tạm dừng" : subject.status === "setup" ? "Đang chuẩn bị" : ""].filter(Boolean).join(" · ");
               return <li key={subject.id} className="lh-row">
                 <RouteLink route={{view:"book",id:subject.id}} go={go} aria-label={`Mở sổ ${subject.title}`} aria-describedby={detail ? `shelf-detail-${subject.id}` : undefined} className="lh-row-main">
@@ -140,15 +133,14 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, drafts, viewing, can
             })}
           </ul>}
       </section> : <div className="lh-spread">
-        <TodayBoard go={go} actions={actions} subjects={subjects} week={weekLabel(day)}
+        <TodayBoard go={go} actions={actions} subjects={subjects}
           loading={!data && !shelf.error} speakingReady={!readOnly && data?.speakingReady === true && !shelf.offline} preparing={data?.preparing ?? []} summaries={data?.assignmentSummaries}
           loadError={shelf.error} reload={shelf.load} />
-        <figure>
+        <figure className="lh-window-figure" role="img" aria-label={clock ? `Cửa sổ Lübeck, tháng ${clock.month}` : "Cửa sổ Lübeck"}>
           <div className="lh-scene">
             <LubeckWindow clock={clock} waitingForDesk={!data && !shelf.error} />
             <DeskPet key={viewing.id ?? ownerId} enabled={data?.tutor?.enabled === true} />
           </div>
-          {clock && <figcaption className="lh-scene-caption">Tháng {clock.month} ở Lübeck</figcaption>}
         </figure>
       </div>}
       <div className="lh-utility">
@@ -162,12 +154,6 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, drafts, viewing, can
         <LazyProfileSettings learner={selfId} title="Về bạn" />
         <button type="button" className={buttonClass("secondary", "mt-4")} onClick={async event => { const button = event.currentTarget; try { if (!await workerMessage("clear")) throw new Error(); button.textContent = "Đã xoá cache"; } catch { button.textContent = "Chưa xoá được cache"; } }}>Xoá cache</button>
       </PaperDialog>}
-      {!!shelf.subjects?.length && (
-        <details className="w-full" onToggle={event => setShowProgress(event.currentTarget.open)}>
-          <summary className="lh-text-button w-fit cursor-pointer">Tiến độ theo sổ</summary>
-          {showProgress && <Suspense fallback={<p role="status">Đang mở tiến độ…</p>}><DeskProgress key={viewing.id ?? "self"} subjects={shelf.subjects} learner={viewing.id} go={go} /></Suspense>}
-        </details>
-      )}
       {/* A parent (or the admin) on someone else's shelf also gets their contact book. */}
       {readOnly && viewing.id && shelf.subjects && (
         <details className="w-full" onToggle={event => setShowContactBook(event.currentTarget.open)}>

@@ -322,8 +322,12 @@ export class SpeakingCallRoom {
     }
     let answer:Awaited<ReturnType<LiveProvider['create']>>;
     try {
-      answer=await this.provider.create(scenario,offer,AbortSignal.timeout(Math.max(1,Math.min(8000,call.deadline_at-this.now()))),traceId);
+      answer=await this.provider.create(scenario,offer,AbortSignal.timeout(Math.max(1,Math.min(20_000,call.deadline_at-this.now()))),traceId);
     } catch (error) {
+      // Record only deterministic error categories/status, never credentials, SDP or transcripts.
+      console.warn('Speaking provider setup failed',error instanceof LiveCreateError
+        ? {kind:error.kind,status:error.status,uncertain:error.uncertain,providerHandle:!!error.providerId}
+        : {kind:'unexpected'});
       if (error instanceof LiveCreateError && error.providerId) {
         // A malformed answer can still include a live provider handle.
         await this.transition({type:'rejectTransport',generation:create.generation,providerId:error.providerId});

@@ -60,17 +60,20 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).click();
   await expect(desk.getByRole('link',{name:'Xem sổ Deutsch'})).toBeVisible();
-  await expect(desk.locator('li').filter({has:page.locator('a[href="/?sach='+chinese+'"]')})).toContainText('Chưa có bài trong tuần');
+  await expect(desk.locator('li').filter({has:page.locator('a[href="/?sach='+chinese+'"]')})).toContainText('Chưa có bài');
   await expect(desk.locator('li').filter({has:page.locator('a[href="/?sach='+paused+'"]')})).toContainText('Tạm dừng');
-  await expect(desk.locator('li').filter({has:page.locator('a[href="/?sach='+knowledge+'"]')})).toContainText('Tuần này 1/1 bài');
+  await expect(desk.locator('li').filter({has:page.locator('a[href="/?sach='+knowledge+'"]')})).toContainText('1/1 bài');
   await fit();
   await expect(dock).toBeVisible();
+  for (const copy of ['Tiến độ theo sổ','Theo từng sổ','Đọc · Viết · Nghe · Nói','Một chỗ xem bài chờ và tiến độ của từng sổ.']) {
+    await expect(page.getByText(copy,{exact:true})).toHaveCount(0);
+  }
+  await expect(desk.locator('.lh-oak-rail')).toBeVisible();
   await expect(dock.getByRole('link')).toHaveCount(2);
   await page.locator('.lh-scene').scrollIntoViewIfNeeded();
   await expect(page.locator('.lh-scene svg > *').first()).toBeAttached();
   for (const title of ['Deutsch','汉语']) {
     const row=desk.locator('li').filter({has:page.getByRole('link',{name:'Xem sổ '+title,exact:true})});
-    await expect(row).toContainText('Đọc · Viết · Nghe · Nói');
     await expect(row.getByRole('link',{name:'Gọi Bột · '+title})).toBeVisible();
   }
   const scene=page.locator('.lh-scene');
@@ -92,7 +95,7 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   await expect(page.getByRole('link',{name:'Mở sổ Deutsch'})).toBeVisible();
   await fit();
   await saveShot('02-tu-sach');
-  const create=page.getByRole('button',{name:'Tạo sổ mới'});
+  const create=page.getByRole('button',{name:'Sổ mới',exact:true});
   await create.focus();
   await create.press('Enter');
   const dialog=page.getByRole('dialog',{name:'Tạo sổ học'});
@@ -147,6 +150,16 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
       const cc=page.getByRole('button',{name:'Phụ đề',exact:true});
       const end=page.getByRole('button',{name:'Kết thúc',exact:true});
       await expect(cc).toBeVisible();
+      const portrait=page.locator('.speaking-screen .speaking-portrait');
+      await expect(portrait).toBeVisible();
+      const natural=await portrait.evaluate(async el=>{
+        const src=/url\(["']?(.*?)["']?\)/.exec(getComputedStyle(el).backgroundImage)?.[1];
+        const img=new Image();
+        img.src=src;
+        await img.decode();
+        return [img.naturalWidth,img.naturalHeight];
+      });
+      expect(natural).toEqual([627,627]);
       await cc.click();
       await expect(cc).toHaveAttribute('aria-pressed','true');
       await uncovered(end);
@@ -246,7 +259,11 @@ test('API Worker giữ quyền và lưu kết quả tự chọn cho hai sổ cũ
     const call=await opened.json();
     expect(call.deadlineAt-call.startedAt).toBe(300_000);
     const path='/api/speaking/calls/'+call.id;
-    expect((await post(path,{action:'end'})).status()).toBe(200);
+    const pending='/api/speaking/calls/pending';
+    expect(await (await request.get(pending)).json()).toMatchObject({pending:true,uncertain:false});
+    expect((await request.post(pending,{headers:{Origin:'https://wrong.example'},data:{action:'end'}})).status()).toBe(403);
+    expect(await (await post(pending,{action:'end'})).json()).toMatchObject({pending:false});
+    expect(await (await request.get(pending)).json()).toMatchObject({pending:false});
     const saved=await post(path,{action:'result',answer:null,completeAssignment:false});
     expect(saved.status()).toBe(200);
     const {result}=await saved.json();

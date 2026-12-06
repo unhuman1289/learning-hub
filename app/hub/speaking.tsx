@@ -34,32 +34,28 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
     <RouteLink route={back} go={go} className="lh-text-button lh-back">{back.view==="book" ? "Về sổ" : "Về Bàn học"}</RouteLink>
     {!task ? error ? <p role="alert">{error} <button type="button" className={buttonClass("secondary")} onClick={()=>{setError("");setReload(value=>value+1);}}>Thử lại</button></p>
       : <p role="status">Đang mở bài Nói…</p> : <>
-      <header className="lh-hero lh-inner-hero">
-        <p className="lh-kicker">{language} · Nói</p>
-        <h1 ref={title} tabIndex={-1} className="lh-title">{topic ? "Gọi Bột" : task.title}</h1>
-      </header>
-      <div className="lh-spread">
-        <section className="lh-panel lh-sheet">
-          <p className="lh-kicker">{topic ? "Tự chọn" : "Bài Nói được giao"}</p>
-          {topic && <h2>{task.title}</h2>}
-          <p>{task.situation}</p>
-          <p className="mt-2 text-sm text-muted">{language} · {task.maxSeconds/60} phút</p>
-          {briefing.callAvailable && !briefing.completedAt && !learner
-            ? <Suspense fallback={<p role="status">Đang mở điều khiển cuộc gọi…</p>}>
-              <SpeakingPractice subjectId={briefing.subjectId} assignmentId={topic ? null : id}
-                assessmentAvailable={!!briefing.assessmentAvailable} role={task.partnerRole} language={language} />
-            </Suspense>
-            : <p className="mt-3 text-sm text-muted">{briefing.completedAt ? "Đã hoàn thành." : learner ? "Đang xem bài của người học." : "Chưa thể bắt đầu cuộc gọi."}</p>}
-        </section>
-        <section className="lh-panel lh-sheet">
-          <h2>Mục tiêu</h2>
+      <section className="lh-panel lh-sheet lh-call-brief">
+        <header className="lh-call-brief-title">
+          <h1 ref={title} tabIndex={-1} className="lh-title">{topic ? "Gọi Bột" : task.title}</h1>
+          <p>{language} · {task.maxSeconds/60} phút</p>
+        </header>
+        {topic && <h2>{task.title}</h2>}
+        <p>{task.situation}</p>
+        <details className="lh-call-roles">
+          <summary className="lh-text-button">Vai trò và mục tiêu</summary>
           <p>{task.goal}</p>
-          <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
-            <dt className="font-semibold">Vai của bạn</dt><dd>{task.learnerRole}</dd>
-            <dt className="font-semibold">Vai của Bột</dt><dd>{task.partnerRole}</dd>
-          </dl>
-        </section>
-      </div>
+          <ul>
+            <li><b>Bạn:</b> {task.learnerRole}</li>
+            <li><b>Bột:</b> {task.partnerRole}</li>
+          </ul>
+        </details>
+        {briefing.callAvailable && !briefing.completedAt && !learner
+          ? <Suspense fallback={<p role="status">Đang tải…</p>}>
+            <SpeakingPractice subjectId={briefing.subjectId} assignmentId={topic ? null : id}
+              assessmentAvailable={!!briefing.assessmentAvailable} role={task.partnerRole} language={language} />
+          </Suspense>
+          : <p className="mt-3 text-sm text-muted">{briefing.completedAt ? "Đã hoàn thành." : learner ? "Chỉ xem." : "Chưa thể gọi."}</p>}
+      </section>
     </>}
   </div>;
 }

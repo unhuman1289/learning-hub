@@ -5,6 +5,8 @@
   --lh-paper: #fbf6ed;
   --lh-edge: #dbcfbc;
   --lh-base: #eee6d9;
+  --lh-oak: #ad7c55;
+  --lh-oak-grain: url("/textures/oak.svg");
   --lh-serif: Georgia, "Times New Roman", serif;
   min-height: 100dvh;
   color: var(--lh-ink);
@@ -85,9 +87,7 @@
 .lh-panel {
   background: var(--lh-paper);
   border: 1px solid var(--lh-edge);
-  border-inline-start: 4px solid #8a5e60;
-  border-radius: 8px 15px 15px 8px;
-  box-shadow: 0 12px 30px #50351d0b;
+  border-radius: 14px;
 }
 .lh-sheet { padding: clamp(16px, 4vw, 32px); }
 .lh-sheet h2 { margin-bottom: .65rem; font-size: clamp(26px, 4vw, 36px); }
@@ -171,10 +171,10 @@
 .lh-scene {
   position: relative;
   overflow: hidden;
-  border: 6px solid #775640;
-  border-radius: 4px;
-  background: #bfaa9d;
-  box-shadow: 0 12px 20px #50351d28;
+  padding: clamp(7px, 1.15vw, 11px);
+  border-radius: 5px;
+  background: var(--lh-oak-grain) center / 240px, linear-gradient(#c49870, var(--lh-oak) 56%, #825739);
+  box-shadow: inset 0 1px 1px #fff8, inset 0 -2px 3px #44271170, 0 8px 22px #52372125;
 }
 .lh-scene .lhw-window { aspect-ratio: 628 / 336; height: auto; }
 .lh-scene .lh-desk-companion { position: absolute; inset-inline-end: 6%; bottom: 5%; }
@@ -184,8 +184,6 @@
   --pet-height: calc(var(--pet-width) * 208 / 192);
   margin: 0;
 }
-.lh-scene-caption { margin-top: 10px; color: var(--lh-muted); font-size: .78rem; }
-.lh-scene-caption::before { content: "●"; color: #996675; margin-right: 8px; }
 .lh-utility { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 12px; }
 .lh-book-bar { display: flex; align-items: center; justify-content: space-between; margin-block: 12px 3px; }
 .lh-book-bar > a:last-child { min-width: 44px; justify-content: center; }
@@ -208,7 +206,7 @@
   box-shadow: 0 10px 23px #4e322821, 0 1px 5px #4e322820;
 }
 @supports (backdrop-filter: blur(1px)) {
-  .lh-glass-dock { background: #fbf4e9ec; backdrop-filter: blur(20px) saturate(115%); }
+  .lh-glass-dock { background: #fcf6ebc9; backdrop-filter: blur(21px) saturate(135%); }
 }
 .lh-study-room .lh-glass-dock a { font-size: .8rem; font-weight: 700; }
 .lh-study-room .lh-glass-dock [aria-current="page"] { color: #633648; background: #e8d9dd; }
@@ -222,7 +220,6 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   .lh-section-top { margin-bottom: 8px; }
   .lh-list { padding-inline: 11px; }
   .lh-row { min-height: 67px; gap: 6px; }
-  .lh-scene { border-width: 5px; }
 }
 @media (max-width: 380px) {
   .lh-row-main, .lh-task { gap: 7px; }
@@ -283,4 +280,40 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 .lh-skill-lane .lh-task { min-height: 44px; }
 .lh-skill-empty { color: var(--lh-muted); font-size: .79rem; }
 .lh-desk-actions { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; flex-shrink: 0; }
-.lh-desk-skills { color: var(--lh-wine) !important; }
+
+.lh-room-heading { padding-block: clamp(22px, 5vw, 50px) 18px; }
+.lh-heading-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 14px; }
+.lh-room-heading .lh-title { font-size: clamp(36px, 6vw, 65px); letter-spacing: -.035em; }
+.lh-week { color: var(--lh-muted); font-size: .77rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lh-oak-rail, .lh-oak-shelf { position: relative; margin-bottom: 8px; }
+.lh-oak-rail::after, .lh-oak-shelf::after {
+  content: "";
+  position: absolute;
+  inset: auto -1px -8px;
+  height: 8px;
+  border-radius: 2px 2px 5px 5px;
+  background: var(--lh-oak-grain) center / 260px, linear-gradient(#c99c73, #8b5a3b);
+  box-shadow: inset 0 1px 1px #fff6, 0 3px 7px #422b202a;
+  pointer-events: none;
+}
+.lh-oak-shelf .lh-book-badge { position: relative; padding-inline-start: 6px; box-shadow: none; }
+.lh-oak-shelf .lh-book-badge::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 7px;
+  border-radius: 4px 1px 1px 4px;
+  background: var(--lh-oak) url("/textures/oak-v.svg") center / 160px;
+  box-shadow: inset -1px 0 #4b321f55;
+  pointer-events: none;
+}
+.lh-skill-note { padding-top: 9px; color: var(--lh-muted); font-size: .79rem; }
+
+.lh-call-brief { width: min(100%, 41rem); margin: .25rem auto 0; }
+.lh-call-brief-title { margin-bottom: 1.15rem; }
+.lh-call-brief-title .lh-title { font-size: clamp(36px, 7vw, 55px); letter-spacing: -.035em; }
+.lh-call-brief-title p { margin-top: .2rem; color: var(--lh-muted); font-size: .84rem; }
+.lh-call-brief > h2 { font-size: clamp(23px, 5vw, 30px); margin-bottom: .35rem; letter-spacing: -.025em; }
+.lh-call-roles { margin-top: .3rem; }
+.lh-call-roles summary { cursor: pointer; }
+.lh-call-roles ul { margin-block: .35rem .7rem; font-size: .85rem; }

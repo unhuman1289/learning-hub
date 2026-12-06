@@ -2,19 +2,25 @@ import { z } from 'zod/v4';
 import { assessesRescheduling, type SpeakingScenario } from './contracts.ts';
 
 const endpoint='https://api.openai.com/v1/live/sessions';
-const providerIdPattern=/^live_[A-Za-z0-9_-]{1,120}$/;
+const providerIdPattern=/^[A-Za-z0-9_-]{1,128}$/; // Opaque provider ID, constrained to one safe URL segment.
 const liveAnswer=z.object({
   session:z.object({id:z.string().regex(providerIdPattern)}),
   transport:z.object({type:z.literal('webrtc'),sdp:z.string().min(20).max(16_384)}),
 });
 
+type CreateFailure = 'transport' | 'http' | 'invalid_json' | 'invalid_answer';
+
 export class LiveCreateError extends Error {
   readonly uncertain:boolean;
   readonly providerId?:string;
-  constructor(uncertain:boolean, providerId?:string) {
+  readonly kind:CreateFailure;
+  readonly status?:number;
+  constructor(uncertain:boolean, providerId?:string, kind:CreateFailure='transport', status?:number) {
     super('Could not establish Live transport');
     this.uncertain=uncertain;
     this.providerId=providerId;
+    this.kind=kind;
+    this.status=status;
   }
 }
 
@@ -54,13 +60,13 @@ export function liveProvider(apiKey:string,fetcher:typeof fetch=fetch) {
       } catch {
         throw new LiveCreateError(true);
       }
-      if (!response.ok) throw new LiveCreateError(response.status>=500 || response.status===408);
+      if (!response.ok) throw new LiveCreateError(response.status>=500 || response.status===408,undefined,'http',response.status);
       let raw:unknown;
-      try { raw=await response.json(); } catch { throw new LiveCreateError(true); }
+      try { raw=await response.json(); } catch { throw new LiveCreateError(true,undefined,'invalid_json',response.status); }
       const verified=liveAnswer.safeParse(raw);
       if (!verified.success) {
         const partial=z.object({session:z.object({id:z.string().regex(providerIdPattern)})}).safeParse(raw);
-        throw new LiveCreateError(true,partial.data?.session.id);
+        throw new LiveCreateError(true,partial.data?.session.id,'invalid_answer',response.status);
       }
       return {id:verified.data.session.id,answer:verified.data.transport.sdp};
     },

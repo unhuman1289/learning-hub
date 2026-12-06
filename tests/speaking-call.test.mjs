@@ -83,6 +83,16 @@ test('admission requires active ownership, consent, quota, and suppresses duplic
   await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt+2000),{status:429});
 });
 
+test('provider accepts opaque safe session IDs and keeps ambiguous HTTP outcomes distinct',async()=>{
+  const signal=new AbortController().signal;
+  for (const [status,id,expected] of [[201,'newprefix_42',null],[201,'../wrong','invalid_answer'],[503,null,'http']]) {
+    const provider=liveProvider('synthetic-fixture',async()=>Response.json({session:{id},transport:{type:'webrtc',sdp:offer}},{status}));
+    const operation=provider.create(practiceTopic('de-DE'),offer,signal);
+    if (!expected) assert.equal((await operation).id,id);
+    else await assert.rejects(operation,error=>error instanceof LiveCreateError && error.uncertain && error.kind===expected && error.status===status);
+  }
+});
+
 test('provider uses server-only WebRTC, restricts browser commands and never requests stored recordings',async()=>{
   const requests=[];
   const provider=liveProvider('synthetic-fixture',async(url,request)=>{
