@@ -37,12 +37,10 @@ export function Book({ title, go, children, paged = false, focusedLesson = false
   const active = legacy ? current.tab : current.page;
   const reading = active === "lesson";
   const close: Route = returnTo ?? (!legacy && reading ? { view: "book", id: current.id, page: "hom-nay" } : { view: "desk" });
-  return <div className={`mx-auto w-full ${reading || paged ? "max-w-[76rem]" : "max-w-5xl"}`}>
-    {!legacy && !compactNotebook && active === "hom-nay" && <div className="mx-auto hidden max-w-3xl overflow-hidden rounded-t-sm xl:block">
-      <WindowStrip />
-    </div>}
-    <OakDesk className={reading ? "sm:[&>.bg-oak-planks]:pt-2" : undefined}>
-    <div className={"flex items-center justify-between gap-3 bg-oak-dark/35 text-oak-ink" + (focusedLesson ? " touch-pan-x" : "")}
+  const flat = compactNotebook || (!legacy && reading);
+  const surface = (
+    <>
+    <div className={(flat ? "lh-book-bar" : "flex items-center justify-between gap-3 bg-oak-dark/35 text-oak-ink") + (focusedLesson ? " touch-pan-x" : "")}
       onPointerDown={event => {
         if (!focusedLesson || event.pointerType !== "touch" || !event.isPrimary || (event.target as Element).closest("a, button")) return;
         closeDrag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
@@ -55,13 +53,13 @@ export function Book({ title, go, children, paged = false, focusedLesson = false
         if (down >= 64 && down > Math.abs(event.clientX - start.x) * 1.5) go(close);
       }}
       onPointerCancel={() => { closeDrag.current = null; }}>
-      <RouteLink route={close} go={go} className={reading ? "notebook-button lh-glass-control" : "notebook-button notebook-ghost notebook-wood"}>
+      <RouteLink route={close} go={go} className={flat ? "lh-text-button" : "notebook-button notebook-ghost notebook-wood"}>
         <SketchIcon name="closeBook" size={24} />{words.action.close}
       </RouteLink>
-      {!legacy && <span aria-hidden="true" style={{ viewTransitionName: `cover-${current.id}` }}><MiniCover className="w-8" /></span>}
+      {!legacy && !flat && <span aria-hidden="true" style={{ viewTransitionName: `cover-${current.id}` }}><MiniCover className="w-8" /></span>}
       {legacy && <h1 className="truncate rounded-sm bg-oak-dark px-2 font-print text-2xl" style={{ viewTransitionName: coverTransition[current.track] }}>{title}</h1>}
       <RouteLink route={settings} go={go} aria-label={words.place.settings} aria-haspopup={compactNotebook ? "dialog" : undefined}
-        aria-current={active === "cai-dat" || active === "muc-tieu" ? "page" : undefined} className={reading ? "notebook-button lh-glass-control" : "notebook-button notebook-wood"}><SketchIcon name="settings" /></RouteLink>
+        aria-current={active === "cai-dat" || active === "muc-tieu" ? "page" : undefined} className={flat ? "lh-text-button" : "notebook-button notebook-wood"}><SketchIcon name="settings" /></RouteLink>
     </div>
     <div style={{ viewTransitionName: "book" }} className={`grid min-w-0 items-start gap-y-1 ${focusedLesson || compactNotebook ? "" : "sm:grid-cols-[minmax(0,1fr)_6rem]"}`}>
       {!focusedLesson && !compactNotebook && <nav aria-label="Trang trong sổ" className="flex flex-wrap items-center gap-1 sm:col-start-2 sm:row-start-1 sm:mt-9 sm:flex-col sm:items-stretch">
@@ -76,7 +74,13 @@ export function Book({ title, go, children, paged = false, focusedLesson = false
           {children}
         </RuledPage>}
     </div>
-    </OakDesk>
+    </>
+  );
+  return <div className={flat ? (reading ? "lh-reader-shell" : "lh-book-shell") : "mx-auto w-full max-w-5xl"}>
+    {!legacy && !compactNotebook && active === "hom-nay" && <div className="mx-auto hidden max-w-3xl overflow-hidden rounded-t-sm xl:block">
+      <WindowStrip />
+    </div>}
+    {flat ? surface : <OakDesk>{surface}</OakDesk>}
   </div>;
 }
 

@@ -20,6 +20,9 @@ export function RouteLink({ route, go, children, ...rest }: { route: Route; go: 
         rest.onClick?.(event);
         if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
         event.preventDefault();
+        if (route.view === "lesson" || route.view === "speaking" || route.view === "practice-speaking") {
+          event.currentTarget.focus({ preventScroll: true });
+        }
         go(route);
       }}
     >

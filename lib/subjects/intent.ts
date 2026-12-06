@@ -14,6 +14,16 @@ export function isClassifiedOpening(job: {kind: string; purpose: string; runner?
 export const openAiCallLimitSql = (job: string) => `CASE WHEN ${job}.kind='plan' AND ${job}.purpose='initial'
   AND json_extract(${job}.context_snapshot,'$.subjects[0].opening.protocol')=2 THEN 1 ELSE 2 END`;
 
+// Migration 0007's canonical Deutsch track is the only legacy language track.
+export const notebookLanguageSql = (subject: string) => `CASE
+  WHEN ${subject}.learning_purpose='language' THEN ${subject}.target_language
+  WHEN ${subject}.learning_purpose IS NULL AND ${subject}.legacy_track='Deutsch' THEN 'de-DE'
+  ELSE NULL END`;
+
+export function legacyGermanWithoutIntent(subject: {learning_purpose?: unknown; legacy_track?: unknown}) {
+  return subject.learning_purpose == null && subject.legacy_track === 'Deutsch';
+}
+
 function canonicalLanguage(tag: string) {
   try {
     const locale = new Intl.Locale(tag);

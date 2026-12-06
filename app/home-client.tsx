@@ -4,7 +4,6 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { changeOfflineProfile } from "./hub/offline-client";
 import { SketchIcon } from "./hub/sketch-icons";
 import { ProfileControls } from "../components/profile-controls";
-import { Beam, HouseLogo } from "../components/notebook/house";
 import { cx } from "../components/notebook/paper";
 import { Desk } from "./hub/desk";
 import type { Drafts } from "./hub/lesson-page";
@@ -19,6 +18,8 @@ import { bookForLegacy } from "./hub/legacy-route";
 
 import { useShelf } from "./hub/use-shelf";
 import { isTrack, trackInfo } from "./hub/model";
+import { words } from "./hub/words";
+import "./hub/study-room.css";
 
 const NewNotebookDialog = lazy(() => import("./hub/new-notebook").then(module => ({ default: module.NewNotebookDialog })));
 const AuthControls = lazy(() => import("../components/auth-controls"));
@@ -32,12 +33,13 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
   const isAdmin = userRole === "admin";
   const ReadyLessonReader = typeof window !== "undefined" && window.__lhLessonReader ? window.__lhLessonReader : LessonReader;
   useEffect(() => { if (profileMode && !localStorage.getItem("lh-offline-profile")) void changeOfflineProfile(userId).catch(() => {}); }, [profileMode, userId]);
-  const { route: requested, go, ready: routeReady, studyOrigin } = useRoute();
+  const { route: requested, go, ready: routeReady, studyOrigin, bookReturnTo } = useRoute();
   // Only the admin page reads /api/daily, for the backup status.
   const daily = useDaily(requested.view === "admin");
   // Whose shelf the desk shows: the signed-in account, or (guardian/admin) another learner, read-only.
   const [viewingId, setViewingId] = useState<string | null>(null);
-  const shelf = useShelf(viewingId, requested.view === "desk", routeReady && (requested.view === "desk" || requested.view === "notebook"), userId);
+  const room = requested.view === "desk" || requested.view === "shelf";
+  const shelf = useShelf(viewingId, room, routeReady && (room || requested.view === "notebook"), userId);
   // An old notebook address shows the same notebook's book; the address bar follows without adding history.
   const route = bookForLegacy(requested, shelf.subjects) ?? requested;
   useEffect(() => {
@@ -75,7 +77,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
   const onLessonClosed = useCallback((id: string) => {
     setLessonClock(current => current?.id === id ? null : current);
   }, []);
-  const deskStudy = route.view === "desk";
+  const deskStudy = room;
   const clock = useStudyClock(
     viewingId === null && route.view === "lesson" && lessonClock?.id === route.id
       ? lessonClock.subjectId
@@ -88,42 +90,31 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
   const labelFor = (key: string) => (isTrack(key) ? trackInfo(key).title : shelf.subjects?.find((item) => item.id === key)?.title ?? "Sổ khác");
 
   const name = userName.trim() || userEmail.split("@")[0];
-  const nav: { route: Route; label: string; icon: "house" | "key"; on: boolean }[] = [
-    { route: { view: "desk" }, label: "Bàn học", icon: "house", on: route.view !== "admin" },
-    ...(isAdmin ? [{ route: { view: "admin" } as Route, label: "Quản trị", icon: "key" as const, on: route.view === "admin" }] : []),
+  const nav: { route: Route; label: string; icon: "house" | "learn"; on: boolean }[] = [
+    { route: { view: "desk" }, label: "Bàn học", icon: "house", on: route.view === "desk" },
+    { route: { view: "shelf" }, label: "Tủ sách", icon: "learn", on: route.view === "shelf" || route.view === "book" },
   ];
 
+  const dockVisible = routeReady && (room || route.view === "book" || route.view === "admin") && !newNotebook;
+
   return (
-    <div className="min-h-dvh">
-      {/* Oak plank ceiling with a beam: the top of the study. */}
-      <header className="sticky top-0 z-20 text-oak-ink" style={{ viewTransitionName: "site-header" }}>
-        <div className="bg-oak bg-oak-dark!">
-        <div className="mx-auto flex h-16 w-full max-w-6xl items-center gap-4 px-4 sm:px-6">
-          <RouteLink route={{ view: "desk" }} go={go} aria-label="Bàn học" className="flex items-center gap-2.5 rounded-md">
-            <HouseLogo className="size-11 drop-shadow-[0_1px_1px_rgb(0_0_0/0.35)]" />
-            <span className="hidden leading-none sm:grid">
-              <span className="font-print text-xl font-medium">Phòng học cả nhà</span>
-            </span>
-          </RouteLink>
-          {nav.length >= 2 && <nav aria-label="Điều hướng chính" className="ml-4 hidden gap-1 lg:flex">
-            {nav.map((item) => (
-              <RouteLink key={item.label} route={item.route} go={go} aria-current={item.on ? "page" : undefined} className={cx("rounded-full px-4 py-2 text-sm", item.on ? "bg-paper/85 font-semibold text-accent-paper shadow-[0_1px_2px_rgb(40_24_8/0.25)]" : "hover:bg-paper/40")}>
-                {item.label}
-              </RouteLink>
-            ))}
-          </nav>}
-          <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
-            {route.view !== "admin" && <StudyMeter clock={clock} labelFor={labelFor} />}
-            {profileMode ? <ProfileControls name={name} manage={isAdmin} initialAvatar={profileAvatar} settingsLearner={userId} /> : <Suspense fallback={null}><AuthControls name={name} email={userEmail} /></Suspense>}
-          </div>
+    <div className="lh-study-room">
+      <header className="lh-mast lh-width" style={{ viewTransitionName: "site-header" }}>
+        <RouteLink route={{ view: "desk" }} go={go} aria-label={words.place.brand + " · " + words.place.desk} className="lh-brand">
+          <SketchIcon name="house" size={16} /><span>{words.place.brand}</span>
+        </RouteLink>
+        <div className="lh-mast-tools">
+          {route.view !== "admin" && <StudyMeter clock={clock} labelFor={labelFor} />}
+          {isAdmin && <RouteLink route={{view:"admin"}} go={go} aria-label="Quản trị" title="Quản trị"
+            aria-current={route.view === "admin" ? "page" : undefined} className="lh-text-button"><SketchIcon name="key" size={18} /></RouteLink>}
+          {profileMode ? <ProfileControls name={name} manage={isAdmin} initialAvatar={profileAvatar} settingsLearner={userId} /> : <Suspense fallback={null}><AuthControls name={name} email={userEmail} /></Suspense>}
         </div>
-        </div>
-        <Beam />
       </header>
 
-      <main className={cx("px-4 pt-6 sm:px-6 lg:pb-16 lg:pt-8", nav.length >= 2 ? "pb-32" : "pb-8")}>
-        {routeReady && route.view === "desk" && (
+      <main className={cx("lh-width lh-main", dockVisible && "lh-main-with-dock")}>
+        {routeReady && room && (
           <Desk
+            shelfOnly={route.view === "shelf"}
             name={name}
             ownerId={userId}
             go={go}
@@ -136,7 +127,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
         )}
         <Suspense fallback={<p role="status">Đang mở sổ…</p>}>
           {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, viewingId, route.id, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} returnTo={studyOrigin} onLoaded={onLessonLoaded} onClosed={onLessonClosed}/>}
-          {route.view === "book" && <SubjectView ownerId={userId} drafts={draftValues} id={route.id} page={route.page} shelf={shelf} canEdit={canEditNotebook} canDelete={canOpenNotebook} canManage={isAdmin} go={go} />}
+          {route.view === "book" && <SubjectView ownerId={userId} drafts={draftValues} id={route.id} page={route.page} shelf={shelf} canEdit={canEditNotebook} canDelete={canOpenNotebook} canManage={isAdmin} go={go} returnTo={bookReturnTo} />}
           {route.view === "speaking" && <SpeakingBriefing key={JSON.stringify([viewingId,route.id])} id={route.id} learner={viewingId} go={go} returnTo={studyOrigin} />}
           {route.view === "practice-speaking" && <SpeakingBriefing key={JSON.stringify([viewingId,"topic",route.id])} id={route.id} learner={viewingId} topic go={go} returnTo={studyOrigin} />}
           {route.view === "notebook" && <NotebookView track={route.track} tab={route.tab} pageId={route.page} go={go} />}
@@ -144,10 +135,10 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
         {route.view === "admin" && (isAdmin ? <Suspense fallback={<p role="status">Đang mở Quản trị…</p>}><AdminView daily={daily} profileMode={profileMode} /></Suspense> : <p className="mx-auto max-w-4xl text-muted">Trang này chỉ dành cho quản trị viên.</p>)}
       </main>
 
-      {nav.length >= 2 && <nav aria-label="Điều hướng chính" style={{ viewTransitionName: "site-nav" }} className="bg-oak fixed inset-x-0 bottom-0 z-20 flex justify-around border-t-4 border-oak-dark px-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-2 text-oak-ink shadow-[0_-6px_12px_-6px_rgb(40_24_8/0.4)] lg:hidden">
+      {dockVisible && <nav aria-label="Điều hướng chính" className="lh-glass-dock">
         {nav.map(({ route: target, label, icon, on }) => (
-          <RouteLink key={label} route={target} go={go} aria-current={on ? "page" : undefined} className={cx("grid min-h-12 min-w-20 justify-items-center gap-0.5 rounded-md px-3 py-1 text-xs", on ? "bg-paper/85 font-semibold text-accent-paper" : "opacity-80")}>
-            <SketchIcon name={icon} size={20} />
+          <RouteLink key={label} route={target} go={go} aria-current={on ? "page" : undefined} className="flex min-h-11 items-center gap-1.5 rounded-full px-3 text-sm">
+            <SketchIcon name={icon} size={15} />
             {label}
           </RouteLink>
         ))}

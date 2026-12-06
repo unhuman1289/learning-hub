@@ -14,7 +14,7 @@ function parseObject(value: string | undefined) {
   catch { return null; }
 }
 
-export type NextAction = { item: TodayItem; route: Route; label: string };
+export type NextAction = { item: TodayItem; route: Route; label: string; localDraft?: boolean };
 
 const rank = { correction: 1, review: 2, unfinished: 3, new: 4, exploration: 5 };
 
@@ -57,6 +57,6 @@ export function rankedActions(items: TodayItem[], owner: string, learner: string
       : { view: "book", id: item.subjectId, page: "tien-do" };
     const label = resume ? "Học tiếp" : item.category === "correction" ? "Sửa bài" : item.speakingId ? "Mở bài Nói" : !item.lessonId ? "Xem phần ôn" :
       item.hasWork ? "Học tiếp" : "Mở bài";
-    return { item, route, label, priority: resume ? 0 : rank[item.category] };
+    return { item, route, label, localDraft: !item.hasDraft && !!(pending || localWork), priority: resume ? 0 : rank[item.category] };
   }).sort((a,b)=>a.priority-b.priority);
 }

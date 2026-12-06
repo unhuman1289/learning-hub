@@ -25,7 +25,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     if (!saved) return notFound();
     const {id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,scenario} = saved;
     const callAvailable = !completedAt && user.id===learner && speakingReady(env) &&
-      !!await resolveSpeakingNotebook(db,learner,subjectId).catch(()=>null);
+      (await resolveSpeakingNotebook(db,learner,subjectId).catch(()=>null))?.locale===scenario.locale;
     return Response.json({id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,callAvailable,assessmentAvailable:assessesRescheduling(scenario),scenario:{
       locale:scenario.locale,title:scenario.title,situation:scenario.situation,learnerRole:scenario.learnerRole,
       partnerRole:scenario.partnerRole,goal:scenario.goal,maxSeconds:scenario.maxSeconds,

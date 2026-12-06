@@ -1,3 +1,4 @@
+import { notebookLanguageSql } from '../subjects/intent.ts';
 import type { z } from 'zod/v4';
 import type { speakingScenario } from '../contracts/language-plan.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
@@ -6,7 +7,7 @@ type Scenario = z.infer<typeof speakingScenario>;
 
 const speakingAssignmentSql = `FROM language_assignments a
   JOIN subjects s ON s.id=a.subject_id AND s.learner_id=a.learner_id
-  WHERE a.learner_id=? AND a.skill='speak' AND s.status='active' AND s.learning_purpose='language'`;
+  WHERE a.learner_id=? AND a.skill='speak' AND s.status='active' AND (${notebookLanguageSql('s')}) IS NOT NULL`;
 
 export async function readSpeakingAssignment(db: EvidenceDb, learner: string, id: string, day: string) {
   const saved = await db.prepare(`SELECT a.id,a.subject_id AS subjectId,s.title AS subjectTitle,

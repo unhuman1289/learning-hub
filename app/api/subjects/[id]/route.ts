@@ -6,6 +6,8 @@ import { measureStorage } from '../../../../db/timing';
 import { env } from 'cloudflare:workers';
 import { readNotebookOverview } from '../../../../lib/learner-model/overview';
 import { readNotebookReport } from '../../../../lib/notebook-report';
+import { readAssignmentSummaries } from '../../../../lib/lesson-v2/assignment-summary';
+import { legacyGermanWithoutIntent } from '../../../../lib/subjects/intent';
 import { todayForNotebook } from '../../../../lib/today';
 import { berlinDay } from '../../../../lib/daily-policy';
 import { addDays } from '../../../../lib/learner-model/rules';
@@ -45,15 +47,20 @@ export async function GET(req: Request, context: Context) {
       ]);
       const summary = { ...overview, report: { ...report, progress }, progress };
       if (view === 'book') {
-        const [book, history, requests, today, speaking] = await Promise.all([
+        const language = subject.learningPurpose === 'language' ||
+          legacyGermanWithoutIntent({ learning_purpose: subject.learningPurpose, legacy_track: subject.legacyTrack });
+        const [book, history, requests, today, speaking, counts] = await Promise.all([
           readNotebookBook(db, learnerId, id, { status: subject.status, legacy_track: subject.legacyTrack, setup_protocol: subject.setupProtocol }, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
           readNotebookLessons(db, learnerId, id, true, 0),
           user.id === learnerId && subject.status === 'active' ? listRequests(db, learnerId, id) : [],
           subject.status === 'active' ? todayForNotebook(db, learnerId, id, now) : [],
-          user.id===learnerId && subject.learningPurpose==='language' && speakingReady(env)
-            ? resolveSpeakingNotebook(db,learnerId,id).catch(()=>null) : null,
+          user.id===learnerId
+            ? resolveSpeakingNotebook(db,learnerId,id,{includePaused:true}).catch(()=>null) : null,
+          language && subject.status === 'active' ? readAssignmentSummaries(db,learnerId,berlinDay(now),id) : [],
         ]);
-        return Response.json({ subject, overview: summary, book:{...book,speakingAvailable:!!speaking}, history, requests, today },
+        return Response.json({ subject, overview: summary, book:{...book,week:language && subject.status === 'active' ? {
+          assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
+        } : null,speakingNotebook:!!speaking,speakingAvailable:subject.status==='active' && !!speaking && speakingReady(env)}, history, requests, today },
           { headers: { ...headers, "Server-Timing": timing.header() } });
       }
       return Response.json(summary, { headers: { ...headers, "Server-Timing": timing.header() } });

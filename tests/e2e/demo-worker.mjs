@@ -28,6 +28,22 @@ if (process.env.E2E_SPEAKING === '1') {
         '${JSON.stringify(practiceTopic('zh-CN'))}',5,'t');
   `]);
 }
+if (process.env.E2E_LH007 === '1') {
+  const day=berlinDay();
+  runLocalD1(['execute','learning-hub','--command',`
+    INSERT INTO subjects(id,learner_id,title,template,status,legacy_track,learning_purpose,target_language,framework,created_by,created_at,updated_at)
+      VALUES
+        ('sub_10000000000000000001','demo-adult','Giao tiếp ở thư viện','skill','active','Deutsch',NULL,NULL,NULL,'demo-adult','t','t'),
+        ('sub_10000000000000000002','demo-adult','Giao tiếp ở ga','skill','active',NULL,'language','zh-CN',NULL,'demo-adult','t','t'),
+        ('sub_10000000000000000003','demo-adult','HSK chưa xác minh','skill','active',NULL,NULL,NULL,'{"key":"zh-hsk"}','demo-adult','t','t'),
+        ('sub_10000000000000000004','demo-adult','AI & Lập trình','reading','paused',NULL,'knowledge',NULL,NULL,'demo-adult','t','t'),
+        ('sub_10000000000000000005','demo-adult','Tim mạch thử','reading','active',NULL,'knowledge',NULL,NULL,'demo-adult','t','t');
+    INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,completed_at)
+      SELECT 'les_10000000000000000005',user_id,'sub_10000000000000000005',
+        json_set(payload,'$.title','Ca tim mạch giả'),'${day}',updated,package_version,template,kind,'primary','${day}T08:00:00Z'
+      FROM learning_lessons WHERE id='les_00000000000000000007';
+  `]);
+}
 if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
   const day=berlinDay();
   runLocalD1(['execute','learning-hub','--command',`

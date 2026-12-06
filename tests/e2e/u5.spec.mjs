@@ -169,7 +169,8 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   await expect(page.getByRole('heading', { name: /Tháng/ }).first()).toBeVisible();
 
   await page.goto('/');
-  await page.getByRole('button', { name: 'Sổ mới', exact: true }).tap();
+  await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('link', { name: 'Tủ sách' }).tap();
+  await page.getByRole('button', { name: 'Tạo sổ mới', exact: true }).tap();
   const title = 'Sổ thử ' + info.project.name + ' ' + crypto.randomUUID().slice(0, 8);
   await page.getByLabel('Tên sổ').fill(title);
   await page.getByLabel('Bạn muốn học gì?').fill('Ôn tiếng Đức với câu ngắn.');

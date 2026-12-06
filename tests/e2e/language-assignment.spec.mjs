@@ -12,14 +12,13 @@ test('one notebook page opens both saved artifacts and restores the originating 
   await expect(card.first()).toContainText('2 chưa làm');
   await expect(card.first()).toContainText('Tuần này 0/2 bài');
   await expect(card.first().getByRole('status')).toHaveText('Đang chờ soạn thêm bài');
-  await expect(card.first().locator('a[href="/?bai2='+reader+'"]')).toHaveCount(1);
-  await expect(card.first().locator('a[href="/?noi='+speaking+'"]')).toHaveCount(1);
+  await expect(card.first().locator('a[href^="/?bai2="], a[href^="/?noi="]')).toHaveCount(1);
   const response=await context.request.get('/api/today');
   expect(response.ok()).toBe(true);
   const summary=await response.json();
   expect(summary.items.filter(item=>item.subjectId===subject).map(item=>item.id).sort()).toEqual([speaking,reader]);
 
-  await page.getByRole('link',{name:/Sổ Đức thử/}).click();
+  await card.first().getByRole('link',{name:'Xem sổ Sổ Đức thử'}).click();
   await expect(page).toHaveURL(new RegExp('sach='+subject));
   const speakingLink=page.getByRole('link',{name:'Mở bài Nói · Đổi giờ hẹn'});
   await expect(speakingLink).toBeVisible();

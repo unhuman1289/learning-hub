@@ -30,7 +30,7 @@ export function SpeakingHistory({subjectId}:{subjectId:string}) {
     {!!results?.length && <ul className="divide-y divide-rule">
       {results.map(result=><li key={result.id} className="space-y-1 py-3">
         <p className="font-medium">{result.title}</p>
-        <p className="text-sm leading-6">{result.feedback}</p>
+        <p className="whitespace-pre-line text-sm leading-6">{result.feedback}</p>
         <time dateTime={result.finishedAt} className="text-sm text-muted">{formatDate.format(new Date(result.finishedAt))}</time>
       </li>)}
     </ul>}
