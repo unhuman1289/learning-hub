@@ -55,7 +55,7 @@ export async function saveDraft(db: Db, learnerId: string, lessonId: string, inp
   const result = await db.prepare(`UPDATE learning_lessons SET draft = ?, draft_revision = draft_revision + 1, updated = ?
       WHERE id = ? AND user_id = ? AND package_version IN ('2','3') AND draft_revision = ?`)
     .bind(JSON.stringify(input.answers), now.toISOString(), lessonId, learnerId, input.revision).run();
-  if (!result.meta.changes) throw new ApiError(409, 'Nháp đã được lưu từ thiết bị khác. Tải lại để xem bản mới nhất; câu đang viết vẫn còn trên trang.');
+  if (!result.meta.changes) throw new ApiError(409, 'Nháp đã được lưu từ thiết bị khác. Tải lại để xem bản mới nhất; câu đang viết vẫn còn trên trang.', 'revision_conflict');
   return { revision: input.revision + 1 };
 }
 

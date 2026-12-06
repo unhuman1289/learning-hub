@@ -6,10 +6,10 @@ import { measureStorage } from '../../../../db/timing';
 import { env } from 'cloudflare:workers';
 import { readNotebookOverview } from '../../../../lib/learner-model/overview';
 import { readNotebookReport } from '../../../../lib/notebook-report';
+import { todayForNotebook } from '../../../../lib/today';
 import { berlinDay } from '../../../../lib/daily-policy';
 import { addDays } from '../../../../lib/learner-model/rules';
 import {readSubjectSkills,readSubjectEffort} from '../../../../lib/learner-model/recompute';
-import {learnerFacts} from '../../../../lib/access';
 import { getHubUser } from '../../../../lib/auth/session';
 import { storage } from '../../../../db/storage';
 import { apiFailure } from '../../../../lib/api-error';
@@ -17,6 +17,7 @@ import { resolveLearner } from '../../../../lib/access';
 import { parseSubjectPatch } from '../../../../lib/subjects/policy';
 import { usesAdaptivePlan } from '../../../../lib/subjects/sql';
 import { getSubject, subjectWithRoadmap, updateSubject } from '../../../../lib/subjects/service';
+import { resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -31,36 +32,33 @@ export async function GET(req: Request, context: Context) {
   try {
     const { id } = await context.params;
     if (!SUBJECT_ID.test(id)) return Response.json({ error: 'Not found' }, { status: 404, headers });
-    let factsPromise: ReturnType<typeof learnerFacts> | undefined;
-    const readFacts = (id: string) => factsPromise ??= id === user.id && user.learnerRole
-      ? Promise.resolve({ learnerRole: user.learnerRole, viewerIsGuardian: false })
-      : learnerFacts(db, user, id);
     const view = new URL(req.url).searchParams.get('view');
-    const learnerId = await resolveLearner(db, user, req, view === 'book' ? 'read_work' : 'read_progress', readFacts);
+    const learnerId = await resolveLearner(db, user, req, view === 'book' ? 'read_work' : 'read_progress');
     if (learnerId instanceof Response) return learnerId;
-    const [{subject,steps},facts]=await Promise.all([subjectWithRoadmap(db,learnerId,id),readFacts(learnerId)]);
+    const {subject,steps}=await subjectWithRoadmap(db,learnerId,id);
     const progress=await readRoadmapProgress(db,learnerId,id,steps);
-    const includeSuspected = user.id !== learnerId || facts.learnerRole !== 'child';
     if (view === 'overview' || view === 'book') {
       const now = new Date();
-      const reading = readNotebookOverview(db, learnerId, id, subject.legacyTrack, now, includeSuspected);
+      const reading = readNotebookOverview(db, learnerId, id, subject.legacyTrack, now);
       const [overview, report] = await Promise.all([
-        reading, readNotebookReport(db, learnerId, id, reading, now, facts.learnerRole, subject.roadmap),
+        reading, readNotebookReport(db, learnerId, id, reading, now, subject.roadmap),
       ]);
       const summary = { ...overview, report: { ...report, progress }, progress };
       if (view === 'book') {
-        const [book, history, requests] = await Promise.all([
-          readNotebookBook(db, learnerId, id, { status: subject.status, legacy_track: subject.legacyTrack }, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
+        const [book, history, requests, today, speaking] = await Promise.all([
+          readNotebookBook(db, learnerId, id, { status: subject.status, legacy_track: subject.legacyTrack, setup_protocol: subject.setupProtocol }, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
           readNotebookLessons(db, learnerId, id, true, 0),
           user.id === learnerId && subject.status === 'active' ? listRequests(db, learnerId, id) : [],
+          subject.status === 'active' ? todayForNotebook(db, learnerId, id, now) : [],
+          user.id===learnerId && subject.learningPurpose==='language' && speakingReady(env)
+            ? resolveSpeakingNotebook(db,learnerId,id).catch(()=>null) : null,
         ]);
-        return Response.json({ subject, child: facts.learnerRole === 'child', overview: summary, book, history, requests },
+        return Response.json({ subject, overview: summary, book:{...book,speakingAvailable:!!speaking}, history, requests, today },
           { headers: { ...headers, "Server-Timing": timing.header() } });
       }
       return Response.json(summary, { headers: { ...headers, "Server-Timing": timing.header() } });
     }
     const details = await readSubjectSkills(db, learnerId, id);
-    if (!includeSuspected) details.errors = details.errors.filter(e => e.confidence === 'confirmed');
     const day = berlinDay();
     const { results: study = [] } = await db.prepare(
       "SELECT day,sum(seconds)/60.0 AS minutes FROM study_time WHERE user_id=? AND day BETWEEN ? AND ? AND track IN (?,coalesce((SELECT legacy_track FROM subjects WHERE id=? AND learner_id=?),'')) GROUP BY day",
@@ -88,7 +86,6 @@ export async function PATCH(req: Request, context: Context) {
     if (!SUBJECT_ID.test(id)) return Response.json({ error: 'Not found' }, { status: 404, headers });
     const db = storage();
     const patch = parseSubjectPatch(await req.json());
-    // Deleting a notebook is open to the learner (a child included); every other change stays with a guardian.
     const deleting = patch.status === 'archived' && Object.keys(patch).every(key => ['revision', 'status', 'aiEnabled'].includes(key));
     if (deleting && patch.aiEnabled !== undefined) patch.aiEnabled = false;
     const learnerId = await resolveLearner(db, user, req, deleting ? 'manage_notebooks' : 'edit_goals');

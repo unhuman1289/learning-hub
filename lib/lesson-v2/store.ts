@@ -69,9 +69,8 @@ export type ItemView = PublicItem<LessonItemAny> & {
 export type Support = Record<string, 'hint1' | 'hint2' | 'solution'>;
 
 export function itemView(item: LessonItemAny & { audio?: AudioSpec & Partial<LessonAudio> }, stage: string, support: Support[string] | undefined, graded: boolean, flag: string | null = null): ItemView {
-  const { key: _key, hints, solution, explanation, audio, ...visible } = item;
-  void _key;
-  const level = graded ? 'solution' : support;
+  const { key, hints, solution, explanation, audio, ...visible } = item;
+  const level = graded && key?.type !== 'dictation' ? 'solution' : support;
   const shownHints = level === 'solution' ? hints : level === 'hint2' ? hints.slice(0, 2) : level === 'hint1' ? hints.slice(0, 1) : [];
   // A distractor's error label tells which choices are wrong; it is shown only once the item is graded.
   if (!graded && visible.choices) visible.choices = visible.choices.map(({ errorLabel: _label, ...choice }) => (void _label, choice));

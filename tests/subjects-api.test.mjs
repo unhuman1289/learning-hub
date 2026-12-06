@@ -137,7 +137,6 @@ test('learner settings: defaults, validated patch, role untouched', async () => 
   const db = memoryDb();
   assert.deepEqual(await readSettings(db, 'ech'), {
     dailyTargetMinutes: 45,
-    role: 'adult',
     displayName: null,
     explainLanguage: 'vi',
     preferences: {},
@@ -149,7 +148,6 @@ test('learner settings: defaults, validated patch, role untouched', async () => 
   const saved = await updateSettings(db, 'ech', parseSettingsPatch({ dailyTargetMinutes: 45, displayName: 'Ếch', aiBudget: { assessPerDay: 10 } }));
   assert.deepEqual(saved, {
     dailyTargetMinutes: 45,
-    role: 'child',
     displayName: 'Ếch',
     explainLanguage: 'vi',
     preferences: {},

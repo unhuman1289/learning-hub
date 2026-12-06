@@ -56,16 +56,16 @@ test('OpenAI rejects images before fetch and treats exhausted credit as non-retr
   await assert.rejects(engine.run(input), error => error.retryable === false && !error.message.includes('private value'));
 });
 
-test('OpenAI runner returns a child job before calling the model', async () => {
+test('OpenAI text-only runner returns a sensitive job before calling the model', async () => {
   const { processJob } = await import('../lib/ai/job.mjs');
   let returned = false;
   const hub = {
-    context: async () => ({ learner: { role: 'child' }, subject: { sensitivity: 'normal' } }),
+    context: async () => ({ learner: {}, subject: { sensitivity: 'child_dev' } }),
     fail: async (_, __, retryable) => { returned = retryable; },
   };
   const output = await processJob(hub, { jobId: 'demo', kind: 'assess' }, {
     name: 'openai',
-    run: async () => assert.fail('Child data may not reach the pilot model'),
+    run: async () => assert.fail('Sensitive text may not reach this runner'),
   });
   assert.equal(output.status, 'returned');
   assert.equal(returned, true);
@@ -87,7 +87,7 @@ test('OpenAI refuses redirects without forwarding credentials', async () => {
 test('Queue still blocks photos of sensitive notebooks before calling the model', async () => {
   const { processJob } = await import('../lib/ai/job.mjs');
   for (const [kind, context] of [
-    ['assess', { learner: { role: 'child' }, subject: { sensitivity: 'child_dev' }, attempts: [{ attachments: [{}] }] }],
+    ['assess', { learner: {}, subject: { sensitivity: 'child_dev' }, attempts: [{ attachments: [{}] }] }],
     ['assess', { learner: { role: 'adult' }, subject: { sensitivity: 'clinical' }, attempts: [{ attachments: [{}] }] }],
   ]) {
     let failures = 0;

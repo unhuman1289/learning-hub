@@ -16,7 +16,7 @@ export const dynamic = 'force-dynamic';
 
 export async function GET() {
   const user=await getHubUser();
-  if(user?.role!=='admin'||user.learnerRole==='child')return Response.json({error:'Cần quyền quản trị.'},{status:403,headers});
+  if(user?.role!=='admin')return Response.json({error:'Cần quyền quản trị.'},{status:403,headers});
   try {
     const db=storage();
     const [summary,log,gaps]=await Promise.all([inventory(db),history(db,100),listGaps(db,'open',30)]);
@@ -29,7 +29,7 @@ export async function GET() {
 
 export async function POST(req:Request) {
   const user=await getHubUser();
-  if(user?.role!=='admin'||user.learnerRole==='child'||req.headers.get('origin')!==new URL(req.url).origin)
+  if(user?.role!=='admin'||req.headers.get('origin')!==new URL(req.url).origin)
     return Response.json({error:'Cần quyền quản trị.'},{status:403,headers});
   try {
     const input=parse(commands,await req.json());

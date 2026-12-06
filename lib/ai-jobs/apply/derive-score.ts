@@ -35,14 +35,12 @@ export function deriveAssessScores(input: unknown, context: AssessContext, onCle
     if (grade.result === 'ungradable' || !Array.isArray(grade.rubricScores)) continue;
     if (!attempt.rubric?.length || grade.rubricScores.length !== attempt.rubric.length ||
       grade.rubricScores.some(r => !r || typeof r.criterion !== 'string' || !Number.isFinite(r.points))) continue;
-    const scores = matchRubricScores(grade, attempt);
-    const corrected = scores.map(r => {
-      const expected = attempt.rubric!.find(x => x.criterion === r.criterion);
-      if (!expected) return r;
-      if (r.max !== expected.points) onCleanup('rubric_max');
-      return {...r, max: expected.points};
+    const matches = matchRubricScores(grade, attempt);
+    if (!matches || matches.some(({score, max}) => score.points < 0 || score.points > max)) continue;
+    const corrected = matches.map(({score, max}) => {
+      if (score.max !== max) onCleanup('rubric_max');
+      return {...score, max};
     });
-    if (corrected.some(r => {const expected=attempt.rubric!.find(x=>x.criterion===r.criterion);return !expected || r.points<0 || r.points>r.max;})) continue;
     const max=corrected.reduce((n,r)=>n+r.max,0), points=corrected.reduce((n,r)=>n+r.points,0);
     if (!max) continue;
     grade.rubricScores=corrected;

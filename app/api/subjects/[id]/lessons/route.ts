@@ -14,7 +14,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   if (!/^sub_[0-9a-f]{20}$/.test(id)) return Response.json({ error: 'Not found' }, { status: 404, headers: privateHeaders });
   const learner = await resolveLearner(db, user, req, 'read_work');
   if (learner instanceof Response) return learner;
-  const subject = await db.prepare('SELECT status,legacy_track FROM subjects WHERE id=? AND learner_id=?').bind(id, learner).first<{ status: string; legacy_track: string | null }>();
+  const subject = await db.prepare('SELECT status,legacy_track,setup_protocol FROM subjects WHERE id=? AND learner_id=?').bind(id, learner).first<{ status: string; legacy_track: string | null; setup_protocol: number }>();
   if (!subject) return Response.json({ error: 'Not found' }, { status: 404, headers: privateHeaders });
   const query = new URL(req.url).searchParams;
   const offset = Math.max(0, Math.min(10000, Number.parseInt(query.get('offset') ?? '0', 10) || 0));

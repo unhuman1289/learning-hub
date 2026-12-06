@@ -6,7 +6,7 @@ import { SketchIcon } from "../app/hub/sketch-icons";
 import { PaperDialog } from "../app/hub/paper-dialog";
 import { LazyProfileSettings } from "../app/hub/profile-settings-loader";
 
-type Profile = { id: string; displayName: string; avatar: string; role: "adult" | "child" };
+type Profile = { id: string; displayName: string; avatar: string };
 
 async function post<T = unknown>(body: unknown): Promise<T> {
   let response: Response;
@@ -103,7 +103,6 @@ export function ProfilePicker() {
     [busy, setBusy] = useState(false),
     [adding, setAdding] = useState(false),
     [name, setName] = useState(""),
-    [role, setRole] = useState<"adult" | "child">("adult"),
     [avatar, setAvatar] = useState(""),
     [editing, setEditing] = useState<Profile | null>(null),
     [selected, setSelected] = useState<string | null>(null),
@@ -166,7 +165,6 @@ export function ProfilePicker() {
               >
                 <Badge avatar={p.avatar} size="size-14 text-2xl" />
                 <span className="font-hand text-xl">{p.displayName}</span>
-                {manage && <span className="text-sm text-muted-paper">{p.role === "child" ? "Trẻ em" : "Người lớn"}</span>}
               </button>
               {manage && (
                 <button type="button" onClick={() => setEditing(p)} aria-label={`Đổi biểu tượng của ${p.displayName}`} className="min-h-11 w-full text-sm text-accent underline">
@@ -206,7 +204,7 @@ export function ProfilePicker() {
                 className="grid gap-2 sm:grid-cols-[1fr_auto_auto_auto] sm:items-end"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void run({ action: "create", displayName: name, role, avatar }, () => {
+                  void run({ action: "create", displayName: name, avatar }, () => {
                     setAdding(false);
                     setName("");
                     setAvatar("");
@@ -223,17 +221,6 @@ export function ProfilePicker() {
                     onChange={(e) => setName(e.target.value)}
                     className="rounded border border-line bg-paper p-2 text-ink-paper"
                   />
-                </label>
-                <label className="grid gap-1 text-sm">
-                  Vai trò
-                  <select
-                    value={role}
-                    onChange={(e) => setRole(e.target.value as "adult" | "child")}
-                    className="rounded border border-line bg-paper p-2 text-ink-paper"
-                  >
-                    <option value="adult">Người lớn</option>
-                    <option value="child">Trẻ em</option>
-                  </select>
                 </label>
                 <EmojiField value={avatar} onChange={setAvatar} disabled={busy} />
                 <button disabled={busy} className="rounded-md border border-line bg-paper px-3 py-2 text-ink-paper disabled:opacity-50">

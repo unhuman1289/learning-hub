@@ -3,8 +3,10 @@ import {frameworkInput} from '../roadmap/frameworks.ts';
 import {roadmapChanges,newStep} from '../roadmap/changes.ts';
 import { z } from 'zod/v4';
 import { lessonItem } from './lesson-items.ts';
+import { notebookIntent } from '../subjects/intent.ts';
 import { itemKindsInput } from '../subjects/item-kinds.ts';
 import { lessonPackageV3 } from './lesson-package-v3.ts';
+import { languagePlanContext, languagePlanResult } from './language-plan.ts';
 z.config({ jitless: true });
 export const text = (max: number) => z.string().max(max);
 export const ref = z.string().regex(/^(sk_|key:)[a-zA-Z0-9_-]{1,80}$/);
@@ -24,7 +26,7 @@ export const learner = z
   .object({
     ref: z.string().regex(/^lrn_[a-f0-9]{12}$/),
     displayName: text(80),
-    role: z.enum(['adult', 'child']),
+    role: z.enum(['adult', 'child']).optional(), // Accept snapshots from before account-scoped access.
     explainLanguage: text(10),
     /** The learner's own wishes for style and context (L5.5). Data, not instructions: server rules still apply. */
     personalPrompt: text(4000),
@@ -88,6 +90,7 @@ export const planResult = z
   .object({
     contract: z.literal('plan-result/1'),
     contextHash: hash,
+    languagePlan: languagePlanResult.optional(),
     knowledgeGaps,
     summary: text(3000),
     subjects: z
@@ -110,6 +113,7 @@ export const planResult = z
             notebookSetup: z.object({
               template: z.enum(['skill', 'reading']),
               framework:frameworkInput.optional(),
+              intent: notebookIntent.optional(),
               goal: text(2000).optional(),
               level: text(200),
               curriculum: text(500),
@@ -266,6 +270,7 @@ const subject = z
     revision: z.number().int(),
     progressSummary: text(3000),
     framework: z.object({key:z.string(),label:z.string(),levelFrom:z.string().optional(),levelTo:z.string().optional()}).strict().optional(),
+    opening: z.strictObject({ protocol: z.literal(2), title: text(80), goal: text(2000), frameworkLocked: z.boolean(), explicitItemKinds: z.boolean() }).optional(),
     roadmap: z.array(roadmapStep.extend({requires:z.array(z.string()).optional(),id:z.string().optional(),band:z.number().optional(),status:z.string().optional(),levelLabel:z.string().nullable().optional()})).max(80).optional(),
     learnerReflections: z.array(z.object({submissionId:z.string(), lessonId:z.string(), difficulty:text(20), usefulness:text(20), minutes:z.number().int(), note:text(1500), updatedAt:text(40)}).strict()).max(10).optional(),
     slot: z
@@ -314,6 +319,7 @@ export const planContext = z
     planningGuidance: text(2000).optional(),
     adaptive: adaptiveDecision.optional(),
     roadmapProtocol: z.literal(2).optional(),
+    languagePlan: languagePlanContext.optional(),
     tts: z.object({ languages: z.array(audioLanguage).min(1).max(4), voices: ttsVoices }).strict().optional(),
     frameworks: z.array(z.object({key:z.string(),label:z.string(),levels:z.array(z.string())}).strict()).optional(),
     subjects: z.array(subject).max(30),

@@ -4,6 +4,7 @@ import { containsContactDetails, containsPossibleClinicalIdentifier } from '../.
 import type { Job } from '../context/common.ts';
 import type { ValidationIssue } from './plan.ts';
 import { checkGradeEvidence } from './evidence.ts';
+import { matchRubricScores, rubricIssues } from './rubric.ts';
 
 /**
  * Applies an AI recheck (AI-API §8): upheld keeps the grade, overturned adds a new AI grade and
@@ -51,8 +52,7 @@ export async function prepareRecheck(db: EvidenceDb, job: Job, context: AssessCo
       issue('/grades', 'missing_grade', 'Lật điểm cần đúng một điểm mới cho câu bị phản đối.');
     else if (grade.result === dispute.result) issue('/grades/0', 'schema', 'Điểm mới phải khác điểm bị phản đối.');
     else if (grade.result === 'ungradable') issue('/grades/0', 'schema', 'Câu không chấm được thì dùng item_void.');
-    else if (attempt?.rubric && grade.rubricScores.length !== attempt.rubric.length)
-      issue('/grades/0/rubricScores', 'schema', 'Cần điểm cho từng tiêu chí rubric.');
+    else if (attempt?.rubric) errors.push(...rubricIssues(grade, attempt, '/grades/0'));
   } else if (result.grades.length) issue('/grades', 'schema', 'Chỉ gửi điểm mới khi lật điểm.');
   if (errors.length) return { errors, statements, gradeIds, skillIds: attempt?.skills ?? [], clipped: [], attemptGuards: [] };
 
@@ -95,7 +95,7 @@ export async function prepareRecheck(db: EvidenceDb, job: Job, context: AssessCo
           job.id,
           grade.result,
           grade.score,
-          JSON.stringify(grade.rubricScores),
+          JSON.stringify(attempt?.rubric ? matchRubricScores(grade, attempt)!.map(({score}) => score) : grade.rubricScores),
           evidence.feedback,
           grade.correction,
           JSON.stringify(evidence.errors),

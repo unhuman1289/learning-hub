@@ -6,6 +6,7 @@ import type { SubjectSensitivity } from '../subjects/sql.ts';
 import {isChemicalFormula,isChemistryNotebook} from '../chemistry.ts';
 import { parseNumericAnswer } from './numeric.ts';
 import { schemaIssueMessage } from '../contracts/schema-issue.ts';
+import { ambiguousCriteria } from './rubric.ts';
 
 /** One problem with a lesson package; codes match docs/hub2/AI-API.md §4. */
 export type LessonIssue = { path: string; code: string; message: string };
@@ -20,6 +21,7 @@ export type ValidateOptions = {
   frameworkKey?: string;
   itemKinds?: ItemKind[];
   listening?: { min: number; max: number };
+  listeningLocale?: NonNullable<LessonItemAny['audio']>['lang'];
 };
 
 /** D20: items per lesson written by an AI runner, and at most four open answers so grading stays quick. */
@@ -46,6 +48,8 @@ export function itemIssues(item: LessonItemAny, path: string, maxDifficulty: num
   const issues: LessonIssue[] = [];
   const issue = (field: string, code: string, message: string) => issues.push({ path: `${path}/${field}`, code, message });
   if (!item.key && !item.rubric) issue('key', 'schema', 'Each item needs a key (auto-graded) or a rubric (AI-graded).');
+  for (const index of ambiguousCriteria(item.rubric ?? []))
+    issue(`rubric/${index}/criterion`, 'rubric_identity', 'Mỗi tiêu chí cần một tên riêng.');
   if (item.difficulty > maxDifficulty)
     issue('difficulty', 'difficulty_limit', `Difficulty ${item.difficulty} exceeds the notebook limit ${maxDifficulty}.`);
   if (item.input === 'choice') {
@@ -92,12 +96,13 @@ export function itemIssues(item: LessonItemAny, path: string, maxDifficulty: num
 }
 
 /** A leased quota applies to both the drafted lesson and the questions that can actually be saved. */
-export function listeningIssues(items: readonly LessonItemAny[], range: ValidateOptions['listening'], framework?: string): LessonIssue[] {
+export function listeningIssues(items: readonly LessonItemAny[], range: ValidateOptions['listening'], framework?: string,
+  locale?: ValidateOptions['listeningLocale']): LessonIssue[] {
   if (!range) return [];
   const count = items.filter(item => item.audio).length;
   if (count < range.min || count > range.max)
     return [{ path: '/items', code: 'listening_count', message: `Bài cần ${range.min}–${range.max} câu nghe (hiện có ${count}).` }];
-  const lang = listeningLanguage(framework);
+  const lang = locale ?? listeningLanguage(framework);
   const wordsOnly = (text: string) => text.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
   const issues: LessonIssue[] = [];
   for (const [index, item] of items.entries()) {
@@ -228,7 +233,7 @@ export function validateLessonPackage(
       issues.push({path:`/items/${index}/difficulty`,code:'difficulty_limit',message:'Câu quá dễ cho bước này.'});
   });
 
-  issues.push(...listeningIssues(items, options.listening, options.frameworkKey));
+  issues.push(...listeningIssues(items, options.listening, options.frameworkKey, options.listeningLocale));
   const listeningItems = items.filter(item => item.audio);
   if (!wholeLesson && listeningItems.length && !listeningItems.some(item => item.key))
     issue('/items', 'schema', 'Bài có câu nghe cần ít nhất một câu nghe chấm tự động.');

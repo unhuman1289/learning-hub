@@ -1,6 +1,7 @@
+import { assessmentMaintenanceCron } from '../lib/learner-model/skill-schedule.mjs';
 import { spawn } from 'node:child_process';
-import { readFileSync, createWriteStream, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import './wrangler-env.mjs';
 
 const config = JSON.parse(readFileSync('.wrangler/demo-runner.json', 'utf8'));
@@ -15,9 +16,139 @@ const client = {
 };
 const port = process.env.LEARNING_HUB_DEMO_PORT ?? '5174';
 const state = process.env.LEARNING_HUB_DEMO_STATE ?? '.wrangler/state-demo';
+const testSpeaking = process.env.E2E_SPEAKING === '1';
+const testAssessment = process.env.E2E_ASSESSMENT === '1';
+let workerConfig = 'dist/server/wrangler.json';
+if (testAssessment) {
+  if (!state.startsWith('.wrangler/e2e-')) throw new Error('Assessment fixtures require isolated local state.');
+  const built = JSON.parse(readFileSync(workerConfig, 'utf8'));
+  if (built.vars?.ENVIRONMENT !== 'local') throw new Error('Assessment fixtures require a local Worker build.');
+  const buildDir = dirname(workerConfig);
+  // The unbundled Worker resolves its emitted modules within the config directory.
+  workerConfig = join(buildDir, 'assessment-worker-' + port + '.json');
+  const entry = 'assessment-entry-' + port + '.mjs';
+  writeFileSync(join(buildDir, entry), `import app from ${JSON.stringify('./' + built.main)};
+export { SpeakingCallRoom } from ${JSON.stringify('./' + built.main)};
+
+export default {
+  ...app,
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname !== '/api/__e2e/assessment-tick' || request.method !== 'POST' ||
+        env.ENVIRONMENT !== 'local' || !['localhost', '127.0.0.1'].includes(url.hostname)) {
+      return app.fetch(request, env, ctx);
+    }
+    const id = url.searchParams.get('submissionId');
+    if (!id || !/^subm_[a-f0-9]{20}$/.test(id)) return new Response(null, { status: 400 });
+    const pending = [];
+    if (url.searchParams.get('mode') === 'recover-skills') {
+      const now = new Date();
+      now.setUTCSeconds(0, 0);
+      now.setUTCMinutes(now.getUTCMinutes() + 2 - now.getUTCMinutes() % 5 + 5);
+      const submission = await env.DB.prepare("SELECT s.lesson_id,l.subject_id FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id AND l.user_id=s.learner_id WHERE s.id=? AND s.learner_id='demo-ech' AND s.status='graded'").bind(id).first();
+      if (!submission) return new Response(null, { status: 404 });
+      const { results: skills = [] } = await env.DB.prepare("SELECT DISTINCT sk.id FROM attempts a JOIN json_each(a.skill_ids) keys JOIN skills sk ON sk.id=keys.value AND sk.learner_id=a.learner_id WHERE a.submission_id=? AND a.learner_id='demo-ech' AND a.current_grade_id IS NOT NULL ORDER BY sk.id LIMIT 2").bind(id).all();
+      if (!skills.length) return new Response(null, { status: 422 });
+      await env.DB.batch(skills.map(skill =>
+        env.DB.prepare("INSERT OR REPLACE INTO submission_skill_work(submission_id,skill_id,learner_id,lesson_id,due_at) VALUES(?,?,'demo-ech',?,?)")
+          .bind(id, skill.id, submission.lesson_id, Math.floor(now.getTime() / 1000))));
+      await app.scheduled({ cron: ${JSON.stringify(assessmentMaintenanceCron)}, scheduledTime: now.getTime() }, env, {
+        waitUntil(promise) { pending.push(promise); },
+      });
+      await Promise.all(pending);
+      const work = await env.DB.prepare('SELECT count(*) AS pending FROM submission_skill_work WHERE submission_id=?').bind(id).first();
+      const refreshed = await env.DB.prepare("SELECT count(*) AS n FROM skill_states WHERE learner_id='demo-ech' AND updated_at=? AND skill_id IN (SELECT value FROM json_each(?))")
+        .bind(now.toISOString(), JSON.stringify(skills.map(skill=>skill.id))).first();
+      return Response.json({ testedSkills: skills.length, refreshed: refreshed.n, pending: work.pending });
+    }
+    const dispatched = new Set();
+    const queue = { async send(message) {
+      await env.AI_QUEUE.send(message);
+      if (message.jobId) dispatched.add(message.jobId);
+    } };
+    // Exercise Queue admission and dispatch. The HTTP automation client stays in
+    // local fake-runner mode and the fixture Queue has no consumer.
+    const scheduledEnv = { ...env, OPENAI_ENABLED: 'true', OPENAI_API_KEY: 'synthetic-f4-admission', AI_QUEUE: queue };
+    await app.scheduled({ cron: '*/5 * * * *', scheduledTime: Date.now() }, scheduledEnv, {
+      waitUntil(promise) { pending.push(promise); },
+    });
+    await Promise.all(pending);
+    const assessment = await env.DB.prepare(
+      "SELECT w.phase,w.reason,w.job_id AS jobId,w.sends,j.status FROM assessment_work w " +
+      "LEFT JOIN ai_jobs j ON j.id=w.job_id WHERE w.submission_id=? AND w.learner_id='demo-ech'"
+    ).bind(id).first();
+    return Response.json(assessment && { ...assessment, dispatched: dispatched.has(assessment.jobId) });
+  },
+};
+`);
+  built.main = entry;
+  built.queues = { producers: [{ binding: 'AI_QUEUE', queue: 'lh-f4-fixture' }] };
+  writeFileSync(workerConfig, JSON.stringify(built));
+}
+if (testSpeaking) {
+  if (testAssessment || !state.startsWith('.wrangler/e2e-')) throw new Error('Speaking fixtures require separate local state.');
+  const built = JSON.parse(readFileSync(workerConfig, 'utf8'));
+  if (built.vars?.ENVIRONMENT !== 'local') throw new Error('Speaking fixtures require a local Worker build.');
+  const buildDir = dirname(workerConfig);
+  const entry = 'speaking-entry-' + port + '.mjs';
+  const realEntry = JSON.stringify('./' + built.main);
+  writeFileSync(join(buildDir, entry), `export { default } from ${realEntry};
+import { SpeakingCallRoom as RealRoom } from ${realEntry};
+const network = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (url.hostname === 'api.openai.com') throw new Error('Speaking fixture forbids OpenAI network traffic.');
+  return network(input, init);
+};
+class FixtureSocket extends EventTarget {
+  constructor(locale) {
+    super();
+    this.locale=locale;
+  }
+  accept() {
+    const mandarin=this.locale==='zh-CN';
+    const emit=data=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(data)}));
+    const emitText=(type,event_id,start_ms,end_ms,delta)=>emit({type,event_id,start_ms,end_ms,delta});
+    const input='session.input_transcript.delta', output='session.output_transcript.delta';
+    emitText(input,'request',0,85,mandarin ? '我想改一下预约时间。' : 'Ich möchte meinen Termin verschieben.');
+    emit({type:'session.output_audio.delta',start_ms:100,end_ms:260,delta:'fixture-never-retained'});
+    emitText(output,'prompt-start',100,180,mandarin ? '我们可以安排星期四' : 'Ich kann Donnerstag ');
+    emitText(output,'prompt-end',180,260,mandarin ? '上午十点半。' : 'um halb elf anbieten.');
+    emitText(input,'reply',420,570,mandarin ? '星期四上午十点半可以。' : 'Donnerstag um halb elf passt.');
+    emitText(output,'ack',750,900,mandarin ? '好的' : 'Einverstanden.');
+  }
+  close() { this.dispatchEvent(new Event('close')); }
+  send() {}
+}
+export class SpeakingCallRoom extends RealRoom {
+  constructor(state, env) {
+    const sockets = new Map();
+    const locales = new Map();
+    super(state, env, () => ({
+      async create(scenario, offer) {
+        const id='live_fixture_' + crypto.randomUUID();
+        locales.set(id,scenario.locale);
+        return {id,answer:offer};
+      },
+      async attach(id) { const socket = new FixtureSocket(locales.get(id)); sockets.set(id, socket); return socket; },
+      async hangup(id) {
+        sockets.get(id)?.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({ type: 'session.closed', usage: { seconds: 1 } }),
+        }));
+        return true;
+      },
+    }));
+  }
+}
+`);
+  built.main = entry;
+  built.ratelimits = [{ name: 'HOUSEHOLD_LIMITER', namespace_id: '1099', simple: { limit: 10, period: 60 } }];
+  workerConfig = join(buildDir, 'speaking-worker-' + port + '.json');
+  writeFileSync(workerConfig, JSON.stringify(built));
+}
 const args = [
   'node_modules/wrangler/bin/wrangler.js', 'dev',
-  '--config', 'dist/server/wrangler.json',
+  '--config', workerConfig,
   '--local', '--persist-to', state,
   '--ip', '127.0.0.1', '--port', port, '--inspector-port', '0',
   '--var', 'HOUSEHOLD_GATE:passphrase',
@@ -25,7 +156,13 @@ const args = [
   '--var', 'PROFILE_COOKIE_SECRET:' + config.cookieSecret,
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
-if (process.env.E2E_AI_CONTROLS === '1') args.push('--var', 'OPENAI_ENABLED:true');
+if (process.env.E2E_AI_CONTROLS === '1' && !testAssessment) args.push('--var', 'OPENAI_ENABLED:true');
+if (testSpeaking) args.push(
+  '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture',
+  '--var','SPEAKING_ENABLED:true','--var','SPEAKING_PRIVACY_VERIFIED:true','--var','SPEAKING_ENDPOINT_ZDR_VERIFIED:true',
+  '--var','SPEAKING_PER_LEARNER:4','--var','SPEAKING_PER_DAY:8',
+);
+// The fixture has a Queue producer and no consumer. The fake runner applies the result through Job API v2.
 const diagnostics = process.env.E2E_DIAG === '1';
 const server = spawn(process.execPath, args, { stdio: diagnostics ? ['ignore', 'pipe', 'pipe'] : 'inherit' });
 if (diagnostics) {

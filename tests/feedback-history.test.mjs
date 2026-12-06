@@ -17,7 +17,7 @@ test('cancelled newest retry retains previously graded feedback, latest grade/di
  const otherStage=await submitLesson(db,'learner',id,parseSubmission({clientSubmissionId:crypto.randomUUID(),draftRevision:1,itemIds:['i2']}),new Date('2026-10-14T19:46:34Z'));
  const second=await submitLesson(db,'learner',id,parseSubmission({clientSubmissionId:crypto.randomUUID(),draftRevision:1,itemIds:['i1']}),new Date('2026-10-14T19:46:37Z'));
  db.sqlite.prepare("UPDATE attempts SET current_grade_id=NULL,status='pending' WHERE submission_id=?").run(second.id);
- db.sqlite.prepare("INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at) VALUES('job_cancel','assess','submission','on_demand','learner',?,'2026-10-14',80,'cancelled','test','t','t','t')").run(subject);
+ db.sqlite.prepare("INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at) VALUES('job_cancel','assess','submission','on_demand','learner',?,?,'2026-10-14',80,'cancelled',?,'t','t','t')").run(subject,second.id,'assess:submission:learner:'+second.id);
  db.sqlite.prepare("UPDATE submissions SET ai_job_id='job_cancel',status='deferred' WHERE id=?").run(second.id);
  const history=await readLessonSubmissions(db,'learner',id);
  assert.equal(history.length,3);assert.equal(history[0].id,second.id);assert.equal(history[0].job_status,'cancelled');

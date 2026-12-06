@@ -84,8 +84,8 @@ export function deviceHour(raw: string | null): number | null {
 
 export function greetingFor(
   facts: Facts,
-  { name, day, hour, role, address = tutorAddress(null, name) }: {
-    name: string; day: string; hour: number; role: string; address?: TutorAddress;
+  { name, day, hour, address = tutorAddress(null, name) }: {
+    name: string; day: string; hour: number; address?: TutorAddress;
   },
 ): Greeting {
   const choice = Array.from(day + name).reduce((hash, ch) => (Math.imul(hash, 31) + ch.codePointAt(0)!) >>> 0, 0) % 3;
@@ -128,6 +128,5 @@ export function greetingFor(
     ["start", true, ["Chưa có bài nào đang mở. Chọn một cuốn sổ để bắt đầu nhé.", "Chưa có bài nào đang mở. Hôm nay mở cuốn sổ nào nhỉ?", "Chưa có bài nào đang mở. Mở sổ ra học nhé."]],
   ];
   const [kind, , messages] = variants.find(([, applies]) => applies)!;
-  const star = role === "child" && ["streak", "better", "solid"].includes(kind) ? "⭐ " : "";
-  return { hello, cheer: star + messages[choice], kind };
+  return { hello, cheer: messages[choice], kind };
 }

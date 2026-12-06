@@ -34,7 +34,7 @@ self.addEventListener('message', event => {
   if (event.data?.type === 'today') event.waitUntil(locked(async () => {
     const id = await profile();
     const response = id && id === event.data.id && await (await caches.open(DATA)).match(key(id));
-    event.ports[0]?.postMessage({ body: response ? await response.json() : null });
+    event.ports[0]?.postMessage({ verified: !!id && id === event.data.id, body: response ? await response.json() : null });
   }));
 });
 self.addEventListener('fetch', event => {

@@ -29,12 +29,12 @@ test('declared oversized request is rejected before reading its body',async()=>{
 });
 
 import {knowledgePrincipal,callKnowledgeTool,knowledgeTools} from '../lib/knowledge/tools.ts';
-for (const mode of ['blocked','child','disabled','revoked','other-user']) test('Knowledge OAuth rejects '+mode,async t=>{
+for (const mode of ['blocked','non-admin','disabled','revoked','other-user']) test('Knowledge OAuth rejects '+mode,async t=>{
  const db=seed();t.after(()=>db.sqlite.close());
  db.sqlite.prepare("UPDATE user SET role='admin' WHERE id='owner'").run();
  db.sqlite.prepare("UPDATE oauthConsent SET scopes=?").run('["hub:knowledge"]');
  if(mode==='blocked')db.sqlite.prepare("UPDATE user SET status='blocked' WHERE id='owner'").run();
- if(mode==='child')db.sqlite.prepare("INSERT INTO learner_settings(user_id,role,updated) VALUES('owner','child','t')").run();
+ if(mode==='non-admin')db.sqlite.prepare("UPDATE user SET role='learner' WHERE id='owner'").run();
  if(mode==='disabled')db.sqlite.prepare("UPDATE oauthClient SET disabled=1").run();
  if(mode==='revoked')db.sqlite.prepare("DELETE FROM oauthConsent").run();
  if(mode==='other-user'){db.sqlite.prepare("UPDATE user SET role='admin' WHERE id='other'").run();}
@@ -57,7 +57,7 @@ test('MCP exposes Knowledge tools and rejects the retired planner',async t=>{
  const call=await rpc('tools/call',{name:'hub2_lease_plan',arguments:{}});
  assert.equal(call.error.code,-32602); assert.match(call.error.message,/not found/i);
 });
-test('Knowledge OAuth requires an active adult administrator and current consent',async()=>{
+test('Knowledge OAuth requires an active administrator and current consent',async()=>{
  const db=seed();
  await assert.rejects(knowledgePrincipal(db,'owner','chatgpt-qa',['hub:knowledge']),{status:403});
  db.sqlite.prepare("UPDATE user SET role='admin' WHERE id='owner'").run();
@@ -71,7 +71,7 @@ test('Knowledge OAuth requires an active adult administrator and current consent
    await callKnowledgeTool(db,client,name,name==='search'?{query:'Deutsch',subjectId:'none'}:{});
  assert.equal(db.sqlite.prepare('SELECT total_changes() AS n').get().n,writes);
  db.sqlite.prepare("INSERT INTO learner_settings(user_id,role,updated) VALUES('owner','child','t')").run();
- await assert.rejects(knowledgePrincipal(db,'owner','chatgpt-qa',['hub:knowledge']),{status:403});
+ assert.deepEqual(await knowledgePrincipal(db,'owner','chatgpt-qa',['hub:knowledge']),client);
  db.sqlite.close();
 });
 

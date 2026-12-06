@@ -3,7 +3,10 @@ import { renderEmphasis } from "../inline-emphasis";
 import type { ItemView } from "../../../lib/lesson-v2/store";
 import { pencil, pencilLink, RedPen, ResultStamp } from "../paper-bits";
 import { parseStructuredAnswer } from "../../../lib/lesson-v2/answer";
+import { gradingPending } from "../../../lib/feedback-history";
 import { DisputeControl, type DisputeState } from "./dispute-dialog";
+import type { AssessmentState } from "../../../lib/ai-jobs/assessment-status";
+import { words } from "../words";
 function answerLabel(answer: string, item?: ItemView) {
   if (!item || item.input === "short" || item.input === "long" || item.input === "code") return answer;
   const value = parseStructuredAnswer(answer);
@@ -29,6 +32,7 @@ export type SubmissionView = {
   id: string;
   status: string;
   stage?:string|null; created_at?:string;job_status?:string|null;summary?:string|null;
+  assessmentState?: AssessmentState;
   attempts: {
     id: string;
     item_id: string;
@@ -36,6 +40,7 @@ export type SubmissionView = {
     attachmentIds?: string[];
     status: string;
     result: string | null;
+    assessment_state?: AssessmentState;
     score: number | null;
     feedback: string | null;
     correction: string | null;
@@ -46,7 +51,12 @@ export type SubmissionView = {
     dispute?: DisputeState;
   }[];
 };
-const stopped = (status?: string | null) => ["cancelled", "expired", "failed"].includes(status ?? "");
+export function assessmentMessage(state?: AssessmentState, jobStatus?: string | null) {
+  if (state === "handoff") return words.status.assessmentHandoff;
+  if (state === "ready") return;
+  if (state === "grading" || (!state && gradingPending(jobStatus))) return words.status.grading;
+  return words.status.assessmentIncomplete;
+}
 
 /**
  * The teacher's marks under an answer: a stamp, a remark in red pen and, when it may be shown, the correction.
@@ -59,7 +69,6 @@ export function Feedback({
   onRefresh,
   formatText = (text:string)=>text,
   earlier = false,
-  child = false,
   onCodeLine,
 }: {
   formatText?:(text:string)=>string;
@@ -68,10 +77,10 @@ export function Feedback({
   readOnly?: boolean;
   onRefresh?: () => void;
   earlier?: boolean;
-  child?: boolean;
   onCodeLine?: (line: number) => void;
 }) {
   if (!submission) return null;
+  const pending = gradingPending(submission.job_status);
   return (
     <section aria-label={earlier ? "Lần làm trước" : "Lời phê"}>
       {submission.attempts.map((a) => {
@@ -80,7 +89,7 @@ export function Feedback({
         return <div key={a.id}>
           {earlier && <p className={pencil}>Lần {a.attempt_no}: {formatText(answerLabel(a.answer, item))}</p>}
           <div className="flex flex-wrap items-baseline gap-x-3">
-            <ResultStamp result={a.result} className={a.support === "solution" ? "opacity-60" : undefined} />
+            {(a.result || pending) && <ResultStamp result={a.result} className={a.support === "solution" ? "opacity-60" : undefined} />}
             {a.support === "solution" && a.result === "correct" && <p className={pencil}>Đã xem lời giải, không tính điểm.</p>}
             {(a.feedback || unrun) && <RedPen className="min-w-0 flex-1 basis-60">
               {a.feedback && linkedLines(formatText(a.feedback), onCodeLine)}
@@ -89,8 +98,8 @@ export function Feedback({
           </div>
           {a.correction && <RedPen>✎ {linkedLines(formatText(a.correction), onCodeLine)}</RedPen>}
           {a.correctionHidden && <p className={pencil}>Thử sửa lại trước; bản sửa sẽ hiện nếu lần sau vẫn chưa đúng.</p>}
-          {!a.result && <p className={pencil}>{stopped(submission.job_status) ? "Bài đã lưu, sẽ có lời phê sau." : "Đang chấm…"}</p>}
-          {!earlier && a.result && onRefresh && <DisputeControl attemptId={a.id} dispute={a.dispute ?? null} readOnly={readOnly} child={child} onChanged={onRefresh} />}
+          {!a.result && <p className={pencil}>{assessmentMessage(a.assessment_state, submission.job_status)}</p>}
+          {!earlier && a.result && onRefresh && <DisputeControl attemptId={a.id} dispute={a.dispute ?? null} readOnly={readOnly} onChanged={onRefresh} />}
         </div>;
       })}
       {!earlier && submission.summary && <RedPen className="mt-7">{renderEmphasis(formatText(submission.summary))}</RedPen>}

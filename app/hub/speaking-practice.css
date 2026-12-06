@@ -1,0 +1,31 @@
+.speaking-stage {
+  position: relative;
+  max-width: 22.625rem;
+  margin-inline: auto;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: var(--color-glass);
+}
+.speaking-portrait {
+  width: 100%;
+  aspect-ratio: 1;
+  background-image: url("/speaking/mini-bot-months.webp");
+  background-size: 300% 400%;
+  background-repeat: no-repeat;
+}
+.speaking-time {
+  position: absolute;
+  inset: auto .75rem .75rem auto;
+  padding: .3rem .6rem;
+  border-radius: .55rem;
+  color: var(--color-ink-paper);
+  background: color-mix(in srgb, var(--color-paper) 94%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .speaking-portrait[data-speaking] { animation: speaking-breath .8s cubic-bezier(.22,1,.36,1) alternate infinite; }
+  @keyframes speaking-breath {
+    from { transform: scale(1.015); }
+    to { transform: scale(1.045); }
+  }
+}

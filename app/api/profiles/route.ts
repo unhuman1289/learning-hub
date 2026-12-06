@@ -61,7 +61,8 @@ export async function POST(req: Request) {
         );
       }
       case 'leave':
-        return reply({ current: null }, cookie(PROFILE_COOKIE, '', 0, secure), cookie(MANAGE_COOKIE, '', 0, secure));
+        return reply({ current: null }, cookie(PROFILE_COOKIE, '', 0, secure),
+          cookie(MANAGE_COOKIE, '', 0, secure));
       case 'manage': {
         if (!(await checkManagePin(db, body.pin))) throw new ApiError(403, 'PIN chưa đúng.');
         const until = String(Math.floor(Date.now() / 1000) + MANAGE_HOURS * 3600);

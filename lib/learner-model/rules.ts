@@ -1,4 +1,5 @@
 import { berlinDay } from '../daily-policy.ts';
+import { evidenceStrength as gradeStrength } from '../evidence/strength.ts';
 
 export type Activity = 'recall' | 'recognize' | 'correct' | 'transform' | 'apply' | 'explain' | 'create' | 'investigate';
 export type Mastery = 'not_assessed' | 'introduced' | 'developing' | 'demonstrated' | 'needs_review';
@@ -49,14 +50,13 @@ const dayOf = (e: Evidence) => {
   return ['year', 'month', 'day'].map((type) => parts.find((part) => part.type === type)!.value).join('-');
 };
 const gap = (a: string, b: string) => epochDay(a) - epochDay(b);
+const strengthLevel = { E0: 0, E1: 1, E2: 2, E3: 3 } as const;
 
 /** Invalidated, disputed and unreadable answers contribute no evidence, including no errors. */
 export function evidenceStrength(e: Evidence): 0 | 1 | 2 | 3 | null {
-  if (e.status !== 'graded' || e.itemVoid || e.result === 'ungradable') return null;
-  if (e.result === 'incorrect' || e.support === 'solution') return 0;
-  if (e.support !== 'none') return 1;
-  if (e.result === 'partial' || e.attemptNo > 1) return 2;
-  return 3;
+  if (e.status !== 'graded' || e.itemVoid) return null;
+  const strength = gradeStrength(e.result, e.support, e.attemptNo);
+  return strength === null ? null : strengthLevel[strength];
 }
 
 function orderedEvidence(input: readonly Evidence[], now: Date): Evidence[] {
@@ -183,6 +183,7 @@ function review(rows: Evidence[], errorPatterns: ErrorPattern[]): Review {
       continue; // The first successful answer initializes; it does not also advance.
     }
     if (!(e.context === 'review' || e.context === 'check' || e.stage === 'independent')) continue;
+    if (strength === 2 || (strength === 3 && stepDay === day)) continue;
     if (strength === 0) {
       intervalDays = 1;
       maintained = false;
@@ -193,20 +194,19 @@ function review(rows: Evidence[], errorPatterns: ErrorPattern[]): Review {
       intervalDays = reviewSteps[Math.max(0, reviewSteps.indexOf(intervalDays as (typeof reviewSteps)[number]) - 1)];
       maintained = false;
       stepDay = day;
-    } else if (strength === 3 && stepDay !== day) {
+    } else {
       if (intervalDays === 60) maintained = true;
       else intervalDays = reviewSteps[reviewSteps.indexOf(intervalDays as (typeof reviewSteps)[number]) + 1];
       stepDay = day;
     }
-    // Unsupported/partial evidence cannot perpetually postpone an already scheduled review.
-    if (strength === 3 || strength < 2) nextReviewDay = maintained ? null : addDays(day, intervalDays);
+    nextReviewDay = maintained ? null : addDays(day, intervalDays);
   }
   return { intervalDays, nextReviewDay, kind, stepDay, maintained };
 }
 
 export function computeListening(input: readonly Evidence[], now: Date) {
   const audio = input.filter(e => e.stimulus === 'audio' && Date.parse(e.at) <= now.getTime() && evidenceStrength(e) !== null);
-  const days = [...new Set(audio.filter(e => e.result === 'correct' && e.support === 'none').map(e => berlinDay(new Date(e.at))))].sort();
+  const days = [...new Set(audio.filter(e => evidenceStrength(e) === 3).map(dayOf))].sort();
   const level = days.length >= 2 ? 'secure' : audio.length ? 'emerging' : 'none';
   return { level, days };
 }

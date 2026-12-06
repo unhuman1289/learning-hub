@@ -15,10 +15,10 @@ function seeded() {
 }
 const status = async (promise) => { try { await promise; } catch (error) { return error.status; } return 200; };
 
-test('admin sets a child role and nickname; existing minutes are kept', async () => {
+test('admin edits a nickname and preserves the legacy role and minutes', async () => {
   const db = seeded();
-  db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated) VALUES('ech',30,'t')").run();
-  await setLearnerProfile(db, 'ech', { role: 'child', displayName: 'Ếch' });
+  db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role) VALUES('ech',30,'t','child')").run();
+  await setLearnerProfile(db, 'ech', { displayName: 'Ếch' });
   const row = { ...db.sqlite.prepare("SELECT daily_target_minutes, role, display_name FROM learner_settings WHERE user_id='ech'").get() };
   assert.deepEqual(row, { daily_target_minutes: 30, role: 'child', display_name: 'Ếch' });
   await setLearnerProfile(db, 'ly', { displayName: 'Ly' });
@@ -26,18 +26,18 @@ test('admin sets a child role and nickname; existing minutes are kept', async ()
   assert.equal(await status(setLearnerProfile(db, 'ech', { role: 'robot' })), 400);
   assert.equal(await status(setLearnerProfile(db, 'ech', { displayName: 'x'.repeat(41) })), 400);
   assert.equal(await status(setLearnerProfile(db, 'ech', {})), 400);
-  assert.equal(await status(setLearnerProfile(db, 'wait', { role: 'child' })), 404, 'pending accounts are approved first');
+  assert.equal(await status(setLearnerProfile(db, 'wait', { displayName: 'Ếch' })), 404, 'pending accounts are approved first');
   db.sqlite.close();
 });
 
 test('linking a guardian grants access at once, unlinking revokes it', async () => {
   const db = seeded();
-  await setLearnerProfile(db, 'ech', { role: 'child' });
+  await setLearnerProfile(db, 'ech', { displayName: 'Ếch' });
   await linkGuardian(db, 'ly', 'ech', 'vu');
   await linkGuardian(db, 'ly', 'ech', 'vu');
   assert.equal(await canAccessLearner(db, { id: 'ly' }, 'ech', 'read_work'), true);
   const family = await listFamily(db);
-  assert.deepEqual(family.map((m) => `${m.id}:${m.role}:${m.guardianIds.join('+')}`), ['vu:adult:', 'ly:adult:', 'ech:child:ly']);
+  assert.deepEqual(family.map((m) => `${m.id}:${m.guardianIds.join('+')}`), ['vu:', 'ly:', 'ech:ly']);
   assert.equal(family.find((m) => m.id === 'vu').isAdmin, true);
   assert.equal(await status(linkGuardian(db, 'ly', 'ly', 'vu')), 400);
   assert.equal(await status(linkGuardian(db, 'wait', 'ech', 'vu')), 404);

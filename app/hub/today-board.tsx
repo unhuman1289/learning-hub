@@ -2,36 +2,34 @@
 import { PostIt } from "../../components/notebook/post-it";
 import { useState } from "react";
 import { words } from "./words";
-import type { TodayItem } from "../../lib/today";
+import type { NextAction } from "./next-action";
 import { apiJson } from "./api";
 import { buttonClass, RouteLink } from "./ui";
 import type { Route } from "./use-route";
+import type { AssignmentSummary } from "../../lib/lesson-v2/assignment-summary";
+import { languageSkillLabels } from "./language-labels";
 
-export function TodayBoard({ learner, go, items, loading, adaptiveSubjects, preparing, loadError, reload, animate }: {
+export function TodayBoard({ learner, go, actions, loading, onSnoozed, preparing, summaries, otherLanguageActions = [], loadError, reload, animate }: {
   learner: string | null;
   go: (route: Route) => void;
-  items: TodayItem[];
+  actions: ReadonlyMap<string, NextAction>;
   loading: boolean;
-  adaptiveSubjects: string[];
+  onSnoozed: (id: string) => void;
   preparing: { subjectId: string; title: string; writing: boolean }[];
+  summaries: AssignmentSummary[];
+  otherLanguageActions?: readonly NextAction[];
   loadError: string;
   reload: () => Promise<void>;
   animate: boolean;
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [snoozed, setSnoozed] = useState<string[]>([]);
-  const firstBySubject = new Map<string, TodayItem>();
-  for (const item of items) {
-    if (!snoozed.includes(item.id) && !firstBySubject.has(item.subjectId)) firstBySubject.set(item.subjectId, item);
-  }
-
   async function snooze(id: string) {
     setBusy(id);
     setError("");
     try {
       await apiJson("/api/lessons/" + id + "/snooze", { method: "POST" });
-      setSnoozed(ids => [...ids, id]);
+      onSnoozed(id);
       await reload();
     } catch (cause) {
       setError((cause as Error).message);
@@ -40,24 +38,9 @@ export function TodayBoard({ learner, go, items, loading, adaptiveSubjects, prep
     }
   }
 
-  async function practise(item: TodayItem) {
-    setBusy(item.id);
-    setError("");
-    try {
-      await apiJson("/api/requests", {
-        method: "POST", json: adaptiveSubjects.includes(item.subjectId)
-          ? { mode: "practice", subjectId: item.subjectId, clientRequestId: crypto.randomUUID() }
-          : { kind: "extra_practice", subjectId: item.subjectId, urgency: "now", text: "Luyện tập" },
-      });
-      go({ view: "book", id: item.subjectId });
-    } catch (cause) {
-      setError((cause as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  const waiting = preparing.filter(job => !firstBySubject.has(job.subjectId));
+  const waiting = preparing.filter(job => !actions.has(job.subjectId));
+  const summaryBySubject = new Map(summaries.map(summary=>[summary.subjectId,summary]));
+  const preparingBySubject = new Map(preparing.map(job=>[job.subjectId,job]));
 
   return (
     <section aria-label="Bài tiếp theo" aria-busy={loading}>
@@ -67,34 +50,56 @@ export function TodayBoard({ learner, go, items, loading, adaptiveSubjects, prep
         </p>
       )}
       <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-4 px-1 py-2">
-        {[...firstBySubject.values()].map((item, index) => (
+        {[...actions.values()].map(({ item, route, label }, index) => {
+          const summary = summaryBySubject.get(item.subjectId);
+          const skill = item.languageSkill && languageSkillLabels[item.languageSkill];
+          const preparing = preparingBySubject.get(item.subjectId);
+          const others = otherLanguageActions.filter(action=>action.item.subjectId===item.subjectId);
+          return (
           <PostIt key={item.id} color="bg-postit-yellow" index={index} animate={animate} compact>
-            <p className="font-hand text-base leading-5">{item.subjectTitle}{item.minutes > 0 ? ` · ${item.minutes} phút` : ""}</p>
+            <p className="font-hand text-base leading-5">{[item.subjectTitle,skill,item.minutes > 0 && `${item.minutes} phút`].filter(Boolean).join(" · ")}</p>
             <p className="mt-1 break-words font-hand text-[22px] leading-6">{item.title}</p>
             {item.reason && <p className="mt-1 font-hand text-base leading-5">{item.reason}</p>}
+            {summary && <AssignmentCounts summary={summary} />}
+            {preparing && <p className="mt-1 text-sm" role="status">{preparing.writing ? "Đang soạn thêm bài" : "Đang chờ soạn thêm bài"}</p>}
             <div className="mt-auto flex flex-wrap items-center gap-x-3 pt-2">
-              {item.lessonId || learner ? (
-                <RouteLink route={item.lessonId ? { view: "lesson", id: item.lessonId, correction: item.category === "correction" ? true : undefined } : { view: "book", id: item.subjectId }}
-                  go={go} className={buttonClass(index === 0 ? "primary" : "secondary", index > 0 ? "text-postit-ink" : undefined)}>
-                  {item.hasWork ? "Học tiếp" : item.lessonId ? words.action.open : "Mở sổ"}{index === 0 && <span aria-hidden="true">→</span>}
-                </RouteLink>
-              ) : (
-                <button type="button" disabled={busy !== null} className={buttonClass(index === 0 ? "primary" : "secondary", index > 0 ? "text-postit-ink" : undefined)} onClick={() => void practise(item)}>{words.request.practice}</button>
-              )}
+              <RouteLink route={route} go={go}
+                className={buttonClass(index === 0 ? "primary" : "secondary","lh-glass-control")}>
+                {label}{index === 0 && <span aria-hidden="true">→</span>}
+              </RouteLink>
               {item.lessonId && !learner && (
                 <button type="button" disabled={busy !== null}
-                  className={buttonClass("secondary", "text-postit-ink")}
+                  className={buttonClass("secondary", "lh-glass-control")}
                   onClick={() => void snooze(item.lessonId!)}>{words.action.later}</button>
               )}
             </div>
+            {!!others.length && <ul aria-label="Bài khác trong sổ" className="mt-2 border-t border-current/20">
+              {others.map(action=><li key={action.item.id}>
+                <RouteLink route={action.route} go={go} className="flex min-h-11 items-center gap-2 text-sm underline underline-offset-2">
+                  {action.item.languageSkill && <span className="shrink-0">{languageSkillLabels[action.item.languageSkill]} ·</span>}
+                  <span className="min-w-0 break-words">{action.item.title}</span>
+                </RouteLink>
+              </li>)}
+            </ul>}
           </PostIt>
-        ))}
+        );})}
         {waiting.map(({ subjectId, title, writing }, index) => (
-          <PostIt key={subjectId} color="bg-postit-yellow" index={firstBySubject.size + index} compact>
+          <PostIt key={subjectId} color="bg-postit-yellow" index={actions.size + index} compact>
             <p className="font-hand text-xl" role="status">{writing ? "Đang soạn bài" : "Đang chờ soạn bài"} · {title}</p>
           </PostIt>
         ))}
       </ul>
+      {!loading && !actions.size && !waiting.length && !loadError && <p className="px-3 py-2 text-oak-ink">Không có bài đang mở.</p>}
     </section>
   );
+}
+
+function AssignmentCounts({summary}:{summary:AssignmentSummary}) {
+  const states = [[summary.notStarted,"chưa làm"],[summary.inProgress,"đang làm"],
+    [summary.grading,"chờ chấm"],[summary.correction,"cần sửa"],[summary.completed,"đã xong"]] as const;
+  const text = states.filter(([n])=>n>0).map(([n,label])=>n+" "+label).join(" · ");
+  return <div className="mt-2 space-y-0.5 text-sm leading-5 tabular-nums">
+    {text && <p>{text}</p>}
+    {summary.weekAssigned>0 && <p>Tuần này {summary.weekCompleted}/{summary.weekAssigned} bài</p>}
+  </div>;
 }

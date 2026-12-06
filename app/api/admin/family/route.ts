@@ -15,7 +15,7 @@ async function requireAdmin() {
   return { user };
 }
 
-/** Accounts with learner role, nickname and guardians. */
+/** Accounts with nicknames, guardian links and account permissions. */
 export async function GET() {
   const access = await requireAdmin();
   if ('response' in access) return access.response;
@@ -26,7 +26,7 @@ export async function GET() {
   }
 }
 
-/** {action:"profile", userId, role?, displayName?} | {action:"tutor-address", userId, self?, call?} | {action:"tutor", userId, enabled} | {action:"link"|"unlink", guardianId, learnerId} */
+/** {action:"profile", userId, displayName} | {action:"tutor-address", userId, self?, call?} | {action:"tutor", userId, enabled} | {action:"link"|"unlink", guardianId, learnerId} */
 export async function POST(req: Request) {
   const access = await requireAdmin();
   if ('response' in access) { if (env.ENVIRONMENT === 'local') await req.arrayBuffer(); return access.response; }
@@ -40,7 +40,7 @@ export async function POST(req: Request) {
       return value;
     };
     const db = storage();
-    if (body.action === 'profile') await setLearnerProfile(db, id('userId'), { role: body.role, displayName: body.displayName });
+    if (body.action === 'profile') await setLearnerProfile(db, id('userId'), { displayName: body.displayName });
     else if (body.action === 'tutor-address') await setTutorAddress(db, id('userId'), { self: body.self, call: body.call });
     else if (body.action === 'tutor') await setTutorEnabled(db, id('userId'), body.enabled);
     else if (body.action === 'link') await linkGuardian(db, id('guardianId'), id('learnerId'), access.user.id);

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { memoryDb } from './d1-adapter.mjs';
-import { queueSubmission } from '../lib/ai-jobs/queue.ts';
+import { queueSubmission } from './legacy-assessment-job.mjs';
 import { autoGrade } from '../lib/evidence/autograde.ts';
 import { evidenceStrength } from '../lib/evidence/strength.ts';
 import { parseSubmission, submitLesson, readSubmission, readLessonSubmissions } from '../lib/evidence/submit.ts';
@@ -30,6 +30,22 @@ const status = async (p) => {
   }
 };
 const input = (revision = 1, itemIds = ['i1']) => parseSubmission({ clientSubmissionId: crypto.randomUUID(), draftRevision: revision, itemIds });
+test('a failed derived evidence read does not invalidate a committed submission', async () => {
+  const { db, id } = await seed();
+  await saveDraft(db, 'learner', id, { revision: 0, answers: { i1: { answer: '["b"]' } } });
+  const packet = input();
+  const broken = { ...db, prepare(sql) {
+    if (sql.startsWith('SELECT ') && sql.includes('FROM submission_skill_work') && sql.includes('WHERE submission_id=? AND learner_id=?')) throw new Error('synthetic recompute failure');
+    return db.prepare(sql);
+  } };
+  const submitted = await submitLesson(broken, 'learner', id, packet);
+  assert.equal(submitted.evidencePending, true);
+  assert.equal(submitted.attempts[0].result, 'correct');
+  assert.equal((await submitLesson(db, 'learner', id, packet)).id, submitted.id);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM submissions').get().n, 1);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM grades').get().n, 1);
+  db.sqlite.close();
+});
 test('autograde matrix: exact sets, numeric units/tolerances and German normalization (40+ cases)', () => {
   const cases = [];
   const text = { type: 'text', accepted: ['kochen'], caseSensitive: true };

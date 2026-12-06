@@ -10,19 +10,19 @@ export function familyAccessError(user: { role?: string | null } | null) {
 
 export type FamilyMember = {
   id: string; name: string; email: string; isAdmin: boolean;
-  role: 'adult' | 'child'; displayName: string | null; guardianIds: string[]; tutorEnabled: boolean;
+  displayName: string | null; guardianIds: string[]; tutorEnabled: boolean;
   tutorSelf: TutorSelf | null; tutorCall: string | null;
 };
 
-/** Active accounts with their learner role, nickname and guardians. Admin only. */
+/** Active accounts with their nickname and guardians. Admin only. */
 export async function listFamily(db: Db): Promise<FamilyMember[]> {
-  const { results: users = [] } = await db.prepare(`SELECT u.id, u.name, u.email, u.role AS account_role, COALESCE(s.role, 'adult') AS role, s.display_name, COALESCE(s.tutor_enabled, 1) AS tutor_enabled, s.tutor_self, s.tutor_call
+  const { results: users = [] } = await db.prepare(`SELECT u.id, u.name, u.email, u.role AS account_role, s.display_name, COALESCE(s.tutor_enabled, 1) AS tutor_enabled, s.tutor_self, s.tutor_call
     FROM "user" u LEFT JOIN learner_settings s ON s.user_id = u.id WHERE u.status = 'active' ORDER BY u.created_at, u.id`)
-    .all<{ id: string; name: string; email: string; account_role: string | null; role: string; display_name: string | null; tutor_enabled: number; tutor_self: TutorSelf | null; tutor_call: string | null }>();
+    .all<{ id: string; name: string; email: string; account_role: string | null; display_name: string | null; tutor_enabled: number; tutor_self: TutorSelf | null; tutor_call: string | null }>();
   const { results: links = [] } = await db.prepare('SELECT guardian_id, learner_id FROM guardians ORDER BY created_at').all<{ guardian_id: string; learner_id: string }>();
   return users.map((user) => ({
     id: user.id, name: user.name, email: user.email, isAdmin: user.account_role === 'admin',
-    role: user.role === 'child' ? 'child' : 'adult', displayName: user.display_name, tutorEnabled: user.tutor_enabled === 1,
+    displayName: user.display_name, tutorEnabled: user.tutor_enabled === 1,
     tutorSelf: user.tutor_self, tutorCall: user.tutor_call,
     guardianIds: links.filter((link) => link.learner_id === user.id).map((link) => link.guardian_id),
   }));
@@ -33,22 +33,18 @@ async function requireActive(db: Db, id: string) {
   if (!row) throw new ApiError(404, 'Không tìm thấy tài khoản đang hoạt động.');
 }
 
-export async function setLearnerProfile(db: Db, userId: string, profile: { role?: unknown; displayName?: unknown }, now = new Date()) {
+export async function setLearnerProfile(db: Db, userId: string, profile: { displayName?: unknown }, now = new Date()) {
   await requireActive(db, userId);
-  if (profile.role !== undefined && profile.role !== 'adult' && profile.role !== 'child') throw new ApiError(400, 'Vai trò phải là người lớn hoặc trẻ em.');
   let displayName: string | null | undefined;
   if (profile.displayName !== undefined) {
     if (profile.displayName === null || profile.displayName === '') displayName = null;
     else if (typeof profile.displayName === 'string' && profile.displayName.trim().length <= 40) displayName = profile.displayName.trim() || null;
     else throw new ApiError(400, 'Biệt danh tối đa 40 ký tự.');
   }
-  if (profile.role === undefined && displayName === undefined) throw new ApiError(400, 'Không có gì để sửa.');
-  const current = await db.prepare('SELECT role, display_name FROM learner_settings WHERE user_id = ?').bind(userId).first<{ role: string; display_name: string | null }>();
-  const role = (profile.role as string | undefined) ?? current?.role ?? 'adult';
-  const name = displayName === undefined ? current?.display_name ?? null : displayName;
-  await db.prepare(`INSERT INTO learner_settings (user_id, daily_target_minutes, updated, role, display_name) VALUES (?, 60, ?, ?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET role = excluded.role, display_name = excluded.display_name, updated = excluded.updated`)
-    .bind(userId, now.toISOString(), role, name).run();
+  if (displayName === undefined) throw new ApiError(400, 'Không có gì để sửa.');
+  await db.prepare(`INSERT INTO learner_settings (user_id, daily_target_minutes, updated, display_name) VALUES (?, 60, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET display_name = excluded.display_name, updated = excluded.updated`)
+    .bind(userId, now.toISOString(), displayName).run();
 }
 
 export async function setTutorAddress(db: Db, userId: string, address: { self?: unknown; call?: unknown }, now = new Date()) {

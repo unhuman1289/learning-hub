@@ -6,7 +6,7 @@ import { memoryDb } from "./d1-adapter.mjs";
 const base = { daysStudied14: 0, streak: 0, daysSinceLast: null, firstTryThisWeek: { correct: 0, total: 0 },
   firstTryLastWeek: { correct: 0, total: 0 }, lessonsDoneThisWeek: 0, notebook: null, newlySolid: [],
   dueReviews: 0, openLessons: 0, minutesToday: 0, targetMinutes: 45 };
-const options = { name: "Mai", day: "2026-11-11", hour: 8, role: "adult" };
+const options = { name: "Mai", day: "2026-11-11", hour: 8 };
 for (const [kind, facts] of [
   ["goal-today", { minutesToday: 45, streak: 7 }], ["streak", { streak: 3 }],
   ["better", { firstTryThisWeek: { correct: 4, total: 5 }, firstTryLastWeek: { correct: 3, total: 5 } }],
@@ -58,12 +58,12 @@ test("Bột greets each profile with its configured address, and defaults to the
   }
 });
 
-test("the desk mentions real notebook titles, waiting work and keeps stars for children", () => {
-  const child = { ...options, role: "child", address: { self: "em", call: "chị Ếch" } };
-  const open = greetingFor({ ...base, openLessons: 2, openNotebooks: ["Tiếng Đức", "Toán 7"] }, child);
+test("the desk mentions real notebook titles, waiting work with the configured form of address", () => {
+  const addressOptions = { ...options, address: { self: "em", call: "chị Ếch" } };
+  const open = greetingFor({ ...base, openLessons: 2, openNotebooks: ["Tiếng Đức", "Toán 7"] }, addressOptions);
   assert.equal(open.kind, "open");
   assert.match(open.cheer, /2 bài đang mở.*Tiếng Đức và Toán 7/);
-  const streak = greetingFor({ ...base, streak: 3 }, child);
-  assert.match(streak.cheer, /^⭐ .*3 ngày/);
-  assert.equal(greetingFor({ ...base, awaitingGrade: true, openLessons: 2 }, child).kind, "grading");
+  const streak = greetingFor({ ...base, streak: 3 }, addressOptions);
+  assert.match(streak.cheer, /3 ngày/);
+  assert.equal(greetingFor({ ...base, awaitingGrade: true, openLessons: 2 }, addressOptions).kind, "grading");
 });

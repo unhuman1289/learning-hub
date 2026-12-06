@@ -30,7 +30,8 @@ test('Worker sends raw markdown while the Node helper sends trimmed prompt bodie
     require: id => id === './openai-queue' ? { consumeOpenAi: (_batch, _env, getPrompt) => getPrompt } : {},
     fetch: () => assert.fail('Unexpected network request'),
   });
-  const workerPrompt = workerModule.exports.queue({ messages: [] }, {});
+  const worker = workerModule.exports.default ?? workerModule.exports;
+  const workerPrompt = worker.queue({ messages: [] }, {});
 
   const plan = markdown('plan-request');
   const assess = markdown('assess-openai');

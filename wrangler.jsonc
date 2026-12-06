@@ -7,8 +7,13 @@
     "nodejs_compat"
   ],
   "workers_dev": false,
+  "durable_objects": {
+    "bindings": [{ "name": "SPEAKING_ROOM", "class_name": "SpeakingCallRoom" }]
+  },
+  "migrations": [{ "tag": "speaking-room-v1", "new_sqlite_classes": ["SpeakingCallRoom"] }],
   "vars": {
     "ENVIRONMENT": "local",
+    "SPEAKING_ENABLED": "false",
     "APP_VERSION": "local",
     "DEPLOYMENT_ID": "learning-hub-local",
     "HUB2_ENABLED": "true",
@@ -37,8 +42,12 @@
       "placement": { "region": "azure:westeurope" },
       "name": "learning-hub-staging",
       "workers_dev": true,
+      "durable_objects": {
+        "bindings": [{ "name": "SPEAKING_ROOM", "class_name": "SpeakingCallRoom" }]
+      },
       "vars": {
         "ENVIRONMENT": "staging",
+        "SPEAKING_ENABLED": "false",
         "OPENAI_ENABLED": "true",
         "APP_ENV": "staging",
         "APP_VERSION": "hub2-adaptive-roadmap-2026-11-12",
@@ -78,7 +87,7 @@
       "triggers": {
         "crons": [
           "0 1-5,22,23 * * *",
-          "*/5 * * * *"
+          "0,2,5,7,10,12,15,17,20,22,25,27,30,32,35,37,40,42,45,47,50,52,55,57 * * * *"
         ]
       },
       "ratelimits": [
@@ -105,6 +114,9 @@
       "placement": { "region": "azure:westeurope" },
       "name": "learning-hub-prod",
       "workers_dev": true,
+      "durable_objects": {
+        "bindings": [{ "name": "SPEAKING_ROOM", "class_name": "SpeakingCallRoom" }]
+      },
       "routes": [
         {
           "pattern": "learn.unhuman.cc",
@@ -113,6 +125,7 @@
       ],
       "vars": {
         "ENVIRONMENT": "production",
+        "SPEAKING_ENABLED": "false",
         "APP_VERSION": "hub2-request-recovery-2026-11-13",
         "AUTOMATION_ACCESS_AUD": "12226aa41dcf2129353292351daf364eb49b0b5c27cc0b07de7099c43ce30b84",
         "HOUSEHOLD_GATE": "passphrase",
@@ -151,7 +164,7 @@
       "triggers": {
         "crons": [
           "0 1-5,22,23 * * *",
-          "*/5 * * * *"
+          "0,2,5,7,10,12,15,17,20,22,25,27,30,32,35,37,40,42,45,47,50,52,55,57 * * * *"
         ]
       },
       "ratelimits": [

@@ -1,16 +1,21 @@
 import {coverageState,stepQuery} from '../../roadmap/coverage.ts';
 import {listSteps} from '../../roadmap/store.ts';
 import {decideNext,roadmapSignals} from '../../roadmap/progress.ts';
+import { cutoffFor } from '../../daily-policy.ts';
+import { type LanguageSkill } from '../../contracts/language-plan.ts';
+import { readLanguageLanes } from '../language-eligibility.ts';
 import { itemPolicy, listeningLanguage } from "../../subjects/item-kinds.ts";
-import {frameworks,inferFramework} from '../../roadmap/frameworks.ts';
-import { contextExcerpt } from '../../knowledge/service.ts';
+import {frameworkFor,frameworks,inferFramework} from '../../roadmap/frameworks.ts';
+import { contextExcerpt, readExcerptSources } from '../../knowledge/service.ts';
 import { DAILY_LESSON_MINUTES, EXTRA_LESSON_MINUTES, decideAdaptivePlan } from '../adaptive.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { planContext, type PlanContext } from '../../contracts/ai-common.ts';
 import { contextHash, learnerContext, skillContext, slots, safeText, type Job } from './common.ts';
 import { learningPreferences } from '../../learners/settings.ts';
-export async function buildPlanContext(db: EvidenceDb, job: Job, environment: string, roadmapV2=false, tts?: PlanContext['tts']): Promise<PlanContext> {
+const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
+
+export async function buildPlanContext(db: EvidenceDb, job: Job, environment: string, roadmapV2=false, tts?: PlanContext['tts'], canPlanSpeaking = false): Promise<PlanContext> {
   const learner = await learnerContext(db, job.learner_id, environment);
   const { results: subjects = [] } = await db
     .prepare(
@@ -39,7 +44,8 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
           ? safeText(v)
           : v;
   const targetSubject = subjects.length===1 ? subjects[0] : undefined;
-  const knowledge = targetSubject&&!roadmapV2 ? await contextExcerpt(db, {
+  const languageNotebook = job.language_plan === 1 && targetSubject?.learning_purpose === 'language' && typeof targetSubject.target_language === 'string';
+  const knowledge = targetSubject&&(!roadmapV2 || languageNotebook) ? await contextExcerpt(db, {
     subjectId:String(targetSubject.id),query:[targetSubject.title,targetSubject.goal,targetSubject.curriculum].map(value=>String(value??'')).join(' '),
   }) : undefined;
   const context: Record<string, unknown> = {
@@ -62,7 +68,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     policy: {
       maxPrimaryPerSubjectPerDay: 1,
       maxReviewSetsPerSubjectPerDay: 1,
-      extraLessonsLeftToday: Math.max(0, (learner.public.role === 'child' ? 2 : 4) - (extra?.n ?? 0)),
+      extraLessonsLeftToday: Math.max(0, 2 - (extra?.n ?? 0)),
       historyDays: 14,
       duplicateWindowDays: 90,
     },
@@ -70,6 +76,26 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     explorations: [],
     truncated: [],
   };
+  if (languageNotebook && targetSubject) {
+    const targetLanguage = String(targetSubject.target_language);
+    const provider = providerLocales[new Intl.Locale(targetLanguage).language as keyof typeof providerLocales];
+    const recoveringAudio = job.outcome && JSON.parse(job.outcome).reason === 'prepared_audio_missing';
+    const listeningLocale = !recoveringAudio && targetSubject.sensitivity === 'normal' &&
+      provider && tts?.languages.includes(provider) && tts.voices[provider] ? provider : null;
+    const speakingLocale = canPlanSpeaking && targetSubject.sensitivity === 'normal' &&
+      (provider === 'de-DE' || provider === 'zh-CN') ? provider : null;
+    const readingSources = knowledge ? await readExcerptSources(db,knowledge) : [];
+    const enabled: LanguageSkill[] = ['write'];
+    if (readingSources.length) enabled.push('read');
+    if (listeningLocale) enabled.push('listen');
+    if (speakingLocale) enabled.push('speak');
+    const subjectId = String(targetSubject.id);
+    context.languagePlan = {
+      protocol:1,subjectId,targetLanguage,cutoff:cutoffFor(job.learning_day),
+      maxMinutes:Math.max(0,Math.min(DAILY_LESSON_MINUTES,target)),listeningLocale,speakingLocale,readingSources,
+      lanes:await readLanguageLanes(db,job.learner_id,subjectId,job.learning_day,enabled),
+    };
+  }
   const requestMetadata = job.adaptive && job.purpose === 'request' && job.ref_id
     ? await db.prepare('SELECT metadata FROM learner_requests WHERE id=? AND learner_id=?').bind(job.ref_id, job.learner_id).first<{ metadata: string }>()
     : null;
@@ -79,10 +105,16 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       sensitivity = s.sensitivity as 'normal' | 'clinical' | 'child_dev',
       data = await skillContext(db, job.learner_id, id);
     const steps=await listSteps(db,job.learner_id,id);
-    const framework = s.framework ? JSON.parse(String(s.framework)) as ReturnType<typeof inferFramework> : inferFramework(String(s.title),String(s.opening_brief??s.goal??""),String(s.curriculum??""));
+    const { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, itemKinds } = JSON.parse(String(s.limits));
+    const opening = job.purpose === 'initial' && s.status === 'setup' && s.setup_protocol === 2
+      ? { protocol: 2, title: safeText(s.opening_title ?? s.title, sensitivity), goal: safeText(s.opening_brief ?? '', sensitivity),
+          frameworkLocked: Boolean(s.framework), explicitItemKinds: Boolean(itemKinds) }
+      : null;
+    const framework = s.framework ? JSON.parse(String(s.framework)) as ReturnType<typeof inferFramework> :
+      opening ? frameworkFor({key:'milestones'}, '', '', '') : inferFramework(String(s.title),String(s.opening_brief??s.goal??""),String(s.curriculum??""));
     const lang = listeningLanguage(framework.key);
     const legacyRoadmap=JSON.parse(String(s.roadmap??'[]'));
-    if (job.adaptive) {
+    if (job.adaptive && !languageNotebook) {
       const requested=requestMetadata?.metadata?JSON.parse(requestMetadata.metadata):{};
       const mode=requested.mode??'practice';
       let listening;
@@ -169,8 +201,8 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       SELECT *,row_number() OVER (PARTITION BY lesson_id ORDER BY updated_at DESC,created_at DESC,submission_id DESC) AS position
       FROM lesson_reflections WHERE learner_id=? AND subject_id=?
     ) WHERE position=1 ORDER BY updated_at DESC,created_at DESC,submission_id DESC LIMIT 10`).bind(job.learner_id,id).all<Record<string,unknown>>();
-    const { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, itemKinds } = JSON.parse(String(s.limits));
     list.push({
+      ...(opening ? { opening } : {}),
       framework: {key:framework.key,label:safeText(framework.label,sensitivity),
         ...(framework.levelFrom?{levelFrom:safeText(framework.levelFrom,sensitivity)}:{}),
         ...(framework.levelTo?{levelTo:safeText(framework.levelTo,sensitivity)}:{})},

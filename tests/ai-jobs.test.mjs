@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { memoryDb } from './d1-adapter.mjs';
-import { enqueue, queueSubmission, queueDaily, dispatchJob, queuePreparedDaily, recoverInitialPlans, recoverFailedPreparedDaily, recoverDailyFromSnapshot } from '../lib/ai-jobs/queue.ts';
+import { enqueue, queueDaily, dispatchJob, queuePreparedDaily, recoverInitialPlans, recoverFailedPreparedDaily, recoverDailyFromSnapshot } from '../lib/ai-jobs/queue.ts';
+import { queueSubmission } from './legacy-assessment-job.mjs';
 import { beginDailyCron, finishDailyCron, reconcileDailyCron, canRecoverDaily } from '../lib/ai-jobs/daily-journal.ts';
 import { refreshSkills } from '../lib/learner-model/nightly.ts';
 import { skillEvidence } from '../lib/learner-model/recompute.ts';
@@ -17,6 +18,9 @@ import { processJob } from '../lib/ai/job.mjs';
 import { openAiEngine } from '../lib/ai/openai.mjs';
 import { completeLesson, saveDraft } from '../lib/lesson-v2/actions.ts';
 import { readLessonSubmissions, submitLesson } from '../lib/evidence/submit.ts';
+import { insertLessonV2, readLessonV2 } from '../lib/lesson-v2/store.ts';
+import { lessonSummary } from '../lib/lesson-v2/summary.ts';
+import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import { authorizeAutomation, sha256Hex } from '../lib/auth/automation.ts';
 import { canonical, contextHash } from '../lib/ai-jobs/context/common.ts';
 import { collectAlerts, sendAlertDigest } from '../lib/alerts.ts';
@@ -610,6 +614,37 @@ test('open-answer assess is atomic, rubric grounded, and replay does not add gra
   assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM grades').get().n, 1);
   db.sqlite.close();
 });
+test('a later partial AI grade and its proposal leave an existing review due date in place', async t => {
+  const { db, lesson } = await assigned();
+  t.after(() => db.sqlite.close());
+  const submit = (itemId, answer, revision, time) => submitLesson(db, learner, lesson, {
+    clientSubmissionId: crypto.randomUUID(), stage: null, itemIds: [itemId],
+    draftRevision: revision, answers: { [itemId]: { answer } },
+  }, time);
+  await submit('i1', '["b"]', 0, now);
+  const state = db.sqlite.prepare('SELECT review_interval_days,next_review_day FROM skill_states');
+  const original = state.get();
+  assert.equal(original.next_review_day, '2026-10-16');
+  const later = new Date('2026-10-16T08:00:00Z');
+  const submission = await submit('i3', 'Paul möchte kaufen.', 1, later);
+  await queueSubmission(db, {}, learner, submission.id, later);
+  const [lease] = await leaseJobs(db, client, { ...input, kinds: ['assess'] }, 'test', later);
+  const context = JSON.parse((await readJob(db, lease.jobId)).context_snapshot);
+  const [attempt] = context.attempts;
+  const result = {
+    contract: 'assess-result/1', contextHash: context.contextHash, summary: '',
+    grades: [{ attemptId: attempt.attemptId, result: 'partial', score: 0.5,
+      rubricScores: attempt.rubric.map(r => ({ criterion: r.criterion, points: r.points / 2, max: r.points })),
+      feedback: 'Cần nêu rõ nội dung.', correction: '', errors: [], checkItem: null }],
+    diagnosis: [], masteryProposals: [], errorPatternUpdates: [], recheckDecision: null,
+    reviewProposals: [{ skillId: attempt.skills[0], inDays: 30, kind: 'retention' }],
+    recheckDecision: null,
+    usage: { model: 'fake', inputTokens: 0, outputTokens: 0, ms: 0 },
+  };
+  assert.equal((await applyResult(db, client, lease.jobId, lease.leaseToken, result, false, later)).status, 200);
+  assert.deepEqual(state.get(), original);
+});
+
 test('wrong evidence and missing open grades reject without any mutation', async () => {
   const { db, lesson } = await assigned();
   await saveDraft(db, learner, lesson, { revision: 0, answers: { i3: { answer: 'Paul mo\u0308chte\n  einen Kuchen kaufen.' } } }, now);
@@ -1011,7 +1046,7 @@ test('recheck context includes choice text and selected ids without learner iden
     assert.deepEqual(attempt.choices, [{ id: 'a', text: 'Ich kann heute kochen.' }, { id: 'b', text: 'Ich kann heute kocht.' }]);
     assert.equal(attempt.answer, '["a"]');
     assert.deepEqual(attempt.key, { type: 'choice', correct: ['b'] });
-    assert.deepEqual(Object.keys(context.learner).sort(), ['explainLanguage', 'role']);
+    assert.deepEqual(Object.keys(context.learner).sort(), ['explainLanguage']);
     assert.ok(!JSON.stringify(context).includes(learner));
     assert.ok(!JSON.stringify(context).includes('Học thử'));
   } finally { db.sqlite.close(); }
@@ -1575,6 +1610,395 @@ test('the first saved lesson activates a new notebook and its nightly schedule',
   db.sqlite.close();
 });
 
+function notebookOpeningResult(context, intent, framework) {
+  const lesson = { ...structuredClone(fixture), kind: 'diagnostic' };
+  const result = plan(context, lesson);
+  const subject = result.subjects[0];
+  const base = subject.skillChanges[0];
+  const skills = Array.from({length: 8}, (_, index) => ({
+    ...base, key:'step-' + (index + 1), name:'Kỹ năng ' + (index + 1), pathOrder:index + 1,
+  }));
+  const ref = skill => 'key:' + skill.key;
+  subject.skillChanges = skills;
+  subject.openingSteps = skills.slice(0,5).map((skill,index) => ({
+    title:'Bước ' + (index + 1),objective:'Vận dụng kỹ năng ' + (index + 1),
+    situation:'Tình huống thử',skills:[ref(skill)],requires:[],band:2,kind:'new',
+  }));
+  subject.notebookSetup = {template:'skill',goal:'Mục tiêu thử',level:'',curriculum:'',instructions:'',framework:{key:framework},intent};
+  lesson.targetSkills = skills.slice(0,5).map(ref);
+  lesson.reasonRefs = [ref(skills[0])];
+  lesson.items.forEach((item,index) => {
+    const current = ref(skills[index % 5]);
+    item.skills = [current];
+    if (item.rubric) item.rubric = item.rubric.map(criterion => ({...criterion,skill:current}));
+  });
+  return result;
+}
+
+test('classified openings persist purpose, locale, and the diagnostic from the same initial result', async t => {
+  const { readNotebookBook } = await import('../lib/lesson-v2/notebook-book.ts');
+  for (const [title, goal, purpose, targetLanguage, framework] of [
+    ['Giao tiếp', 'Học tiếng Đức để đặt lịch ở Áo', 'language', 'de-AT', 'de-cefr'],
+    ['Deutsch tim mạch', 'Đọc tài liệu tiếng Đức để học kiến thức tim mạch', 'knowledge', null, 'milestones'],
+    ['Nói chuyện ở chợ', 'Luyện nói tiếng Trung và đọc chữ phồn thể', 'language', 'zh-Hant-TW', 'zh-hsk'],
+    ['Nhật ký', 'Luyện đọc tiếng Nhật', 'language', 'ja-JP', 'milestones'],
+    ['Dự án mới', 'Muốn thử một chủ đề mới', 'knowledge', null, 'milestones'],
+  ]) await t.test(title, async t => {
+    const db = seed();
+    t.after(() => db.sqlite.close());
+    const created = await openNotebook(db, {}, learner, learner,
+      parseSubjectInput({title, goal, learningPurpose:'language', targetLanguage:'en-US'}), now, {classifyOnOpen:true});
+    assert.equal(created.setupProtocol, 2);
+    assert.equal(created.learningPurpose, null);
+    assert.equal(created.targetLanguage, null);
+    const status = () => db.sqlite.prepare('SELECT * FROM subjects WHERE id=?').get(created.id);
+    assert.equal((await readNotebookBook(db, learner, created.id, status(), 'status', 0)).setupState, 'pending');
+    assert.throws(() => db.sqlite.prepare("UPDATE subjects SET status='active' WHERE id=?").run(created.id), /Classified notebook needs/);
+    const renamed = title + ' (đã đổi tên)';
+    await updateSubject(db, learner, created.id, {revision:0, title:renamed}, now);
+    const job = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE purpose='initial' AND subject_id=?").get(created.id);
+    const olderRunner = {...input, jobId: job.id, capabilities:['lesson-v3','roadmap-v2']};
+    assert.deepEqual(await leaseJobs(db, client, olderRunner, 'test', now), []);
+    const [lease] = await leaseJobs(db, client, {...olderRunner, capabilities:[...olderRunner.capabilities,'notebook-intent-v2']}, 'test', now);
+    const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
+    assert.deepEqual(context.subjects[0].opening, {protocol:2,title,goal,frameworkLocked:false,explicitItemKinds:false});
+    assert.equal(context.subjects[0].framework.key, 'milestones');
+    const result = notebookOpeningResult(context, {purpose,targetLanguage:targetLanguage?.toLowerCase() ?? null}, framework);
+    const setupSnapshot = status();
+    const invalid = structuredClone(result);
+    invalid.subjects[0].notebookSetup.intent = {purpose:'language', targetLanguage:'not_a_locale'};
+    const dryRun = body => applyResult(db, client, job.id, lease.leaseToken, body, true, now);
+    assert.equal((await dryRun(invalid)).status, 422);
+    delete invalid.subjects[0].notebookSetup.intent;
+    assert.equal((await dryRun(invalid)).status, 422);
+    const wrongFramework = structuredClone(result);
+    wrongFramework.subjects[0].notebookSetup.framework.key = 'en-cefr';
+    assert.equal((await dryRun(wrongFramework)).status, 422);
+    const dry = await dryRun(result);
+    assert.equal(dry.status, 200, JSON.stringify(dry));
+    assert.equal(status().learning_purpose, null);
+    assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE subject_id=?").get(created.id).n, 0);
+    const finish = () => applyResult(db, client, job.id, lease.leaseToken, result, false, now);
+    if (targetLanguage === 'de-AT') {
+      const originalBatch = db.batch;
+      for (const artifact of ['INSERT INTO lesson_items','INSERT INTO skills','INSERT INTO roadmap_steps','UPDATE subjects SET framework=']) {
+        const simulateMissing = t.mock.method(db, 'batch', statements => {
+          if (!statements.some(statement => statement.sql.includes('n.learning_purpose=?'))) return originalBatch(statements);
+          const missing = statements.findIndex(statement => statement.sql.includes(artifact));
+          assert.notEqual(missing, -1, artifact);
+          return originalBatch(statements.filter((_,index) => index !== missing));
+        });
+        await assert.rejects(finish(), {status:409});
+        simulateMissing.mock.restore();
+        assert.equal(status().status, 'setup');
+        assert.equal(status().learning_purpose, null);
+        assert.equal(db.sqlite.prepare("SELECT count(*) n FROM skills WHERE subject_id=?").get(created.id).n, 0);
+        assert.equal(db.sqlite.prepare("SELECT count(*) n FROM roadmap_steps WHERE subject_id=?").get(created.id).n, 0);
+      }
+    }
+    const saved = await finish();
+    assert.equal(saved.status, 200, JSON.stringify(saved));
+    assert.equal(status().status, 'active');
+    assert.equal(status().title, renamed);
+    assert.equal(status().learning_purpose, purpose);
+    assert.equal(status().target_language, targetLanguage);
+    await assert.rejects(updateSubject(db, learner, created.id, {revision:status().revision,status:'setup'}, now), {status:409});
+    assert.throws(() => db.sqlite.prepare("UPDATE subjects SET status='setup' WHERE id=?").run(created.id), /already opened/);
+    assert.equal(JSON.parse(status().framework).key, framework);
+    assert.equal((await readNotebookBook(db, learner, created.id, status(), 'status', 0)).setupState, null);
+    const racingRead = await readNotebookBook(db, learner, created.id, setupSnapshot, 'status', 0);
+    assert.equal(racingRead.initial.status, 'succeeded');
+    assert.equal(racingRead.setupState, 'pending');
+    const lesson = db.sqlite.prepare("SELECT id FROM learning_lessons WHERE subject_id=? AND slot='primary' AND kind='diagnostic'").get(created.id);
+    assert.deepEqual(saved.outcome.subjects[0].lessonIds, [lesson.id]);
+    assert.deepEqual((await finish()).outcome, saved.outcome);
+    if (targetLanguage === 'de-AT') {
+      const { createBackup } = await import('../lib/backup-store.ts');
+      const { buildRestoreSql } = await import('../lib/backup-contract.mjs');
+      const snapshot = await createBackup(db, learner, now);
+      const restored = memoryDb();
+      t.after(() => restored.sqlite.close());
+      restored.sqlite.exec(buildRestoreSql(snapshot));
+      const restoredSubject = restored.sqlite.prepare('SELECT * FROM subjects WHERE id=?').get(created.id);
+      assert.deepEqual(restoredSubject, status());
+      assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE id=?').get(lesson.id).n, 1);
+      restored.sqlite.prepare("UPDATE subjects SET status='archived' WHERE id=?").run(created.id);
+      restored.sqlite.exec(buildRestoreSql(snapshot).replaceAll('INSERT INTO ', 'INSERT OR IGNORE INTO '));
+      assert.equal(restored.sqlite.prepare('SELECT status FROM subjects WHERE id=?').get(created.id).status, 'archived');
+      const missingDiagnostic = {...snapshot,tables:{...snapshot.tables,learning_lessons:[],lesson_items:[]}};
+      const invalidRestore = memoryDb();
+      t.after(() => invalidRestore.sqlite.close());
+      assert.throws(() => invalidRestore.sqlite.exec(buildRestoreSql(missingDiagnostic)), /Classified notebook needs/);
+    }
+  });
+});
+
+test('classified initial jobs reject the old lease SQL and do not call a model after archive', async t => {
+  const { consumeOpenAi } = await import('../build/openai-queue.ts');
+  for (const archiveAt of ['before lease','during context','before reservation']) await t.test(archiveAt, async t => {
+    const db = seed();
+    t.after(() => db.sqlite.close());
+    t.mock.timers.enable({apis:['Date'],now});
+  db.setSqlClock(now);
+    const created = await openNotebook(db, {}, learner, learner, parseSubjectInput({title:'Nghe thử',goal:'Học tiếng Đức'}),
+      now,{classifyOnOpen:true});
+    const job = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE purpose='initial' AND subject_id=?").get(created.id);
+    const oldLease = db.sqlite.prepare("UPDATE ai_jobs SET status='leased',runner='{}',lease_count=lease_count+1 WHERE id=? AND status='queued'");
+    assert.equal(oldLease.run(job.id).changes, 0);
+    assert.equal((await readJob(db, job.id)).status, 'queued');
+    const archive = () => db.sqlite.prepare("UPDATE subjects SET status='archived' WHERE id=?").run(created.id);
+    if (archiveAt === 'before lease') archive();
+    else {
+      const prepare = db.prepare;
+      let changed = false;
+      t.mock.method(db,'prepare',sql=>{
+        const point = archiveAt === 'during context'
+          ? sql.includes("SELECT * FROM subjects WHERE learner_id=? AND (?='daily'")
+          : sql.startsWith('UPDATE ai_jobs SET openai_calls=openai_calls+1');
+        if (!changed && point) {
+          changed = true;
+          archive();
+        }
+        return prepare(sql);
+      });
+    }
+    let calls = 0;
+    await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>{}}]},
+      {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture'},()=>'',async()=>{calls++;return Response.json({});});
+    await maintainJobs(db, now);
+    const current = await readJob(db, job.id);
+    assert.equal(calls,0);
+    assert.equal(current.openai_calls,0);
+    assert.equal(current.status, archiveAt === 'during context' ? 'failed' : 'cancelled');
+    assert.equal(current.outcome,null);
+    assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE subject_id=?").get(created.id).n,0);
+  });
+});
+
+test('classified setup recovers missing dispatch, makes one provider call and keeps invalid output as an error', async t => {
+  const { consumeOpenAi } = await import('../build/openai-queue.ts');
+  const { readNotebookBook } = await import('../lib/lesson-v2/notebook-book.ts');
+  const db = seed();
+  t.after(() => db.sqlite.close());
+  t.mock.timers.enable({ apis:['Date'], now });
+  db.setSqlClock(now);
+  const created = await createSubject(db, learner, learner,
+    parseSubjectInput({title:'Nghe và nói',goal:'Học tiếng Trung'}), now, {classifyOnOpen:true});
+  const subjectRow = () => db.sqlite.prepare('SELECT * FROM subjects WHERE id=?').get(created.id);
+  const state = () => readNotebookBook(db, learner, created.id, subjectRow(), 'status', 0);
+  assert.equal((await state()).initial, null);
+  assert.equal((await state()).setupState, 'pending');
+  await recoverInitialPlans(db, {}, now);
+  await recoverInitialPlans(db, {}, now);
+  const jobs = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE purpose='initial' AND subject_id=?").all(created.id);
+  assert.equal(jobs.length, 1);
+  const [job] = jobs;
+  const oldReservation = db.sqlite.prepare('UPDATE ai_jobs SET openai_calls=openai_calls+1 WHERE id=? AND openai_calls<2');
+  assert.throws(() => oldReservation.run(job.id), /Classified notebook call requires compatible context/);
+  let calls = 0, ack = 0;
+  const message = {body:{jobId:job.id},ack:()=>ack++,retry:()=>assert.fail('unexpected queue retry')};
+  const run = env => consumeOpenAi({messages:[message]}, env, () => 'Synthetic prompt', async (_url, request) => {
+    calls++;
+    const provider = JSON.parse(request.body);
+    const prompt = JSON.stringify(provider.input);
+    assert.match(prompt, /Học tiếng Trung/);
+    assert.match(prompt, /notebookSetup/);
+    const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
+    const result = notebookOpeningResult(context, {purpose:'language',targetLanguage:'malformed_locale'}, 'zh-hsk');
+    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+  });
+  const env = { DB:db,OPENAI_ENABLED:'false',OPENAI_API_KEY:'synthetic-fixture' };
+  await run(env);
+  assert.equal(calls, 0);
+  env.OPENAI_ENABLED = 'true';
+  await run(env);
+  await run(env);
+  assert.equal(calls, 1);
+  assert.equal(ack, 3);
+  assert.equal((await readJob(db, job.id)).status, 'failed');
+  assert.equal(db.sqlite.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').get(job.id).openai_calls, 1);
+  assert.throws(() => oldReservation.run(job.id), /Classified notebook call requires compatible context/);
+  assert.equal(subjectRow().learning_purpose, null);
+  assert.equal(subjectRow().status, 'setup');
+  assert.equal((await state()).setupState, 'error');
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE subject_id=?").get(created.id).n, 0);
+});
+
+function completeWrittenOpening(result, mixFormats) {
+  const lesson = result.subjects[0].primaryLesson;
+  lesson.gradingMode = 'whole-lesson';
+  lesson.estMinutes = 15;
+  lesson.items = lesson.items.slice(0, 5);
+  const itemIds = new Set(lesson.items.map(item => item.id));
+  for (const stage of lesson.stages) stage.itemIds = stage.itemIds.filter(id=>itemIds.has(id));
+  lesson.items.forEach((item,index)=>{
+    item.input = mixFormats && index === 4 ? 'long' : 'short';
+    item.estMinutes = 3;
+    item.attachment = 'optional';
+    item.rubric = ['Nêu cách làm','Giải thích kết quả'].map(criterion=>({criterion,points:1,skill:item.skills[0]}));
+    delete item.choices;
+    delete item.key;
+  });
+}
+
+function providerOpeningPolicy(request, framework) {
+  const sent = JSON.parse(request.body);
+  assert.match(sent.instructions,/nhánh schema ứng với chuẩn đã chọn/);
+  assert.match(sent.instructions,/Chỉ phối hợp short với long khi nhánh schema cho phép cả hai/);
+  assert.match(sent.instructions,/Nếu schema chỉ cho short, dùng short cho mọi câu/);
+  const schema = JSON.parse(sent.input.split('\n')[1]);
+  return schema.properties.subjects.items.allOf.find(rule=>
+    rule.if.properties.notebookSetup.properties.framework.properties.key.enum.includes(framework))
+    .then.properties.primaryLesson.properties.items;
+}
+
+const openingPrompt = readFileSync(new URL('../integrations/runner-prompts/plan-request.md', import.meta.url), 'utf8');
+
+test('classified GDPT survives reply loss and honours two written formats from the provider schema', async t => {
+  const { consumeOpenAi } = await import('../build/openai-queue.ts');
+  const db = seed();
+  t.after(() => db.sqlite.close());
+  t.mock.timers.enable({apis:['Date'],now});
+  db.setSqlClock(now);
+  const created = await openNotebook(db, {}, learner, learner,
+    parseSubjectInput({title:'Deutsch · Phân số',goal:'Ôn Toán lớp 7 theo GDPT 2018',limits:{itemKinds:['choice','table']}}),
+    now,{classifyOnOpen:true});
+  const job = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE purpose='initial' AND subject_id=?").get(created.id);
+  const batch = db.batch;
+  let lostResponse = false;
+  t.mock.method(db,'batch',async statements=>{
+    const saved = await batch(statements);
+    if (!lostResponse && statements.some(statement=>statement.sql.includes('n.learning_purpose=?'))) {
+      lostResponse = true;
+      throw new Error('Synthetic reply loss after classified commit');
+    }
+    return saved;
+  });
+  let calls = 0, ack = 0;
+  let offeredKinds = [];
+  await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>ack++,retry:()=>assert.fail('unexpected retry')}]},
+    {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture'},()=>openingPrompt,async(_url, request)=>{
+      calls++;
+      const rules = providerOpeningPolicy(request,'vn-gdpt-2018-toan');
+      offeredKinds = rules.items.properties.input.enum;
+      assert.deepEqual(rules.not.anyOf.map(rule=>rule.items.properties.input.const).sort(), ['long','short']);
+      const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
+      const result = notebookOpeningResult(context,{purpose:'knowledge',targetLanguage:null},'vn-gdpt-2018-toan');
+      result.subjects[0].notebookSetup.framework.levelFrom = 'Lớp 7';
+      completeWrittenOpening(result, true);
+      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+    });
+  const saved = await readJob(db, job.id);
+  assert.deepEqual(offeredKinds.sort(), ['long','short']);
+  assert.equal(calls,1);
+  assert.equal(ack,1);
+  assert.equal(saved.status,'succeeded',saved.error);
+  assert.equal(lostResponse,true);
+  const row = db.sqlite.prepare('SELECT status,learning_purpose,topic_key FROM subjects WHERE id=?').get(created.id);
+  assert.deepEqual({...row},{status:'active',learning_purpose:'knowledge',topic_key:'vn-gdpt-toan-7'});
+  const lesson = db.sqlite.prepare('SELECT id FROM learning_lessons WHERE subject_id=?').get(created.id);
+  assert.deepEqual(JSON.parse(saved.outcome).subjects[0].lessonIds,[lesson.id]);
+});
+
+test('classified language opening applies the same one-format policy in schema and writer', async t => {
+  const { consumeOpenAi } = await import('../build/openai-queue.ts');
+  const db = seed();
+  t.after(() => db.sqlite.close());
+  t.mock.timers.enable({apis:['Date'],now});
+  db.setSqlClock(now);
+  const created = await openNotebook(db, {}, learner, learner,
+    parseSubjectInput({title:'Nghe và nói thử',goal:'Học tiếng Đức',limits:{itemKinds:['choice']}}),
+    now,{classifyOnOpen:true});
+  const job = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE purpose='initial' AND subject_id=?").get(created.id);
+  let calls = 0, kinds = [];
+  await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>assert.fail('unexpected retry')}]},
+    {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture'},()=>openingPrompt,async(_url,request)=>{
+      calls++;
+      const rules = providerOpeningPolicy(request,'de-cefr');
+      kinds = rules.items.properties.input.enum;
+      assert.equal(rules.not, undefined);
+      const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
+      const result = notebookOpeningResult(context,{purpose:'language',targetLanguage:'de-DE'},'de-cefr');
+      completeWrittenOpening(result, false);
+      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+    });
+  const saved = await readJob(db, job.id);
+  assert.deepEqual(kinds,['short']);
+  assert.equal(calls,1);
+  assert.equal(saved.status,'succeeded',saved.error);
+});
+
+test('classified reservation rejects expired jobs, expired leases and inactive learners, and re-leases a revision before spending', async t => {
+  const { consumeOpenAi } = await import('../build/openai-queue.ts');
+  for (const change of ['job expiry','lease expiry','learner archived','revision']) await t.test(change, async t => {
+    const db = seed();
+    t.after(() => db.sqlite.close());
+    t.mock.timers.enable({apis:['Date'],now});
+    db.setSqlClock(now);
+    const created = await openNotebook(db, {}, learner, learner,
+      parseSubjectInput({title:'Nghe thử tiếng Đức',goal:'Học tiếng Đức'}), now, {classifyOnOpen:true});
+    const job = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE purpose='initial' AND subject_id=?").get(created.id);
+    const prepare = db.prepare;
+    let changed = false;
+    t.mock.method(db,'prepare',sql=>{
+      if (!changed && sql.startsWith('UPDATE ai_jobs SET openai_calls=openai_calls+1')) {
+        changed = true;
+        if (change === 'job expiry') {
+          db.sqlite.prepare('UPDATE ai_jobs SET expires_at=? WHERE id=?').run(now.toISOString(),job.id);
+        } else if (change === 'lease expiry') {
+          const afterLease = new Date(+now+3600001);
+          db.setSqlClock(afterLease);
+          t.mock.timers.setTime(+afterLease);
+        } else if (change === 'learner archived') {
+          db.sqlite.prepare("UPDATE user SET status='archived' WHERE id=?").run(learner);
+        } else {
+          db.sqlite.prepare('UPDATE subjects SET revision=revision+1,title=? WHERE id=?').run('Sổ vừa đổi tên',created.id);
+        }
+      }
+      return prepare(sql);
+    });
+    let calls = 0;
+    const run = () => consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>{}}]},
+      {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture'},()=>openingPrompt,async()=>{
+        calls++;
+        const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
+        assert.equal(context.subjects[0].revision,1);
+        assert.equal(context.subjects[0].opening.title,'Nghe thử tiếng Đức');
+        const result = notebookOpeningResult(context,{purpose:'language',targetLanguage:'de-DE'},'de-cefr');
+        completeWrittenOpening(result,false);
+        return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+      });
+    await run();
+    await maintainJobs(db,new Date());
+    const blocked = await readJob(db,job.id);
+    assert.equal(changed,true);
+    assert.equal(calls,0);
+    assert.equal(blocked.openai_calls,0);
+    assert.equal(blocked.status,change === 'job expiry' ? 'expired' : change === 'learner archived' ? 'cancelled' : 'queued');
+    if (change !== 'revision') return;
+    await run();
+    const saved = await readJob(db,job.id);
+    assert.equal(calls,1);
+    assert.equal(saved.openai_calls,1);
+    assert.equal(saved.lease_count,2);
+    assert.equal(saved.status,'succeeded',saved.error);
+  });
+});
+
+test('classified setup does not re-lease a call reserved by an expired Worker', async t => {
+  const db = seed();
+  t.after(() => db.sqlite.close());
+  const created = await openNotebook(db, {}, learner, learner,
+    parseSubjectInput({title:'Ngữ pháp tiếng Đức',goal:'Học tiếng Đức'}), now, {classifyOnOpen:true});
+  const [lease] = await leaseJobs(db, {...client,id:'openai-staging'}, {
+    ...input,subjectIds:[created.id],capabilities:['lesson-v3','roadmap-v2','notebook-intent-v2'],
+  }, 'test', now);
+  db.sqlite.prepare('UPDATE ai_jobs SET openai_calls=1 WHERE id=?').run(lease.jobId);
+  await maintainJobs(db, new Date(+now + 3600001));
+  assert.equal((await readJob(db, lease.jobId)).status, 'failed');
+  assert.equal(db.sqlite.prepare('SELECT learning_purpose FROM subjects WHERE id=?').get(created.id).learning_purpose, null);
+});
+
 test('v3 planning requires runner support and does not write a new lesson after item kinds change', async () => {
   const db = seed();
   try {
@@ -1940,7 +2364,7 @@ test('Queue retains safe validation diagnostic after two invalid assessment resp
 
 test('Queue matches normalized rubric names on first validation and saves original criteria', async t => {
  const {consumeOpenAi}=await import('../build/openai-queue.ts');
- for (const kind of ['normalized','positional','missing','wrong_max']) {
+ for (const kind of ['normalized','positional','duplicate','missing','wrong_max']) {
   const {db,lesson}=await assigned();t.after(()=>db.sqlite.close());
   await saveDraft(db,learner,lesson,{revision:0,answers:{i3:{answer:'ok lah'}}},now);
   const sub=await submitLesson(db,learner,lesson,{clientSubmissionId:crypto.randomUUID(),draftRevision:1,stage:'guided',itemIds:['i3']},now);
@@ -1951,18 +2375,80 @@ test('Queue matches normalized rubric names on first validation and saves origin
    await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>assert.fail('unexpected retry')}]},env,()=> 'prompt',async(_url,request)=>{
     calls++;const body=JSON.parse(request.body),ctx=JSON.parse((typeof body.input==='string'?body.input:body.input[0].content[0].text).split('\n')[2]),a=ctx.attempts[0];
     const scores=a.rubric.map((r,i)=>({criterion:kind==='positional'?'Different '+i:'  '+r.criterion.toUpperCase()+'  .  ',points:0,max:r.points}));
+    if(kind==='normalized')scores.reverse();
+    if(kind==='duplicate')scores[1].criterion=scores[0].criterion;
     if(kind==='missing')scores.pop();if(kind==='wrong_max')scores[0].max+=1;
     const result={contract:'assess-result/1',summary:'',grades:[{attemptId:a.attemptId,result:'incorrect',score:0,rubricScores:scores,feedback:'Hãy trả lời theo yêu cầu.',correction:'',errors:[],checkItem:null}],diagnosis:[],masteryProposals:[],errorPatternUpdates:[],reviewProposals:[],recheckDecision:null};
     return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
    });
   } finally {console.info=original;}
-  const saved=await readJob(db,job.id), valid=['normalized','positional','wrong_max'].includes(kind);
+  const saved=await readJob(db,job.id), valid=['normalized','wrong_max'].includes(kind);
   assert.equal(saved.status,valid?'succeeded':'failed',saved.error);assert.equal(calls,valid?1:2);
   assert.ok(logs.some(line=>line.includes('assess_first_validation') && line.includes(`"passed":${valid}`)));
   if(valid){const grade=db.sqlite.prepare('SELECT rubric_scores FROM grades WHERE job_id=?').get(job.id);
    const item=JSON.parse(db.sqlite.prepare("SELECT payload FROM lesson_items WHERE lesson_id=? AND item_id='i3'").get(lesson).payload);
-   assert.deepEqual(JSON.parse(grade.rubric_scores).map(x=>x.criterion),item.rubric.map(x=>x.criterion));}
+   const names=item.rubric.map(x=>x.criterion);
+   assert.deepEqual(JSON.parse(grade.rubric_scores).map(x=>x.criterion),kind==='normalized'?names.reverse():names);}
+  else assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM grades WHERE job_id=?').get(job.id).n,0);
  }
+});
+
+test('stored ambiguous v2 rubric remains readable and ends new assessments before calling a grader', async t => {
+  const { db, lesson } = await assigned();
+  t.after(() => db.sqlite.close());
+  const { knowledge, gradingMode, ...pack } = JSON.parse(db.sqlite.prepare('SELECT payload FROM learning_lessons WHERE id=?').get(lesson).payload);
+  void knowledge;
+  void gradingMode;
+  pack.contract = 'lesson-package/2';
+  assert.deepEqual(validateLessonPackage(pack).issues, []);
+  const rubric = pack.items.find(item => item.id === 'i3').rubric;
+  rubric[1].criterion = '  ' + rubric[0].criterion.toUpperCase() + ' .';
+  assert.ok(validateLessonPackage(pack).issues.some(issue => issue.code === 'rubric_identity'));
+  const id = await insertLessonV2(db, { learnerId: learner, subjectId: subject, day: '2026-10-12', lesson: pack, now });
+  const submit = (itemId, answer, revision, time) => submitLesson(db, learner, id, {
+    clientSubmissionId: crypto.randomUUID(), stage: null, itemIds: [itemId],
+    draftRevision: revision, answers: { [itemId]: { answer } },
+  }, time);
+  const prior = await submit('i5', 'Am Samstag möchte ich lernen.', 0, now);
+  const priorJob = await queueSubmission(db, {}, learner, prior.id, now);
+  const pick = { ...input, kinds: ['assess'], capabilities: [] };
+  const [legacyLease] = await leaseJobs(db, client, { ...pick, jobId: priorJob.id }, 'test', now);
+  const context = JSON.parse((await readJob(db, priorJob.id)).context_snapshot);
+  const [attempt] = context.attempts;
+  const feedback = 'Bài làm thử đã được chấm.';
+  const result = {
+    contract: 'assess-result/1', contextHash: context.contextHash, summary: '',
+    grades: [{ attemptId: attempt.attemptId, result: 'correct', score: 1, feedback, correction: '', errors: [], checkItem: null,
+      rubricScores: attempt.rubric.map(r => ({ criterion: r.criterion, points: r.points, max: r.points })).reverse() }],
+    diagnosis: [], masteryProposals: [], errorPatternUpdates: [], reviewProposals: [], recheckDecision: null,
+    usage: { model: 'fake', inputTokens: 0, outputTokens: 0, ms: 0 },
+  };
+  assert.equal((await applyResult(db, client, priorJob.id, legacyLease.leaseToken, result, false, now)).status, 200);
+  const pending = await submit('i3', 'Paul möchte heute arbeiten.', 1, new Date(now.getTime() + 1000));
+  const snapshot = () => ({
+    pack: db.sqlite.prepare('SELECT payload FROM learning_lessons WHERE id=?').get(id),
+    items: db.sqlite.prepare('SELECT payload FROM lesson_items WHERE lesson_id=? ORDER BY item_id').all(id),
+    attempts: db.sqlite.prepare('SELECT * FROM attempts WHERE lesson_id=? ORDER BY id').all(id),
+    grades: db.sqlite.prepare('SELECT * FROM grades WHERE attempt_id IN (SELECT id FROM attempts WHERE lesson_id=?)').all(id),
+  });
+  const before = snapshot();
+  const job = await queueSubmission(db, {}, learner, pending.id, now);
+  const pickAmbiguous = { ...pick, jobId: job.id };
+  assert.deepEqual(await leaseJobs(db, client, pickAmbiguous, 'test', now), []);
+  const failed = await readJob(db, job.id);
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error, /tiêu chí/);
+  assert.equal(failed.lease_count, 1);
+  const replay = await queueSubmission(db, {}, learner, pending.id, now);
+  assert.equal(replay.id, job.id);
+  assert.equal(replay.status, 'failed');
+  assert.deepEqual(await leaseJobs(db, client, pickAmbiguous, 'test', now), []);
+  assert.equal((await readLessonV2(db, learner, id)).items.length, pack.items.length);
+  const history = await readLessonSubmissions(db, learner, id);
+  assert.equal(history[0].job_status, 'failed');
+  assert.equal(history[1].attempts[0].feedback, feedback);
+  assert.equal((await lessonSummary(db, learner, id, now)).pending, 0);
+  assert.deepEqual(snapshot(), before);
 });
 
 test('Queue saves score and result derived from rubric even when model disagrees', async t => {
@@ -2158,7 +2644,7 @@ test('identical submissions straddling midnight replay the saved outcome',async 
   const waiting=new Promise(resolve=>{reached=resolve;});const resume=new Promise(resolve=>{release=resolve;});
   db.prepare=sql=>{
     const statement=prepare(sql);
-    if(!intercepted && sql.includes('SELECT revision,status,system_kind,framework,legacy_track FROM subjects')) {
+    if(!intercepted && sql.startsWith('SELECT revision,status,system_kind,framework,legacy_track') && sql.includes('FROM subjects WHERE id=? AND learner_id=?')) {
       intercepted=true;const first=statement.first.bind(statement);
       statement.first=async()=>{reached();await resume;return first();};
     }
@@ -2301,10 +2787,11 @@ test('Queue drops only unsupported mastery proposals and saves the valid proposa
  assert.equal(state.mastery_source,'ai');assert.equal(state.mastery_reason,'valid proposal');
 });
 
-async function w7bDailyFixture(t) {
+async function w7bDailyFixture(t, pendingAssessment = false) {
   const { db, lesson } = await assigned();
   t.after(() => db.sqlite.close());
   const before = new Date('2026-11-19T21:00:00Z'), midnight = new Date('2026-11-19T23:00:00Z');
+  db.setSqlClock(before);
   const skill = db.sqlite.prepare('SELECT id FROM skills WHERE subject_id=?').get(subject).id;
   const roadmap = [{ title: 'Luyện tiếp', objective: 'Viết câu', situation: 'Công việc', skills: [skill], mode: 'new' }];
   db.sqlite.prepare('UPDATE subjects SET legacy_track=NULL,roadmap=? WHERE id=?').run(JSON.stringify(roadmap), subject);
@@ -2312,6 +2799,7 @@ async function w7bDailyFixture(t) {
     clientSubmissionId: crypto.randomUUID(), draftRevision: 0, stage: null, itemIds: null,
     answers: { i1: { answer: '["a"]' }, i3: { answer: 'Meine private Testantwort.' } },
   }, before);
+  if (!pendingAssessment) db.sqlite.prepare("UPDATE assessment_work SET phase='stopped',due_at=NULL,reason='fixture_terminal' WHERE submission_id=?").run(submission.id);
   const request = { ...input, capabilities: ['lesson-v3', 'adaptive-plan'] };
   const start = (jobId, at) => leaseJobs(db, client, { ...request, jobId }, 'test', at);
   const snapshot = async jobId => JSON.parse((await readJob(db, jobId)).context_snapshot);
@@ -2328,7 +2816,7 @@ async function w7bDailyFixture(t) {
 }
 
 test('W7b waits for assessment before leasing and prepares exactly once from the new revision', async t => {
-  const { db, submission, lesson, before, midnight, start, snapshot, draft } = await w7bDailyFixture(t);
+  const { db, submission, lesson, before, midnight, start, snapshot, draft } = await w7bDailyFixture(t, true);
   const assessment = await queueSubmission(db, {}, learner, submission.id, before);
   assert.ok(assessment);
   const daily = await queuePreparedDaily(db, {}, learner, lesson, before);

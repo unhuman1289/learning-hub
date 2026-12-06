@@ -1,0 +1,207 @@
+import type { SpeakingFeedbackLevel, SpeakingLocale } from './contracts.ts';
+
+export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean };
+export const emptySpeakingEvidence = ():SpeakingEvidence =>
+  ({heard:false,requestedChange:false,replied:false,assisted:false,observed:false,playback:false});
+
+type Fragment = { id:string; who:'learner'|'bot'; at:number; end:number; text:string };
+const maxFragments=96;
+const maxEventChars=16_384;
+
+/** Parse caption deltas only. Raw media events are discarded without retaining their payload. */
+export function readCaption(data:unknown):Fragment|null {
+  if (typeof data!=='string' || data.length>maxEventChars ||
+    !data.includes('transcript.delta') || data.includes('audio.delta') || data.includes('audio.append')) return null;
+  try {
+    const body=JSON.parse(data);
+    const who=body.type==='session.input_transcript.delta' ? 'learner' : body.type==='session.output_transcript.delta' ? 'bot' : null;
+    if (!who || typeof body.event_id!=='string' || body.event_id.length>256 ||
+      typeof body.delta!=='string' || !Number.isFinite(body.start_ms) || !Number.isFinite(body.end_ms) ||
+      body.start_ms<0 || body.end_ms<body.start_ms || body.end_ms>300_000) return null;
+    return {id:body.event_id,who,at:body.start_ms,end:body.end_ms,text:body.delta.slice(0,280)};
+  } catch { return null; }
+}
+
+export function captionFragments(current:readonly Fragment[],input:Fragment) {
+  if (current.some(fragment=>fragment.id===input.id)) return current;
+  return [...current,input].sort((a,b)=>a.at-b.at || a.end-b.end || a.id.localeCompare(b.id)).slice(-maxFragments);
+}
+
+export function captionLines(fragments:readonly Fragment[]) {
+  const lines:{who:Fragment['who'];at:number;end:number;text:string;eventIds:string[]}[]=[];
+  for (const fragment of fragments) {
+    const previous=lines.at(-1);
+    if (previous?.who===fragment.who && fragment.at-previous.end<800) {
+      previous.end=Math.max(previous.end,fragment.end);
+      previous.text=(previous.text+fragment.text).slice(-600);
+      previous.eventIds.push(fragment.id);
+    } else {
+      lines.push({who:fragment.who,at:fragment.at,end:fragment.end,text:fragment.text,eventIds:[fragment.id]});
+    }
+  }
+  return lines;
+}
+
+const requestReschedule:Record<SpeakingLocale,RegExp>={
+  'de-DE':/(?:kann(?:\s+ich|st\s+du|\s+man)?|könn(?:en|ten)\s+(?:wir|Sie)|(?:ich\s+)?(?:möchte|würde))(?=.{0,70}(?:termin|uhrzeit))(?=.{0,90}(?:verschieben|verlegen|ändern))/iu,
+  'zh-CN':/(?:我(?:想|希望|需要)|可以|能不能|能否)(?:.{0,12})(?:改(?:一下|到|期|时间)|换(?:个|一下|到)|重新安排|调整)(?:.{0,12})(?:预约|时间|那天|日期|见面)?/u,
+};
+const rejection:Record<SpeakingLocale,RegExp>={
+  'de-DE':/\b(?:nicht|nein|leider|statt|falsch|oder|kein\w*|unmöglich|aber|doch)\b/iu,
+  'zh-CN':/(?:不行|不可以|不能|不是|不对|或者|改成|还是|没空|没有空|不方便|来不了|有事|要改)/u,
+};
+const confirms:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:ja[, ]+|gut[, ]+)?(?:am\s+)?donnerstag\s+(?:um\s+)?(?:halb\s*elf|zehn\s*uhr\s*dreißig|10\s*[:.]\s*30)[, ]+(?:passt(?:\s+mir)?(?:\s+gut)?|geht(?:\s+bei\s+mir)?|bin\s+ich\s+da|ist\s+in\s+ordnung)[.!\s]*$/iu,
+  'zh-CN':/^(?:好的[，, ]*|我确认[，, ]*)?(?:星期四|周四)(?:上午)?(?:十点半|十点三十分|10\s*[:：]\s*30)(?:[，, ]*(?:可以|我有空|没问题|行|就这么定))[。！!\s]*$/u,
+};
+
+const courtesy:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:(?:danke(?: schön| sehr)?|vielen dank|tschüss|auf wiedersehen)[,.!\s]*)+$/iu,
+  'zh-CN':/^(?:(?:谢谢(?:你|您)?|再见|拜拜)[，,。！!\s]*)+$/u,
+};
+
+export type AudioWindow={fromMs:number;toMs:number};
+
+export function addAudioWindow(windows:readonly AudioWindow[],input:AudioWindow,gap:number) {
+  const merged:AudioWindow[]=[];
+  for (const range of [...windows,input].sort((a,b)=>a.fromMs-b.fromMs)) {
+    const latest=merged.at(-1);
+    if (latest && range.fromMs-latest.toMs<=gap) latest.toMs=Math.max(latest.toMs,range.toMs);
+    else merged.push({...range});
+  }
+  return merged.slice(-96);
+}
+
+/** Only trusted time offsets are retained. The reflected audio content is never decoded or saved. */
+export function reflectedAudioWindow(raw:string):AudioWindow|null {
+  if (raw.length>64_000 || !/"type"\s*:\s*"session\.output_audio\.delta"/.test(raw)) return null;
+  const fromMs=Number(/"start_ms"\s*:\s*(\d+)/.exec(raw)?.[1]);
+  const toMs=Number(/"end_ms"\s*:\s*(\d+)/.exec(raw)?.[1]);
+  return Number.isInteger(fromMs) && Number.isInteger(toMs) && fromMs>=0 && toMs>fromMs && toMs<=300_000
+    ? {fromMs,toMs} : null;
+}
+
+function covers(turn:{at:number;end:number},windows:readonly AudioWindow[],tolerance:number) {
+  return windows.some(range=>range.fromMs<=turn.at+tolerance && range.toMs>=turn.end-tolerance);
+}
+
+const withdrawnRequest:Record<SpeakingLocale,RegExp>={
+  'de-DE':/\b(?:unverändert|beim bisherigen termin bleiben|termin so lassen|doch beim alten termin)\b/iu,
+  'zh-CN':/(?:按原来(?:的时间)?|不用改|不改了|还是原来|保持原来的时间|原时间不变)/u,
+};
+const repeatRequest:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:wie bitte|noch einmal(?: bitte)?|können sie das(?: bitte)? wiederholen|bitte wiederholen)[.!?\s]*$/iu,
+  'zh-CN':/^(?:请(?:您|你)?再说一遍|可以再说一遍吗|请重复(?:一下)?|能再说一遍吗)[。！？!?\s]*$/u,
+};
+const availableOffer:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:ich kann (?:am )?donnerstag um halb elf anbieten|(?:am )?donnerstag um halb elf (?:ist frei|wäre möglich))[.!\s]*$/iu,
+  'zh-CN':/^(?:(?:我们)?(?:可以安排|可以改到)(?:星期四|周四)上午十点半|(?:星期四|周四)上午十点半(?:有空|可以安排))[。！!\s]*$/u,
+};
+const echoedOffer:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:am )?donnerstag um halb elf[.!\s]*$/iu,
+  'zh-CN':/^(?:星期四|周四)上午十点半[。！!\s]*$/u,
+};
+const asksToConfirm:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:passt das|passt das für sie|können sie das bestätigen)[?\s]+$/iu,
+  'zh-CN':/^(?:可以吗|您看可以吗|请确认(?:一下)?)[？?。\s]+$/u,
+};
+const acceptsUpdate:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:einverstanden|in ordnung|ok(?:ay)?|ich bestätige(?: den termin)?|der termin ist bestätigt)[.!\s]*$/iu,
+  'zh-CN':/^(?:好的|没问题|确认了|时间确认|就这么定|ok)[。！!\s]*$/iu,
+};
+
+function substantiveClauses(text:string,locale:SpeakingLocale) {
+  return (text.match(/(?:[^.!?。！？]|\.(?=\d))+(?:[.!?。！？]+|$)/gu) ?? [])
+    .map(clause=>{
+      const parts=clause.split(/[,，]/u).map(part=>part.trim());
+      while (parts.length && (!parts.at(-1) || courtesy[locale].test(parts.at(-1)!))) parts.pop();
+      return parts.join(', ');
+    }).filter(Boolean);
+}
+
+const confirmsSchedule=(text:string,locale:SpeakingLocale)=>
+  !/[?？]/u.test(text) && !rejection[locale].test(text) && confirms[locale].test(text.trim());
+
+type SpeakingCheckpoint={offers:(AudioWindow & {confirmed:boolean})[]; assisted:boolean; observed:boolean};
+
+export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
+  providerAudio:readonly AudioWindow[]):SpeakingCheckpoint {
+  const turns=captionLines(fragments);
+  const reply=turns.findLast(turn=>turn.who==='learner' && substantiveClauses(turn.text,locale).length>0);
+  const acknowledgments=reply ? turns.slice(turns.indexOf(reply)+1)
+    .filter(turn=>turn.who==='bot')
+    .map(turn=>({at:turn.at,clauses:substantiveClauses(turn.text,locale)}))
+    .filter(turn=>turn.clauses.length>0) : [];
+  const confirmed=!!reply && confirmsSchedule(substantiveClauses(reply.text,locale).at(-1) ?? '',locale) &&
+    acknowledgments.length>0 && acknowledgments[0].at>=reply.end+150 &&
+    acknowledgments.every(turn=>turn.clauses.every(clause=>acceptsUpdate[locale].test(clause)));
+  let requestOpen=false;
+  let awaitingRepeat=false;
+  let candidates:typeof turns=[];
+  let repetitions=0;
+  for (const turn of turns) {
+    if (turn.who==='learner') {
+      for (const phrase of substantiveClauses(turn.text,locale)) {
+        if (withdrawnRequest[locale].test(phrase)) {
+          requestOpen=false;
+          awaitingRepeat=false;
+          candidates=[];
+          repetitions=0;
+        } else if (requestReschedule[locale].test(phrase) && !rejection[locale].test(phrase)) {
+          requestOpen=true;
+          awaitingRepeat=false;
+          candidates=[];
+          repetitions=0;
+        } else if (requestOpen && repeatRequest[locale].test(phrase)) {
+          awaitingRepeat=repetitions>0;
+        } else {
+          requestOpen=false;
+          awaitingRepeat=false;
+          if (!confirmsSchedule(phrase,locale)) candidates=[];
+        }
+      }
+    } else if (requestOpen) {
+      const statements=substantiveClauses(turn.text,locale).filter(clause=>!asksToConfirm[locale].test(clause));
+      if (!statements.length) continue;
+      const valid=statements.every(clause=>availableOffer[locale].test(clause) ||
+        (awaitingRepeat && echoedOffer[locale].test(clause)));
+      if (!valid) {
+        candidates=[];
+        repetitions=0;
+        awaitingRepeat=false;
+        continue;
+      }
+      awaitingRepeat=false;
+      repetitions++;
+      if (turn.end-turn.at>=120 && covers(turn,providerAudio,40)) candidates.push(turn);
+    }
+  }
+  const offers=candidates.slice(-8).map(turn=>({fromMs:turn.at,toMs:turn.end,confirmed:confirmed && !!reply && reply.at>=turn.end}));
+  const repeatedPrompt=repetitions>1;
+  return {offers,assisted:previous.assisted || repeatedPrompt,observed:previous.observed};
+}
+
+export function evidenceAtCheckpoint(checkpoint:SpeakingCheckpoint,playback:readonly AudioWindow[]):SpeakingEvidence {
+  const {offers,assisted,observed}=checkpoint;
+  const played=offers.filter(offer=>covers({at:offer.fromMs,end:offer.toMs},playback,60));
+  return {assisted,observed,heard:!!played.length,requestedChange:!!offers.length,
+    replied:played.some(offer=>offer.confirmed),playback:!!played.length};
+}
+
+/** Deltas have no completed-turn event. Require the next opposite turn and re-evaluate on corrections. */
+export function markSpeakingEvidence(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
+  playback:readonly AudioWindow[]=[],providerAudio:readonly AudioWindow[]=[]):SpeakingEvidence {
+  return evidenceAtCheckpoint(speakingCheckpoint(previous,fragments,locale,providerAudio),playback);
+}
+
+export function classifySpeakingEvidence(evidence:SpeakingEvidence,answer:string|null):SpeakingFeedbackLevel {
+  if (!evidence.observed || !evidence.playback || !evidence.heard || !evidence.requestedChange || !evidence.replied || answer!=='thu-5-1030')
+    return 'insufficient';
+  return evidence.assisted ? 'assisted' : 'independent';
+}
+
+export function speakingFeedback(level:SpeakingFeedbackLevel,locale:SpeakingLocale) {
+  const suggestion=locale==='de-DE' ? 'Ví dụ: Donnerstag um halb elf passt mir.' : 'Ví dụ: 星期四上午十点半可以。';
+  if (level==='insufficient') return 'Chưa đủ dữ liệu để xác nhận lượt luyện này. Hãy hỏi lại và nhắc rõ ngày, giờ.';
+  return (level==='assisted' ? 'Bạn đã đề nghị đổi giờ và xác nhận lịch khi có hỗ trợ. ' : 'Bạn đã tự đề nghị đổi giờ và xác nhận lịch. ')+suggestion;
+}

@@ -5,7 +5,7 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 import { queueInitialPlan, type QueueBindings } from '../ai-jobs/queue.ts';
 import { ApiError } from '../api-error.ts';
 import type { SubjectInput, SubjectPatch } from './policy.ts';
-import { insertSubjectSql, listSubjectsSql, newSubjectId, readSubjectSql, type SubjectLimits, type SubjectRow } from './sql.ts';
+import { insertClassifiedSubjectSql, insertSubjectSql, listSubjectsSql, newSubjectId, readSubjectSql, type SubjectLimits, type SubjectRow } from './sql.ts';
 
 type Stmt = { bind(...values: unknown[]): Stmt; first<T = Record<string, unknown>>(): Promise<T | null>; all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>; run(): Promise<{ meta: { changes?: number } }> };
 export type Db = { prepare(sql: string): Stmt };
@@ -16,17 +16,19 @@ export type SubjectView = {
   legacyTrack: SubjectRow['legacy_track']; progressSummary: string; progressUpdatedAt: string | null; revision: number;
   roadmap?: {title:string;objective:string;situation:string;skills:string[];mode:string}[];
   framework: ReturnType<typeof frameworkFor>;
+  setupProtocol: 1 | 2; learningPurpose: NonNullable<SubjectRow['learning_purpose']> | null; targetLanguage: string | null;
   skillCount: number; createdAt: string; updatedAt: string;
 };
 
 export function toView(row: SubjectRow & { skill_count?: number }): SubjectView {
-  const framework: SubjectView['framework'] = row.framework ? JSON.parse(row.framework) : inferFramework(row.title,row.opening_brief??row.goal,row.curriculum);
+  const framework: SubjectView['framework'] = row.framework ? JSON.parse(row.framework) :
+    row.setup_protocol === 2 ? frameworkFor({key:'milestones'}, '', '', '') : inferFramework(row.title,row.opening_brief??row.goal,row.curriculum);
   const { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, itemKinds } = JSON.parse(row.limits) as SubjectLimits;
   return {
     id: row.id, title: row.title, template: row.template, sensitivity: row.sensitivity, goal: row.goal, level: row.level,
     curriculum: row.curriculum, openingBrief: row.opening_brief, instructions: row.instructions ?? '', limits: { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, ...(itemKinds ? { itemKinds } : {}) }, weight: row.weight, status: row.status, systemKind: row.system_kind ?? null,
     roadmap: JSON.parse(row.roadmap ?? '[]'),
-    framework,
+    framework, setupProtocol: row.setup_protocol ?? 1, learningPurpose: row.learning_purpose ?? null, targetLanguage: row.target_language ?? null,
     aiEnabled: row.ai_enabled === 1, legacyTrack: row.legacy_track, progressSummary: row.progress_summary,
     progressUpdatedAt: row.progress_updated_at, revision: row.revision, skillCount: Number(row.skill_count ?? 0),
     createdAt: row.created_at, updatedAt: row.updated_at,
@@ -52,15 +54,18 @@ export async function subjectWithRoadmap(db:Db,learnerId:string,id:string){
   return {subject,steps};
 }
 
-export async function createSubject(db: Db, learnerId: string, createdBy: string, input: SubjectInput, now = new Date()) {
+type CreateOptions = { classifyOnOpen?: boolean };
+
+export async function createSubject(db: Db, learnerId: string, createdBy: string, input: SubjectInput, now = new Date(), options: CreateOptions = {}) {
   const id = newSubjectId();
   const stamp = now.toISOString();
-  const framework = inferFramework(input.title, input.goal, input.curriculum);
-  if (input.limits.itemKinds && input.limits.itemKinds.length < itemPolicy(framework.key).minimum)
+  const classify = options.classifyOnOpen && !input.legacyTrack;
+  if (!classify && input.limits.itemKinds &&
+      input.limits.itemKinds.length < itemPolicy(inferFramework(input.title, input.goal, input.curriculum).key).minimum)
     throw new ApiError(400, 'Chuẩn học này cần ít nhất hai dạng câu.');
   try {
-    await db.prepare(insertSubjectSql).bind(id, learnerId, input.title, input.template, input.sensitivity, input.goal, input.level, input.curriculum,
-      JSON.stringify(input.limits), input.weight, input.legacyTrack ? 'active' : 'setup', input.legacyTrack ?? null, createdBy, stamp, stamp, input.legacyTrack ? null : input.goal || null).run();
+    await db.prepare(classify ? insertClassifiedSubjectSql : insertSubjectSql).bind(id, learnerId, input.title, input.template, input.sensitivity, input.goal, input.level, input.curriculum,
+      JSON.stringify(input.limits), input.weight, input.legacyTrack ? 'active' : 'setup', input.legacyTrack ?? null, createdBy, stamp, stamp, input.legacyTrack ? null : input.goal || null, ...(classify ? [input.title] : [])).run();
   } catch (error) {
     if (String(error).includes('UNIQUE')) throw new ApiError(409, input.legacyTrack ? 'Sổ này đã có trên kệ.' : 'Đã có sổ cùng tên.');
     throw error;
@@ -68,8 +73,8 @@ export async function createSubject(db: Db, learnerId: string, createdBy: string
   return toView(await getSubject(db, learnerId, id));
 }
 
-export async function openNotebook(db: EvidenceDb, bindings: QueueBindings, learnerId: string, createdBy: string, input: SubjectInput, now = new Date()) {
-  const subject = await createSubject(db, learnerId, createdBy, input, now);
+export async function openNotebook(db: EvidenceDb, bindings: QueueBindings, learnerId: string, createdBy: string, input: SubjectInput, now = new Date(), options: CreateOptions = {}) {
+  const subject = await createSubject(db, learnerId, createdBy, input, now, options);
   if (subject.status === 'setup') {
     await queueInitialPlan(db, bindings, learnerId, subject.id, now).catch((error) =>
       console.error('Initial plan job not queued:', error instanceof Error ? error.message : error),
@@ -87,6 +92,12 @@ const columns: Record<string, string> = {
 export async function updateSubject(db: Db, learnerId: string, id: string, patch: SubjectPatch, now = new Date()) {
   const current = await getSubject(db, learnerId, id);
   if (current.revision !== patch.revision) throw new ApiError(409, 'Sổ đã thay đổi ở nơi khác. Tải lại rồi sửa tiếp.');
+  if (patch.status === 'setup' && current.setup_protocol === 2 && current.learning_purpose)
+    throw new ApiError(409, 'Sổ đã có bài đầu tiên.');
+  if (patch.status === 'active' && current.setup_protocol === 2 && !current.learning_purpose) {
+    if (current.status !== 'paused') throw new ApiError(409, 'Sổ cần có bài đầu tiên trước khi mở.');
+    patch = { ...patch, status: 'setup' };
+  }
   const view = toView(current);
   const framework = patch.framework
     ? frameworkFor(patch.framework, current.title, current.opening_brief ?? current.goal, patch.curriculum ?? current.curriculum)

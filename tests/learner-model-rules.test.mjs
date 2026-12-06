@@ -269,9 +269,11 @@ for (const [season, before, midnight, changed, days] of [
   const audioAt = (at, changes) => evidence(at, 1, { at, stimulus: 'audio', ...changes });
   const first = audioAt(before);
   assert.deepEqual(computeListening([audioAt(midnight, { stimulus: 'text' })], asOf), { level: 'none', days: [] });
-  for (const excluded of [{ support: 'hint1' }, { support: 'hint2' }, { result: 'partial' }, { status: 'disputed' }, { itemVoid: true }]) {
+  for (const excluded of [{ support: 'hint1' }, { support: 'hint2' }, { result: 'partial' }, { attemptNo: 2 }, { status: 'disputed' }, { itemVoid: true }]) {
     assert.deepEqual(computeListening([first, audioAt(midnight, excluded)], asOf), { level: 'emerging', days: days.slice(0, 1) });
   }
   assert.deepEqual(computeListening([audioAt(midnight), audioAt(changed)], asOf), { level: 'emerging', days: days.slice(1) });
   assert.deepEqual(computeListening([first, audioAt(midnight), audioAt(changed)], asOf), { level: 'secure', days });
+  assert.deepEqual(computeListening([audioAt(before, { attemptNo: 2 }), audioAt(midnight, { attemptNo: 2 })], asOf),
+    { level: 'emerging', days: [] });
 });

@@ -3,18 +3,21 @@ import { consumeCalibration, recoverCalibrationJobs } from './calibration-queue.
 import { answerTutor } from '../lib/tutor/openai.ts';
 import { QueueAudioError, speechJobLimit, uploadOpenAiPlanAudio } from './openai-tts.ts';
 import { uploadAudio } from '../lib/audio/upload.ts';
-import { openAiGermanVoices } from '../lib/audio/openai-voices.ts';
+import { openAiGermanVoices, openAiLanguageVoices } from '../lib/audio/openai-voices.ts';
 import { openAiEngine } from '../lib/ai/openai.mjs';
 import { contractFor, processJob } from '../lib/ai/job.mjs';
 import { applyResult } from '../lib/ai-jobs/result.ts';
 import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, DailyContextChanged, dailyContextChangedMessage, finishStaleDailyLease } from '../lib/ai-jobs/daily-context.ts';
 import { ApiError } from '../lib/api-error.ts';
 import { failLeasedJob, heartbeat, leasedJob, leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
+import { languageScenarioCapability, languagePlanCapability } from '../lib/contracts/language-plan.ts';
+import { isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
 import { aiSubjectEnabled, aiSubjects } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
+import { dispatchLinkedAssessment, openAiLeaseClientId } from '../lib/ai-jobs/assessment-recovery.ts';
 
 const client: AutomationClient = {
-  id: 'openai-staging',
+  id: openAiLeaseClientId,
   keySha256: '',
   accessClientId: '',
   scopes: ['jobs:plan', 'jobs:assess', 'attachments:read'],
@@ -78,7 +81,7 @@ export async function failExpiredOpenAiJobs(db: NonNullable<Cloudflare.Env['DB']
     db.prepare(`UPDATE ai_jobs SET status='failed',error='Không hoàn tất được công việc sau khi gọi AI.',
       finished_at=?,updated_at=?,lease_token_sha256=NULL,lease_expires_at=NULL
       WHERE status='leased' AND lease_client_id=? AND lease_expires_at<=?
-        AND openai_calls>=2 AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`)
+        AND openai_calls>=${openAiCallLimitSql('ai_jobs')} AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`)
       .bind(stamp, stamp, client.id, stamp),
   ]);
 }
@@ -129,8 +132,8 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const tts = job.kind === 'plan' && ttsSubjectIds.includes(job.subject_id);
       const [lease] = await leaseJobs(db, client, {
         kinds: [job.kind], subjectIds: [job.subject_id], jobId: id, max: 1,
-        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', 'vision', ...(tts ? ['tts'] : [])],
-        ...(tts ? { ttsVoices: openAiGermanVoices } : {}),
+        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, 'vision', ...(tts ? ['tts'] : [])],
+        ...(tts ? { ttsVoices: job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
         runner: { name: 'openai-staging', version: '1', model: 'openai' },
       }, 'staging');
       if (!lease) {
@@ -144,18 +147,27 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const active = await leasedJob(db, client, id, token);
       ownedLeaseHash = active.lease_token_sha256;
       const checkPlan = job.kind === 'plan' && job.purpose === 'daily' ? () => assertDailyContext(db, active) : undefined;
+      const openingStillCurrent = isClassifiedOpening(active) ? `
+        AND lease_expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now') AND expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id AND u.status='active'
+          WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.status='setup' AND s.setup_protocol=2
+            AND s.revision=json_extract(ai_jobs.context_snapshot,'$.subjects[0].revision'))` : '';
       let speechLimit = false;
       const logAudioFailure = (event: string, details: object) => console.warn(JSON.stringify({
         component: 'openai-queue-tts', jobId: id, leaseCount: active.lease_count, event, ...details,
       }));
       const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, beforeFetch: async () => {
-        const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1 WHERE id=? AND openai_calls<2
+        const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1 WHERE id=? AND openai_calls<${openAiCallLimitSql('ai_jobs')}
           AND status='leased' AND lease_token_sha256=? AND ?=1
+          ${openingStillCurrent}
           ${checkPlan ? 'AND ' + dailyContextMatchesSql : ''}`)
           .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...(checkPlan ? dailyContextBindings(active.learning_day) : [])).run();
         if (!counted.meta.changes) {
           await checkPlan?.();
-          throw new Error('Đã hết giới hạn 2 lần gọi hoặc quyền sử dụng đã thay đổi.');
+          const error = new Error('Sổ hoặc quyền chạy vừa thay đổi, hay đã hết số lượt gọi.');
+          // No reservation was recorded by this attempt. The fail handler retries
+          // only a job whose counters still confirm that no model call was made.
+          throw openingStillCurrent ? Object.assign(error, { retryable: true }) : error;
         }
       } });
       const snapshot = JSON.parse(active.context_snapshot!);
@@ -222,7 +234,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
             fetcher, db, id, speechJobLimit(env.OPENAI_SPEECH_MAX_PER_JOB), async () => {
               if (env.OPENAI_ENABLED !== 'true') throw new Error('OpenAI hiện đã tắt.');
               await checkPlan?.();
-            });
+            }, bucket);
           } catch (error) {
             if (error instanceof DailyContextChanged) throw error;
             if (error instanceof QueueAudioError && ['speech_call_limit', 'speech_job_limit'].includes(error.diagnostic.code)) speechLimit = true;
@@ -292,23 +304,29 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
 
 export async function redispatchOpenAi(env: Cloudflare.Env, now: Date) {
   if (!env.DB) return;
-  await failExpiredOpenAiJobs(env.DB, now);
-  await recoverCalibrationJobs(env.DB, env, now);
-  if (!env.AI_QUEUE || !env.OPENAI_API_KEY || env.OPENAI_ENABLED !== 'true') return;
-  const { results } = await env.DB.prepare(
-    `SELECT id FROM ai_jobs
-      WHERE EXISTS(SELECT 1 FROM subjects WHERE id=ai_jobs.subject_id)
-      AND expires_at>? AND updated_at<=?
-      AND (status='queued' OR (status='leased' AND lease_client_id=? AND lease_expires_at<=? AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)))
-      AND (trigger<>'deferred' OR purpose IN ('initial','submission','recheck'))
-      ORDER BY priority DESC, created_at, id LIMIT 10`,
-  ).bind(now.toISOString(), new Date(now.getTime() - 120000).toISOString(),
-    client.id, now.toISOString()).all<{ id: string }>();
-  for (const job of results) await env.AI_QUEUE.send({ jobId: job.id });
-  const {results:turns}=await env.DB.prepare(`SELECT t.id FROM tutor_turns t JOIN learning_lessons l ON l.id=t.lesson_id
-    JOIN learner_settings s ON s.user_id=t.learner_id JOIN lesson_items i ON i.lesson_id=t.lesson_id AND i.item_id=t.item_id
-    WHERE EXISTS(SELECT 1 FROM subjects WHERE id=l.subject_id) AND s.tutor_enabled=1 AND l.completed_at IS NULL
-    AND i.flag IS NOT 'item_void' AND ((t.status='queued' AND t.created_at<=?) OR (t.status='streaming' AND t.lease_expires_at<=?))
-    ORDER BY t.created_at LIMIT 10`).bind(new Date(now.getTime()-120000).toISOString(),now.toISOString()).all<{id:string}>();
-  for (const turn of turns) await env.AI_QUEUE.send({tutorTurnId:turn.id});
+  const linked = dispatchLinkedAssessment(env.DB, env).catch(() => console.error('Linked assessment dispatch tick failed.'));
+  try {
+    await failExpiredOpenAiJobs(env.DB, now);
+    await recoverCalibrationJobs(env.DB, env, now);
+    if (!env.AI_QUEUE || !env.OPENAI_API_KEY || env.OPENAI_ENABLED !== 'true') return;
+    const { results } = await env.DB.prepare(
+      `SELECT id FROM ai_jobs
+        WHERE EXISTS(SELECT 1 FROM subjects WHERE id=ai_jobs.subject_id)
+        AND NOT EXISTS(SELECT 1 FROM assessment_work w WHERE w.job_id=ai_jobs.id AND w.phase='linked')
+        AND expires_at>? AND updated_at<=?
+        AND (status='queued' OR (status='leased' AND lease_client_id=? AND lease_expires_at<=? AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)))
+        AND (trigger<>'deferred' OR purpose IN ('initial','submission','recheck'))
+        ORDER BY priority DESC, created_at, id LIMIT 10`,
+    ).bind(now.toISOString(), new Date(now.getTime() - 120000).toISOString(),
+      client.id, now.toISOString()).all<{ id: string }>();
+    for (const job of results) await env.AI_QUEUE.send({ jobId: job.id });
+    const {results:turns}=await env.DB.prepare(`SELECT t.id FROM tutor_turns t JOIN learning_lessons l ON l.id=t.lesson_id
+      JOIN learner_settings s ON s.user_id=t.learner_id JOIN lesson_items i ON i.lesson_id=t.lesson_id AND i.item_id=t.item_id
+      WHERE EXISTS(SELECT 1 FROM subjects WHERE id=l.subject_id) AND s.tutor_enabled=1 AND l.completed_at IS NULL
+      AND i.flag IS NOT 'item_void' AND ((t.status='queued' AND t.created_at<=?) OR (t.status='streaming' AND t.lease_expires_at<=?))
+      ORDER BY t.created_at LIMIT 10`).bind(new Date(now.getTime()-120000).toISOString(),now.toISOString()).all<{id:string}>();
+    for (const turn of turns) await env.AI_QUEUE.send({tutorTurnId:turn.id});
+  } finally {
+    await linked;
+  }
 }

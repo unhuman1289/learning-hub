@@ -106,19 +106,21 @@ test('passphrase gate: form, wrong passphrase, and a signed house cookie', async
 test('profiles: create, list, hide; the manage PIN is optional', async () => {
   const db = memoryDb();
   assert.deepEqual(await listProfiles(db), []);
-  const a = await createProfile(db, { displayName: 'Vũ', role: 'adult', avatar: '🦊' });
-  const b = await createProfile(db, { displayName: 'Ếch', role: 'child', avatar: '🐸' });
+  const a = await createProfile(db, { displayName: 'Vũ', avatar: '🦊' });
+  const b = await createProfile(db, { displayName: 'Ếch', avatar: '🐸' });
   assert.match(a.id, /^prf_[a-f0-9]{20}$/);
   assert.deepEqual(
-    (await listProfiles(db)).map((p) => [p.displayName, p.role, p.avatar]),
+    (await listProfiles(db)).map((p) => [p.displayName, p.avatar]),
     [
-      ['Vũ', 'adult', '🦊'],
-      ['Ếch', 'child', '🐸'],
+      ['Vũ', '🦊'],
+      ['Ếch', '🐸'],
     ],
   );
-  await assert.rejects(createProfile(db, { displayName: '', role: 'adult' }), /1–40/);
-  await assert.rejects(createProfile(db, { displayName: 'X', role: 'admin' }), /người lớn hoặc trẻ em/);
-  await assert.rejects(createProfile(db, { displayName: 'X', role: 'adult', avatar: '<script>' }), /một emoji/);
+  await assert.rejects(createProfile(db, { displayName: '' }), /1–40/);
+  const attemptedAdmin = await createProfile(db, { displayName: 'X', role: 'admin' });
+  assert.equal(db.sqlite.prepare('SELECT role FROM user WHERE id=?').get(attemptedAdmin.id).role, 'learner');
+  await archiveProfile(db, attemptedAdmin.id);
+  await assert.rejects(createProfile(db, { displayName: 'X', avatar: '<script>' }), /một emoji/);
   await archiveProfile(db, b.id);
   assert.deepEqual(
     (await listProfiles(db)).map((p) => p.id),
@@ -149,7 +151,7 @@ test('legacy accounts only appear or can be selected when explicitly included', 
 
 test('profile emoji supports joined sequences, flags, and clearing without changing learner settings', async () => {
   const db = memoryDb();
-  const child = await createProfile(db, { displayName: 'Học thử', role: 'child', avatar: '👩🏽‍💻' });
+  const child = await createProfile(db, { displayName: 'Học thử', avatar: '👩🏽‍💻' });
   assert.equal(child.avatar, '👩🏽‍💻');
   const read = () => db.sqlite.prepare('SELECT role, display_name, daily_target_minutes, avatar FROM learner_settings WHERE user_id=?').get(child.id);
   const before = { ...read() };

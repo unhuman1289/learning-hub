@@ -9,24 +9,51 @@ import { prepareJobStates } from '../../learner-model/job-state.ts';
 import type { ValidationIssue } from './plan.ts';
 import { checkGradeEvidence } from './evidence.ts';
 import { matchRubricScores, rubricIssues } from './rubric.ts';
+import { latestPendingAttemptSql, mustUseLatestAssessmentSql } from '../assessment-status.ts';
 import { promptHash } from '../../lesson-v2/store.ts';
 export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessContext, result: AssessResult, token: string, now: Date) {
   const errors: ValidationIssue[] = [],
     statements: ReturnType<EvidenceDb['prepare']>[] = [],
+    gradeWrites: ReturnType<EvidenceDb['prepare']>[] = [],
     gradeIds: string[] = [],
     skillIds = new Set<string>();
   const issue = (path: string, code: string, message: string) => errors.push({ path, code, message });
   const gate = 'EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)';
-  const all = context.attempts,
-    open = all.filter((a) => !a.autoGrade),
-    seen = new Set<string>();
   let checks = 0;
   const original = await db
-    .prepare('SELECT payload FROM learning_lessons WHERE id=? AND user_id=?')
-    .bind(context.lesson.lessonId, job.learner_id)
-    .first<{ payload: string }>();
-  const appended = JSON.parse(original!.payload),
-    checkIds = new Set<string>();
+    .prepare(`SELECT payload,EXISTS(SELECT 1 FROM submissions s
+      WHERE s.id=?3 AND s.learner_id=?2 AND s.lesson_id=l.id
+        AND (${mustUseLatestAssessmentSql('s','l.subject_id','?1')})) AS legacy_adopted
+      FROM learning_lessons l WHERE id=?4 AND user_id=?2`)
+    .bind(job.id, job.learner_id, job.ref_id, context.lesson.lessonId)
+    .first<{ payload: string; legacy_adopted: number }>();
+  const appended = JSON.parse(original!.payload), checkIds = new Set<string>();
+  const latestOnly = !!original!.legacy_adopted;
+  const liveAnswers = new Map<string, string>();
+  let changed = false;
+  if (latestOnly && context.attempts.length) {
+    const { results: latest = [] } = await db.prepare(`SELECT a.id,a.answer FROM attempts a
+      WHERE a.id IN (SELECT value FROM json_each(?)) AND a.learner_id=? AND a.submission_id=?
+        AND (${latestPendingAttemptSql('a')})`)
+      .bind(JSON.stringify(context.attempts.map(a=>a.attemptId)), job.learner_id, job.ref_id).all<{id:string;answer:string}>();
+    for (const row of latest) liveAnswers.set(row.id, row.answer);
+    const obsolete = new Set(context.attempts.filter(a=>!liveAnswers.has(a.attemptId)).map(a=>a.attemptId));
+    changed = obsolete.size > 0;
+    if (changed) {
+      const current = context.attempts.filter(a=>!obsolete.has(a.attemptId));
+      const skills = new Set(current.flatMap(a=>a.skills));
+      context = { ...context, attempts: current };
+      result = {
+        ...result,
+        grades: result.grades.filter(g=>!obsolete.has(g.attemptId)),
+        diagnosis: result.diagnosis.filter(d=>!obsolete.has(d.attemptId)),
+        masteryProposals: result.masteryProposals.filter(p=>!p.evidenceAttemptIds.some(id=>obsolete.has(id))),
+        errorPatternUpdates: result.errorPatternUpdates.filter(p=>!p.evidenceAttemptIds.some(id=>obsolete.has(id))),
+        reviewProposals: result.reviewProposals.filter(p=>skills.has(p.skillId)),
+      };
+    }
+  }
+  const all = context.attempts, open = all.filter(a=>!a.autoGrade), seen = new Set<string>();
   if (result.recheckDecision || job.purpose === 'recheck')
     issue('/recheckDecision', 'unknown_reference', 'Luồng phản đối/chấm lại được triển khai ở H6; không sửa grade hiện tại bằng job submission.');
   for (const [index, g] of result.grades.entries()) {
@@ -42,11 +69,15 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
       issue(path, 'auto_grade_locked', 'Không sửa điểm chấm tự động.');
       continue;
     }
-    const current = await db
-      .prepare('SELECT status,current_grade_id,answer FROM attempts WHERE id=? AND learner_id=?')
-      .bind(a.attemptId, job.learner_id)
-      .first<{ status: string; current_grade_id: string | null; answer: string }>();
-    if (!current || current.status !== 'pending' || current.current_grade_id) {
+    let answer = liveAnswers.get(a.attemptId);
+    if (!latestOnly) {
+      const current = await db
+        .prepare('SELECT status,current_grade_id,answer FROM attempts WHERE id=? AND learner_id=?')
+        .bind(a.attemptId, job.learner_id)
+        .first<{status:string;current_grade_id:string|null;answer:string}>();
+      if (current?.status === 'pending' && !current.current_grade_id) answer = current.answer;
+    }
+    if (answer === undefined) {
       issue(path, 'unknown_reference', 'Câu đã thay đổi hoặc không còn chờ chấm.');
       continue;
     }
@@ -56,10 +87,14 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     )
       issue(path, 'privacy', 'Lời phê có thể chứa định danh.');
     const solutionSeen = appended.gradingMode === 'whole-lesson' && a.support === 'solution';
-    errors.push(...rubricIssues(g, a, path));
+    const rubricErrors = rubricIssues(g, a, path);
+    if (rubricErrors.length) {
+      errors.push(...rubricErrors);
+      continue;
+    }
     if (g.errors.filter(e => e.category === 'extra').length > 2)
       issue(path + '/errors', 'schema', 'Tối đa hai lỗi ngoài rubric.');
-    const evidence = checkGradeEvidence(g, current.answer, a.attachments.some((img) => !img.expired));
+    const evidence = checkGradeEvidence(g, answer, a.attachments.some((img) => !img.expired));
     if (evidence.invalid)
       issue(path + '/errors', 'schema', 'Trích dẫn bằng chứng phải có thật trong câu trả lời văn bản.');
     for (const e of g.errors) {
@@ -74,10 +109,11 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     const id = 'gr_' + crypto.randomUUID().replaceAll('-', '').slice(0, 20);
     gradeIds.push(id);
     // Current-grade NULL is rechecked in the same batch: an older lease cannot replace a new grade.
-    statements.push(
+    gradeWrites.push(
       db
         .prepare(
-          `INSERT INTO grades(id,attempt_id,grader,job_id,result,score,rubric_scores,feedback,correction,errors,created_at) SELECT ?,?,'ai',?,?,?,?,?,?,?,? WHERE ${gate} AND EXISTS(SELECT 1 FROM attempts WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL)`,
+          `INSERT INTO grades(id,attempt_id,grader,job_id,result,score,rubric_scores,feedback,correction,errors,created_at) SELECT ?,?,'ai',?,?,?,?,?,?,?,? WHERE ${gate} AND EXISTS(SELECT 1 FROM attempts a WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL
+          ${latestOnly ? 'AND (' + latestPendingAttemptSql('a') + ')' : ''})`,
         )
         .bind(
           id,
@@ -85,7 +121,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
           job.id,
           solutionSeen ? 'incorrect' : g.result,
           solutionSeen ? 0 : g.score,
-          JSON.stringify(solutionSeen ? [] : matchRubricScores(g, a)),
+          JSON.stringify(solutionSeen || !g.rubricScores.length ? [] : matchRubricScores(g, a)!.map(({score}) => score)),
           solutionSeen ? 'Đã xem lời giải. ' + evidence.feedback : evidence.feedback,
           g.correction,
           JSON.stringify(solutionSeen ? [] : evidence.errors),
@@ -96,7 +132,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
           job.learner_id,
         ),
     );
-    statements.push(
+    gradeWrites.push(
       db
         .prepare(
           `UPDATE attempts SET status='graded',current_grade_id=? WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL AND EXISTS(SELECT 1 FROM grades WHERE id=?) AND ${gate}`,
@@ -219,22 +255,31 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
   for (const p of result.errorPatternUpdates)
     if (!context.openErrorPatterns.some((e) => e.patternId === p.patternId) || p.evidenceAttemptIds.some((id) => !evidenceIds.has(id)))
       issue('/errorPatternUpdates', 'unknown_reference', 'Mẫu lỗi/bằng chứng ngoài ngữ cảnh.');
-  statements.push(
-    db
-      .prepare(
-        `UPDATE submissions SET status=CASE WHEN EXISTS(SELECT 1 FROM attempts WHERE submission_id=submissions.id AND status='pending') THEN 'deferred' ELSE 'graded' END,graded_at=? WHERE id=? AND learner_id=? AND ${gate}`,
-      )
-      .bind(now.toISOString(), job.ref_id, job.learner_id, job.id, token),
-  );
+  const updateSubmission = db.prepare(
+    `UPDATE submissions SET status=CASE WHEN EXISTS(SELECT 1 FROM attempts WHERE submission_id=submissions.id AND status='pending') THEN 'deferred' ELSE 'graded' END,graded_at=? WHERE id=? AND learner_id=? AND ${gate}`,
+  ).bind(now.toISOString(), job.ref_id, job.learner_id, job.id, token);
   const state = errors.length ? { statements: [], guards: [], clipped: [] } : await prepareJobStates(db, job, context, result, token, now);
   return {
     errors,
-    statements: [...statements, ...state.statements, roadmapProgressWrite(db,job.learner_id,context.lesson.lessonId,now,gate,[job.id,token])],
+    statements: [...gradeWrites, ...statements, updateSubmission, ...state.statements, roadmapProgressWrite(db,job.learner_id,context.lesson.lessonId,now,gate,[job.id,token])],
     gradeIds,
     skillIds: [...skillIds],
     stateGuards: state.guards,
     clipped: state.clipped,
     lessonGuard: checks ? { id: context.lesson.lessonId, payload: original!.payload } : null,
-    attemptGuards: result.grades.map((g) => g.attemptId),
+    latestOnly, omitStaleSummary: changed, attemptGuards: result.grades.map((g) => g.attemptId),
+    lateSupersession: latestOnly && result.grades.length ? {
+      attemptIds: result.grades.map(grade => grade.attemptId),
+      writes: [...gradeWrites, updateSubmission, db.prepare(`INSERT INTO submission_skill_work
+        (submission_id,skill_id,learner_id,lesson_id,due_at)
+        SELECT DISTINCT a.submission_id,sk.id,a.learner_id,a.lesson_id,?
+        FROM attempts a JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id AND g.job_id=?
+        JOIN json_each(a.skill_ids) keys JOIN skills sk
+          ON sk.id=keys.value AND sk.learner_id=a.learner_id AND sk.subject_id=a.subject_id
+        WHERE a.submission_id=? AND a.learner_id=? AND ${gate}
+        ON CONFLICT(submission_id,skill_id) DO UPDATE SET
+          generation=excluded.generation,due_at=min(submission_skill_work.due_at,excluded.due_at)`)
+        .bind(Math.floor(now.getTime()/1000), job.id, job.ref_id, job.learner_id, job.id, token)],
+    } : null,
   };
 }

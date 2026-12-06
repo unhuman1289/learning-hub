@@ -1,8 +1,10 @@
 import { accessSync, statSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import '../../scripts/wrangler-env.mjs';
-import { ASSISTED_LESSONS, AUDIO, LISTENING_LESSON, VOICE_HASHES } from './fixtures/listening.mjs';
+import { ASSISTED_LESSONS, AUDIO, DICTATION_RETRY_LESSON, LISTENING_LESSON, VOICE_HASHES } from './fixtures/listening.mjs';
 import { runLocalD1 } from '../../scripts/local-db.mjs';
+import { practiceTopic } from '../../lib/speaking/contracts.ts';
+import { berlinDay } from '../../lib/daily-policy.ts';
 
 const state = process.env.LEARNING_HUB_DEMO_STATE;
 if (!state?.startsWith('.wrangler/e2e-')) throw new Error('Expected an isolated local E2E database.');
@@ -14,6 +16,44 @@ runLocalD1(['execute', 'learning-hub', '--command', `
  INSERT OR IGNORE INTO ai_control_initialization(id,initialized_at) VALUES(1,'2026-01-01T00:00:00Z');
 `]);
 if (process.env.E2E_TUTOR === '1') process.env.E2E_AI_CONTROLS='1';
+if (process.env.E2E_SPEAKING === '1') {
+  const day=berlinDay();
+  runLocalD1(['execute','learning-hub','--command',`
+    INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
+      VALUES('sub_99999999999999999999','demo-ech','Sổ Quan thoại thử','skill','active','language','zh-CN','demo-ech','t','t');
+    INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,language_plan)
+      VALUES('job_77777777777777777777','plan','daily','scheduled','demo-ech','sub_99999999999999999999','${day}',40,'succeeded','synthetic-e2e-mandarin','t','t','2099',1);
+    INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+      VALUES('la_77777777777777777777','demo-ech','sub_99999999999999999999','${day}','speak','job_77777777777777777777',
+        '${JSON.stringify(practiceTopic('zh-CN'))}',5,'t');
+  `]);
+}
+if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
+  const day=berlinDay();
+  runLocalD1(['execute','learning-hub','--command',`
+    INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
+      VALUES('sub_88888888888888888888','demo-adult','Sổ Đức thử','reading','active','language','de-DE','demo-adult','t','t');
+    INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,language_plan)
+      VALUES('job_88888888888888888888','plan','daily','scheduled','demo-adult','sub_88888888888888888888','${day}',40,'succeeded','synthetic-e2e-language','t','t','2099',1);
+    INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
+      VALUES('job_99999999999999999999','plan','request','on_demand','demo-adult','sub_88888888888888888888','${day}',60,'queued','synthetic-e2e-preparing','t','t','2099');
+    INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,origin_job_id,language_skill,est_minutes)
+      SELECT 'les_88888888888888888888',user_id,'sub_88888888888888888888',
+        json_set(payload,'$.contract','lesson-package/3','$.knowledge',json('[]'),'$.title','Đọc thông báo thư viện'),
+        '${day}',updated,'3',template,'new','primary','job_88888888888888888888','read',15
+      FROM learning_lessons WHERE id='les_00000000000000000007';
+    INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at)
+      SELECT 'les_88888888888888888888',item_id,learner_id,'sub_88888888888888888888',stage,activity,input_kind,skill_ids,
+        difficulty,auto_gradable,prompt_hash,origin,payload,created_at
+      FROM lesson_items WHERE lesson_id='les_00000000000000000007';
+    INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,reader_lesson_id,est_minutes,created_at)
+      VALUES('la_88888888888888888888','demo-adult','sub_88888888888888888888','${day}','read','job_88888888888888888888','les_88888888888888888888',15,'t');
+    INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+      VALUES('la_99999999999999999999','demo-adult','sub_88888888888888888888','${day}','speak','job_88888888888888888888',
+        '${process.env.E2E_SPEAKING === '1' ? JSON.stringify(practiceTopic('de-DE'))
+          : '{"locale":"de-DE","title":"Đổi giờ hẹn","situation":"Cuộc hẹn với thư viện","learnerRole":"Người đặt hẹn","partnerRole":"Nhân viên thư viện","goal":"Nêu yêu cầu và xác nhận giờ hẹn","criteria":["Nêu yêu cầu","Xác nhận giờ"],"maxSeconds":300}'}',5,'t');
+  `]);
+}
 // The fixture starts with several open lessons. Give the fake runner room for one more.
 runLocalD1(['execute', 'learning-hub', '--command',
   "UPDATE learner_settings SET daily_target_minutes=120 WHERE user_id='demo-ech'"]);
@@ -41,7 +81,12 @@ if (process.env.E2E_LISTENING === '1') {
     `('${hash}','de-DE',1,'{}',${duration},${statSync(fixture).size},'${key}','e2e','2026-11-15T00:00:00Z')`;
   const rows = [asset(f, voices.f), asset(m, voices.m), asset(next, voices.f)];
   const audio = { ...AUDIO, hashF: f, hashM: m, durationMs: voices.f.duration };
-  const assistedLessons = ASSISTED_LESSONS.map(({ id, mode, level }) => `
+  const listeningLessons = [...ASSISTED_LESSONS, { id: DICTATION_RETRY_LESSON, mode: 'whole-lesson' }];
+  const preparedLessons = listeningLessons.map(({ id, mode, level }) => {
+    const dictation = id === DICTATION_RETRY_LESSON;
+    const key = quote({ type: 'dictation', text: 'Guten Morgen.', ignore: ['case', 'punctuation'] });
+    const item = dictation ? `json_set(json_remove(payload, '$.rubric'), '$.key', json(${key}), '$.solution', 'Guten Morgen.')` : 'payload';
+    return `
     INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot)
       SELECT '${id}',user_id,subject_id,json_patch(json_set(payload,
         '$.items',json_array(json_extract(payload,'$.items[0]')),'$.stages[0].itemIds',json('["i1"]')),
@@ -51,9 +96,10 @@ if (process.env.E2E_LISTENING === '1') {
     INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,
       auto_gradable,prompt_hash,origin,payload,created_at,stimulus,audio_hash_f,audio_hash_m)
       SELECT '${id}',item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,
-        auto_gradable,prompt_hash,origin,json_set(payload,'$.audio.maxPlays',${level === 'slow' ? 2 : 1}),created_at,stimulus,audio_hash_f,audio_hash_m
+        ${dictation ? '1' : 'auto_gradable'},prompt_hash,origin,json_set(${item},'$.audio.maxPlays',${level === 'extra' ? 1 : 2}),created_at,stimulus,audio_hash_f,audio_hash_m
       FROM lesson_items WHERE lesson_id='${LISTENING_LESSON}' AND item_id='i1';
-  `);
+    `;
+  });
   runLocalD1(['execute', 'learning-hub', '--command', `
     INSERT INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
       VALUES ${rows.join(',')};
@@ -63,7 +109,7 @@ if (process.env.E2E_LISTENING === '1') {
     UPDATE lesson_items SET stimulus='audio',audio_hash_f='${next}',audio_hash_m='${m}',
       payload=json_set(payload,'$.audio',json(${quote({ ...audio, hashF: next })}))
       WHERE lesson_id='${LISTENING_LESSON}' AND item_id='i2';
-    ${assistedLessons.join('\n')}
+    ${preparedLessons.join('\n')}
   `]);
 }
 const child = spawn(process.execPath, ['scripts/dev-profiles.mjs'], { stdio: 'inherit' });

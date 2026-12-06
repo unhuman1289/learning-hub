@@ -2,11 +2,18 @@ declare namespace Cloudflare {
   interface Env {
     APP_ENV?:string;
     AI_JOBS_DAILY_CAP?:string;
+    ASSESSMENT_ADMISSION_PAUSED?:string;
     ADAPTIVE_PILOT_SUBJECT_ID?:string;
     AI_COST_ALERT_USD?:string;
     AI_PRICE_TABLE?:string;
     AI_QUEUE?:Queue;
     OPENAI_API_KEY?: string;
+    SPEAKING_ENABLED?: string;
+    SPEAKING_PRIVACY_VERIFIED?: string;
+    SPEAKING_ENDPOINT_ZDR_VERIFIED?: string;
+    SPEAKING_PER_LEARNER?: string;
+    SPEAKING_PER_DAY?: string;
+    SPEAKING_ROOM?: DurableObjectNamespace;
     OPENAI_SPEECH_MAX_PER_JOB?: string;
     HOUSEHOLD_LIMITER?: RateLimit;
     OPENAI_ENABLED?: string;

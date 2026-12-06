@@ -3,7 +3,8 @@ import { openAiGermanVoices } from '../../audio/openai-voices.ts';
 import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
 import {applyRoadmapChanges,listSteps} from '../../roadmap/store.ts';
 import { RoadmapChangeError } from '../../roadmap/changes.ts';
-import { listeningLanguage } from '../../subjects/item-kinds.ts';
+import { intentMatchesFramework, isClassifiedOpening, normalizeNotebookIntent } from '../../subjects/intent.ts';
+import { itemPolicy, listeningLanguage } from '../../subjects/item-kinds.ts';
 import {frameworkFor,inferFramework} from '../../roadmap/frameworks.ts';
 import {checkRoadmapLesson,guardRoadmapIntroduction,openRoadmapStep} from '../../roadmap/lesson.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
@@ -24,8 +25,14 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     applyGuards: ReturnType<EvidenceDb['prepare']>[] = [],
     outcomes: { subjectId: string; status: string; lessonIds: string[]; reason: string }[] = [];
   const issue = (path: string, code: string, message: string) => errors.push({ path, code, message });
+  if (result.languagePlan || context.languagePlan) {
+    issue('/languagePlan','language_protocol','Lượt này dùng hợp đồng giao bài đơn.');
+    return { errors, statements, guards:applyGuards, outcomes, savedIds:[] };
+  }
   const ids = result.subjects.map((s) => s.subjectId),
     expected = context.subjects.map((s) => s.subjectId);
+  if (isClassifiedOpening(job) && (context.subjects.length !== 1 || context.subjects[0]?.subjectId !== job.subject_id || !context.subjects[0].opening))
+    issue('/subjects', 'notebook_intent', 'Lượt này cần một sổ đang chờ mở.');
   if (ids.length !== new Set(ids).size || ids.length !== expected.length || expected.some((id) => !ids.includes(id)))
     issue('/subjects', 'unknown_reference', 'Mỗi sổ trong ngữ cảnh phải xuất hiện đúng một lần.');
   const extra = await prepareExplorations(db, job, context, result, token, now, issue, audioBucket);
@@ -50,9 +57,9 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       continue;
     }
     const current = await db
-      .prepare('SELECT revision,status,system_kind,framework,legacy_track FROM subjects WHERE id=? AND learner_id=?')
+      .prepare('SELECT revision,status,system_kind,framework,legacy_track,setup_protocol FROM subjects WHERE id=? AND learner_id=?')
       .bind(s.subjectId, job.learner_id)
-      .first<{ revision: number; status: string; system_kind: string | null; framework: string | null; legacy_track: string | null }>();
+      .first<{ revision: number; status: string; system_kind: string | null; framework: string | null; legacy_track: string | null; setup_protocol: number }>();
     const useSubmission = job.purpose === 'daily' && (current?.legacy_track === null || !!job.adaptive);
     const snapshotSql = primarySnapshotSql(useSubmission);
     const slot = await db.prepare(snapshotSql).bind(job.learner_id, s.subjectId).first<{ id: string }>();
@@ -63,6 +70,10 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       s.expectedOpenPrimaryLessonId !== c.slot.openPrimaryLessonId ||
       (slot?.id ?? null) !== s.expectedOpenPrimaryLessonId
     ) {
+      if (c.opening) {
+        issue(path, 'notebook_intent_stale', 'Sổ vừa thay đổi. Lượt này chưa lưu bài đầu tiên.');
+        continue;
+      }
       // Only a dropped primary/review lesson is stale; a subject this result leaves untouched (e.g. a request job whose
       // lesson comes through explorations) is simply not acted on.
       const dropped = Boolean(s.primaryLesson || s.reviewSet);
@@ -84,6 +95,19 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       }
     }
     const setup = s.notebookSetup;
+    const intent = setup?.intent && normalizeNotebookIntent(setup.intent);
+    const classifiedOpening = job.purpose === 'initial' && current.setup_protocol === 2;
+    if (classifiedOpening !== Boolean(c.opening) || classifiedOpening !== Boolean(intent) ||
+        (classifiedOpening && (!modern || current.status !== 'setup' || !setup?.framework || s.action !== 'assign'))) {
+      issue(path + '/notebookSetup/intent', 'notebook_intent', 'Sổ cần phân loại hợp lệ cùng bài đầu tiên.');
+      continue;
+    }
+    const lockedFramework = classifiedOpening && current.framework ? JSON.parse(current.framework) as ReturnType<typeof frameworkFor> : null;
+    if (intent && setup?.framework && (!intentMatchesFramework(intent, setup.framework.key) ||
+        (lockedFramework && lockedFramework.key !== setup.framework.key))) {
+      issue(path + '/notebookSetup/framework', 'notebook_intent', 'Chuẩn học cần khớp với mục tiêu và cài đặt của sổ.');
+      continue;
+    }
     if (setup && (job.purpose !== 'initial' || current.status !== 'setup' ||
         s.action !== 'assign' || !(s.roadmap || s.openingSteps) || s.primaryLesson?.kind !== 'diagnostic'))
       issue(path + '/notebookSetup', 'schema', 'Chỉ điền thiết lập cho sổ mới cùng lộ trình và bài đầu tiên.');
@@ -195,7 +219,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     statements.push(
       db
         .prepare(
-          `UPDATE subjects SET revision=revision+1,progress_summary=?,progress_updated_at=?,updated_at=?,status=CASE WHEN status='setup' THEN 'active' ELSE status END WHERE id=? AND learner_id=? AND revision=? ${context.adaptive && s.primaryLesson ? "AND status='active' AND system_kind IS NOT 'explore'" : ''} AND coalesce((${snapshotSql}),'')=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?) ${sqlEligibility}`,
+          `UPDATE subjects SET revision=revision+1,progress_summary=?,progress_updated_at=?,updated_at=?,status=${classifiedOpening ? "'setup'" : "CASE WHEN status='setup' THEN 'active' ELSE status END"} WHERE id=? AND learner_id=? AND revision=? ${context.adaptive && s.primaryLesson ? "AND status='active' AND system_kind IS NOT 'explore'" : ''} AND coalesce((${snapshotSql}),'')=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?) ${sqlEligibility}`,
         )
         .bind(
           s.progressSummary,
@@ -263,9 +287,13 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
         );
     }
     const selected = initial || (task === 'replan' && !deferReplan)
-      ? (setup?.framework ? frameworkFor(setup.framework,c.title,c.goal,c.curriculum) : inferFramework(c.title,c.goal,c.curriculum))
+      ? (setup?.framework
+        ? lockedFramework ?? (classifiedOpening
+          ? frameworkFor(setup.framework, setup.framework.levelFrom ?? '', '', '')
+          : frameworkFor(setup.framework,c.title,c.goal,c.curriculum))
+        : inferFramework(c.title,c.goal,c.curriculum))
       : undefined;
-    const stepFramework = current.framework ? c.framework?.key : selected?.key ?? c.framework?.key;
+    const stepFramework = current.framework && !classifiedOpening ? c.framework?.key : selected?.key ?? c.framework?.key;
     const language = listeningLanguage(stepFramework);
     const requireListening = ttsSubjectIds.includes(s.subjectId) && !!language && Object.hasOwn(openAiGermanVoices, language);
     let resultingSteps: Awaited<ReturnType<typeof listSteps>>|undefined;
@@ -301,11 +329,13 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     ] as const) {
       if (!packageInput) continue;
       const listening = context.adaptive?.listening;
-      const draftIssues = listeningIssues(packageInput.items, listening, c.framework?.key);
+      const validationFramework = classifiedOpening ? stepFramework : c.framework?.key;
+      const itemKinds = c.opening && !c.opening.explicitItemKinds ? itemPolicy(validationFramework).kinds : c.limits.itemKinds;
+      const draftIssues = listeningIssues(packageInput.items, listening, validationFramework);
       for (const problem of draftIssues) issue(path + '/' + field + problem.path, problem.code, problem.message);
       if (draftIssues.length) continue;
       const audio = await resolveLessonAudio(db, packageInput, context.tts, audioBucket);
-      const checked = validateLessonPackage(audio.lesson, { listening, maxDifficulty: context.adaptive?.difficulty?.max ?? c.limits.maxDifficulty, minDifficulty: context.adaptive?.difficulty?.min, sensitivity: c.sensitivity, subjectTitle:c.title, frameworkKey:c.framework?.key, itemKinds:c.limits.itemKinds, aiSizes: true, adaptive: !!context.adaptive });
+      const checked = validateLessonPackage(audio.lesson, { listening, maxDifficulty: context.adaptive?.difficulty?.max ?? c.limits.maxDifficulty, minDifficulty: context.adaptive?.difficulty?.min, sensitivity: c.sensitivity, subjectTitle:c.title, frameworkKey:validationFramework, itemKinds, aiSizes: true, adaptive: !!context.adaptive });
       for (const e of checked.issues) issue(path + '/' + field + e.path, e.code, e.message);
       if (!checked.lesson) continue;
       if(modern&&checked.lesson.template==='reading'&&context.knowledge?.missingForStepIds?.includes(context.adaptive?.step?.id??''))
@@ -457,10 +487,28 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
            goal=CASE WHEN goal=opening_brief THEN coalesce(nullif(?,''),goal) ELSE goal END,
            level=coalesce(nullif(level,''),?,level), curriculum=coalesce(nullif(curriculum,''),?,curriculum),
            instructions=coalesce(nullif(instructions,''),?,instructions)
+           ${intent ? ",learning_purpose=?,target_language=?,status='active'" : ''}
          WHERE id=? AND learner_id=? AND ${gate}
            AND EXISTS(SELECT 1 FROM learning_lessons WHERE origin_job_id=? AND user_id=? AND subject_id=? AND slot='primary')`,
       ).bind(setup?.template ?? null, setup?.goal?.trim() ?? null, setup?.level.trim() ?? null, setup?.curriculum.trim() ?? null, setup?.instructions.trim() ?? null,
+        ...(intent ? [intent.purpose, intent.targetLanguage] : []),
         s.subjectId, job.learner_id, ...gateValues, job.id, job.learner_id, s.subjectId));
+      if (intent) statements.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid)
+        SELECT ?,EXISTS(SELECT 1 FROM subjects n JOIN learning_lessons l
+          ON l.subject_id=n.id AND l.user_id=n.learner_id AND l.origin_job_id=? AND l.slot='primary' AND l.kind='diagnostic'
+          WHERE n.id=? AND n.learner_id=? AND n.status='active' AND n.learning_purpose=? AND n.target_language IS ?
+            AND n.revision=? AND (SELECT count(*) FROM lesson_items WHERE lesson_id=l.id)=?
+            AND json(n.framework)=json(?) AND n.topic_key IS ?
+            AND NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS(
+              SELECT 1 FROM skills sk WHERE sk.id=expected.value AND sk.subject_id=n.id AND sk.learner_id=n.learner_id
+            ))
+            AND NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS(
+              SELECT 1 FROM roadmap_steps step WHERE step.id=expected.value AND step.subject_id=n.id AND step.learner_id=n.learner_id
+            )))
+        WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
+        .bind(token+':notebook-intent',job.id,s.subjectId,job.learner_id,intent.purpose,intent.targetLanguage,
+          s.expectedRevision+1,s.primaryLesson.items.length,JSON.stringify(selected),selected?.topicKey ?? null,
+          JSON.stringify(added.map(skill=>keyMap.get(skill.key))), JSON.stringify(resultingSteps?.map(step=>step.id) ?? []),job.id,token));
     }
     for (const r of s.requestsHandled) {
       if (!c.requests.some((x) => x.requestId === r.requestId)) issue(path + '/requestsHandled', 'unknown_reference', 'Yêu cầu ngoài ngữ cảnh.');

@@ -18,12 +18,12 @@ test("notebook report scopes study, first tries and encouragement to the selecte
   overview.days[0].graded = 4;
   overview.days[7].correct = 3;
   overview.days[7].graded = 5;
-  const report = await readNotebookReport(db, "learner", "de", overview, now, "adult");
+  const report = await readNotebookReport(db, "learner", "de", overview, now);
   assert.equal(report.daysStudied, 1);
   assert.equal(report.minutes, 5);
   assert.deepEqual(report.current, { correct: 3, total: 5 });
   assert.deepEqual(report.previous, { correct: 2, total: 4 });
-  const empty = await readNotebookReport(db, "learner", "empty", await readNotebookOverview(db, "learner", "empty", null, now), now, "adult");
+  const empty = await readNotebookReport(db, "learner", "empty", await readNotebookOverview(db, "learner", "empty", null, now), now);
   assert.deepEqual([empty.daysStudied, empty.minutes, empty.current.total, empty.lessonsDone], [0, 0, 0, 0]);
   assert.deepEqual(empty.errors, []);
 });

@@ -6,16 +6,21 @@ import { parseNumericAnswer, readNumericAnswer } from '../lesson-v2/numeric.ts';
 import { gradeDictation } from './dictation.ts';
 import { normalizeText } from './normalize-text.ts';
 
+export const dictationDetailIntro = 'Nghe lại và kiểm tra những chỗ sau.';
+
 export type AutoGrade = { result: 'correct' | 'partial' | 'incorrect'; score: number; feedback: string };
-export function autoGrade(key: AnswerKey, answer: string, lang?: AudioSpec['lang']): AutoGrade {
+export function autoGrade(key: AnswerKey, answer: string, lang?: AudioSpec['lang'], showDictationCorrection = false): AutoGrade {
   if (key.type === 'dictation') {
     const grade = gradeDictation(key, answer, lang);
-    const feedback = [
-      grade.result === 'correct' ? 'Đúng.' : 'Nghe lại và kiểm tra những chỗ sau.',
+    const feedback = grade.result === 'correct' ? 'Đúng.' : showDictationCorrection ? [
+      dictationDetailIntro,
       grade.missing.length ? `Thiếu: ${grade.missing.join(', ')}.` : '',
       grade.extra.length ? `Thừa: ${grade.extra.join(', ')}.` : '',
       grade.wrong.length ? `Sai: ${grade.wrong.map(word => `${word.actual} → ${word.expected}`).join(', ')}.` : '',
-    ].filter(Boolean).join(' ');
+    ].filter(Boolean).join(' ') : [
+      'Nghe lại và kiểm tra',
+      [grade.missing.length && 'chỗ còn thiếu', grade.extra.length && 'chỗ viết thừa', grade.wrong.length && 'chỗ nghe chưa đúng'].filter(Boolean).join(', ') + '.',
+    ].join(' ');
     // Stored grades require a score between zero and one even when WER exceeds one.
     return { result: grade.result, score: Math.max(0, grade.score), feedback: feedback.slice(0, 1500) };
   }

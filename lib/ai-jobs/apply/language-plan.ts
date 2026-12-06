@@ -1,0 +1,220 @@
+import { audioColumns, resolveLessonAudio, type LessonAudio } from '../../audio/lesson.ts';
+import { containsContactDetails, containsPossibleClinicalIdentifier } from '../../automation/privacy.ts';
+import type { PlanContext, PlanResult } from '../../contracts/ai-common.ts';
+import type { LanguagePlanResult, LanguageSkill } from '../../contracts/language-plan.ts';
+import type { EvidenceDb } from '../../evidence/submit.ts';
+import { sha256Hex } from '../../hash.ts';
+import { addDays } from '../../learner-model/rules.ts';
+import { promptHash } from '../../lesson-v2/store.ts';
+import { validateLessonPackage } from '../../lesson-v2/validate.ts';
+import { practiceTopic } from '../../speaking/contracts.ts';
+import { itemPolicy } from '../../subjects/item-kinds.ts';
+import type { Job } from '../context/common.ts';
+import type { ValidationIssue } from './plan.ts';
+
+type Assignment = {
+  id: string;
+  skill: LanguageSkill;
+  readerId: string | null;
+  scenario: string | null;
+  minutes: number;
+  itemIds: string[];
+  audioRefs: [string, string, string][];
+};
+const speakingMinutes = 5;
+
+async function stableId(prefix: string, jobId: string, skill: LanguageSkill) {
+  return prefix + (await sha256Hex(jobId + ':' + skill)).slice(0,20);
+}
+
+function containsUnsafeScenario(entry: Extract<LanguagePlanResult['assignments'][number],{type:'call'}>) {
+  const {locale,maxSeconds,...words} = entry.scenario;
+  void locale;
+  void maxSeconds;
+  const text = Object.values(words).flat().join('\n');
+  return containsContactDetails(text) || containsPossibleClinicalIdentifier(text,'clinical');
+}
+
+export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult,
+  token: string, now: Date, bucket?: Pick<R2Bucket,'head'>,
+) {
+  const errors: ValidationIssue[] = [];
+  const statements: ReturnType<EvidenceDb['prepare']>[] = [];
+  const guards: ReturnType<EvidenceDb['prepare']>[] = [];
+  const planned: Assignment[] = [];
+  const language = context.languagePlan, plan = result.languagePlan, subject = context.subjects[0];
+  const issue = (path: string, code: string, message: string) => errors.push({path,code,message});
+  const ready = () => ({
+    errors,statements,guards,
+    languageOutcome: {
+      subjectId: language?.subjectId ?? job.subject_id,
+      learningDay: job.learning_day,
+      lanes: (language?.lanes ?? []).map(lane => {
+        const assignment = planned.find(entry=>entry.skill===lane.skill);
+        return {
+          skill: lane.skill,
+          status: assignment ? 'saved' : lane.available ? 'not_selected' : 'ineligible',
+          reason: assignment ? null : lane.available ? plan?.reason : lane.reason,
+          assignmentId: assignment?.id ?? null,
+          readerLessonId: assignment?.readerId ?? null,
+          ...(assignment && {artifact:{
+            scenario:assignment.scenario,itemIds:assignment.itemIds,audioRefs:assignment.audioRefs,
+          }}),
+        };
+      }),
+      reason: plan?.reason ?? '',
+    },
+  });
+  if (!language || !plan || !subject || job.purpose !== 'daily' || job.language_plan !== 1 ||
+      context.subjects.length !== 1 || subject.subjectId !== job.subject_id || plan.subjectId !== language.subjectId ||
+      subject.revision !== plan.expectedRevision || result.subjects.length || result.explorations.length) {
+    issue('/languagePlan','language_protocol','Lượt này chỉ giao bài theo kỹ năng cho đúng sổ trong ngữ cảnh.');
+    return ready();
+  }
+  if (new Set(plan.assignments.map(entry=>entry.skill)).size !== plan.assignments.length) {
+    issue('/languagePlan/assignments','language_lane','Mỗi kỹ năng chỉ nhận một bài.');
+    return ready();
+  }
+  const expertise = new Set(subject.skills.filter(skill=>skill.status!=='retired').map(skill=>skill.skillId));
+  const promptHashes = new Set<string>();
+  const gate = 'EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)';
+  const stamp = now.toISOString();
+  for (const [index,entry] of plan.assignments.entries()) {
+    const path = '/languagePlan/assignments/' + index;
+    if (!language.lanes.some(lane=>lane.skill===entry.skill && lane.available)) {
+      issue(path,'language_lane','Kỹ năng này chưa đủ điều kiện nhận bài.');
+      continue;
+    }
+    const id = await stableId('la_',job.id,entry.skill);
+    if (entry.type === 'call') {
+      if (!language.speakingLocale || entry.scenario.locale !== language.speakingLocale || containsUnsafeScenario(entry)) {
+        issue(path,'language_scenario','Kịch bản hoặc ngôn ngữ không phù hợp với sổ.');
+        continue;
+      }
+      // A completion rubric is tied to a server-defined activity, while the planner selects when Speak is useful.
+      const setting=Number.parseInt(id.at(-1)!,16)%2 ? 'community' : 'library';
+      const scenario=practiceTopic(language.speakingLocale,setting);
+      planned.push({id,skill:entry.skill,readerId:null,scenario:JSON.stringify(scenario),minutes:speakingMinutes,itemIds:[],audioRefs:[]});
+      continue;
+    }
+    let lesson = entry.lesson;
+    if (lesson.kind !== 'new') issue(path+'/lesson/kind','language_lane','Bài chính mới cần đúng loại bài.');
+    if (lesson.items.length<3 || lesson.items.length>10)
+      issue(path+'/lesson/items','size_limit','Mỗi bài theo kỹ năng có từ 3 đến 10 câu.');
+    if (entry.skill === 'read') {
+      const ids = new Set(entry.sourceIds ?? []);
+      const sources = language.readingSources.filter(source=>ids.has(source.id));
+      if (lesson.template !== 'reading' || !lesson.sections.some(section=>section.text.trim()) || lesson.sources.length ||
+        !ids.size || ids.size !== entry.sourceIds?.length || sources.length !== ids.size) {
+        issue(path+'/lesson','language_reading','Bài Đọc cần ngữ liệu và ID nguồn đã mở do Hub cấp.');
+        continue;
+      }
+      lesson = {...lesson,sources:sources.map(({title,url,readScope,retrievedAt,publishedAt})=>({title,url,readScope,retrievedAt,publishedAt}))};
+    } else if (entry.sourceIds?.length) {
+      issue(path+'/sourceIds','language_reading','Chỉ bài Đọc chọn nguồn cho lượt này.');
+    }
+    if (entry.skill === 'write' && (lesson.gradingMode !== 'whole-lesson' ||
+      !lesson.items.some(item=>(item.input==='short' || item.input==='long') && item.rubric?.length)))
+      issue(path+'/lesson/gradingMode','language_writing','Bài Viết cần câu trả lời tự nhập và rubric chấm cuối bài.');
+    const requestedAudio = lesson.items.filter(item=>item.audio);
+    if (entry.skill === 'listen'
+      ? !language.listeningLocale || !requestedAudio.length || requestedAudio.some(item=>item.audio?.lang!==language.listeningLocale)
+      : requestedAudio.length > 0) {
+      issue(path+'/lesson/items','language_audio','Asset nghe phải khớp ngôn ngữ và chỉ nằm trong bài Nghe.');
+      continue;
+    }
+    const checked = validateLessonPackage(lesson, {
+      maxDifficulty:subject.limits.maxDifficulty,sensitivity:subject.sensitivity,subjectTitle:subject.title,
+      frameworkKey:subject.framework?.key,itemKinds:subject.limits.itemKinds ?? itemPolicy(subject.framework?.key).kinds,adaptive:true,aiSizes:true,
+      ...(entry.skill==='listen' && language.listeningLocale ? {listening:{min:1,max:4},listeningLocale:language.listeningLocale} : {}),
+    });
+    if (!checked.lesson) {
+      for (const error of checked.issues) issue(path+'/lesson'+error.path,error.code,error.message);
+      continue;
+    }
+    const validated = checked.lesson;
+    const refs = [...validated.targetSkills,...validated.items.flatMap(item=>[
+      ...item.skills,...(item.rubric ?? []).flatMap(criterion=>criterion.skill ? [criterion.skill] : []),
+    ])];
+    if (refs.some(skill=>!expertise.has(skill))) issue(path+'/lesson','unknown_reference','Bài có kỹ năng ngoài sổ.');
+    const audio = requestedAudio.length ? await resolveLessonAudio(db,validated,context.tts,bucket)
+      : {lesson:validated,assets:new Map<string,LessonAudio>()};
+    if (requestedAudio.length !== audio.assets.size) {
+      issue(path+'/lesson/items','language_audio_missing','Chưa lưu đủ hai giọng cho bài Nghe.');
+      continue;
+    }
+    const readerId = await stableId('les_',job.id,entry.skill);
+    const itemHashes = await Promise.all(validated.items.map(item=>promptHash(item.prompt)));
+    for (const hash of itemHashes) {
+      if (promptHashes.has(hash)) issue(path+'/lesson/items','duplicate_item','Các bài trong lượt này có câu giống nhau.');
+      promptHashes.add(hash);
+    }
+    const itemIds = validated.items.map(item=>item.id);
+    const audioRefs: Assignment['audioRefs'] = [...audio.assets].map(([itemId,asset])=>[itemId,asset.hashF,asset.hashM]);
+    planned.push({id,skill:entry.skill,readerId,scenario:null,minutes:validated.estMinutes,itemIds,audioRefs});
+    statements.push(db.prepare(`INSERT INTO learning_lessons
+      (id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,reason,reason_refs,est_minutes,origin_job_id,language_skill)
+      SELECT ?,?,?,?,?,?,'3',?,?, 'primary',?,?,?,?,? WHERE ${gate}`)
+      .bind(readerId,job.learner_id,subject.subjectId,JSON.stringify(validated),job.learning_day,stamp,validated.template,
+        validated.kind,validated.why,JSON.stringify(validated.reasonRefs),validated.estMinutes,job.id,entry.skill,job.id,token));
+    const itemRows = validated.items.map((item,itemIndex) => {
+      const stage = validated.stages.find(stage=>stage.itemIds.includes(item.id))!.stage;
+      const [stimulus,hashF,hashM] = audioColumns(audio.assets.get(item.id));
+      return {id:item.id,stage,activity:item.activity,input:item.input,skills:item.skills,difficulty:item.difficulty,
+        autoGradable:item.key ? 1 : 0,hash:itemHashes[itemIndex],payload:item,stimulus,hashF,hashM};
+    });
+    statements.push(db.prepare(`INSERT INTO lesson_items
+      (lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at,stimulus,audio_hash_f,audio_hash_m)
+      SELECT ?,json_extract(row.value,'$.id'),?,?,json_extract(row.value,'$.stage'),json_extract(row.value,'$.activity'),
+        json_extract(row.value,'$.input'),json_extract(row.value,'$.skills'),json_extract(row.value,'$.difficulty'),
+        json_extract(row.value,'$.autoGradable'),json_extract(row.value,'$.hash'),'plan',json_extract(row.value,'$.payload'),?,
+        json_extract(row.value,'$.stimulus'),json_extract(row.value,'$.hashF'),json_extract(row.value,'$.hashM')
+      FROM json_each(?) row WHERE EXISTS(SELECT 1 FROM learning_lessons WHERE id=?) AND ${gate}`)
+      .bind(readerId,job.learner_id,subject.subjectId,stamp,JSON.stringify(itemRows),readerId,job.id,token));
+  }
+  if (planned.reduce((sum,entry)=>sum+entry.minutes,0) > language.maxMinutes)
+    issue('/languagePlan/assignments','language_minutes','Tổng phút giao bài vượt thời lượng sổ.');
+  if (promptHashes.size && await db.prepare(`SELECT 1 FROM lesson_items WHERE learner_id=? AND subject_id=? AND created_at>=?
+       AND prompt_hash IN (SELECT value FROM json_each(?)) LIMIT 1`)
+    .bind(job.learner_id,subject.subjectId,addDays(job.learning_day,-89),JSON.stringify([...promptHashes])).first())
+    issue('/languagePlan/assignments','duplicate_item','Lượt này có câu đã giao gần đây.');
+
+  const payload = JSON.stringify(planned);
+  statements.push(db.prepare(`INSERT INTO language_assignments
+    (id,learner_id,subject_id,learning_day,skill,job_id,reader_lesson_id,scenario,est_minutes,created_at)
+    SELECT json_extract(value,'$.id'),?,?,?,json_extract(value,'$.skill'),?,
+      json_extract(value,'$.readerId'),json_extract(value,'$.scenario'),json_extract(value,'$.minutes'),?
+    FROM json_each(?) WHERE ${gate}`)
+    .bind(job.learner_id,subject.subjectId,job.learning_day,job.id,stamp,payload,job.id,token));
+
+  // Check all of the chosen rows and their exact saved artifacts. This guard
+  // runs after the writes and aborts the same batch, including successful lanes.
+  statements.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid)
+    SELECT ?,
+      (SELECT count(*) FROM language_assignments WHERE job_id=? AND learner_id=? AND subject_id=? AND learning_day=?)=?
+      AND (SELECT count(*) FROM learning_lessons WHERE origin_job_id=?)=?
+      AND NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS(
+        SELECT 1 FROM language_assignments a
+        WHERE a.id=json_extract(expected.value,'$.id') AND a.job_id=? AND a.learner_id=? AND a.subject_id=? AND a.learning_day=?
+          AND a.slot='primary' AND a.skill=json_extract(expected.value,'$.skill') AND a.est_minutes=json_extract(expected.value,'$.minutes')
+          AND a.reader_lesson_id IS json_extract(expected.value,'$.readerId') AND a.scenario IS json_extract(expected.value,'$.scenario')
+          AND (a.reader_lesson_id IS NULL OR EXISTS(
+            SELECT 1 FROM learning_lessons l
+            WHERE l.id=a.reader_lesson_id AND l.user_id=a.learner_id AND l.subject_id=a.subject_id AND l.assigned_date=a.learning_day
+              AND l.language_skill=a.skill AND l.slot='primary' AND l.origin_job_id=a.job_id
+              AND (SELECT count(*) FROM lesson_items i WHERE i.lesson_id=l.id)=json_array_length(expected.value,'$.itemIds')
+              AND NOT EXISTS(SELECT 1 FROM json_each(expected.value,'$.itemIds') item WHERE NOT EXISTS(
+                SELECT 1 FROM lesson_items i WHERE i.lesson_id=l.id AND i.item_id=item.value
+                  AND i.learner_id=a.learner_id AND i.subject_id=a.subject_id
+              ))
+              AND NOT EXISTS(SELECT 1 FROM json_each(expected.value,'$.audioRefs') asset WHERE NOT EXISTS(
+                SELECT 1 FROM lesson_items i WHERE i.lesson_id=l.id AND i.item_id=json_extract(asset.value,'$[0]')
+                  AND i.audio_hash_f=json_extract(asset.value,'$[1]') AND i.audio_hash_m=json_extract(asset.value,'$[2]')
+              ))
+          ))
+      ))
+    WHERE ${gate}`)
+    .bind(token+':language-assignment',job.id,job.learner_id,subject.subjectId,job.learning_day,planned.length,job.id,planned.filter(entry=>entry.readerId).length,payload,
+      job.id,job.learner_id,subject.subjectId,job.learning_day,job.id,token));
+  return ready();
+}

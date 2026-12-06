@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { lessonPackageV3 } from "../lib/contracts/lesson-package-v3.ts";
 import { memoryDb } from "./d1-adapter.mjs";
 import { DEFAULT_LIMITS } from "../lib/subjects/sql.ts";
-import { queueSubmission } from "../lib/ai-jobs/queue.ts";
+import { queueSubmission } from './legacy-assessment-job.mjs';
 import { leaseJobs, readJob } from "../lib/ai-jobs/lease.ts";
 import { saveDraft } from "../lib/lesson-v2/actions.ts";
 import { insertLessonV2, readLessonV2 } from "../lib/lesson-v2/store.ts";

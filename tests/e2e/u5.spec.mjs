@@ -179,7 +179,15 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   const fixture = JSON.parse(await readFile('fixtures/lessons/deutsch-modalverb.json', 'utf8'));
   fixture.items[0].audio = { lang: 'de-DE', rate: 0.8, maxPlays: 3, transcript: 'never',
     lines: [{ speaker: 'a', text: 'Guten Morgen.' }] };
-  const results = await runFake({ baseUrl: origin.replace('127.0.0.1', 'localhost'), credentials, fixture });
+  await expect(page.getByRole('status').filter({hasText:'Đang chuẩn bị bài đầu tiên.'})).toBeVisible();
+  const results = await runFake({
+    baseUrl: origin.replace('127.0.0.1', 'localhost'), credentials, fixture,
+    openingFixture: {framework:{key:'de-cefr'},intent:{purpose:'language',targetLanguage:'de-DE'}},
+  });
+  const notebookRoute = new URL(page.url()).searchParams.get('sach');
+  const opened = await (await page.request.get('/api/subjects/' + notebookRoute + '?view=book')).json();
+  expect(opened.subject).toMatchObject({status:'active',learningPurpose:'language',targetLanguage:'de-DE'});
+  expect(opened.book.setupState).toBeNull();
   const [savedLesson] = results.flatMap(result => result.outcome?.subjects?.flatMap(subject => subject.lessonIds) ?? []);
   expect(savedLesson).toBeTruthy();
   const response = await page.request.get('/api/lessons/' + savedLesson);
@@ -194,7 +202,6 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
     expect(clip.headers()['content-range']).toMatch(/^bytes 0-15\/\d+$/);
     expect((await clip.body()).toString('ascii', 4, 8)).toBe('ftyp');
   }
-  await page.reload();
   await expect(page.getByRole('link', { name: /Mở bài|Làm tiếp/ }).first()).toBeVisible();
 
   console.log(JSON.stringify({ project: info.project.name, coldMs, warmMs, firstMs, gradeMs, desk: deskStats, lesson: lessonStats, notebook: notebookStats }));
@@ -461,8 +468,11 @@ test('lật trang bằng mép giấy, vuốt và bàn phím', async ({ page, con
 
   if (browserName === 'chromium') {
     // Measure question-to-question turns, where the adjacent pages are prepared.
+    const warmupPage = Number(await questionHeading(page).count()
+      ? await questionHeading(page).getAttribute('data-question-number') : 0);
     await nextEdge(page).tap();
-    await expect(questionHeading(page)).toBeVisible();
+    await expect.poll(async () => Number(await questionHeading(page).getAttribute('data-question-number')))
+      .toBeGreaterThan(warmupPage);
     await turnSettled(page);
     // On a 4× slower CPU, gate long frames attributed to Hub scripts during the turn.
     const cdp = await context.newCDPSession(page);

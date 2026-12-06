@@ -13,9 +13,9 @@ export type PageBlock = {
 
 export type SpreadBlock = PageBlock & { node: ReactNode; label?: string };
 
-export function pageGeometry(width: number, availableHeight: number, child: boolean, measuredWidth?: number) {
+export function pageGeometry(width: number, availableHeight: number, largePrint: boolean, measuredWidth?: number) {
   const double = width >= 1024;
-  const line = child ? 32 : 28;
+  const line = largePrint ? 32 : 28;
   const widthLimit = double ? Math.min(512, (width - 128) / 2)
     : width >= 640 ? Math.min(640, width - 48) : width - 16;
   const pageWidth = Math.min(widthLimit, measuredWidth ?? widthLimit);
@@ -25,7 +25,7 @@ export function pageGeometry(width: number, availableHeight: number, child: bool
     lines: Math.min(26, Math.max(1, Math.floor(availableHeight / line) - 2)),
     width: pageWidth,
     textWidth: Math.max(100, pageWidth - (width >= 640 ? 72 : 56)),
-    font: child ? 19 : 17,
+    font: largePrint ? 19 : 17,
   };
 }
 

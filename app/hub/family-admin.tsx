@@ -6,7 +6,7 @@ import type { FamilyMember } from "../../lib/admin/family";
 import { tutorSelfOptions } from "../../lib/tutor/address";
 import { buttonClass } from "./ui";
 
-/** Admin: who is a child, their nickname, and who their guardians are. Saved per change, confirmed by the server. */
+/** Admin: learner nicknames, preferences and guardian links. Saved per change, confirmed by the server. */
 export function FamilyAdmin() {
   const [members, setMembers] = useState<FamilyMember[] | null>(null);
   const [error, setError] = useState("");
@@ -67,12 +67,6 @@ function MemberRow({ member, members, nameOf, busy, send }: {
         <p className="text-sm text-muted">{member.email}</p>
       </div>
       <div className="flex flex-wrap items-end gap-3">
-        <label className="grid gap-1 text-sm text-muted">Vai trò
-          <select value={member.role} disabled={working} onChange={(event) => void send(`${member.id}:role`, { action: "profile", userId: member.id, role: event.target.value })} className="min-h-11 max-w-full rounded-md border border-rule bg-paper px-2 text-ink">
-            <option value="adult">Người lớn</option>
-            <option value="child">Trẻ em</option>
-          </select>
-        </label>
         <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); void send(`${member.id}:name`, { action: "profile", userId: member.id, displayName: nickname }); }}>
           <label className="grid gap-1 text-sm text-muted">Biệt danh
             <input value={nickname} maxLength={40} onChange={(event) => setNickname(event.target.value)} className="min-h-11 max-w-full rounded-md border border-rule bg-paper px-2 text-ink" />

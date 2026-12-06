@@ -57,7 +57,7 @@ export async function decideAdaptivePlan(
   const live = skills.filter(skill => skill.status !== 'retired');
   const byId = new Map(live.map(skill => [skill.skillId, skill]));
   const confirmed = new Set(errors.filter(error => error.confidence === 'confirmed' && error.status !== 'resolved').map(error => error.skillId));
-  const due = live.filter(skill => skill.nextReviewDay && skill.nextReviewDay <= day);
+  const due = live.filter(skill => skill.status === 'active' && skill.nextReviewDay && skill.nextReviewDay <= day);
   const unlinked = Boolean(step && (!step.skills.length || step.skills.some(id => !byId.has(id))));
   const prerequisites = [...new Set(step?.skills.flatMap(id => byId.get(id)?.prerequisites ?? []))];
   const weak = prerequisites.filter(id => {

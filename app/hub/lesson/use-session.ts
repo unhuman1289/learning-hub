@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { feedbackForItems } from "../../../lib/feedback-history";
+import { feedbackForItems, gradingPending } from "../../../lib/feedback-history";
 import type { StudyDay } from "../../../lib/study-sql";
 import type { DraftAnswers } from "../../../lib/lesson-v2/actions";
 import type { readLessonV2 } from "../../../lib/lesson-v2/store";
@@ -9,29 +9,44 @@ import type { Drafts } from "../lesson-page";
 import { startFeedbackPolling } from "./feedback-poll";
 import { rumAfterPaint } from "../rum";
 import type { SubmissionView } from "../lesson-v2/feedback";
-import { readOfflineDraft, writeOfflineDraft } from "../lesson-v2/offline-draft";
+import {
+  editorKeys, lessonDraftKey, newEditorKey, offlineLessonViewKey, readEditorChoice, readOfflineRecord, readTabRejection,
+  rememberEditorChoice, rememberTabRejection, type RecordIdentity, writeOfflineRecord,
+} from "../lesson-v2/offline-draft";
+import { parseLocalDraft, parseLocalSubmission, pendingRequestHash, sameAnswers, type PendingSubmission } from "./local-work";
 import { takePrefetched } from "./prefetch";
 
 export function waitingForFeedback(submission?: SubmissionView) {
   return !!submission && submission.attempts.some(attempt =>
-    (!attempt.result && !["cancelled", "failed", "expired"].includes(submission.job_status ?? "")) ||
+    (attempt.assessment_state ? attempt.assessment_state === "handoff" || attempt.assessment_state === "grading"
+      : !attempt.result && gradingPending(submission.job_status)) ||
     attempt.dispute?.status === "rechecking",
   );
 }
 
-type PendingSubmission = {
-  clientSubmissionId: string;
-  draftRevision: number;
-  stage: string | null;
-  itemIds: string[] | null;
-  answers?: DraftAnswers;
-};
 export type Lesson = Awaited<ReturnType<typeof readLessonV2>>;
-type ReaderPayload = { lesson: Lesson; submissions: SubmissionView[]; child: boolean; study: StudyDay; pageEdgeHint?: boolean };
+type LessonState = { draftRevision: number; draft: DraftAnswers; completedAt: string | null };
+type Submitted = SubmissionView & { replayed: boolean };
+type Reconcile = LessonState & {
+  submission: Submitted | null; gradingPending: boolean; keyConflict: boolean; requestHash: string | null;
+};
+type Conflict = { reason: string; remote: LessonState; canResolve: boolean };
+const assessmentConflictCode = (code?: string) => code === "grading_pending" ? "assessment_pending" : code;
+const conflictMessage: Record<string, string> = {
+  revision_conflict: "Bản nháp đã lưu vừa thay đổi. Bài trên máy này vẫn còn.",
+  submission_conflict: "Đã có lượt nộp khác. Bài trên máy này vẫn còn.",
+  lesson_completed: "Bài đã hoàn thành. Mở lại bài để tiếp tục lượt nộp đang giữ.",
+  assessment_pending: "Lượt trước đang chờ chấm. Bài trên máy này vẫn còn.",
+  state_conflict: "Trạng thái bài vừa thay đổi. Bài trên máy này vẫn còn.",
+  legacy: "Chưa thể xác nhận lượt nộp. Bài trên máy này vẫn còn.",
+};
+type ReaderPayload = { lesson: Lesson; submissions: SubmissionView[]; study: StudyDay; pageEdgeHint?: boolean };
 class RequestError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly retryAfter = 0,
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -41,22 +56,57 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(url, { cache: "no-store", ...init });
   } catch {
-    throw new RequestError("Mất kết nối. Bài làm vẫn còn trên trang.", 0);
+    throw new RequestError("Mất kết nối.", 0);
   }
-  const value = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
-  if (!response.ok || !value) throw new RequestError(value?.error || "Chưa xác nhận thao tác.", response.status);
+  const value = (await response.json().catch(() => null)) as (T & { error?: string; code?: string }) | null;
+  if (!response.ok || !value) {
+    const retry = response.headers.get("Retry-After");
+    const seconds = retry === null ? 60 : /^\d+$/.test(retry) ? Number(retry) : (Date.parse(retry) - Date.now()) / 1000;
+    throw new RequestError(value?.error || "Chưa xác nhận thao tác.", response.status,
+      Number.isFinite(seconds) ? Math.max(0, seconds) : 60, value?.code);
+  }
   return value;
 }
-export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCompleted }: {
+function rememberLessonView(view: { ownerId: string; id: string } | null) {
+  try {
+    if (view) sessionStorage.setItem(offlineLessonViewKey, JSON.stringify(view));
+    else sessionStorage.removeItem(offlineLessonViewKey);
+  } catch { /* Offline navigation can still show the desk. */ }
+}
+
+function readEditorWork(key: string) {
+  const draftRecord = readOfflineRecord(key);
+  const local = parseLocalDraft(draftRecord?.draft);
+  const submissionKey = key + ":submission";
+  const submissionRecord = readOfflineRecord(submissionKey);
+  const input = parseLocalSubmission(submissionRecord?.draft);
+  const marker = input && readTabRejection(submissionKey);
+  const queued = marker === "saved:" + input?.clientSubmissionId ? undefined : input;
+  const rejected = !!queued && (submissionRecord?.rejected || marker === queued.clientSubmissionId);
+  return {
+    key, local, queued, rejected,
+    draftIdentity: local && draftRecord ? { key, raw: draftRecord.raw } : null,
+    submissionIdentity: queued && submissionRecord ? { ...submissionRecord, key: submissionKey } : null,
+  };
+}
+
+function readIdentifiedDraft(identity: RecordIdentity | null) {
+  const record = identity && readOfflineRecord(identity.key);
+  if (record && record.raw === identity.raw) return parseLocalDraft(record.draft);
+}
+
+export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClosed, onCompleted }: {
   id: string;
   ownerId: string;
   learner: string | null;
   drafts: Drafts;
   onLoaded?: (id: string, subject: string, study: StudyDay) => void;
+  onClosed?: (id: string) => void;
   onCompleted?: () => Promise<void>;
 }) {
+  useEffect(() => () => onClosed?.(id), [id, onClosed]);
   const [prefetched] = useState(() => takePrefetched(ownerId, learner, id) as ReaderPayload | undefined);
-  const [verification, setVerification] = useState<"loading" | "failed" | null>(prefetched ? "loading" : null);
+  const [verification, setVerification] = useState<"loading" | "failed" | null>("loading");
   const [lesson, setLesson] = useState<Lesson | null>(prefetched?.lesson ?? null);
   const [answers, setAnswers] = useState<DraftAnswers>(prefetched?.lesson.draft ?? {}),
     [error, setError] = useState(""),
@@ -71,9 +121,23 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
     saveInFlight = useRef<Promise<boolean> | null>(null),
     ready = useRef(false),
     generation = useRef(0);
+  const [conflict, setConflict] = useState<Conflict | null>(null);
+  const [localWork, setLocalWork] = useState<DraftAnswers | null>(null);
+  const [readerRetry, setReaderRetry] = useState(0);
+  const [workChoices, setWorkChoices] = useState<ReturnType<typeof readEditorWork>[]>([]);
+  const writeKey = useRef<string | null>(null);
+  const editorChoice = useRef<{ lesson: string; key: string } | null>(null);
+  const draftIdentity = useRef<RecordIdentity | null>(null);
+  const submissionIdentity = useRef<RecordIdentity | null>(null);
+  const rejectedIdentity = useRef<RecordIdentity | null>(null);
+  const submissionBlock = useRef<string | undefined>(undefined);
+  const rejectedInput = useRef<{ input: PendingSubmission; status?: number } | null>(null);
   const pendingSubmission = useRef<PendingSubmission | null>(null);
+  const verifiedKey = useRef<string | null>(null);
   const submissionInFlight = useRef(false);
+  const retryAt = useRef(0);
   const reconnectRequested = useRef(false);
+  const resumeAfterVerification = useRef(false);
   const [offline, setOffline] = useState(false);
   useEffect(() => {
     const update = () => setOffline(!navigator.onLine);
@@ -82,78 +146,141 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
     window.addEventListener("offline", update);
     return () => { window.removeEventListener("online", update); window.removeEventListener("offline", update); };
   }, []);
-  const cacheKey = "v2:" + ownerId + ":" + id,
+  const cacheKey = lessonDraftKey(ownerId, id),
     readonly = learner !== null,
     url = `/api/lessons/${id}`,
     suffix = learner ? "?learner=" + encodeURIComponent(learner) : "";
-  const [child, setChild] = useState(prefetched?.child ?? false);
   const [pageEdgeHint, setPageEdgeHint] = useState(false);
-  const submissionKey = cacheKey + ":submission";
   const cache = useRef(drafts);
   useEffect(() => {
     cache.current = drafts;
   }, [drafts]);
+  const retryReader = useCallback(() => setReaderRetry(value => value + 1), []);
+  function chooseWork(key = newEditorKey(cacheKey)) {
+    if (verification || readonly || !workChoices.length) return;
+    editorChoice.current = { lesson: cacheKey, key };
+    rememberEditorChoice(cacheKey, key);
+    retryReader();
+  }
   useEffect(() => {
     const version = ++generation.current;
+    const controller = new AbortController();
     ready.current = false;
+    verifiedKey.current = null;
+    setConflict(null);
+    setWorkChoices([]);
+    const preferred = readonly ? undefined : editorChoice.current?.lesson === cacheKey
+      ? editorChoice.current.key : readEditorChoice(cacheKey);
+    const available = readonly || preferred ? [] : editorKeys(cacheKey).map(readEditorWork).filter(work => work.local || work.queued);
+    const selected = preferred ? readEditorWork(preferred) :
+      available.length === 1 && available[0].key === cacheKey ? available[0] : undefined;
+    const choices = selected || cache.current.values[cacheKey] ? [] : available;
+    const pendingRecord = selected?.submissionIdentity;
+    const queued = selected?.queued;
+    const local = readonly ? undefined : parseLocalDraft(cache.current.values[cacheKey]) ?? selected?.local;
+    draftIdentity.current = selected?.draftIdentity ?? null;
+    submissionIdentity.current = selected?.rejected ? null : pendingRecord ?? null;
+    rejectedIdentity.current = selected?.rejected ? pendingRecord ?? null : null;
+    rejectedInput.current = selected?.rejected && queued ? { input: queued } : null;
+    pendingSubmission.current = selected?.rejected ? null : queued ?? null;
+    submissionBlock.current = assessmentConflictCode(pendingRecord?.blocked);
+    retryAt.current = pendingRecord?.retryAt ?? 0;
+    setPending(!!pendingSubmission.current);
+    const recovery = local?.answers ?? queued?.answers;
+    setLocalWork(recovery ?? null);
+    if (readonly) rememberLessonView(null);
+    const invalidate = () => {
+      if (generation.current !== version) return;
+      generation.current++;
+      controller.abort();
+      ready.current = false;
+      verifiedKey.current = null;
+      rememberLessonView(null);
+      setLocalWork(null);
+      setWorkChoices([]);
+      setLesson(null);
+      setError("");
+      setVerification("loading");
+    };
+    const profileChange = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== ownerId) invalidate();
+    };
+    const profileStorage = (event: StorageEvent) => {
+      if (event.key === "lh-offline-profile" && event.newValue !== ownerId) invalidate();
+    };
+    window.addEventListener("lh:profile-change", profileChange);
+    window.addEventListener("storage", profileStorage);
     const query = new URLSearchParams(suffix.slice(1));
     query.set("view", "reader");
-    json<ReaderPayload>(url + "?" + query)
-      .then(({ lesson: result, submissions, child, study, pageEdgeHint }) => {
+    setVerification("loading");
+    setError("");
+    json<ReaderPayload>(url + "?" + query, { signal: controller.signal })
+      .then(({ lesson: result, submissions, study, pageEdgeHint }) => {
         if (generation.current !== version) return;
-        setChild(child);
         setPageEdgeHint(!readonly && !!pageEdgeHint);
-        const storedSubmission = readonly ? undefined : readOfflineDraft(submissionKey);
-        if (storedSubmission) {
-          try {
-            const queued = JSON.parse(storedSubmission) as PendingSubmission;
-            if (typeof queued.clientSubmissionId === "string" && Number.isInteger(queued.draftRevision)) {
-              pendingSubmission.current = queued;
-              setPending(true);
-            }
-          } catch {
-            writeOfflineDraft(submissionKey, undefined);
-          }
+        const remote = result.draft;
+        const matching = recovery && sameAnswers(recovery, remote);
+        revision.current = matching ? result.draftRevision : local?.revision ?? queued?.draftRevision ?? result.draftRevision;
+        ready.current = !choices.length && revision.current === result.draftRevision;
+        if (matching && !pendingSubmission.current && draftIdentity.current) {
+          writeOfflineRecord(draftIdentity.current.key, undefined, draftIdentity.current);
+          draftIdentity.current = null;
+          cache.current.set(cacheKey, undefined);
         }
-        const cached = readonly ? undefined : cache.current.values[cacheKey] ?? readOfflineDraft(cacheKey);
-        let next = result.draft;
-        if (cached && !readonly) {
-          try {
-            const x = JSON.parse(cached);
-            next = x.answers;
-            revision.current = x.revision;
-            if (x.revision !== result.draftRevision && !pendingSubmission.current) {
-              setError("Bài trên máy này khác bản đã lưu. Chép bài làm ra trước, rồi tải lại trang.");
-              ready.current = false;
-            } else ready.current = true;
-          } catch {
-            next = result.draft;
-            revision.current = result.draftRevision;
-            ready.current = true;
-          }
-        } else {
-          revision.current = result.draftRevision;
-          ready.current = true;
+        if (!ready.current && !choices.length && !pendingSubmission.current) {
+          setConflict({ reason: "revision_conflict", remote: result, canResolve: !result.completedAt });
+          setError(conflictMessage.revision_conflict);
         }
-        if (pendingSubmission.current?.answers) next = pendingSubmission.current.answers;
-        latest.current = next;
-        saved.current = JSON.stringify(result.draft);
-        setAnswers(next);
+        latest.current = recovery ?? remote;
+        saved.current = JSON.stringify(remote);
+        setAnswers(latest.current);
         setHistory(submissions);
         setLesson(result);
+        verifiedKey.current = choices.length ? null : cacheKey;
+        setWorkChoices(choices);
+        if (!readonly) {
+          rememberLessonView({ ownerId, id });
+          try {
+            if (sessionStorage.getItem("lh:resume-lesson") === cacheKey) {
+              resumeAfterVerification.current = true;
+              sessionStorage.removeItem("lh:resume-lesson");
+            }
+          } catch { /* The learner can retry from the reader. */ }
+        }
         onLoaded?.(result.id, result.subjectId, study);
-        setState(JSON.stringify(next) === saved.current ? "" : "Chưa lưu");
+        const localPersisted = draftIdentity.current || submissionIdentity.current || rejectedIdentity.current;
+        setState(recovery && !matching ? (localPersisted ? "Bài còn trên máy này" : "Chưa lưu, đừng đóng trang") : "");
         setVerification(null);
       })
       .catch((e) => {
-        if (generation.current === version) { setError(prefetched ? "Chưa cập nhật được bài. Kiểm tra kết nối rồi mở lại bài; bản đang xem chỉ để đọc." : e.message); if (prefetched) setVerification("failed"); }
+        if (generation.current !== version) return;
+        if (e instanceof RequestError && [401, 403, 404].includes(e.status)) {
+          setLocalWork(null);
+          setLesson(null);
+          rememberLessonView(null);
+        }
+        setError(e.message);
+        setVerification("failed");
       });
     return () => {
       generation.current = version + 1;
+      controller.abort();
       ready.current = false;
+      window.removeEventListener("lh:profile-change", profileChange);
+      window.removeEventListener("storage", profileStorage);
     };
-  }, [url, suffix, cacheKey, readonly, onLoaded, submissionKey, prefetched]);
+  }, [url, suffix, cacheKey, readonly, onLoaded, ownerId, id, readerRetry]);
+  useEffect(() => {
+    if (verification !== "failed") return;
+    const reconnect = () => {
+      resumeAfterVerification.current = true;
+      retryReader();
+    };
+    window.addEventListener("online", reconnect);
+    return () => window.removeEventListener("online", reconnect);
+  }, [verification, retryReader]);
   const refreshFeedback=useCallback(async()=>{
+    if (verifiedKey.current !== cacheKey) return;
     const version=generation.current;
     try{
       const value=await json<{submissions:SubmissionView[];lesson:Pick<Lesson,"items"|"stages">}>(url+"/feedback"+suffix);
@@ -162,7 +289,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
       // Add server-authored check questions without touching draft revision, answers or current page.
       setLesson(current=>current?{...current,items:value.lesson.items,stages:value.lesson.stages}:current);
     }catch(e){if(generation.current===version)setFeedbackError((e as Error).message);}
-  },[url,suffix]);
+  },[url,suffix,cacheKey]);
   const feedbackStarted = useRef<{ submissionId: string; at: number } | null>(null);
   useEffect(() => {
     const timing = feedbackStarted.current;
@@ -184,88 +311,161 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
     const submission = feedbackForItems(history, [item.id])[0];
     return waitingForFeedback(submission) ? submission.attempts.filter(attempt => attempt.item_id === item.id) : [];
   }) ?? [];
-  const watch = activeFeedback.map(attempt => attempt.id).join(",");
-  const rechecks = activeFeedback.filter(attempt => attempt.dispute?.status === "rechecking").map(attempt => attempt.id).join(",");
+  const watch = activeFeedback.map(attempt => [
+    attempt.id, attempt.assessment_state ?? (attempt.result ? "ready" : "grading"), attempt.dispute?.status === "rechecking",
+  ].join(":")).join(",");
+  const handoffOnly = activeFeedback.length > 0 && activeFeedback.every(attempt =>
+    attempt.assessment_state === "handoff" && attempt.dispute?.status !== "rechecking");
   const waitingCreated = history.find(entry => waitingForFeedback(entry))?.created_at;
   useEffect(() => {
-    if (!waitingForGrade || busy || !watch) return;
+    if (verification || !waitingForGrade || busy || !watch) return;
     const parsed = waitingCreated ? Date.parse(waitingCreated) : NaN;
-    const query = new URLSearchParams(suffix.slice(1));
-    query.set("watch", watch); query.set("rechecks", rechecks);
+    const entries = watch.split(",").map(entry => entry.split(":"));
+    const queries: URLSearchParams[] = [];
+    for (let offset = 0; offset < entries.length; offset += 25) {
+      const batch = entries.slice(offset, offset + 25);
+      const query = new URLSearchParams(suffix.slice(1));
+      query.set("watch", batch.map(([id]) => id).join(","));
+      query.set("states", batch.map(([, state]) => state).join(","));
+      query.set("rechecks", batch.filter(([, , recheck]) => recheck === "true").map(([id]) => id).join(","));
+      queries.push(query);
+    }
     return startFeedbackPolling({
       startedAt: Number.isFinite(parsed) ? parsed : Date.now(),
+      minimumDelay: handoffOnly ? 30_000 : undefined,
       visible: () => document.visibilityState === "visible",
       subscribe: change => { document.addEventListener("visibilitychange", change); return () => document.removeEventListener("visibilitychange", change); },
       read: async () => {
-        const value = await json<{ changed: boolean }>(url + "/feedback?" + query);
-        if (value.changed) await refreshFeedback();
+        const values = await Promise.all(queries.map(query => json<{ changed: boolean }>(url + "/feedback?" + query)));
+        if (values.some(value => value.changed)) await refreshFeedback();
       },
     });
-  }, [waitingForGrade, busy, watch, rechecks, waitingCreated, suffix, url, refreshFeedback]);
-  const storeDraft = useCallback((value: string | undefined) => {
-    cache.current.set(cacheKey, value);
-    writeOfflineDraft(cacheKey, value);
+  }, [verification, waitingForGrade, busy, watch, handoffOnly, waitingCreated, suffix, url, refreshFeedback]);
+  const editorWriteKey = useCallback(() => {
+    // A duplicated tab can inherit sessionStorage. Each live editor still writes to its own key.
+    if (!writeKey.current?.startsWith(cacheKey + ":editor:")) writeKey.current = newEditorKey(cacheKey);
+    return writeKey.current;
   }, [cacheKey]);
+  const rememberWork = useCallback((key: string) => {
+    editorChoice.current = { lesson: cacheKey, key };
+    rememberEditorChoice(cacheKey, key);
+  }, [cacheKey]);
+  const retireRejected = useCallback(() => {
+    const identity = rejectedIdentity.current;
+    const rejection = rejectedInput.current;
+    if (identity && rejection) {
+      if (!writeOfflineRecord(identity.key, undefined, identity)) {
+        rememberTabRejection(identity.key, rejection.input.clientSubmissionId, true);
+      }
+    }
+    rejectedIdentity.current = null;
+    rejectedInput.current = null;
+  }, []);
+  const storeDraft = useCallback((value: string) => {
+    cache.current.set(cacheKey, value);
+    const key = editorWriteKey();
+    const previous = draftIdentity.current;
+    const record = writeOfflineRecord(key, value, { raw: previous?.key === key ? previous.raw : undefined });
+    if (record?.raw) {
+      draftIdentity.current = { key, raw: record.raw };
+      rememberWork(key);
+      // The legacy slot can move to the editor. A fork leaves its source editor's work intact.
+      if (previous?.key === cacheKey) writeOfflineRecord(previous.key, undefined, previous);
+    }
+    setState(record ? "Bài còn trên máy này" : "Chưa lưu, đừng đóng trang");
+    return !!record;
+  }, [cacheKey, editorWriteKey, rememberWork]);
+  const clearDraft = useCallback((identity: RecordIdentity | null) => {
+    if (identity) writeOfflineRecord(identity.key, undefined, identity);
+    if (draftIdentity.current === identity) draftIdentity.current = null;
+    cache.current.set(cacheKey, undefined);
+  }, [cacheKey]);
+  const completed = !!lesson?.completedAt;
   const save = useCallback(async (): Promise<boolean> => {
-    if (readonly || !ready.current) return false;
+    const version = generation.current;
+    if (readonly || completed || verifiedKey.current !== cacheKey || !ready.current || pendingSubmission.current) return false;
     if (saveInFlight.current) {
       await saveInFlight.current;
-      if (JSON.stringify(latest.current) === saved.current) return true;
+      if (generation.current !== version || !ready.current || pendingSubmission.current) return false;
     }
-    const snapshot = JSON.stringify(latest.current);
-    if (snapshot === saved.current) return true;
-    const version = generation.current;
+    const snapshot = latest.current;
+    if (sameAnswers(snapshot, JSON.parse(saved.current))) return true;
+    const rejected = rejectedInput.current;
+    if ((rejectedIdentity.current || rejected?.status === 422) && rejected?.input.answers &&
+      sameAnswers(snapshot, rejected.input.answers)) return false;
+    const baseRevision = revision.current;
+    const sentIdentity = draftIdentity.current;
+    const acknowledge = (remoteRevision: number, draft: DraftAnswers) => {
+      revision.current = remoteRevision;
+      saved.current = JSON.stringify(draft);
+      if (rejected && rejectedInput.current === rejected) retireRejected();
+      if (latest.current === snapshot) {
+        clearDraft(sentIdentity);
+        setState("Đã lưu");
+      } else {
+        const value = JSON.stringify({ revision: remoteRevision, answers: latest.current });
+        // This editor's newer answers can now be saved against the acknowledged revision.
+        storeDraft(value);
+      }
+      return true;
+    };
     setState("Đang lưu…");
     setError("");
     const promise = json<{ revision: number }>(url + "/draft", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ revision: revision.current, answers: JSON.parse(snapshot) }),
+      body: JSON.stringify({ revision: baseRevision, answers: snapshot }),
     })
-      .then((result) => {
+      .then(result => generation.current === version && acknowledge(result.revision, snapshot))
+      .catch(async (e: Error) => {
         if (generation.current !== version) return false;
-        revision.current = result.revision;
-        saved.current = snapshot;
-        if (JSON.stringify(latest.current) === snapshot) {
-          storeDraft(undefined);
-          setState("Đã lưu");
-        } else {
-          storeDraft(JSON.stringify({ revision: revision.current, answers: latest.current }));
-          setState("Chưa lưu");
+        if (e instanceof RequestError && [0, 409, 503].includes(e.status)) {
+          try {
+            const { lesson: remote } = await json<{ lesson: Lesson }>(url);
+            if (generation.current !== version) return false;
+            setLesson(current => current && current.completedAt !== remote.completedAt ? { ...current, completedAt: remote.completedAt } : current);
+            if (sameAnswers(remote.draft, snapshot)) {
+              if (remote.completedAt) ready.current = false;
+              return acknowledge(remote.draftRevision, remote.draft);
+            }
+            if (remote.draftRevision !== baseRevision || remote.completedAt || e.status === 409) {
+              ready.current = false;
+              setConflict({ reason: "revision_conflict", remote, canResolve: !remote.completedAt });
+            }
+          } catch {
+            if (generation.current !== version) return false;
+            if (e.status === 409) ready.current = false;
+          }
         }
-        return true;
-      })
-      .catch((e) => {
-        if (generation.current === version) {
-          setError(e.message);
-          setState("Chưa lưu");
-        }
+        setError(e.message);
+        const persisted = readIdentifiedDraft(draftIdentity.current);
+        setState(persisted && sameAnswers(persisted.answers, latest.current) ? "Bài còn trên máy này" : "Chưa lưu, đừng đóng trang");
         return false;
       })
       .finally(() => {
-        saveInFlight.current = null;
+        if (saveInFlight.current === promise) saveInFlight.current = null;
       });
     saveInFlight.current = promise;
     return promise;
-  }, [readonly, url, storeDraft]);
+  }, [readonly, completed, url, cacheKey, clearDraft, storeDraft, retireRejected]);
   useEffect(() => {
-    if (!lesson || readonly || busy || pending || JSON.stringify(answers) === saved.current) return;
+    if (!lesson || readonly || busy || pending || conflict || JSON.stringify(answers) === saved.current) return;
     const timer = setTimeout(() => {
       void save();
     }, 800);
     return () => clearTimeout(timer);
-  }, [answers, lesson, readonly, busy, pending, save]);
+  }, [answers, lesson, readonly, busy, pending, conflict, save]);
   useEffect(() => {
-    if (!lesson || readonly || busy || pending) return;
+    if (!lesson || readonly || verification || busy || pending) return;
     function reconnect() {
       if (JSON.stringify(latest.current) !== saved.current) void save();
     }
     window.addEventListener("online", reconnect);
     return () => window.removeEventListener("online", reconnect);
-  }, [lesson, readonly, busy, pending, save]);
+  }, [lesson, readonly, verification, busy, pending, save]);
   useEffect(() => {
     const leave = (e: BeforeUnloadEvent) => {
-      if (JSON.stringify(latest.current) !== saved.current) {
+      if (pendingSubmission.current || JSON.stringify(latest.current) !== saved.current) {
         e.preventDefault();
         e.returnValue = "";
       }
@@ -274,13 +474,24 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
     return () => window.removeEventListener("beforeunload", leave);
   }, []);
   function change(itemId: string, value: DraftAnswers[string]) {
+    if (readonly || completed || pendingSubmission.current || verification || verifiedKey.current !== cacheKey) return;
     const next = { ...latest.current, [itemId]: value };
     latest.current = next;
     setAnswers(next);
-    storeDraft(JSON.stringify({ revision: revision.current, answers: next }));
-    setState("Chưa lưu");
+    if (rejectedIdentity.current && ready.current && sameAnswers(next, JSON.parse(saved.current))) {
+      retireRejected();
+      clearDraft(draftIdentity.current);
+      setState("Đã lưu");
+      return;
+    }
+    if (storeDraft(JSON.stringify({ revision: revision.current, answers: next })) && rejectedIdentity.current &&
+      !sameAnswers(next, rejectedInput.current?.input.answers ?? {})) {
+      retireRejected();
+    }
   }
   async function reveal(itemId: string, level: "hint1" | "hint2" | "solution") {
+    if (readonly || completed || verification || verifiedKey.current !== cacheKey || pendingSubmission.current) return;
+    const version = generation.current;
     setBusy(true);
     setError("");
     try {
@@ -289,6 +500,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ level }),
       });
+      if (generation.current !== version) return;
       setLesson(current => current && { ...current, items: current.items.map(item => item.id === itemId
         ? { ...item, revealed: { ...revealed, solutionSeen: support === "solution" } } : item) });
       if (submissions) setHistory(submissions);
@@ -298,105 +510,268 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
       setBusy(false);
     }
   }
-  async function submit() {
-    if (!lesson || submissionInFlight.current || (!pendingSubmission.current && (busy || !ready.current))) return;
-    submissionInFlight.current = true;
+  function updatePendingRecord(input: PendingSubmission, state: { blocked?: string; retryAt?: number; rejected?: boolean }) {
+    const identity = submissionIdentity.current;
+    if (identity) {
+      const updated = writeOfflineRecord(identity.key, JSON.stringify(input), identity, state);
+      if (updated?.raw) submissionIdentity.current = { ...identity, raw: updated.raw };
+    }
+  }
+
+  function releasePending() {
+    const identity = submissionIdentity.current;
+    if (identity) writeOfflineRecord(identity.key, undefined, identity);
+    submissionIdentity.current = null;
+    submissionBlock.current = undefined;
+    pendingSubmission.current = null;
+    retryAt.current = 0;
+    setPending(false);
+  }
+
+  async function submit(checkOnly = false) {
+    if (!lesson || readonly || verification || verifiedKey.current !== cacheKey || submissionInFlight.current ||
+      (!pendingSubmission.current && (checkOnly || busy || completed))) return;
+    if (Date.now() < retryAt.current) {
+      setError("Bạn vừa nộp nhiều lần. Hãy đợi trước khi thử lại.");
+      return;
+    }
+    const version = generation.current;
     const started = performance.now();
+    const acknowledge = (response: LessonState & { submission: Submitted }, input: PendingSubmission, identity: typeof draftIdentity.current) => {
+      const { submission, draft } = response;
+      if (!submission.replayed) {
+        if (submission.attempts.length && submission.attempts.every(attempt => attempt.result)) {
+          gradeStarted.current = { submissionId: submission.id, at: started };
+        }
+        feedbackStarted.current = { submissionId: submission.id, at: started };
+      }
+      setHistory(current => [submission, ...current.filter(entry => entry.id !== submission.id)]);
+      setLesson(current => current && { ...current, completedAt: response.completedAt });
+      saved.current = JSON.stringify(draft);
+      const submittedAnswers = input.answers;
+      const newerLocal = submittedAnswers ? !sameAnswers(latest.current, submittedAnswers) :
+        !!draftIdentity.current && !sameAnswers(latest.current, draft);
+      if (newerLocal && !sameAnswers(latest.current, draft)) {
+        ready.current = false;
+        setConflict({ reason: "revision_conflict", remote: response, canResolve: !response.completedAt });
+        setState(draftIdentity.current ? "Bài còn trên máy này" : "Chưa lưu, đừng đóng trang");
+      } else {
+        ready.current = true;
+        revision.current = response.draftRevision;
+        clearDraft(identity);
+        latest.current = draft;
+        setAnswers(draft);
+        setConflict(null);
+        // The submission summary owns the confirmed result. Clear the draft status.
+        setState("");
+      }
+      if (submittedAnswers && !sameAnswers(submittedAnswers, draft)) {
+        setError("Lượt nộp đã lưu. Có bản nháp mới hơn.");
+      }
+      releasePending();
+      retireRejected();
+      window.dispatchEvent(new CustomEvent("lh:lesson-changed", { detail: { subjectId: lesson.subjectId } }));
+      void refreshFeedback();
+    };
+    const reconcile = async (input: PendingSubmission, identity: typeof draftIdentity.current) => {
+      const remote = await json<Reconcile>(url + "/submissions?clientSubmissionId=" + encodeURIComponent(input.clientSubmissionId));
+      if (generation.current !== version) return;
+      if (remote.submission && !remote.requestHash) throw new Error("Chưa xác minh được nội dung của lượt nộp đã lưu.");
+      if (remote.submission && remote.requestHash === await pendingRequestHash(input)) {
+        if (generation.current === version) acknowledge({ ...remote, submission: remote.submission }, input, identity);
+        return;
+      }
+      if (generation.current !== version) return;
+      setLesson(current => current && current.completedAt !== remote.completedAt ? { ...current, completedAt: remote.completedAt } : current);
+      const recorded = submissionBlock.current;
+      const changed = remote.draftRevision !== input.draftRevision;
+      const reason = remote.completedAt ? "lesson_completed" :
+        remote.keyConflict || remote.submission || recorded === "submission_conflict" ? "submission_conflict" :
+        changed ? "revision_conflict" :
+        remote.gradingPending ? "assessment_pending" :
+        recorded === "lesson_completed" || recorded === "assessment_pending" ? undefined : recorded;
+      if (reason) {
+        ready.current = false;
+        // A reload must preserve a conflict even when the revision did not move.
+        if (reason !== recorded) updatePendingRecord(input, { blocked: reason, retryAt: retryAt.current });
+        submissionBlock.current = reason;
+        setConflict({ reason, remote, canResolve: !remote.completedAt && !remote.gradingPending });
+        setError(conflictMessage[reason] ?? conflictMessage.legacy);
+        void refreshFeedback();
+        return;
+      }
+      if (recorded) {
+        submissionBlock.current = undefined;
+        updatePendingRecord(input, { retryAt: retryAt.current });
+      }
+      setConflict(null);
+      return remote;
+    };
+
+    submissionInFlight.current = true;
     setBusy(true);
     setError("");
     try {
       if (!pendingSubmission.current) {
         if (saveInFlight.current) await saveInFlight.current;
-        pendingSubmission.current = {
-          clientSubmissionId: crypto.randomUUID(),
-          draftRevision: revision.current,
-          stage: null,
-          itemIds: null,
-          ...(JSON.stringify(latest.current) !== saved.current ? { answers: latest.current } : {}),
+        if (generation.current !== version) return;
+        if (!ready.current) {
+          const { lesson: remote } = await json<{ lesson: Lesson }>(url);
+          if (generation.current !== version) return;
+          setLesson(current => current && current.completedAt !== remote.completedAt ? { ...current, completedAt: remote.completedAt } : current);
+          setConflict({ reason: "revision_conflict", remote, canResolve: !remote.completedAt });
+          setError(conflictMessage.revision_conflict);
+          return;
+        }
+        if (rejectedInput.current?.status === 422 && rejectedInput.current.input.answers &&
+          sameAnswers(latest.current, rejectedInput.current.input.answers)) {
+          setError("Hãy sửa bài trước khi nộp lại.");
+          return;
+        }
+        const queued: PendingSubmission = {
+          clientSubmissionId: crypto.randomUUID(), draftRevision: revision.current, stage: null, itemIds: null, answers: latest.current,
         };
-        writeOfflineDraft(submissionKey, JSON.stringify(pendingSubmission.current));
+        const key = editorWriteKey();
+        const submissionKey = key + ":submission";
+        const stored = readOfflineRecord(submissionKey);
+        const storedInput = parseLocalSubmission(stored?.draft);
+        const replacingRejected = stored && (stored.raw === rejectedIdentity.current?.raw ||
+          storedInput && readTabRejection(submissionKey) === "saved:" + storedInput.clientSubmissionId);
+        if (stored && !replacingRejected) {
+          setError("Có lượt nộp khác đang giữ trên máy này. Mở lại bài để kiểm tra lượt đó.");
+          return;
+        }
+        const record = writeOfflineRecord(submissionKey, JSON.stringify(queued), { raw: stored?.raw });
+        submissionIdentity.current = record?.raw ? { key: submissionKey, raw: record.raw } : null;
+        if (!submissionIdentity.current && readOfflineRecord(submissionKey)?.raw !== stored?.raw) {
+          setError("Có lượt nộp khác đang giữ trên máy này. Mở lại bài để kiểm tra lượt đó.");
+          return;
+        }
+        if (submissionIdentity.current) {
+          rememberWork(key);
+          retireRejected();
+          const previous = draftIdentity.current;
+          if (previous?.key === cacheKey && writeOfflineRecord(previous.key, undefined, previous)) draftIdentity.current = null;
+        }
+        // With storage unavailable the editor retains the immutable request in memory.
+        pendingSubmission.current = queued;
         setPending(true);
       }
       const input = pendingSubmission.current;
-      const request = () => json<{ submission: SubmissionView & { replayed: boolean }; draftRevision: number }>(url + "/submissions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
-      });
-      // Always reconcile the key first. If the read fails, retain the pending request;
-      // a later explicit retry or reconnect will read again before any POST.
-      const check = await json<{ submission: (SubmissionView & { replayed: boolean }) | null; draftRevision?: number; draft?: DraftAnswers | null }>(
-        url + "/submissions?clientSubmissionId=" + encodeURIComponent(input.clientSubmissionId));
-      // A cached request from the old reader may already have been saved. If
-      // absent, keep its draft and let the learner submit from the summary.
-      if (!check.submission && (input.stage !== null || input.itemIds !== null)) {
-        pendingSubmission.current = null;
-        writeOfflineDraft(submissionKey, undefined);
-        setPending(false);
-        if (input.answers) storeDraft(JSON.stringify({ revision: input.draftRevision, answers: latest.current }));
-        if (input.draftRevision !== lesson.draftRevision) ready.current = false;
-        setError(ready.current ? "Bài làm vẫn còn. Bấm Nộp bài để gửi cả bài." :
-          "Bài trên máy này khác bản đã lưu. Chép bài làm ra trước, rồi tải lại trang.");
-        return;
+      const previous = draftIdentity.current;
+      const local = readIdentifiedDraft(previous);
+      const identity = input.answers && local && sameAnswers(local.answers, input.answers) ? draftIdentity.current : null;
+      const remote = await reconcile(input, identity);
+      if (!remote || generation.current !== version) return;
+      if (checkOnly) return;
+      let response: LessonState & { submission: Submitted };
+      try {
+        response = await json(url + "/submissions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        });
+      } catch (e) {
+        if (generation.current !== version) return;
+        if (e instanceof RequestError && e.status === 409) {
+          const code = assessmentConflictCode(e.code);
+          submissionBlock.current = code && Object.hasOwn(conflictMessage, code) ? code : "legacy";
+          updatePendingRecord(input, { blocked: submissionBlock.current, retryAt: retryAt.current });
+          await reconcile(input, identity);
+          if (pendingSubmission.current) setError(current => current || e.message);
+          return;
+        }
+        if (e instanceof RequestError && [400, 413, 422].includes(e.status)) {
+          // A definitive POST rejection unlocks editing even if local storage is full.
+          rejectedInput.current = { input, status: e.status };
+          const retained = local && previous && readOfflineRecord(previous.key)?.raw === previous.raw &&
+            sameAnswers(local.answers, latest.current) || storeDraft(JSON.stringify({ revision: input.draftRevision, answers: latest.current }));
+          if (submissionIdentity.current) {
+            if (retained) {
+              const identity = submissionIdentity.current;
+              if (!writeOfflineRecord(identity.key, undefined, identity)) {
+                rememberTabRejection(identity.key, input.clientSubmissionId, true);
+              }
+            } else {
+              rememberTabRejection(submissionIdentity.current.key, input.clientSubmissionId);
+              updatePendingRecord(input, { rejected: true });
+              rejectedIdentity.current = submissionIdentity.current;
+            }
+            submissionIdentity.current = null;
+          }
+          releasePending();
+          setError(e.message);
+          return;
+        }
+        throw e;
       }
-      const response = check.submission && check.draftRevision !== undefined
-        ? { submission: check.submission, draftRevision: check.draftRevision }
-        : await request();
-      if (!response.submission.replayed && response.submission.attempts.length
-        && response.submission.attempts.every(attempt => attempt.result)) {
-        gradeStarted.current = { submissionId: response.submission.id, at: started };
-      }
-      if (!response.submission.replayed) feedbackStarted.current = { submissionId: response.submission.id, at: started };
-      setHistory(current=>[response.submission,...current.filter(s=>s.id!==response.submission.id)]);
-      const changedOnServer = !!check.submission && !!input.answers && JSON.stringify(check.draft) !== JSON.stringify(input.answers);
-      if (changedOnServer) {
-        ready.current = false;
-        storeDraft(JSON.stringify({ revision: input.draftRevision, answers: latest.current }));
-        setError("Lượt nộp đã lưu, nhưng nháp trên máy chủ đã đổi. Chép bài trên trang trước khi tải lại.");
-      } else if (input.answers) {
-        revision.current = response.draftRevision;
-        saved.current = JSON.stringify(input.answers);
-        ready.current = true;
-        storeDraft(JSON.stringify(latest.current) === saved.current ? undefined :
-          JSON.stringify({ revision: revision.current, answers: latest.current }));
-      }
-      pendingSubmission.current = null;
-      writeOfflineDraft(submissionKey, undefined);
-      setPending(false);
-      setState(!changedOnServer && JSON.stringify(latest.current) === saved.current ? "Đã lưu" : "Chưa lưu");
-      window.dispatchEvent(new CustomEvent("lh:lesson-changed", { detail: { subjectId: lesson.subjectId } }));
-      void refreshFeedback();
+      if (generation.current === version) acknowledge(response, input, identity);
     } catch (e) {
-      if (e instanceof RequestError && [400, 413].includes(e.status)) {
-        const input = pendingSubmission.current;
-        if (input?.answers) storeDraft(JSON.stringify({ revision: input.draftRevision, answers: latest.current }));
-        pendingSubmission.current = null;
-        writeOfflineDraft(submissionKey, undefined);
-        setPending(false);
+      if (generation.current !== version) return;
+      if (e instanceof RequestError && e.status === 429 && pendingSubmission.current) {
+        retryAt.current = Date.now() + e.retryAfter * 1000;
+        updatePendingRecord(pendingSubmission.current, { blocked: submissionBlock.current, retryAt: retryAt.current });
       }
       setError((e as Error).message + (pendingSubmission.current ? " Sẽ kiểm tra lại khi có mạng; bạn cũng có thể bấm Thử nộp lại." : ""));
     } finally {
-      const resume = reconnectRequested.current && !!pendingSubmission.current;
-      reconnectRequested.current = false;
-      submissionInFlight.current = false;
-      setBusy(false);
-      if (resume) void submitRef.current();
+      if (generation.current === version) {
+        const resume = reconnectRequested.current && !!pendingSubmission.current;
+        reconnectRequested.current = false;
+        submissionInFlight.current = false;
+        setBusy(false);
+        if (resume) void submitRef.current(!!submissionBlock.current);
+      }
     }
   }
+
+  function resolveConflict(useLocal: boolean) {
+    if (!conflict?.canResolve || busy || readonly || verifiedKey.current !== cacheKey) return;
+    const { remote } = conflict;
+    if (useLocal) {
+      const previous = draftIdentity.current;
+      if (!storeDraft(JSON.stringify({ revision: remote.draftRevision, answers: latest.current }))) {
+        setError("Chưa lưu được lựa chọn trên máy này. Bài đang giữ vẫn còn.");
+        return;
+      }
+      if (previous && previous.key !== draftIdentity.current?.key) {
+        const copied = readIdentifiedDraft(previous);
+        if (copied && sameAnswers(copied.answers, latest.current)) {
+          writeOfflineRecord(previous.key, undefined, previous);
+        }
+      }
+    } else {
+      clearDraft(draftIdentity.current);
+      latest.current = remote.draft;
+      setAnswers(remote.draft);
+      setState("Đã lưu");
+    }
+    revision.current = remote.draftRevision;
+    saved.current = JSON.stringify(remote.draft);
+    ready.current = true;
+    releasePending();
+    retireRejected();
+    setConflict(null);
+    setError("");
+  }
+
   const submitRef = useRef(submit);
   useEffect(() => { submitRef.current = submit; });
   useEffect(() => {
+    if (!verification && resumeAfterVerification.current) {
+      resumeAfterVerification.current = false;
+      if (pendingSubmission.current) void submitRef.current(!!submissionBlock.current);
+    }
     const reconnect = () => {
-      if (!pendingSubmission.current) return;
-      // The failed request may still be settling when the network comes back.
+      if (verification || !pendingSubmission.current) return;
       if (submissionInFlight.current) reconnectRequested.current = true;
-      else void submitRef.current();
+      else void submitRef.current(!!submissionBlock.current);
     };
     window.addEventListener("online", reconnect);
     return () => window.removeEventListener("online", reconnect);
-  }, []);
+  }, [verification]);
   async function complete(confirmed = false) {
-    if (!lesson || busy || pending) return;
+    if (!lesson || busy || readonly || verification || verifiedKey.current !== cacheKey || (pending && !lesson.completedAt)) return;
+    const version = generation.current;
     if (!lesson.completedAt && unanswered > 0 && !confirmed) {
       setConfirmFinish(true);
       return;
@@ -405,14 +780,22 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
     setBusy(true);
     setError("");
     try {
-      if (!(await save())) return;
+      if (!lesson.completedAt && !(await save())) return;
       const fresh = await json<{ lesson: Lesson }>(url);
+      if (generation.current !== version || !!fresh.lesson.completedAt !== !!lesson.completedAt) return;
       const result = await json<{ updated: string; completed: boolean; completedAt: string | null }>(url + "/completion", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ completed: !fresh.lesson.completedAt, expectedUpdated: fresh.lesson.updated }),
       });
+      if (generation.current !== version) return;
       setLesson({ ...fresh.lesson, updated: result.updated, completedAt: result.completedAt });
+      if (!result.completed && pending) {
+        setConflict(null);
+        setError("");
+      } else if (!result.completed && conflict) {
+        setConflict({ ...conflict, canResolve: true });
+      }
       setJustCompleted(result.completed);
       window.dispatchEvent(new CustomEvent("lh:lesson-changed", { detail: { subjectId: lesson.subjectId } }));
       await onCompleted?.();
@@ -427,16 +810,18 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onCom
   const [confirmFinish, setConfirmFinish] = useState(false);
   /** The learner turned a page: hide the hint now and remember it in the profile. */
   const pageEdgeHintSeen = useCallback(() => {
+    if (readonly || verifiedKey.current !== cacheKey) return;
     setPageEdgeHint(false);
     void fetch("/api/learners/me/hints", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ hint: "pageEdge" }),
     }).then(response => response.body?.cancel(), () => {});
-  }, []);
+  }, [cacheKey, readonly]);
   const unanswered = lesson?.items.filter(i => !i.revealed.solutionSeen && !history.some(s => s.attempts.some(a => a.item_id === i.id))).length ?? 0;
 
   return {
-    lesson, child, pageEdgeHint, pageEdgeHintSeen, answers, history, readonly, busy, pending, offline, error, feedbackError, state, verification, hadPrefetch: !!prefetched,
+    lesson, pageEdgeHint, pageEdgeHintSeen, answers, history, readonly, busy, pending, offline, error, feedbackError, state, verification, hadPrefetch: !!prefetched,
     waitingForGrade, unanswered, confirmFinish,
     justCompleted, setJustCompleted, setConfirmFinish, change, reveal, submit, complete, refreshFeedback,
+    conflict, resolveConflict, localWork, retryReader, workChoices, chooseWork,
   };
 }

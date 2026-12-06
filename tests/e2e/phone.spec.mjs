@@ -240,7 +240,7 @@ test('PHONE-CHECK', async ({ browser, browserName, baseURL }, info) => {
         await field.fill('Test offline');
         await turnUntil(page, summary);
         await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
-        await expect(summary.getByText(/Chưa nộp được vì mất mạng/)).toBeVisible();
+        await expect(summary.getByText(/Mất mạng nên chưa xác nhận được lượt nộp/)).toBeVisible();
         if (dir) await page.screenshot({ path: join(dir, '06-offline.png') });
       } finally {
         await restoreNetwork();

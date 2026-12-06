@@ -1,4 +1,5 @@
 import tutorPrompt from '../integrations/runner-prompts/tutor.md?raw';
+export { SpeakingCallRoom } from './speaking-call';
 import planPrompt from '../integrations/runner-prompts/plan-request.md?raw';
 import assessPrompt from '../integrations/runner-prompts/assess-openai.md?raw';
 import recheckPrompt from '../integrations/runner-prompts/assess-recheck.md?raw';
@@ -10,8 +11,10 @@ import { standaloneRequestGuard } from "./worker-boundary";
 import { createStoredBackup } from "../lib/backup-store";
 import { berlinBackupDay, isBerlinBackupTime } from "../lib/backup-schedule.mjs";
 
-import { expireAttachments, refreshSkills } from "../lib/learner-model/nightly";
+import { expireAttachments, recoverSkillsTick, refreshSkills } from "../lib/learner-model/nightly";
+import { assessmentMaintenanceCron } from "../lib/learner-model/skill-schedule.mjs";
 import { queueDaily, recoverInitialPlans, recoverFailedPreparedDaily, recoverDailyFromSnapshot } from "../lib/ai-jobs/queue";
+import { recoverAssessmentHandoff } from "../lib/ai-jobs/assessment-recovery";
 import { enqueueCalibration } from '../lib/calibration/jobs';
 import { isBerlinCalibrationTime } from '../lib/calibration-schedule.mjs';
 import { isBerlinPlanTime } from "../lib/plan-schedule.mjs";
@@ -19,7 +22,7 @@ import { applyPreparedDaily } from '../lib/ai-jobs/result';
 import { beginDailyCron, finishDailyCron, reconcileDailyCron, canRecoverDaily } from '../lib/ai-jobs/daily-journal';
 import { aiSubjects } from '../lib/ai-controls';
 import { maintainJobs } from "../lib/ai-jobs/lease";
-import { sendAlertDigest } from "../lib/alerts";
+import { sendAlertDigest, sendPendingNightlyAlertDigest } from "../lib/alerts";
 import directMcp from './direct-mcp-worker';
 import {isDirectMcpRoute, isMcpAccountSignIn} from './mcp-routing';
 import {householdGuard, householdMode} from '../lib/household';
@@ -57,7 +60,7 @@ function hub2Steps(db: D1Database, env: Cloudflare.Env, at: Date): [string, () =
         try { const queued=await queueDaily(db,env,at); failed ||= !!queued.failed; }
         catch(error) { failed=true; console.error('Queue daily plans failed:',error instanceof Error ? error.message : error); }
         if(journal) await finishDailyCron(db,at,failed).catch(()=>console.error('Daily check status not saved.'));
-        if(journal) await reconcileDailyCron(db,at).catch(()=>console.error('Daily check could not be verified.'));
+        if(journal) await reconcileDailyCron(db,at,env.UPLOADS).catch(()=>console.error('Daily check could not be verified.'));
       }], ["check roadmap sources", () => checkNightlyCoverage(db, berlinDay(at))]]:[];
     case "04":
       return [["refresh skills", () => refreshSkills(db, at)], ["expire attachments", () => expireAttachments(db, at)]];
@@ -91,10 +94,16 @@ export default {
   },
   scheduled(controller: ScheduledController, env: Cloudflare.Env, ctx: ExecutionContext) {
     const scheduledAt = new Date(controller.scheduledTime);
-    if (controller.cron === '*/5 * * * *') {
+    if (controller.cron === assessmentMaintenanceCron && scheduledAt.getUTCMinutes() % 5 === 2) {
+      const db = env.DB;
+      if (db) ctx.waitUntil(runSteps([['recover submission skill state', () => recoverSkillsTick(db, scheduledAt)]]));
+      return;
+    }
+    if (controller.cron === '*/5 * * * *' || controller.cron === assessmentMaintenanceCron) {
       ctx.waitUntil(redispatchOpenAi(env, scheduledAt));
       const db = env.DB;
       if (db) {
+        ctx.waitUntil(recoverAssessmentHandoff(db, env).catch(() => console.error('Assessment admission tick failed.')));
         ctx.waitUntil(recoverInitialPlans(db, env, scheduledAt));
         // A temporary D1 or storage failure at midnight must not strand a prepared plan until tomorrow.
         if(!isBerlinPlanTime(scheduledAt))
@@ -105,7 +114,8 @@ export default {
               env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true) : []);
             await recoverFailedPreparedDaily(db,env,actual);
             await recoverDailyFromSnapshot(db,env,actual);
-            await reconcileDailyCron(db,actual);
+            await reconcileDailyCron(db,actual,env.UPLOADS);
+            await sendPendingNightlyAlertDigest(db,env,actual);
           })());
         if (isBerlinCalibrationTime(scheduledAt))
           ctx.waitUntil(enqueueCalibration(db, env, 'weekly:' + berlinDay(scheduledAt), scheduledAt));

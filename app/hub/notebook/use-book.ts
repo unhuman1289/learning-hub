@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { TodayItem } from "../../../lib/today";
 import type { NotebookOverview } from "../../../lib/learner-model/overview";
 import type { NotebookLessonRow } from "../../../lib/lesson-v2/notebook-list";
 import type { NotebookReport } from "../../../lib/notebook-report";
@@ -11,11 +12,12 @@ import { useLiveRefresh } from "../use-live-refresh";
 
 export type BookLessons = {
   lessons: NotebookLessonRow[]; nextOffset: number | null; adaptive: boolean; day: string;
-  nightly: { status: string } | null; initial: { status: string } | null; setup: boolean;
+  nightly: { status: string } | null; initial: { status: string } | null; setup: boolean; setupState: 'pending' | 'error' | null;
+  speakingAvailable?:boolean;
 };
 type Overview = NotebookOverview & { report: NotebookReport };
 
-type BookData = { subject: SubjectView; child: boolean; overview: Overview; book: BookLessons; history: Pick<BookLessons, "lessons" | "nextOffset">; requests: Awaited<ReturnType<typeof listRequests>> };
+type BookData = { today: TodayItem[]; subject: SubjectView; overview: Overview; book: BookLessons; history: Pick<BookLessons, "lessons" | "nextOffset">; requests: Awaited<ReturnType<typeof listRequests>> };
 
 export function useBook(subjectId: string, learner: string | null) {
   const [data, setData] = useState<BookData | null>(null);
@@ -56,10 +58,10 @@ export function useBook(subjectId: string, learner: string | null) {
     };
   }, [refresh, subjectId]);
 
-  const pending = [book?.initial?.status, book?.nightly?.status].some(status => status === "queued" || status === "leased");
+  const pending = book?.setupState === "pending" || [book?.initial?.status, book?.nightly?.status].some(status => status === "queued" || status === "leased");
   useLiveRefresh(async () => {
-    const status = await apiJson<Pick<BookLessons, "initial" | "nightly" | "setup">>(subjectUrl + "/lessons?view=status" + params);
-    if (status.setup !== book?.setup || status.initial?.status !== book?.initial?.status ||
+    const status = await apiJson<Pick<BookLessons, "initial" | "nightly" | "setup" | "setupState">>(subjectUrl + "/lessons?view=status" + params);
+    if (status.setup !== book?.setup || status.setupState !== book?.setupState || status.initial?.status !== book?.initial?.status ||
         status.nightly?.status !== book?.nightly?.status) await refresh();
   }, pending, 5000);
   const nextOffset = older ? older.nextOffset : data?.history.nextOffset;
@@ -77,5 +79,5 @@ export function useBook(subjectId: string, learner: string | null) {
       setLoadingOlder(false);
     }
   }
-  return { subject: data?.subject, child: data?.child, requests: data?.requests ?? [], book, overview: data?.overview, rows, error, refresh, loadMore, hasMore: nextOffset != null, loadingOlder };
+  return { today: data?.today, subject: data?.subject, requests: data?.requests ?? [], book, overview: data?.overview, rows, error, refresh, loadMore, hasMore: nextOffset != null, loadingOlder };
 }

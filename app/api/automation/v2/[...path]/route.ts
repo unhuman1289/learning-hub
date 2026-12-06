@@ -1,3 +1,5 @@
+import { languageScenarioCapability, languagePlanCapability } from '../../../../../lib/contracts/language-plan';
+import { notebookIntentCapability } from '../../../../../lib/subjects/intent';
 import { aiSubjects } from '../../../../../lib/ai-controls';
 import { uploadAudio } from '../../../../../lib/audio/upload';
 import { callKnowledgeTool,routeKnowledge } from '../../../../../lib/knowledge/tools';
@@ -35,8 +37,8 @@ const leaseBody = z
     max: z.number().int().min(1).max(5),
     runner: z.object({ name: z.string().min(1).max(80), version: z.string().max(80), model: z.string().max(120) }).strict(),
     capabilities: z
-      .array(z.enum(['vision', 'adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', 'tts']))
-      .max(8)
+      .array(z.enum(['vision', 'adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, 'tts']))
+      .max(9)
       .optional(),
     ttsVoices: ttsVoices.optional(),
   })

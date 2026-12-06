@@ -23,8 +23,8 @@ const legacyTabs = [
   { page: "bai", label: "Bài học", color: "bg-postit-mint" },
 ] as const;
 
-export function Book({ title, go, children, paged = false, focusedLesson = false, compactNotebook = false, ...current }: {
-  title: string; go: (route: Route) => void; children: ReactNode; paged?: boolean; focusedLesson?: boolean; compactNotebook?: boolean;
+export function Book({ title, go, children, paged = false, focusedLesson = false, compactNotebook = false, returnTo, ...current }: {
+  title: string; go: (route: Route) => void; children: ReactNode; paged?: boolean; focusedLesson?: boolean; compactNotebook?: boolean; returnTo?: Route;
 } & BookNavigation) {
   const closeDrag = useRef<{ id: number; x: number; y: number } | null>(null);
   const legacy = "track" in current;
@@ -36,7 +36,7 @@ export function Book({ title, go, children, paged = false, focusedLesson = false
     : tabs.map(tab => ({ ...tab, route: { view: "book", id: current.id, page: tab.page } as const }));
   const active = legacy ? current.tab : current.page;
   const reading = active === "lesson";
-  const close: Route = !legacy && reading ? { view: "book", id: current.id, page: "hom-nay" } : { view: "desk" };
+  const close: Route = returnTo ?? (!legacy && reading ? { view: "book", id: current.id, page: "hom-nay" } : { view: "desk" });
   return <div className={`mx-auto w-full ${reading || paged ? "max-w-[76rem]" : "max-w-5xl"}`}>
     {!legacy && !compactNotebook && active === "hom-nay" && <div className="mx-auto hidden max-w-3xl overflow-hidden rounded-t-sm xl:block">
       <WindowStrip />
@@ -55,13 +55,13 @@ export function Book({ title, go, children, paged = false, focusedLesson = false
         if (down >= 64 && down > Math.abs(event.clientX - start.x) * 1.5) go(close);
       }}
       onPointerCancel={() => { closeDrag.current = null; }}>
-      <RouteLink route={close} go={go} className="notebook-button notebook-ghost notebook-wood">
+      <RouteLink route={close} go={go} className={reading ? "notebook-button lh-glass-control" : "notebook-button notebook-ghost notebook-wood"}>
         <SketchIcon name="closeBook" size={24} />{words.action.close}
       </RouteLink>
       {!legacy && <span aria-hidden="true" style={{ viewTransitionName: `cover-${current.id}` }}><MiniCover className="w-8" /></span>}
       {legacy && <h1 className="truncate rounded-sm bg-oak-dark px-2 font-print text-2xl" style={{ viewTransitionName: coverTransition[current.track] }}>{title}</h1>}
       <RouteLink route={settings} go={go} aria-label={words.place.settings} aria-haspopup={compactNotebook ? "dialog" : undefined}
-        aria-current={active === "cai-dat" || active === "muc-tieu" ? "page" : undefined} className="notebook-button notebook-wood"><SketchIcon name="settings" /></RouteLink>
+        aria-current={active === "cai-dat" || active === "muc-tieu" ? "page" : undefined} className={reading ? "notebook-button lh-glass-control" : "notebook-button notebook-wood"}><SketchIcon name="settings" /></RouteLink>
     </div>
     <div style={{ viewTransitionName: "book" }} className={`grid min-w-0 items-start gap-y-1 ${focusedLesson || compactNotebook ? "" : "sm:grid-cols-[minmax(0,1fr)_6rem]"}`}>
       {!focusedLesson && !compactNotebook && <nav aria-label="Trang trong sổ" className="flex flex-wrap items-center gap-1 sm:col-start-2 sm:row-start-1 sm:mt-9 sm:flex-col sm:items-stretch">

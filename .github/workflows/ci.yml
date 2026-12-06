@@ -54,8 +54,16 @@ jobs:
         run: node scripts/e2e-diagnostics.mjs f2 npm run test:e2e:u5
         env:
           F2_E2E: '1'
+      - name: Test draft and assessment recovery on both phones
+        run: node scripts/e2e-diagnostics.mjs f4 npm run test:e2e -- --config playwright.f4.config.mjs
+      - name: Test lesson resume on both phones
+        run: node scripts/e2e-diagnostics.mjs resume npm run test:e2e -- --config playwright.resume.config.mjs
       - name: Test listening on both phones
         run: node scripts/e2e-diagnostics.mjs listening npm run test:e2e:listening
+      - name: Test daily language assignments on both phones
+        run: node scripts/e2e-diagnostics.mjs language npm run test:e2e -- --config playwright.language.config.mjs
+      - name: Test both speaking locales with fake transport on both phones
+        run: node scripts/e2e-diagnostics.mjs speaking npm run test:e2e -- --config playwright.speaking.config.mjs
       - name: Test tutor on both phones
         run: node scripts/e2e-diagnostics.mjs tutor npm run test:e2e -- --config playwright.tutor.config.mjs
       - name: Test tutor sprite states on both phones

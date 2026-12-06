@@ -1,5 +1,5 @@
 import { openLessonSummary } from './lesson-summary.mjs';
-import { ASSISTED_LESSONS, LISTENING_LESSON, TRANSCRIPT, VOICE_HASHES } from './fixtures/listening.mjs';
+import { ASSISTED_LESSONS, DICTATION_RETRY_LESSON, LISTENING_LESSON, TRANSCRIPT, VOICE_HASHES } from './fixtures/listening.mjs';
 import { expect, test } from '@playwright/test';
 import { routeMetrics } from './route-metrics.mjs';
 
@@ -181,7 +181,46 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   ]);
 });
 
-test('a child can save their own voice and cannot change other settings', async ({ page, context }) => {
+test('dictation gives a hint in the summary and shows the fix only after a retry', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: /Người học thử/ }).tap();
+  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await page.goto('/?bai2=' + DICTATION_RETRY_LESSON);
+  await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
+  const article = page.locator('article.lesson-item:visible');
+  const media = article.locator('audio');
+  await media.evaluate(node => { node.play = async () => node.dispatchEvent(new Event('playing')); });
+  await article.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
+  await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
+  await media.dispatchEvent('ended');
+  await expect(article.getByText('Còn 1 lượt nghe')).toBeVisible();
+  const submit = async answer => {
+    await article.getByRole('textbox', { name: 'Bài làm của bạn' }).fill(answer);
+    const summary = await openLessonSummary(page);
+    const saved = page.waitForResponse(response => response.url().endsWith(DICTATION_RETRY_LESSON + '/submissions') &&
+      response.request().method() === 'POST' && response.ok());
+    await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+    return { summary, attempt: (await (await saved).json()).submission.attempts[0] };
+  };
+  const first = await submit('Guten Abend.');
+  expect(first.attempt.correction).toBeNull();
+  await expect(first.summary.getByText(/chỗ nghe chưa đúng/)).toBeVisible();
+  await expect(first.summary.getByText(/morgen/i)).toHaveCount(0);
+  await first.summary.getByRole('button', { name: /^Sửa bài/ }).tap();
+  const feedback = article.getByRole('region', { name: 'Lời phê', exact: true });
+  await article.getByText('Chi tiết lời phê', { exact: true }).tap();
+  await expect(feedback).toBeVisible();
+  await expect(feedback).not.toContainText(/morgen/i);
+  const retry = await submit('Guten Tag.');
+  await expect(retry.summary.getByText(/tag → morgen/i)).toBeVisible();
+  expect(retry.attempt.correction).toBeTruthy();
+  await retry.summary.getByRole('button', { name: /^Sửa bài/ }).tap();
+  const details = article.getByText('Chi tiết lời phê', { exact: true });
+  if (!(await feedback.isVisible())) await details.tap();
+  await expect(feedback).toContainText(/tag → morgen/i);
+});
+
+test('a learner can save their own voice and settings without age classification', async ({ page, context }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
   await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
@@ -190,15 +229,15 @@ test('a child can save their own voice and cannot change other settings', async 
   const settings = '/api/learners/me/settings';
   const voice = '/api/learners/me/voice';
   const before = (await (await request.get(settings)).json()).settings;
-  expect(before.role).toBe('child');
+  expect(before).not.toHaveProperty('role');
   expect((await request.post(voice, { headers, data: { voice: 'm' } })).ok()).toBe(true);
   expect((await request.post(voice, { headers, data: { voice: 'f', replaceAudioWithText: true } })).status()).toBe(400);
   expect((await request.post('/api/learners/demo-adult/voice', { headers, data: { voice: 'm' } })).status()).toBe(404);
   const expected = { ...before, preferences: { ...before.preferences, listeningVoice: 'm' } };
   const readSettings = async () => (await (await request.get(settings)).json()).settings;
-  const forbidden = await request.patch(settings, { headers, data: { preferences: { replaceAudioWithText: true } } });
-  expect(forbidden.status(), await forbidden.text()).toBe(403);
-  expect(await readSettings()).toEqual(expected);
+  const saved = await request.patch(settings, { headers, data: { dailyTargetMinutes: 50 } });
+  expect(saved.status(), await saved.text()).toBe(200);
+  expect(await readSettings()).toEqual({ ...expected, dailyTargetMinutes: 50 });
 });
 
 test.describe('giữ yêu cầu hỗ trợ nghe', () => {
