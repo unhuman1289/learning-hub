@@ -62,19 +62,21 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
         {!!book.week?.assigned && <small>{book.week.completed}/{book.week.assigned} đã xong</small>}
       </div>
       <div className="lh-panel lh-list">
-      {language ? <ul aria-label="Bốn kỹ năng">
+      {language ? <>
+        {!tagged.length && <p className="lh-skill-note">{subject.status === "paused" ? "Sổ đang tạm dừng." : "Chưa có bài theo kỹ năng."}</p>}
+        <ul aria-label="Bốn kỹ năng">
         {(Object.keys(languageSkillLabels) as (keyof typeof languageSkillLabels)[]).map(skill=>{
           const lane = tagged.filter(({item})=>item.languageSkill===skill);
           return <li className="lh-skill-lane" key={skill}>
             <div className="lh-skill-heading">
               <h3>{languageSkillLabels[skill]}</h3>
-              {!lane.length && <span className="lh-skill-empty">{subject.status === "paused" ? "Tạm dừng" : "Chưa có bài được giao"}</span>}
+              {!!tagged.length && !lane.length && <span className="lh-skill-empty">Chưa giao</span>}
             </div>
             {!!lane.length && <ul>{lane.map(task=><li key={task.item.id}>{taskLink(task)}</li>)}</ul>}
             {skill==="speak" && call}
           </li>;
         })}
-      </ul> : showTasks ? <ul>
+      </ul></> : showTasks ? <ul>
         {tasks.map(task=><li key={task.item.id} className="lh-row">{taskLink(task)}</li>)}
       </ul> : action ? <div className="lh-empty grid min-w-0 justify-items-start gap-1">
         <h3 className="break-words font-print text-2xl leading-tight">{action.item.title}</h3>

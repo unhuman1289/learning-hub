@@ -9,8 +9,8 @@
 .speaking-portrait {
   width: 100%;
   aspect-ratio: 1;
-  background-image: url("/speaking/mini-bot-months.webp");
-  background-size: 300% 400%;
+  background-position: center;
+  background-size: cover;
   background-repeat: no-repeat;
 }
 .speaking-time {
@@ -50,7 +50,6 @@
 .speaking-screen .speaking-stage { max-width: min(33rem,calc(100dvh - 13rem)); border: 1px solid #fff3e544; border-radius: 1.4rem; }
 .speaking-screen .speaking-stage::after { content: ""; position: absolute; inset: 0; background: linear-gradient(#1b1416af, transparent 33%, transparent 76%, #21171a5c); pointer-events: none; }
 .speaking-screen-heading { position: absolute; z-index: 1; inset: .9rem auto auto 1rem; text-shadow: 0 1px 5px #1b1416; }
-.speaking-screen-heading span { font-size: .75rem; letter-spacing: .06em; }
 .speaking-screen-heading h2 { font-size: 1.875rem; line-height: 1.2; font-weight: 650; }
 .speaking-screen .speaking-time { z-index: 1; inset: .9rem .9rem auto auto; color: #fff3ec; background: #21191ddc; }
 .speaking-screen .text-muted { color: #e8d6d1; }
@@ -76,22 +75,20 @@
 }
 .speaking-frame { width: min(100%, 550px); margin-inline: auto; }
 .speaking-screen .speaking-stage {
-  --stage-height: clamp(17rem, 100dvh - 9.5rem, 40rem);
+  --stage-height: clamp(15rem, 100dvh - 9.5rem, 34rem);
   max-width: none;
   height: var(--stage-height);
 }
 .speaking-screen .speaking-portrait {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  translate: -50% -50%;
-  width: max(100%, var(--stage-height));
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 .speaking-screen .speaking-stage::after {
   background: linear-gradient(#1b1416cb, transparent 30%, transparent 58%, #21171ae8);
 }
 .speaking-screen-heading { inset: .65rem 4.7rem auto .8rem; }
-.speaking-screen-heading span { font-size: .64rem; font-weight: 700; text-transform: uppercase; letter-spacing: .11em; }
 .speaking-screen-heading h2 { font-size: clamp(1.75rem, 6vw, 2.65rem); letter-spacing: -.045em; }
 .speaking-screen-heading p { font-size: .76rem; }
 .speaking-screen .speaking-time { inset: .65rem .8rem auto auto; border: 1px solid #fff3e544; border-radius: 999px; font-size: .8rem; font-weight: 700; }

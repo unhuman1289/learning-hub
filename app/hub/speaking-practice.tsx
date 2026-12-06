@@ -3,12 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import { SketchIcon } from "./sketch-icons";
 import { buttonClass } from "./ui";
+import { apiJson } from "./api";
 import { useSpeakingCall } from "./use-speaking-call";
 import "./speaking-practice.css";
 
 const clockLabel=(seconds:number)=>Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0");
 const questionOptions=[["thu-5-1030","Thứ Năm, 10:30"],["thu-5-1130","Thứ Năm, 11:30"],["thu-6-1030","Thứ Sáu, 10:30"]] as const;
 const levels:Record<string,string>={independent:"Độc lập",assisted:"Có hỗ trợ",insufficient:"Chưa đủ dữ liệu"};
+type PreviousCall={pending:boolean;uncertain?:boolean};
+const previousEndpoint="/api/speaking/calls/pending";
 const monthFormat=new Intl.DateTimeFormat("en",{timeZone:"Europe/Berlin",month:"numeric"});
 
 export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,role,language}:{
@@ -17,9 +20,28 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
   const {ui:call,audio}=useSpeakingCall(subjectId,assignmentId);
   const [consent,setConsent]=useState(false);
   const [answer,setAnswer]=useState<string|null>(null);
+  const [previous,setPrevious]=useState<PreviousCall>();
+  const [checking,setChecking]=useState(false);
+  const [previousError,setPreviousError]=useState("");
+  useEffect(()=>{
+    if (call.phase!=="ready") return;
+    const controller=new AbortController();
+    void apiJson<PreviousCall>(previousEndpoint,{signal:controller.signal}).then(value=>{
+      if (!controller.signal.aborted) setPrevious(value);
+    }).catch(()=>{});
+    return ()=>controller.abort();
+  },[call.phase,call.error]);
+  async function endPrevious() {
+    setChecking(true);
+    setPreviousError("");
+    try {
+      const current=await apiJson<PreviousCall>(previousEndpoint,{method:"POST",json:{action:"end"}});
+      setPrevious(current);
+    } catch {setPreviousError("Chưa kiểm tra được phiên cũ.");}
+    finally {setChecking(false);}
+  }
   const [previewTime]=useState(Date.now);
-  const month=Number(monthFormat.format(new Date(call.session?.startedAt ?? previewTime)))-1;
-  const position=(month%3)*50+"% "+Math.floor(month/3)*100/3+"%";
+  const month=monthFormat.format(new Date(call.session?.startedAt ?? previewTime)).padStart(2,"0");
   const inCall=["connecting","active","network","ending"].includes(call.phase);
   const glass="lh-glass-control";
   const callScreen=useRef<HTMLDialogElement>(null);
@@ -34,17 +56,22 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
     {call.phase==="ready" && <div className="space-y-3">
       <label className="flex min-h-11 items-start gap-3 leading-6">
         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={event=>setConsent(event.target.checked)} />
-        <span>Tôi đồng ý bật mic và gửi âm thanh cuộc gọi đến OpenAI. Bột là giọng AI. Ứng dụng chỉ lưu nhận xét, còn phụ đề chỉ hiện tạm thời.</span>
+        <span>Tôi đồng ý bật mic và gửi âm thanh tới OpenAI. Bột là giọng AI. Chỉ lưu nhận xét, không lưu âm thanh hay phụ đề.</span>
       </label>
-      <button type="button" className={buttonClass("primary","lh-cta")} disabled={!consent}
-        onClick={()=>{if (consent) void call.connect();}}>Bắt đầu gọi</button>
+      {previous?.pending ? <div className="space-y-2">
+        <p role="status">{previous.uncertain ? "Chưa xác nhận được cuộc gọi cũ đã đóng. Mic ở trang này đang tắt." : "Hồ sơ còn một cuộc gọi đang mở."}</p>
+        <button type="button" className={buttonClass("secondary","lh-cta")} disabled={checking}
+          onClick={()=>void endPrevious()}>{checking ? "Đang kiểm tra…" : previous.uncertain ? "Thử đóng phiên cũ" : "Kết thúc cuộc gọi cũ"}</button>
+        {!!previousError && <p role="alert">{previousError}</p>}
+      </div> : <button type="button" className={buttonClass("primary","lh-cta")} disabled={!consent}
+        onClick={()=>{if (consent) void call.connect();}}>Bắt đầu gọi</button>}
     </div>}
     {inCall && <dialog ref={callScreen} className="speaking-screen" aria-labelledby="speaking-live-heading" onCancel={event=>event.preventDefault()}>
       <div className="speaking-frame">
         <div className="speaking-stage">
-          <div className="speaking-portrait" style={{backgroundPosition:position}} data-speaking={call.talking || undefined} aria-hidden="true" />
+          <div className="speaking-portrait" style={{backgroundImage:`url(/speaking/months/m${month}.webp)`}} data-speaking={call.talking || undefined} aria-hidden="true" />
           <div className="speaking-screen-heading">
-            <span>Cuộc gọi AI</span><h2 id="speaking-live-heading">Bột</h2><p>{role} · {language}</p>
+            <h2 id="speaking-live-heading">Bột</h2><p>{role} · {language}</p>
           </div>
           <time className="speaking-time" aria-label="Thời gian còn lại">{clockLabel(call.remaining)}</time>
           <div className="speaking-overlay">
@@ -88,7 +115,6 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
           </div>}
           {call.phase==="ending" && <button type="button" className={buttonClass("secondary",glass)} onClick={()=>void call.close(false)}>Kiểm tra kết thúc</button>}
         </div>
-        {assessmentAvailable && call.phase==="active" && <p className="mt-1 text-center text-sm text-muted">Chờ Bột trả lời rồi bấm Kết thúc.</p>}
       </div>
       {call.error && <p className="mt-3 text-center" role="alert">{call.error}</p>}
     </dialog>}
@@ -119,6 +145,6 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
       <p className="whitespace-pre-line">{call.result.feedback}</p>
       <p className="text-sm text-muted">{call.result.completedAssignment ? "Đã lưu nhận xét và hoàn thành bài Nói." : "Đã lưu nhận xét."}</p>
     </div>}
-    {!inCall && call.error && <p className="mt-3 text-brick" role="alert">{call.error}</p>}
+    {!inCall && !previous?.pending && call.error && <p className="mt-3 text-brick" role="alert">{call.error}</p>}
   </section>;
 }
