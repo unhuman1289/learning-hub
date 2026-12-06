@@ -65,6 +65,8 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   await expect(desk.locator('li').filter({has:page.locator('a[href="/?sach='+knowledge+'"]')})).toContainText('1/1 bài');
   await fit();
   await expect(dock).toBeVisible();
+  await expect(page.getByRole('main').getByRole('heading',{name:'Bàn học',exact:true})).toHaveClass('sr-only');
+  for (const label of ['Bài đã học','Cài đặt']) await expect(page.getByRole('main').getByRole('button',{name:label,exact:true})).toHaveCount(0);
   for (const copy of ['Tiến độ theo sổ','Theo từng sổ','Đọc · Viết · Nghe · Nói','Một chỗ xem bài chờ và tiến độ của từng sổ.']) {
     await expect(page.getByText(copy,{exact:true})).toHaveCount(0);
   }
@@ -89,7 +91,7 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   await saveShot('01-ban-hoc');
   await page.evaluate(()=>window.scrollTo(0,0));
   await navigation.getByRole('link',{name:'Tủ sách'}).click();
-  await expect(page.getByRole('heading',{name:'Tủ sách',exact:true})).toBeVisible();
+  await expect(page.getByRole('main').getByRole('heading',{name:'Tủ sách',exact:true})).toHaveClass('sr-only');
   await expect(page.getByRole('link',{name:'Mở sổ Deutsch'})).toBeVisible();
   await fit();
   await saveShot('02-tu-sach');
@@ -186,6 +188,8 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
     }
     await page.getByRole('link',{name:'Về sổ'}).click();
     await expect(call).toBeFocused();
+    await expect(page.getByRole('heading',{name:'Đường học',exact:true})).toHaveCount(0);
+    await page.getByText('Lịch sử',{exact:true}).click();
     await page.getByText('Nhận xét luyện nói',{exact:true}).click();
     await expect(page.getByText(/^Nghe · /).first()).toBeVisible();
     await page.getByRole('link',{name:'Đóng sổ'}).click();
@@ -275,9 +279,12 @@ test('API Worker giữ quyền và lưu kết quả tự chọn cho hai sổ cũ
     expect(await (await request.get(pending)).json()).toMatchObject({pending:true,uncertain:false});
     expect((await request.post(pending,{headers:{Origin:'https://wrong.example'},data:{action:'end'}})).status()).toBe(403);
     const ended=await post(pending,{action:'end'});
-    expect(ended.ok(),await ended.text()).toBe(true);
-    expect(await ended.json()).toMatchObject({pending:false});
-    expect(await (await request.get(pending)).json()).toMatchObject({pending:false});
+    const endBody=await ended.text();
+    if (ended.ok()) expect(JSON.parse(endBody)).toMatchObject({pending:false});
+    else expect(endBody).toContain('Your worker restarted mid-request');
+    // A worker can restart after committing the end. Reconcile from the same
+    // profile rather than assuming success or sending a duplicate POST.
+    await expect.poll(async()=>await (await request.get(pending)).json()).toMatchObject({pending:false});
     const saved=await post(path,{action:'result',answer:null,completeAssignment:false});
     expect(saved.status()).toBe(200);
     const {result}=await saved.json();

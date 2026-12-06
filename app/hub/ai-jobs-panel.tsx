@@ -5,7 +5,7 @@ import { buttonClass } from "./ui";
 import { apiJson } from "./api";
 type ApiBody = { error?: string; jobs: Job[]; tutorTurns: TutorTurn[]; learners: { id: string; name: string }[]; job: unknown };
 type TutorTurn = {id:string;status:string;openai_calls:number;created_at:string;learner_name:string};
-type PlanNotebook = { id: string; title: string; systemKind?: string | null; status: string };
+type PlanNotebook = { id: string; title: string; systemKind?: string | null; status: string; learningPurpose?:string|null };
 type Job = {
   id: string;
   learner_id: string;
@@ -36,7 +36,8 @@ export function AiJobsPanel({ active = true }: { active?: boolean }) {
   const creating=useRef(false);
   const notebooks = planShelf?.learner === learner ? planShelf.notebooks : [];
   const subjectId = notebooks.length === 1 ? notebooks[0].id : planSubjectId;
-  async function createPlan(){
+  const canSplitSkills=notebooks.some(notebook=>notebook.id===subjectId && notebook.learningPurpose==="language");
+  async function createPlan(splitSkills=false){
     if(creating.current||(!subjectId&&!pending))return;
     creating.current=true;setBusy(true);setError("");setNotice("");
     const request=pending??{learner,subjectId,requestId:crypto.randomUUID()};
@@ -45,7 +46,7 @@ export function AiJobsPanel({ active = true }: { active?: boolean }) {
     try{
       const r=pending
         ? await fetch('/api/admin/ai-jobs?'+new URLSearchParams({learnerFilter:request.learner,requestId:request.requestId}),{cache:'no-store'})
-        : await fetch('/api/admin/ai-jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({learnerId:request.learner,subjectId:request.subjectId,purpose:'daily',requestId:request.requestId})});
+        : await fetch('/api/admin/ai-jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({learnerId:request.learner,subjectId:request.subjectId,purpose:'daily',requestId:request.requestId,...(splitSkills ? {splitSkills:true} : {})})});
       const x=await r.json() as {error?:string;job?:{id?:string}};
       if(!r.ok){if(r.status>=400&&r.status<500){setPending(null);uncertain=false;}throw Error(x.error||'Chưa xác nhận lượt soạn.');}
       if(!x.job?.id)throw Error('Chưa tìm thấy lượt đã lưu. Chỉ kiểm tra lại, không gửi thêm yêu cầu tạo.');
@@ -174,6 +175,8 @@ export function AiJobsPanel({ active = true }: { active?: boolean }) {
         <button disabled={busy||(!subjectId&&!pending)} className={buttonClass("primary")} onClick={()=>void createPlan()}>
           {pending?'Kiểm tra lượt vừa tạo':'Tạo lượt soạn'}
         </button>
+        {canSplitSkills && !pending && <button className={buttonClass("secondary")} disabled={busy}
+          onClick={()=>void createPlan(true)}>Tách kỹ năng, giữ bài cũ</button>}
       </div>
       <p className="text-sm text-muted">Tự chuẩn bị lúc 00:00 giờ Đức. Bạn có thể chọn sổ và tạo thêm lượt khi cần.</p>
       {notice&&<p role="status" className="text-sm text-muted">{notice}</p>}

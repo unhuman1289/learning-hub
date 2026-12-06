@@ -4,7 +4,7 @@ import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { ApiError } from '../api-error.ts';
 import { dailySubjectEligibleSql, primaryBlocksDailySql, wholeLessonSubmissionSql } from './daily-eligibility.ts';
-import { languageSubjectEligibleSql } from './language-eligibility.ts';
+import { languageSubjectEligibleSql, skillSplitKeySuffix } from './language-eligibility.ts';
 import { usesAdaptivePlan } from '../subjects/sql.ts';
 
 const initialSubjectEligibleSql = `s.status='setup' AND s.legacy_track IS NULL AND s.system_kind IS NULL AND u.status='active'
@@ -47,6 +47,7 @@ export async function enqueue(
     scheduledDaily?: { id: string; dedupeKey: string } | null;
     openingNotebook?: true;
     manualRunId?: string;
+    skillSplitPrimary?:string;
     adaptiveRequest?: boolean;
     learningDay?: string;
     submittedPrimaryId?: string;
@@ -63,9 +64,11 @@ export async function enqueue(
     ? !!input.subjectId && input.subjectId === bindings.ADAPTIVE_PILOT_SUBJECT_ID
     : !!subject && usesAdaptivePlan(subject.id, subject.legacy_track, bindings.ADAPTIVE_PILOT_SUBJECT_ID);
   const languagePlan = input.purpose === 'daily' && subject?.learning_purpose === 'language';
+  if (input.skillSplitPrimary && (!languagePlan || input.kind!=='plan' || !input.manualRunId))
+    throw new Error('Skill split requires an explicit language planning request.');
   const day = input.learningDay ?? berlinDay(now),
     stamp = now.toISOString(),
-    dailyKey = languagePlan ? day : input.manualRunId ? 'manual:' + input.manualRunId : input.subjectId && adaptive ? day : input.dailyRunId ?? stamp,
+    dailyKey = languagePlan ? day+(input.skillSplitPrimary ? skillSplitKeySuffix : '') : input.manualRunId ? 'manual:' + input.manualRunId : input.subjectId && adaptive ? day : input.dailyRunId ?? stamp,
     dedupe = input.scheduledDaily && !languagePlan ? input.scheduledDaily.dedupeKey + ':r1' :
       input.kind +
       ':' +
@@ -164,7 +167,7 @@ export async function enqueue(
       trigger,
       input.learnerId,
       input.subjectId ?? null,
-      input.refId ?? null,
+      input.skillSplitPrimary ?? input.refId ?? null,
       day,
       priority,
       dedupe,

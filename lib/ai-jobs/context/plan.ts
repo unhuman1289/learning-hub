@@ -4,7 +4,7 @@ import {listSteps} from '../../roadmap/store.ts';
 import {decideNext,roadmapSignals} from '../../roadmap/progress.ts';
 import { cutoffFor } from '../../daily-policy.ts';
 import { type LanguageSkill } from '../../contracts/language-plan.ts';
-import { readLanguageLanes } from '../language-eligibility.ts';
+import { readLanguageLanes, skillSplitReference } from '../language-eligibility.ts';
 import { itemPolicy, listeningLanguage } from "../../subjects/item-kinds.ts";
 import {frameworkFor,frameworks,inferFramework} from '../../roadmap/frameworks.ts';
 import { contextExcerpt, readExcerptSources } from '../../knowledge/service.ts';
@@ -79,11 +79,17 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
   };
   if (languageNotebook && targetSubject) {
     const targetLanguage = String(targetSubject.target_language);
+    const earlierPrimary=skillSplitReference(job);
+    if (earlierPrimary) context.planningGuidance +=
+      " Đây là lượt tách kỹ năng đầu tiên. Bài cũ được giữ riêng, không dùng làm bài theo kỹ năng. Ưu tiên một bài ngắn cho mỗi kỹ năng đủ điều kiện nếu nằm trong tổng phút; không tạo bài cho kỹ năng thiếu nguồn, âm thanh hoặc đường gọi.";
+    const blockedCall=earlierPrimary && canPlanSpeaking && await db.prepare(
+      "SELECT 1 FROM speaking_calls WHERE learner_id=? AND status IN ('open','uncertain')"
+    ).bind(job.learner_id).first();
     const provider = providerLocales[new Intl.Locale(targetLanguage).language as keyof typeof providerLocales];
     const recoveringAudio = job.outcome && JSON.parse(job.outcome).reason === 'prepared_audio_missing';
     const listeningLocale = !recoveringAudio && targetSubject.sensitivity === 'normal' &&
       provider && tts?.languages.includes(provider) && tts.voices[provider] ? provider : null;
-    const speakingLocale = canPlanSpeaking && targetSubject.sensitivity === 'normal' &&
+    const speakingLocale = canPlanSpeaking && !blockedCall && targetSubject.sensitivity === 'normal' &&
       (provider === 'de-DE' || provider === 'zh-CN') ? provider : null;
     const readingSources = knowledge ? await readExcerptSources(db,knowledge) : [];
     const enabled: LanguageSkill[] = ['write'];
@@ -94,7 +100,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     context.languagePlan = {
       protocol:1,subjectId,targetLanguage,cutoff:cutoffFor(job.learning_day),
       maxMinutes:Math.max(0,Math.min(DAILY_LESSON_MINUTES,target)),listeningLocale,speakingLocale,readingSources,
-      lanes:await readLanguageLanes(db,job.learner_id,subjectId,job.learning_day,enabled),
+      lanes:await readLanguageLanes(db,job.learner_id,subjectId,job.learning_day,enabled,earlierPrimary),
     };
   }
   const requestMetadata = job.adaptive && job.purpose === 'request' && job.ref_id

@@ -2,21 +2,16 @@
 
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { LubeckWindow, useSkyClock } from "./lubeck/window";
-import { workerMessage } from "./offline-client";
-import { LazyProfileSettings } from "./profile-settings-loader";
-import { PaperDialog } from "./paper-dialog";
 import { TutorPet } from "./lesson/tutor-pet";
 import { nextActions } from "./next-action";
 import { TodayBoard } from "./today-board";
 import { rumAfterPaint, rumNavigationStart } from "./rum";
-import { NotebookBadge, notebookLanguage, weekLabel } from "./notebook-glance";
-import { berlinKey } from "./model";
+import { NotebookBadge, notebookLanguage } from "./notebook-glance";
 import type { LearnerSummary } from "../../lib/learners/list";
 import type { ShelfApi } from "./use-shelf";
 import { buttonClass, RouteLink } from "./ui";
 import type { Route } from "./use-route";
 
-const LearnedLessons = lazy(() => import("./notebook/history").then(module => ({ default: module.LearnedLessons })));
 const ContactBook = lazy(() => import("./guardian/contact-book").then(module => ({ default: module.ContactBook })));
 
 function subscribeNetwork(update: () => void) {
@@ -62,10 +57,7 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, drafts, viewing, can
   // The date, the hour and the greeting are the learner's own; sun, moon and weather are Lübeck's.
   const clock = useSkyClock();
   const [showContactBook, setShowContactBook] = useState(false);
-  const [drawer, setDrawer] = useState<"learned" | "settings" | null>(null);
-  const selfId = viewing.learners.find((item) => item.relation === "self")?.id;
   const viewedName = readOnly ? viewing.learners.find((item) => item.id === viewing.id)?.name ?? "" : "";
-  const today = berlinKey(new Date());
   const online = useSyncExternalStore(subscribeNetwork, () => navigator.onLine, () => true);
   const data = shelf.today;
   const ownDeskReady = !shelfOnly && !readOnly && !!data;
@@ -91,26 +83,20 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, drafts, viewing, can
     if (ownDeskReady) return rumAfterPaint("desk", rumNavigationStart("desk"));
   }, [ownDeskReady]);
   const subjects = shelf.subjects ?? [];
-  const day = data?.study.day ?? today;
   return (
     <div>
-      <header className="lh-hero lh-room-heading">
-        <div className="lh-heading-line">
-          <h1 className="lh-title">{shelfOnly ? (readOnly ? `Tủ sách · ${viewedName}` : "Tủ sách") : readOnly ? `Bàn của ${viewedName}` : "Bàn học"}</h1>
-          {shelfOnly ? canOpenNotebook && <button type="button" onClick={onNewNotebook}
-            className={buttonClass("primary", "lh-cta")}><span aria-hidden="true">+</span> Sổ mới</button>
-            : <small className="lh-week">{weekLabel(day)}</small>}
-        </div>
-          {viewing.learners.length > 1 && (
-            <label className="mt-3 inline-flex items-center gap-2 text-sm text-muted">Xem bàn của
-              <select value={viewing.id ?? ""} onChange={(event) => { window.dispatchEvent(new Event("lh:profile-change")); viewing.set(event.target.value || null); }} className="min-h-11 rounded-md border border-rule bg-paper px-2 py-1 text-ink-paper">
-                {viewing.learners.map((item) => (
-                  <option key={item.id} value={item.relation === "self" ? "" : item.id}>{item.relation === "self" ? `${item.name} (tôi)` : item.name}</option>
-                ))}
-              </select>
-            </label>
-          )}
-      </header>
+      <h1 className="sr-only">{shelfOnly ? "Tủ sách" : "Bàn học"}</h1>
+      {((shelfOnly && canOpenNotebook) || viewing.learners.length > 1) && <div className="lh-room-actions">
+        {viewing.learners.length > 1 && <label className="inline-flex items-center gap-2 text-sm text-muted">
+          <span className="sr-only">Chọn sổ của người học</span>
+          <select value={viewing.id ?? ""} onChange={(event) => { window.dispatchEvent(new Event("lh:profile-change")); viewing.set(event.target.value || null); }} className="min-h-11 rounded-md border border-rule bg-paper px-2 py-1 text-ink-paper">
+            {viewing.learners.map((item) =>
+              <option key={item.id} value={item.relation === "self" ? "" : item.id}>{item.relation === "self" ? `${item.name} (tôi)` : item.name}</option>)}
+          </select>
+        </label>}
+        {shelfOnly && canOpenNotebook && <button type="button" onClick={onNewNotebook}
+          className={buttonClass("primary", "lh-cta")}><span aria-hidden="true">+</span> Sổ mới</button>}
+      </div>}
 
       {(!online || shelf.offline) && <p role="status" className="rounded-sm bg-paper px-4 py-3 text-sm text-ink-paper shadow-page">
         Đang mất mạng.
@@ -143,17 +129,6 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, drafts, viewing, can
           </div>
         </figure>
       </div>}
-      <div className="lh-utility">
-        <button type="button" className="lh-text-button" onClick={() => setDrawer("learned")}>Bài đã học</button>
-        {!readOnly && selfId && <button type="button" className="lh-text-button" onClick={() => setDrawer("settings")}>Cài đặt</button>}
-      </div>
-      {drawer === "learned" && <PaperDialog title="Bài đã học" labelId="drawer-learned" onClose={() => setDrawer(null)}>
-        <Suspense fallback={<p role="status">Đang mở bài đã học…</p>}><LearnedLessons subjects={shelf.subjects ?? []} learner={viewing.id} go={(route) => { setDrawer(null); go(route); }} /></Suspense>
-      </PaperDialog>}
-      {drawer === "settings" && selfId && <PaperDialog title="Cài đặt" labelId="drawer-settings" onClose={() => setDrawer(null)}>
-        <LazyProfileSettings learner={selfId} title="Về bạn" />
-        <button type="button" className={buttonClass("secondary", "mt-4")} onClick={async event => { const button = event.currentTarget; try { if (!await workerMessage("clear")) throw new Error(); button.textContent = "Đã xoá cache"; } catch { button.textContent = "Chưa xoá được cache"; } }}>Xoá cache</button>
-      </PaperDialog>}
       {/* A parent (or the admin) on someone else's shelf also gets their contact book. */}
       {readOnly && viewing.id && shelf.subjects && (
         <details className="w-full" onToggle={event => setShowContactBook(event.currentTarget.open)}>
