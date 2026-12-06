@@ -326,3 +326,34 @@ test('chụp mockup duyệt nguyên bản ở cùng viewport, offline',async ({p
     await page.screenshot({path:testInfo.outputPath('reference-'+screen+'.png'),animations:'disabled'});
   }
 });
+
+test('Xin bài uses the skill plan only in the classified language notebook',async ({page,context})=>{
+  await page.route(/https?:\/\//,route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
+  await page.goto('/');
+  const site=new URL(page.url()).origin;
+  const path='/api/subjects/'+german+'/skill-plan';
+  expect((await context.request.get(path)).status()).toBe(401);
+  await page.getByRole('button',{name:'Người học thử'}).click();
+  await page.getByRole('link',{name:'Xem sổ Deutsch'}).click();
+  const cta=page.getByRole('button',{name:'Xin bài theo kỹ năng',exact:true});
+  await expect(cta).toBeVisible();
+  expect((await context.request.post(path,{headers:{origin:'https://synthetic.example.test'}})).status()).toBe(403);
+  const posted=page.waitForResponse(response=>response.url().endsWith(path) && response.request().method()==='POST');
+  await cta.click();
+  const response=await posted;
+  expect(response.status()).toBe(200);
+  const {plan}=await response.json();
+  expect(plan.status).toBe('queued');
+  expect(plan.skills).toEqual([]);
+  await expect(page.getByText('Đang soạn bài theo kỹ năng…',{exact:true})).toBeVisible();
+  const replay=await context.request.post(path,{headers:{origin:site}});
+  expect((await replay.json()).plan.id).toBe(plan.id);
+  expect((await context.request.get('/api/subjects/'+echGerman+'/skill-plan')).status()).toBe(404);
+  await page.getByRole('link',{name:'Đóng sổ'}).click();
+  await page.getByRole('navigation',{name:'Điều hướng chính'}).getByRole('link',{name:'Tủ sách'}).click();
+  await page.getByRole('link',{name:'Mở sổ Tim mạch thử'}).click();
+  await expect(page.getByText('Sổ kiến thức',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Xin bài theo kỹ năng'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/^(Xin bài mới|Bài mới)$/})).toBeVisible();
+  expect((await context.request.post('/api/subjects/'+knowledge+'/skill-plan',{headers:{origin:site}})).status()).toBe(404);
+});

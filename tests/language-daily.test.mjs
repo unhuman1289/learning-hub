@@ -8,6 +8,7 @@ import { applyPreparedDaily, applyResult } from '../lib/ai-jobs/result.ts';
 import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
 import { beginDailyCron, finishDailyCron, reconcileDailyCron } from '../lib/ai-jobs/daily-journal.ts';
 import { collectAlerts, sendPendingNightlyAlertDigest } from '../lib/alerts.ts';
+import { requestLanguagePlan, readRequestedLanguagePlan } from '../lib/ai-jobs/request-language-plan.ts';
 import { createManualPlan, readManualPlan } from '../lib/ai-jobs/manual-plan.ts';
 import { finishStaleDailyLease } from '../lib/ai-jobs/daily-context.ts';
 import { todayFor } from '../lib/today.ts';
@@ -44,7 +45,7 @@ function lessonPackage(entry) {
 }
 
 function setup(t, locale = 'de-DE') {
-  const db = memoryDb();
+  const db = memoryDb({through:"0047"});
   t.after(()=>db.sqlite.close());
   db.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").run(learner);
   db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')").run(learner);
@@ -230,6 +231,58 @@ test('a targeted first skill split preserves yesterday’s unfinished primary an
   await assert.rejects(createManualPlan(db,{},learner,crypto.randomUUID(),subject,now,true),{status:409});
 });
 
+test('learner skill request coalesces with management and preserves the earlier lesson',async t=>{
+  const db=setup(t);
+  const old=await insertLessonV2(db,{learnerId:learner,subjectId:subject,day:yesterday,lesson:lessonPackage(germanLesson)});
+  const load=()=>db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(old);
+  const before=load();
+  const env={OPENAI_ENABLED:'true'};
+  await assert.rejects(requestLanguagePlan(db,env,'someone-else',subject,now),{status:404});
+  await assert.rejects(requestLanguagePlan(db,{},learner,subject,now),{status:503});
+  assert.equal(await readRequestedLanguagePlan(db,learner,subject,now),null);
+  const [first,again]=await Promise.all([
+    requestLanguagePlan(db,env,learner,subject,now),
+    requestLanguagePlan(db,env,learner,subject,now),
+  ]);
+  assert.equal(first.id,again.id);
+  assert.deepEqual(first.skills,[]);
+  assert.equal((await createManualPlan(db,env,learner,crypto.randomUUID(),subject,now,true)).id,first.id);
+  const job=await readJob(db,first.id);
+  assert.equal(job.ref_id,old);
+  assert.equal(job.language_plan,1);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE learning_day=?").get(day).n,1);
+  assert.deepEqual(load(),before);
+});
+test('learner skill request refuses same-day primary and never routes a general notebook',async t=>{
+  const db=setup(t);
+  await insertLessonV2(db,{learnerId:learner,subjectId:subject,day,lesson:lessonPackage(germanLesson)});
+  const env={OPENAI_ENABLED:'true'};
+  await assert.rejects(requestLanguagePlan(db,env,learner,subject,now),{status:409});
+  db.sqlite.prepare("UPDATE subjects SET learning_purpose='knowledge',target_language=NULL WHERE id=?").run(subject);
+  await assert.rejects(requestLanguagePlan(db,env,learner,subject,now),{status:404});
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE learning_day=?").get(day).n,0);
+});
+
+test('an uncertain call blocks only Speak in a normal language job',async t=>{
+  const db=setup(t);
+  const started=now.getTime()-600000;
+  db.sqlite.prepare(`INSERT INTO speaking_calls
+    (id,learner_id,subject_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status)
+    VALUES ('old-unknown',?,?,'synthetic-request','fixture','{}',1,?,?,?,'uncertain')`)
+    .run(learner,subject,day,started,started+300000);
+  const receipt=await requestLanguagePlan(db,{OPENAI_ENABLED:'true'},learner,subject,now);
+  const {job,lease,context}=await start(db);
+  assert.equal(receipt.id,job.id);
+  assert.equal(context.languagePlan.lanes.find(l=>l.skill==='speak').reason,'call_unavailable');
+  assert.equal(context.languagePlan.lanes.find(l=>l.skill==='read').reason,'eligible');
+  const saved=await applyResult(db,client,job.id,lease.leaseToken,result(context,[reading()]),false,now);
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  const checked=await readRequestedLanguagePlan(db,learner,subject,now);
+  assert.deepEqual(checked.skills,['read']);
+  assert.ok(checked.blocked.some(l=>l.skill==='speak' && l.reason==='call_unavailable'));
+  assert.equal(db.sqlite.prepare("SELECT status FROM speaking_calls WHERE id='old-unknown'").get().status,'uncertain');
+});
+
 test('the first skill split refuses a primary assigned today',async t=>{
   const db=setup(t);
   await insertLessonV2(db,{learnerId:learner,subjectId:subject,day,lesson:lessonPackage(germanLesson)});
@@ -409,8 +462,11 @@ test('synthetic runner gets a language-only schema and saves the real scheduled 
 
 test('all four language lanes fit one guarded batch and Listen requires both cached voices',async t=>{
   const db = setup(t);
+  const requested=await requestLanguagePlan(db,{OPENAI_ENABLED:'true'},learner,subject,now);
   await beginDailyCron(db,{},now);
   const {job,lease,context} = await start(db,{...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices});
+  assert.equal(requested.id,job.id);
+  assert.deepEqual(requested.skills,[]);
   const writingLesson = lessonPackage(germanLesson);
   writingLesson.estMinutes=10;
   writingLesson.gradingMode='whole-lesson';
@@ -457,6 +513,9 @@ test('all four language lanes fit one guarded batch and Listen requires both cac
   assert.ok(!concurrentAlerts.some(alert=>alert.code.startsWith('nightly-')));
   assert.equal(saved.status,200,JSON.stringify(saved));
   assert.equal(saved.outcome.languagePlan.lanes.filter(lane=>lane.status==='saved').length,4);
+  const receipt=await readRequestedLanguagePlan(db,learner,subject,now);
+  assert.deepEqual(receipt.skills.toSorted(),['listen','read','speak','write']);
+  assert.equal(receipt.id,requested.id);
   assert.equal(saved.outcome.subjects[0].lessonIds.length,3);
   assert.equal(applyHeads,4);
   assert.ok(statements.length<=15, 'atomic statements '+statements.length);

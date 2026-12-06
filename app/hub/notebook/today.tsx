@@ -3,6 +3,7 @@ import { apiJson } from "../api";
 import { words } from "../words";
 import type { ShelfSubject } from "../use-shelf";
 import type { Route } from "../use-route";
+import { SkillPlanRequest } from "./skill-plan-request";
 import { AdaptiveRequests } from "./request-icons";
 import { NewLessonRequest } from "../new-lesson-request";
 import { SketchIcon } from "../sketch-icons";
@@ -100,7 +101,10 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
         <ul>{extras.map(row => <li key={row.id}><RouteLink route={{ view: "lesson", id: row.id }} go={go} className={pencilLink}>{row.title}</RouteLink>
           {row.minutes ? <span className={pencil}> · {row.minutes} phút</span> : null}</li>)}</ul></details>}
       {canRequest && <div className="mt-auto pt-3">
-        {book.adaptive ? <AdaptiveRequests initial={requests} subjectId={subject.id} learner={learner} go={go} onSaved={refresh} />
+        {subject.learningPurpose==="language" && language ? <>
+          <SkillPlanRequest key={subject.id} subjectId={subject.id} onSaved={refresh} />
+          {book.adaptive && <AdaptiveRequests initial={requests} subjectId={subject.id} learner={learner} go={go} onSaved={refresh} personalOnly />}
+        </> : book.adaptive ? <AdaptiveRequests initial={requests} subjectId={subject.id} learner={learner} go={go} onSaved={refresh} />
           : !open.length && <NewLessonRequest initial={requests} subjectId={subject.id} onOpen={id => { void refresh(); go({ view: "lesson", id }); }} />}
       </div>}
       {!learner && selected && <details className="mt-2">

@@ -80,9 +80,10 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
   if (languageNotebook && targetSubject) {
     const targetLanguage = String(targetSubject.target_language);
     const earlierPrimary=skillSplitReference(job);
-    if (earlierPrimary) context.planningGuidance +=
-      " Đây là lượt tách kỹ năng đầu tiên. Bài cũ được giữ riêng, không dùng làm bài theo kỹ năng. Ưu tiên một bài ngắn cho mỗi kỹ năng đủ điều kiện nếu nằm trong tổng phút; không tạo bài cho kỹ năng thiếu nguồn, âm thanh hoặc đường gọi.";
-    const blockedCall=earlierPrimary && canPlanSpeaking && await db.prepare(
+    context.planningGuidance +=
+      " Ưu tiên một bài ngắn cho mỗi kỹ năng đủ điều kiện nếu nằm trong tổng phút; không tạo bài cho kỹ năng thiếu nguồn, âm thanh hoặc đường gọi.";
+    if (earlierPrimary) context.planningGuidance += " Bài cũ được giữ riêng, không dùng làm bài theo kỹ năng.";
+    const blockedCall=canPlanSpeaking && await db.prepare(
       "SELECT 1 FROM speaking_calls WHERE learner_id=? AND status IN ('open','uncertain')"
     ).bind(job.learner_id).first();
     const provider = providerLocales[new Intl.Locale(targetLanguage).language as keyof typeof providerLocales];

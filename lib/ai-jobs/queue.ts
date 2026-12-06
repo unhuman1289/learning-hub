@@ -4,7 +4,7 @@ import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { ApiError } from '../api-error.ts';
 import { dailySubjectEligibleSql, primaryBlocksDailySql, wholeLessonSubmissionSql } from './daily-eligibility.ts';
-import { languageSubjectEligibleSql, skillSplitKeySuffix } from './language-eligibility.ts';
+import { languageRequestSubjectSql, languageSubjectEligibleSql, skillSplitKeySuffix } from './language-eligibility.ts';
 import { usesAdaptivePlan } from '../subjects/sql.ts';
 
 const initialSubjectEligibleSql = `s.status='setup' AND s.legacy_track IS NULL AND s.system_kind IS NULL AND u.status='active'
@@ -48,6 +48,7 @@ export async function enqueue(
     openingNotebook?: true;
     manualRunId?: string;
     skillSplitPrimary?:string;
+    explicitLanguageRequest?:true;
     adaptiveRequest?: boolean;
     learningDay?: string;
     submittedPrimaryId?: string;
@@ -64,7 +65,9 @@ export async function enqueue(
     ? !!input.subjectId && input.subjectId === bindings.ADAPTIVE_PILOT_SUBJECT_ID
     : !!subject && usesAdaptivePlan(subject.id, subject.legacy_track, bindings.ADAPTIVE_PILOT_SUBJECT_ID);
   const languagePlan = input.purpose === 'daily' && subject?.learning_purpose === 'language';
-  if (input.skillSplitPrimary && (!languagePlan || input.kind!=='plan' || !input.manualRunId))
+  if (input.explicitLanguageRequest && (!languagePlan || input.kind!=='plan'))
+    throw new ApiError(409,'Sổ không còn đủ điều kiện soạn bài theo kỹ năng.');
+  if (input.skillSplitPrimary && (!languagePlan || input.kind!=='plan' || (!input.manualRunId && !input.explicitLanguageRequest)))
     throw new Error('Skill split requires an explicit language planning request.');
   const day = input.learningDay ?? berlinDay(now),
     stamp = now.toISOString(),
@@ -143,6 +146,10 @@ export async function enqueue(
   const openingEligible = input.openingNotebook ? `SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
     WHERE s.id=? AND s.learner_id=? AND ${initialSubjectEligibleSql}` : '';
   const openingBindings = input.openingNotebook ? [input.subjectId, input.learnerId] : [];
+  const explicitGuard = input.explicitLanguageRequest ? ` AND EXISTS(
+    SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
+    WHERE s.id=? AND s.learner_id=? AND s.status='active' AND ${languageRequestSubjectSql})` : '';
+  const explicitBindings = input.explicitLanguageRequest ? [input.subjectId,input.learnerId] : [];
   // Bound both system and per-learner budgets in SQL to prevent concurrent requests exceeding caps.
   const result = await db
     .prepare(
@@ -153,7 +160,7 @@ export async function enqueue(
      ELSE NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.user_id=s.learner_id AND l.subject_id=s.id AND l.slot='primary'
        AND (${primaryBlocksDailySql(true)})) END)))${scheduledGuard}
        ${languagePlan ? 'AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE '+sameDaily+')' : ''}
-       ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}`,
+       ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}${explicitGuard}`,
     )
     .bind(
       id,
@@ -183,6 +190,7 @@ export async function enqueue(
       ...scheduledBindings,
       ...(languagePlan ? sameDailyBindings : []),
       ...openingBindings,
+      ...explicitBindings,
     )
     .run();
   const saved = await findJob();
@@ -194,6 +202,9 @@ export async function enqueue(
     const usage = await db.prepare('SELECT count(*) AS n FROM ai_jobs WHERE learning_day=?').bind(day).first<{ n: number }>();
     if ((usage?.n ?? 0) < cap) return { id: null, status: 'unchanged', trigger, created: false };
   }
+  if (!saved && input.explicitLanguageRequest && !await db.prepare(
+    `SELECT 1 WHERE 1=1${explicitGuard}`).bind(...explicitBindings).first())
+    throw new ApiError(409,'Sổ không còn đủ điều kiện soạn bài theo kỹ năng.');
   if (!saved) throw new ApiError(429, 'Hết ngân sách công việc trong ngày; không thay bài đang học.');
   const created = !!result.meta.changes;
   if (input.subjectId && await aiSubjectEnabled(db, bindings, input.subjectId) && saved.status === 'queued' &&
