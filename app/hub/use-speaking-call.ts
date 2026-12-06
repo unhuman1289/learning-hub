@@ -2,12 +2,12 @@
 
 import { useCallback,useEffect,useRef,useState } from "react";
 import { apiJson } from "./api";
-import { captionFragments,captionLines,coversSpeakingAudio,readCaption } from "../../lib/speaking/evidence";
+import { captionLines, type AudioWindow, type readCaption } from "../../lib/speaking/evidence";
 
 export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string};
 export type SpeakingResult={id:string;level:string;feedback:string;completedAssignment:number};
 type CallPhase="ready"|"connecting"|"active"|"network"|"ending"|"review"|"result";
-type Captions=Parameters<typeof captionFragments>[0];
+type Captions=readonly NonNullable<ReturnType<typeof readCaption>>[];
 const callUrl="/api/speaking/calls";
 
 function gatherOffer(peer:RTCPeerConnection) {
@@ -42,9 +42,8 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const reviewBuffer=useRef<Captions>([]);
   const captionEpoch=useRef(0);
   const mediaOrigin=useRef<number|null>(null);
-  const audibleWindows=useRef<{fromMs:number;toMs:number}[]>([]);
-  const heardFragments=useRef(new Set<string>());
-  const pendingAudio=useRef(new Map<string,NonNullable<ReturnType<typeof readCaption>>>());
+  const audibleWindow=useRef<AudioWindow|null>(null);
+  const lastReport=useRef(-Infinity);
   const ccEnabled=useRef(false);
   const active=useRef<CallSession|null>(null);
   const timeout=useRef(0);
@@ -72,10 +71,9 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     ccEnabled.current=false;
     currentCaptions.current=[];
     reviewBuffer.current=[];
-    pendingAudio.current.clear();
-    heardFragments.current.clear();
     mediaOrigin.current=null;
-    audibleWindows.current=[];
+    audibleWindow.current=null;
+    lastReport.current=-Infinity;
     setCc(false);
     setCaptions([]);
     setReviewCaptions([]);
@@ -106,24 +104,20 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     }
   },[clearCaptions,dispose]);
 
-  const record=useCallback(async (action:"playback"|"captions",observation?:{eventId:string;fromMs:number;toMs:number})=>{
+  const record=useCallback(async (action:"playback"|"captions",observation?:AudioWindow)=>{
     const current=active.current;
     const turn=operation.current;
-    if (!current) return false;
-    const saved=await apiJson<{accepted:boolean}>(callUrl+"/"+current.id,{
+    if (!current) return null;
+    const saved=await apiJson<{accepted:boolean;captions?:Captions}>(callUrl+"/"+current.id,{
       method:"POST",json:{action,generation:current.generation,...observation},
     }).catch(()=>null);
-    return active.current===current && operation.current===turn && saved?.accepted===true;
+    return active.current===current && operation.current===turn && saved?.accepted===true ? saved : null;
   },[]);
 
-  function reportPlayback() {
-    for (const [id,fragment] of pendingAudio.current) {
-      const window=audibleWindows.current.find(span=>coversSpeakingAudio(fragment,span.fromMs,span.toMs));
-      if (!window || heardFragments.current.has(id) || heardFragments.current.size>=96) continue;
-      heardFragments.current.add(id);
-      pendingAudio.current.delete(id);
-      void record("playback",{eventId:id,fromMs:window.fromMs,toMs:window.toMs});
-    }
+  function reportPlayback(window:AudioWindow,now:number) {
+    if (window.toMs-window.fromMs<150 || now-lastReport.current<500) return;
+    lastReport.current=now;
+    void record("playback",{...window});
   }
 
   function monitorSpeech(stream:MediaStream) {
@@ -147,15 +141,16 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
           setTalking(isSpeaking);
         }
         const playhead=audio.current?.currentTime ?? 0;
-        if (isSpeaking && playhead>lastPlayhead && mediaOrigin.current!==null) {
+        if (mediaOrigin.current!==null) {
           const at=Math.floor(performance.now()-mediaOrigin.current);
-          const windows=audibleWindows.current;
-          const previous=windows.at(-1);
-          if (at>=0 && at<=300_000) {
-            if (previous && at-previous.toMs<=120) previous.toMs=at;
-            else windows.push({fromMs:at,toMs:at});
-            if (windows.length>32) windows.shift();
-            reportPlayback();
+          const previous=audibleWindow.current;
+          if (at>=0 && at<=300_000 && isSpeaking && playhead>lastPlayhead) {
+            if (previous && at-previous.toMs<=120 && at-previous.fromMs<=6000) previous.toMs=at;
+            else audibleWindow.current={fromMs:at,toMs:at};
+            if (at-lastReport.current>=750 && audibleWindow.current) reportPlayback(audibleWindow.current,at);
+          } else if (previous && at-previous.toMs>120) {
+            reportPlayback(previous,at);
+            audibleWindow.current=null;
           }
         }
         lastPlayhead=playhead;
@@ -210,16 +205,6 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
             if (type==="session.started" && mediaOrigin.current===null && (audio.current?.currentTime ?? 0)<0.1)
               mediaOrigin.current=performance.now();
           } catch { return; }
-        }
-        const fragment=readCaption(event.data);
-        if (!fragment) return;
-        if (fragment.who==="bot" && !heardFragments.current.has(fragment.id) && pendingAudio.current.size<96) {
-          pendingAudio.current.set(fragment.id,fragment);
-          reportPlayback();
-        }
-        if (ccEnabled.current) {
-          currentCaptions.current=captionFragments(currentCaptions.current,fragment);
-          setCaptions(currentCaptions.current);
         }
       };
       connection.ontrack=event=>{
@@ -357,6 +342,27 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     void playback.current?.context.resume().catch(()=>{});
   }
 
+  const updateCaptions=useCallback(async (epoch:number)=>{
+    const connection=peer.current;
+    const saved=await record("captions");
+    if (!saved || captionEpoch.current!==epoch || peer.current!==connection || !connection || document.hidden) return false;
+    currentCaptions.current=saved.captions ?? [];
+    setCaptions(currentCaptions.current);
+    return true;
+  },[record]);
+
+  useEffect(()=>{
+    if (!cc || phase!=="active") return;
+    const epoch=captionEpoch.current;
+    let pending=false;
+    const timer=setInterval(()=>{
+      if (pending) return;
+      pending=true;
+      void updateCaptions(epoch).finally(()=>{pending=false;});
+    },1000);
+    return ()=>clearInterval(timer);
+  },[cc,phase,updateCaptions]);
+
   async function toggleCaptions() {
     const epoch=++captionEpoch.current;
     if (ccEnabled.current) {
@@ -366,8 +372,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       setCc(false);
       return;
     }
-    const connection=peer.current;
-    if (await record("captions") && captionEpoch.current===epoch && peer.current===connection && connection && !document.hidden) {
+    if (await updateCaptions(epoch)) {
       ccEnabled.current=true;
       setCc(true);
     }

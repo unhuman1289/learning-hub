@@ -101,16 +101,36 @@ globalThis.fetch = (input, init) => {
   return network(input, init);
 };
 class FixtureSocket extends EventTarget {
-  accept() {}
+  constructor(locale) {
+    super();
+    this.locale=locale;
+  }
+  accept() {
+    const mandarin=this.locale==='zh-CN';
+    const emit=data=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(data)}));
+    const emitText=(type,event_id,start_ms,end_ms,delta)=>emit({type,event_id,start_ms,end_ms,delta});
+    const input='session.input_transcript.delta', output='session.output_transcript.delta';
+    emitText(input,'request',0,85,mandarin ? '我想改一下预约时间。' : 'Ich möchte meinen Termin verschieben.');
+    emit({type:'session.output_audio.delta',start_ms:100,end_ms:260,delta:'fixture-never-retained'});
+    emitText(output,'prompt-start',100,180,mandarin ? '星期四' : 'Donnerstag ');
+    emitText(output,'prompt-end',180,260,mandarin ? '上午十点半' : 'um halb elf');
+    emitText(input,'reply',420,570,mandarin ? '星期四上午十点半可以。' : 'Donnerstag um halb elf passt.');
+    emitText(output,'ack',750,900,mandarin ? '好的' : 'Einverstanden.');
+  }
   close() { this.dispatchEvent(new Event('close')); }
   send() {}
 }
 export class SpeakingCallRoom extends RealRoom {
   constructor(state, env) {
     const sockets = new Map();
+    const locales = new Map();
     super(state, env, () => ({
-      async create(_, offer) { return { id: 'live_fixture_' + crypto.randomUUID(), answer: offer }; },
-      async attach(id) { const socket = new FixtureSocket(); sockets.set(id, socket); return socket; },
+      async create(scenario, offer) {
+        const id='live_fixture_' + crypto.randomUUID();
+        locales.set(id,scenario.locale);
+        return {id,answer:offer};
+      },
+      async attach(id) { const socket = new FixtureSocket(locales.get(id)); sockets.set(id, socket); return socket; },
       async hangup(id) {
         sockets.get(id)?.dispatchEvent(new MessageEvent('message', {
           data: JSON.stringify({ type: 'session.closed', usage: { seconds: 1 } }),

@@ -21,8 +21,9 @@ export async function readOpenSpeakingAssignments(db: EvidenceDb, learner: strin
   const {results=[]} = await db.prepare(`SELECT a.id,a.subject_id AS subjectId,s.title AS subjectTitle,s.weight,
     a.learning_day AS assignedDay,a.est_minutes AS minutes,json_extract(a.scenario,'$.title') AS title
     ${speakingAssignmentSql} AND a.completed_at IS NULL AND a.learning_day<=?
+    AND (a.learning_day=? OR json_extract(a.scenario,'$.assessmentVersion')=1)
     ${subject ? 'AND s.id=?' : ''}
-    ORDER BY a.learning_day,a.id`).bind(learner,day,...(subject ? [subject] : [])).all<{
+    ORDER BY a.learning_day,a.id`).bind(learner,day,day,...(subject ? [subject] : [])).all<{
       id:string; subjectId:string; subjectTitle:string; assignedDay:string; minutes:number; title:string; weight:number;
     }>();
   return results;

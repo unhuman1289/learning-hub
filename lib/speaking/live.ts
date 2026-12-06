@@ -18,7 +18,7 @@ export class LiveCreateError extends Error {
   }
 }
 
-const browserEvents=['session.started','session.input_transcript.delta','session.output_transcript.delta','session.closed','error']
+const browserEvents=['session.started','session.closed','error']
   .map(type=>({type}));
 
 export function liveRequest(scenario:SpeakingScenario,offer:string) {

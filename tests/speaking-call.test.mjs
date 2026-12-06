@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {callControl, newCallControl} from '../lib/speaking/control.ts';
 import {memoryDb} from './d1-adapter.mjs';
 import {readLanguageLanes} from '../lib/ai-jobs/language-eligibility.ts';
+import {readOpenSpeakingAssignments,readSpeakingAssignment} from '../lib/lesson-v2/language-assignments.ts';
+import {readAssignmentSummaries} from '../lib/lesson-v2/assignment-summary.ts';
 import {admitSpeakingCall,finishSpeakingControl,readCall} from '../lib/speaking/store.ts';
 import {practiceTopic,startSpeakingInput} from '../lib/speaking/contracts.ts';
 import {captionFragments,classifySpeakingEvidence,emptySpeakingEvidence,markSpeakingEvidence,readCaption} from '../lib/speaking/evidence.ts';
@@ -97,6 +99,7 @@ test('provider uses server-only WebRTC, restricts browser commands and never req
   assert.equal(requests[0].request.headers['X-Client-Request-Id'],'synthetic-trace');
   assert.equal(body.session.model,'gpt-live-1.1');
   assert.deepEqual(body.session.client.data_channel.allowed_client_events,[]);
+  assert.ok(body.session.client.data_channel.allowed_server_events.every(item=>!item.type.includes('transcript')));
   assert.match(body.session.input[0].content[0].text,/Standard Mandarin/);
   assert.equal(body.transport.sdp,offer);
   assert.equal(await provider.hangup('live_demo',signal),true);
@@ -188,26 +191,36 @@ test('both locales distinguish supported evidence and restore only the single pe
     await finishSpeakingControl(db,learner,call.id,'closed');
     const part=(type,id,start,end,delta)=>readCaption(JSON.stringify({type,event_id:id,start_ms:start,end_ms:end,delta}));
     const asked=part('session.input_transcript.delta','e0',25,150,request);
-    const heard=part('session.output_transcript.delta','e1',200,400,speech);
+    const prefix=locale==='de-DE' ? 'Donnerstag ' : '星期四';
+    const words=locale==='de-DE' ? 'um halb elf' : '上午十点半';
+    const heard=part('session.output_transcript.delta','e1',200,280,prefix);
+    const short=part('session.output_transcript.delta','e1b',280,360,words);
     const reply=part('session.input_transcript.delta','e2',1100,1450,speech);
     const response=part('session.output_transcript.delta','e3',1700,2200,'OK');
-    const fragments=[asked,reply,heard,heard,response].reduce(captionFragments,[]);
+    const fragments=[asked,reply,short,heard,heard,response].reduce(captionFragments,[]);
     const observation={...emptySpeakingEvidence(),observed:true};
-    const played=new Map([['e1',{fromMs:200,toMs:400}]]);
-    assert.equal(fragments.length,4);
-    const evidence=markSpeakingEvidence(observation,fragments,locale,played);
-    assert.equal(classifySpeakingEvidence(markSpeakingEvidence(observation,[heard,reply,response],locale,played),'thu-5-1030'),'insufficient');
-    assert.equal(classifySpeakingEvidence(markSpeakingEvidence(observation,fragments,locale,new Map([['e1',{fromMs:420,toMs:650}]])),
-      'thu-5-1030'),'insufficient');
-    assert.equal(classifySpeakingEvidence(markSpeakingEvidence(observation,fragments.filter(line=>line.id!=='e3'),locale,played),
-      'thu-5-1030'),'insufficient');
+    const played=[{fromMs:200,toMs:360}];
+    assert.equal(fragments.length,5);
+    const evaluate=(parts=fragments,client=played,provider=played,prior=observation)=>
+      markSpeakingEvidence(prior,parts,locale,client,provider);
+    const evidence=evaluate();
+    assert.equal(classifySpeakingEvidence(evaluate([heard,short,reply,response]),'thu-5-1030'),'insufficient');
+    assert.equal(classifySpeakingEvidence(evaluate(fragments,[{fromMs:420,toMs:650}]),'thu-5-1030'),'insufficient');
+    assert.equal(classifySpeakingEvidence(evaluate(fragments,[]),'thu-5-1030'),'insufficient');
+    assert.equal(classifySpeakingEvidence(evaluate(fragments,played,[]),'thu-5-1030'),'insufficient');
+    assert.equal(classifySpeakingEvidence(evaluate(fragments.filter(line=>line.id!=='e3')),'thu-5-1030'),'insufficient');
     const correction=part('session.input_transcript.delta','correction',1460,1520,locale==='de-DE' ? ' nicht' : '不行');
-    const corrected=markSpeakingEvidence(evidence,captionFragments(fragments,correction),locale,played);
+    const corrected=evaluate(captionFragments(fragments,correction),played,played,evidence);
     assert.equal(classifySpeakingEvidence(corrected,'thu-5-1030'),'insufficient');
     const negated=part('session.input_transcript.delta','e0',25,150,locale==='de-DE'
       ? 'Ich möchte meinen Termin nicht verschieben' : '我想改一下预约时间，但不可以');
-    assert.equal(classifySpeakingEvidence(markSpeakingEvidence(observation,[negated,heard,reply,response],locale,played),
-      'thu-5-1030'),'insufficient');
+    assert.equal(classifySpeakingEvidence(evaluate([negated,heard,short,reply,response]),'thu-5-1030'),'insufficient');
+    for (const other of (locale==='de-DE'
+      ? ['Donnerstag um halb elf?', 'Donnerstag um halb elf bin ich schon verplant', 'Donnerstag um halb elf hätte ich keine Zeit']
+      : ['星期四上午十点半吗？','星期四上午十点半我没空','星期四上午十点半不方便'])) {
+      const wrong=part('session.input_transcript.delta','e2',1100,1450,other);
+      assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,wrong,response]),'thu-5-1030'),'insufficient');
+    }
     assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),'independent');
     assert.equal(classifySpeakingEvidence({...evidence,assisted:true},'thu-5-1030'),'assisted');
     assert.equal(classifySpeakingEvidence({...evidence,playback:false},'thu-5-1030'),'insufficient');
@@ -353,10 +366,12 @@ test('hangup followed by a D1 failure and restart recovers the proof and replaye
   assert.equal((await send(room,'connect',{generation:0,offer})).status,200);
   const event=(type,id,start,end,text)=>sockets[0].message({type,event_id:id,start_ms:start,end_ms:end,delta:text});
   event('session.input_transcript.delta','request',100,400,'Ich möchte meinen Termin verschieben.');
+  sockets[0].message({type:'session.output_audio.delta',start_ms:600,end_ms:900,delta:'do-not-store-reflected-audio'});
   event('session.output_transcript.delta','time',600,900,'Donnerstag um halb elf');
   event('session.input_transcript.delta','reply',1500,2000,'Donnerstag um halb elf passt.');
   event('session.output_transcript.delta','ack',2200,2400,'Einverstanden.');
-  await send(room,'playback',{generation:1,eventId:'time',fromMs:600,toMs:900});
+  now+=2300;
+  await send(room,'playback',{generation:1,fromMs:600,toMs:900});
   assert.equal((await (await send(room,'end')).json()).phase,'closing');
   assert.equal((await readCall(db,learner,call.id)).status,'open');
   assert.equal(storage.alarmAt,now+2500);
@@ -376,6 +391,7 @@ test('hangup followed by a D1 failure and restart recovers the proof and replaye
   assert.equal(finalized.usageConfirmed,true);
   assert.equal(finalized.usageSeconds,41);
   assert.ok(!JSON.stringify([...storage.values]).includes('Donnerstag'));
+  assert.ok(!JSON.stringify([...storage.values]).includes('do-not-store-reflected-audio'));
   now+=300_000;
   await restarted.alarm();
   assert.equal((await send(restarted,'evidence')).status,410);
@@ -412,6 +428,10 @@ test('a different rubric stays incomplete even with valid checkpoint evidence',a
   const lane=async at=>(await readLanguageLanes(restored,learner,subject,at,['speak'])).find(row=>row.skill==='speak');
   assert.equal((await lane(day)).reason,'assigned_today');
   assert.equal((await lane('2026-03-30')).reason,'eligible');
+  assert.equal((await readOpenSpeakingAssignments(restored,learner,day)).length,1);
+  assert.equal((await readOpenSpeakingAssignments(restored,learner,'2026-03-30')).length,0);
+  assert.equal((await readAssignmentSummaries(restored,learner,'2026-03-30')).find(row=>row.subjectId===subject)?.notStarted ?? 0,0);
+  assert.equal((await readSpeakingAssignment(restored,learner,id,'2026-03-30')).id,id);
   const saved=restored.sqlite.prepare('SELECT completed_at,scenario FROM language_assignments WHERE id=?').get(id);
   assert.equal(saved.completed_at,null);
   assert.deepEqual(JSON.parse(saved.scenario),scenario);
@@ -484,12 +504,13 @@ test('caption assistance survives reconnect and old media cannot supply the new 
   const second=makeRoom();
   assert.equal((await send(second,'reconnect',{generation:1,offer})).status,200);
   const socket=sockets.at(-1);
+  socket.message({type:'session.output_audio.delta',start_ms:600,end_ms:900,delta:'discarded'});
   socket.message({type:'session.output_transcript.delta',event_id:'time',start_ms:600,end_ms:900,delta:'Donnerstag um halb elf'});
   socket.message({type:'session.input_transcript.delta',event_id:'request',start_ms:100,end_ms:400,delta:'Ich möchte den Termin verschieben.'});
   socket.message({type:'session.input_transcript.delta',event_id:'answer',start_ms:1300,end_ms:1800,delta:'Donnerstag um halb elf passt.'});
   socket.message({type:'session.output_transcript.delta',event_id:'ack',start_ms:2000,end_ms:2200,delta:'Einverstanden.'});
-  assert.equal((await send(second,'playback',{generation:1,eventId:'time',fromMs:600,toMs:900})).status,409);
-  assert.equal((await send(second,'playback',{generation:2,eventId:'time',fromMs:600,toMs:900})).status,200);
+  assert.equal((await send(second,'playback',{generation:1,fromMs:600,toMs:900})).status,409);
+  assert.equal((await send(second,'playback',{generation:2,fromMs:600,toMs:900})).status,200);
   await send(second,'end');
   const {evidence}=await (await send(makeRoom(),'evidence')).json();
   assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),'assisted');

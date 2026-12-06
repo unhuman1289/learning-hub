@@ -1,6 +1,6 @@
 import { callControl, newCallControl, type CallControl } from '../lib/speaking/control.ts';
 import { assessesRescheduling, speakingCallId, type SpeakingScenario } from '../lib/speaking/contracts.ts';
-import { captionFragments, emptySpeakingEvidence, markSpeakingEvidence, readCaption } from '../lib/speaking/evidence.ts';
+import { addAudioWindow, captionFragments, emptySpeakingEvidence, markSpeakingEvidence, readCaption, reflectedAudioWindow, type AudioWindow } from '../lib/speaking/evidence.ts';
 import { LiveCreateError, liveProvider, type LiveProvider } from '../lib/speaking/live.ts';
 import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, speakingQuota, type StoredCall } from '../lib/speaking/store.ts';
 
@@ -9,7 +9,7 @@ type RoomState={owner:string;id:string;control:CallControl;cleanup:string[];trie
   finalUsage:Record<string,number>; proof:ReturnType<typeof emptySpeakingEvidence>;
   syncPending:boolean; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>};
 type RequestBody={learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence';
-  generation?:number;offer?:string;eventId?:string;fromMs?:number;toMs?:number};
+  generation?:number;offer?:string;fromMs?:number;toMs?:number};
 
 const noCache={'Cache-Control':'private, no-store'};
 const issue=(status:number,error:string)=>Response.json({error},{status,headers:noCache});
@@ -22,7 +22,8 @@ export class SpeakingCallRoom {
   private readonly state:DurableObjectState;
   private readonly env:Cloudflare.Env;
   private readonly socketById=new Map<string,WebSocket>();
-  private readonly audibleEvents=new Map<string,{fromMs:number;toMs:number}>();
+  private audibleWindows:AudioWindow[]=[];
+  private outputWindows:AudioWindow[]=[];
   private scenario:SpeakingScenario|null=null;
   private fragments: Parameters<typeof captionFragments>[0] = [];
   private evidence=emptySpeakingEvidence();
@@ -76,12 +77,15 @@ export class SpeakingCallRoom {
           // Captions can influence both the spoken reply and the later listening answer.
           this.evidence.assisted=true;
           await this.persistEvidence();
-        } else if (body.eventId && body.fromMs!==undefined && body.toMs!==undefined &&
-                   body.toMs>body.fromMs && this.audibleEvents.size<96) {
-          this.audibleEvents.set(body.eventId,{fromMs:body.fromMs,toMs:body.toMs});
-          await this.refreshEvidence();
+          return Response.json({accepted:true,captions:this.fragments},{headers:noCache});
         }
-        return Response.json({accepted:true},{headers:noCache});
+        if (body.fromMs!==undefined && body.toMs!==undefined && body.toMs>body.fromMs &&
+            body.toMs-body.fromMs<=8000 && body.toMs<=this.now()-current.control.startedAt+100) {
+          this.audibleWindows=addAudioWindow(this.audibleWindows,{fromMs:body.fromMs,toMs:body.toMs},100);
+          await this.refreshEvidence();
+          return Response.json({accepted:true},{headers:noCache});
+        }
+        return issue(400,'Khoảng phát âm thanh chưa hợp lệ.');
       }
       case 'evidence': {
         const saved=await this.room(call);
@@ -145,7 +149,7 @@ export class SpeakingCallRoom {
 
   private refreshEvidence() {
     if (!this.scenario || !assessesRescheduling(this.scenario)) return Promise.resolve();
-    const next=markSpeakingEvidence(this.evidence,this.fragments,this.scenario.locale,this.audibleEvents);
+    const next=markSpeakingEvidence(this.evidence,this.fragments,this.scenario.locale,this.audibleWindows,this.outputWindows);
     if (!Object.keys(next).some(key=>next[key as keyof typeof next]!==this.evidence[key as keyof typeof next]))
       return Promise.resolve();
     this.evidence=next;
@@ -240,7 +244,8 @@ export class SpeakingCallRoom {
     this.evidenceGeneration=create.generation;
     this.evidenceDeadlineAt=call.deadline_at;
     this.fragments=[];
-    this.audibleEvents.clear();
+    this.audibleWindows=[];
+    this.outputWindows=[];
     const scenario=JSON.parse(call.scenario) as SpeakingScenario;
     this.scenario=scenario;
     const traceId='lh-voice-'+call.id+'-'+create.generation;
@@ -309,7 +314,15 @@ export class SpeakingCallRoom {
   }
 
   private liveEvent(id:string,generation:number,data:unknown) {
-    if (typeof data!=='string' || data.length>16_384 || data.includes('audio.delta') || data.includes('audio.append')) return;
+    if (typeof data!=='string') return;
+    if (data.includes('audio.delta') || data.includes('audio.append')) {
+      if (this.evidenceGeneration===generation && this.now()<this.evidenceDeadlineAt) {
+        const offsets=reflectedAudioWindow(data);
+        if (offsets) this.outputWindows=addAudioWindow(this.outputWindows,offsets,80);
+      }
+      return;
+    }
+    if (data.length>16_384) return;
     const fragment=readCaption(data);
     if (fragment && this.evidenceGeneration===generation && this.now()<this.evidenceDeadlineAt) {
       this.fragments=captionFragments(this.fragments,fragment);
@@ -379,10 +392,13 @@ export class SpeakingCallRoom {
   }
 
   private async end(reason:'end'|'deadline',stopImmediately=true) {
+    if (this.scenario && this.evidenceDeadlineAt && assessesRescheduling(this.scenario))
+      this.evidence=markSpeakingEvidence(this.evidence,this.fragments,this.scenario.locale,this.audibleWindows,this.outputWindows);
     const transition=await this.transition({type:reason});
     this.evidenceDeadlineAt=0;
     this.fragments=[];
-    this.audibleEvents.clear();
+    this.audibleWindows=[];
+    this.outputWindows=[];
     if (stopImmediately)
       for (const effect of transition.effects) if (effect.type==='stop') await this.stopTransport(effect.providerId);
     if (transition.room.syncPending) await this.syncStatus();

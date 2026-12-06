@@ -43,7 +43,10 @@ for (const locale of ['de-DE','zh-CN']) {
         const url=new URL(typeof input==='string' ? input : input.url ?? input,window.location.href);
         if (url.origin===window.location.origin && (url.pathname==='/api/speaking/unlock' || url.pathname.startsWith('/api/speaking/calls'))) {
           const result=await window.syntheticSpeakingResponse(url.pathname,init?.body ? JSON.parse(init.body) : null);
-          return Response.json(result.body ?? result,{status:result.status ?? 200});
+          const body=result.body ?? result;
+          if (url.pathname.startsWith('/api/speaking/calls/') && init?.body && JSON.parse(init.body).action==='captions')
+            return Response.json({...body,captions:window.__fakeSpeakingCaptions ?? []});
+          return Response.json(body,{status:result.status ?? 200});
         }
         const response=await network(input,init);
         if (url.origin===window.location.origin && url.pathname+url.search===briefingPath && response.ok)
@@ -113,9 +116,7 @@ for (const locale of ['de-DE','zh-CN']) {
     await cc.click();
     await expect(cc).toHaveAttribute('aria-pressed','true');
     const transcript=mandarin ? '星期四上午十点半' : 'Donnerstag um halb elf';
-    await page.evaluate(text=>window.__fakeSpeakingChannel.onmessage({data:JSON.stringify({
-      type:'session.output_transcript.delta',event_id:'synthetic-caption',start_ms:100,end_ms:500,delta:text,
-    })}),transcript);
+    await page.evaluate(text=>{window.__fakeSpeakingCaptions=[{who:'bot',id:'synthetic-caption',at:100,end:500,text}];},transcript);
     await expect(page.getByText(transcript,{exact:false})).toBeVisible();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
     if (mandarin) {
@@ -162,11 +163,12 @@ test('the real Worker authorizes a demo call, saves exactly one result and prese
     const requestId=crypto.randomUUID();
     const scope={subjectId,requestId};
     const payload={...scope,assignmentId,offer,consentVersion:1};
-    const attempt=data=>page.request.post(calls,{headers:origin,data});
+    const attempt=(data,headers=origin)=>page.request.post(calls,{headers,data});
     expect((await attempt(payload)).status()).toBe(403);
     expect((await page.request.post(unlock,{headers:origin,data:{...scope,adultCode:'synthetic-wrong-code'}})).status()).toBe(403);
     const authorized=await page.request.post(unlock,{headers:origin,data:{...scope,adultCode:fakeCode}});
     expect(authorized.status()).toBe(200);
+    expect((await attempt(payload,{Origin:'https://synthetic.invalid'})).status()).toBe(403);
     expect((await attempt({...payload,requestId:crypto.randomUUID()})).status()).toBe(403);
     const started=await attempt(payload);
     expect(started.status()).toBe(200);
@@ -192,5 +194,26 @@ test('the real Worker authorizes a demo call, saves exactly one result and prese
     const readback=await (await page.request.get(control)).json();
     expect(readback.result).toEqual(first.result);
     if (assignmentId) expect((await (await page.request.get('/api/speaking/'+assignmentId)).json()).completedAt).toBeNull();
+
+    const next={...payload,requestId:crypto.randomUUID()};
+    expect((await page.request.post(unlock,{headers:origin,data:{subjectId,requestId:next.requestId,adultCode:fakeCode}})).status()).toBe(200);
+    const opened=await attempt(next);
+    expect(opened.status()).toBe(200);
+    const verified=await opened.json();
+    expect(verified).not.toHaveProperty('captions');
+    const submit=data=>page.request.post(calls+'/'+verified.id,{headers:origin,data});
+    // The local provider supplies timed synthetic transcript and outbound offsets independently.
+    await expect.poll(()=>Date.now()-verified.startedAt).toBeGreaterThan(260);
+    const playout=await submit({action:'playback',generation:verified.generation,fromMs:100,toMs:260});
+    expect(playout.status()).toBe(200);
+    expect(await playout.json()).toEqual({accepted:true});
+    await submit({action:'end'});
+    const feedback=await submit({action:'result',answer:'thu-5-1030',completeAssignment:true});
+    expect(feedback.status()).toBe(200);
+    const {result}=await feedback.json();
+    expect(result).toMatchObject({level:'independent',completedAssignment:assignmentId ? 1 : 0});
+    const restored=await (await page.request.get(calls+'/'+verified.id)).json();
+    expect(restored.result).toEqual(result);
+
   }
 });

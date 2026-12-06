@@ -36,6 +36,7 @@ export async function readAssignmentSummaries(db: EvidenceDb, learner: string, d
     FROM language_assignments a JOIN subjects s ON s.id=a.subject_id AND s.learner_id=a.learner_id
     JOIN scope ON a.learner_id=scope.learner AND a.learning_day<=scope.day
     WHERE a.skill='speak' AND s.status='active' AND s.learning_purpose='language'
+      AND (a.completed_at IS NOT NULL OR a.learning_day=scope.day OR json_extract(a.scenario,'$.assessmentVersion')=1)
       AND (a.completed_at IS NULL OR a.learning_day>=scope.week_start)
   )
   SELECT subject_id AS subjectId,count(*) FILTER(WHERE state='not_started') AS notStarted,
