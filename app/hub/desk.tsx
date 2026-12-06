@@ -141,7 +141,7 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, drafts, viewing, can
           </ul>}
       </section> : <div className="lh-spread">
         <TodayBoard go={go} actions={actions} subjects={subjects} week={weekLabel(day)}
-          loading={!data && !shelf.error} preparing={data?.preparing ?? []} summaries={data?.assignmentSummaries}
+          loading={!data && !shelf.error} speakingReady={!readOnly && data?.speakingReady === true && !shelf.offline} preparing={data?.preparing ?? []} summaries={data?.assignmentSummaries}
           loadError={shelf.error} reload={shelf.load} />
         <figure>
           <div className="lh-scene">

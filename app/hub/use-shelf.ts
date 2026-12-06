@@ -33,6 +33,7 @@ type TodayData = {
   study: StudyDay;
   preparing: { subjectId: string; title: string; writing: boolean }[];
   gradingActive?: boolean;
+  speakingReady?: boolean;
 };
 
 /** Keep a shelf snapshot scoped to its learner, including the desk payload when on the desk. */
