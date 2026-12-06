@@ -17,7 +17,7 @@ export async function GET(request:Request) {
     const notebook=await resolveSpeakingNotebook(db,user.id,id);
     const {criteria,...scenario}=practiceTopic(notebook.locale);
     void criteria;
-    return Response.json({subjectId:id,completedAt:null,assessmentAvailable:true,pinRequired:!!user.profileMode,scenario,callAvailable:speakingReady(env,user.profileMode)},{headers:privateHeaders});
+    return Response.json({subjectId:id,completedAt:null,assessmentAvailable:true,scenario,callAvailable:speakingReady(env)},{headers:privateHeaders});
   } catch (error) {
     return apiFailure(error,'Chưa mở được chủ đề tự chọn.',privateHeaders);
   }

@@ -10,12 +10,11 @@ const questionOptions=[["thu-5-1030","Thứ Năm, 10:30"],["thu-5-1130","Thứ N
 const levels:Record<string,string>={independent:"Độc lập",assisted:"Có hỗ trợ",insufficient:"Chưa đủ dữ liệu"};
 const monthFormat=new Intl.DateTimeFormat("en",{timeZone:"Europe/Berlin",month:"numeric"});
 
-export function SpeakingPractice({subjectId,assignmentId,pinRequired,assessmentAvailable}:{
-  subjectId:string;assignmentId:string|null;pinRequired:boolean;assessmentAvailable:boolean;
+export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable}:{
+  subjectId:string;assignmentId:string|null;assessmentAvailable:boolean;
 }) {
   const {ui:call,audio}=useSpeakingCall(subjectId,assignmentId);
   const [consent,setConsent]=useState(false);
-  const [adultCode,setAdultCode]=useState('');
   const [answer,setAnswer]=useState<string|null>(null);
   const [previewTime]=useState(Date.now);
   const month=Number(monthFormat.format(new Date(call.session?.startedAt ?? previewTime)))-1;
@@ -29,13 +28,8 @@ export function SpeakingPractice({subjectId,assignmentId,pinRequired,assessmentA
         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={event=>setConsent(event.target.checked)} />
         <span>Tôi đồng ý bật mic và gửi âm thanh cuộc gọi đến OpenAI. Bột là giọng AI. Ứng dụng chỉ lưu nhận xét, còn phụ đề chỉ hiện tạm thời.</span>
       </label>
-      {pinRequired && <label className="block leading-6">
-        Mã người lớn
-        <input type="password" autoComplete="off" maxLength={128} value={adultCode} onChange={event=>setAdultCode(event.target.value)}
-          className="mt-1 block min-h-11 w-full rounded-md border border-rule bg-panel px-2" />
-      </label>}
-      <button type="button" className={buttonClass("primary",glass)} disabled={!consent || (pinRequired && adultCode.length<12)}
-        onClick={()=>{void call.connect(false,pinRequired ? adultCode : undefined);setAdultCode('');}}>Bắt đầu gọi</button>
+      <button type="button" className={buttonClass("primary",glass)} disabled={!consent}
+        onClick={()=>{if (consent) void call.connect();}}>Bắt đầu gọi</button>
     </div>}
     {inCall && <>
       <div className="speaking-stage">

@@ -21,7 +21,7 @@ const kinds = new Set(['explore', 'extra_practice', 'school_topic', 'note']);
 const bad = (message: string) => new ApiError(400, message);
 const makeId = () => randomId('req_');
 
-/** Planner instructions (school topics, notes) are set by adults: a child sends questions and practice requests. */
+/** Planner instructions (school topics, notes) require the same access as editing notebook goals. */
 export const needsGoalAccess = (kind: RequestKind) => kind === 'school_topic' || kind === 'note';
 
 export function parseRequest(body: unknown): RequestInput {
@@ -86,11 +86,10 @@ export async function createRequest(db: EvidenceDb, bindings: QueueBindings, lea
   let tonight = input.urgency === 'tonight';
   if (input.kind === 'extra_practice' && !tonight) {
     const cap = await db.prepare(`SELECT
-      (SELECT count(*) FROM learning_lessons WHERE user_id=? AND assigned_date=? AND slot='extra') AS used,
-      CASE WHEN (SELECT role FROM learner_settings WHERE user_id=?)='child' THEN 2 ELSE 4 END AS cap`)
-      .bind(learnerId, berlinDay(now), learnerId)
-      .first<{ used: number; cap: number }>();
-    tonight = !!cap && cap.used >= cap.cap;
+      count(*) AS used FROM learning_lessons WHERE user_id=? AND assigned_date=? AND slot='extra'`)
+      .bind(learnerId, berlinDay(now))
+      .first<{ used: number }>();
+    tonight = (cap?.used ?? 0) >= 2;
   }
   // A full queue leaves the request queued; the admin sees the job cap alert.
   const job = await enqueue(

@@ -142,7 +142,7 @@ export async function todayFor(db: EvidenceDb, learner: string, now = new Date()
   const day = berlinDay(now);
   const [setting, { results: studyRows = [] }, rows, summaries, facts] = await Promise.all([
     db
-      .prepare(`SELECT st.daily_target_minutes, st.role, coalesce(nullif(trim(st.display_name),''),u.name) name,
+      .prepare(`SELECT st.daily_target_minutes, coalesce(nullif(trim(st.display_name),''),u.name) name,
         st.tutor_self, st.tutor_call, coalesce(st.tutor_enabled,1) AS tutor_enabled,
         EXISTS(SELECT 1 FROM ai_jobs j JOIN submissions sub ON sub.ai_job_id=j.id AND sub.learner_id=j.learner_id
           JOIN subjects s ON s.id=j.subject_id AND s.learner_id=j.learner_id
@@ -150,7 +150,7 @@ export async function todayFor(db: EvidenceDb, learner: string, now = new Date()
           AND j.expires_at>? AND sub.status IN ('grading','deferred') AND s.status='active') AS awaiting_grade
         FROM "user" u LEFT JOIN learner_settings st ON st.user_id=u.id WHERE u.id=?`)
       .bind(now.toISOString(), learner)
-      .first<{ daily_target_minutes: number | null; name: string; role: string | null;
+      .first<{ daily_target_minutes: number | null; name: string;
         tutor_self: TutorSelf | null; tutor_call: string | null; tutor_enabled: number; awaiting_grade: number }>(),
     db
     .prepare(readDaySql)
@@ -172,7 +172,7 @@ export async function todayFor(db: EvidenceDb, learner: string, now = new Date()
   const address = tutorAddress(setting, name);
   const greeting = facts
     ? greetingFor({ ...facts, minutesToday: minutes, targetMinutes, awaitingGrade: setting?.awaiting_grade === 1 },
-      { name, day, hour: hour ?? berlinHour(now), role: setting?.role ?? "adult", address })
+      { name, day, hour: hour ?? berlinHour(now), address })
     : { hello: `Bàn của ${name}`, cheer: null, kind: null };
   return {
     greeting,

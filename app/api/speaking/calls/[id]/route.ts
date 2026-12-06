@@ -1,4 +1,3 @@
-import { env } from 'cloudflare:workers';
 import { storage } from '../../../../../db/storage';
 import { getHubUser } from '../../../../../lib/auth/session';
 import { ApiError, apiFailure } from '../../../../../lib/api-error';
@@ -7,7 +6,6 @@ import { speakingAction, speakingCallId } from '../../../../../lib/speaking/cont
 import { readCall } from '../../../../../lib/speaking/store';
 import { readSpeakingResult, saveSpeakingResult } from '../../../../../lib/speaking/results';
 import { parseSpeakingRequest, speakRoom } from '../../../../../lib/speaking/http';
-import { validSpeakingGrant } from '../../../../../lib/speaking/grant';
 import { type SpeakingEvidence } from '../../../../../lib/speaking/evidence';
 
 export const dynamic='force-dynamic';
@@ -22,22 +20,19 @@ async function callOwner(context:Context) {
   return {db,user,id};
 }
 
-async function ownedCall(request:Request,{db,user,id}:Awaited<ReturnType<typeof callOwner>>,allowStop=false) {
+async function ownedCall({db,user,id}:Awaited<ReturnType<typeof callOwner>>) {
   const call=await readCall(db,user.id,id);
   if (!call) throw new ApiError(404,'Không tìm thấy cuộc gọi.');
-  if (user.profileMode && !allowStop && !await validSpeakingGrant(env.PROFILE_COOKIE_SECRET,request.headers.get('cookie'),
-    {learner:user.id,subject:call.subject_id,request:call.request_id},Date.now()))
-    throw new ApiError(403,'Xác thực người lớn trước khi mở cuộc gọi.');
   return {db,user,call};
 }
 
-export async function GET(request:Request,context:Context) {
+export async function GET(_request:Request,context:Context) {
   try {
     const owner=await callOwner(context);
     const {id,db,user}=owner;
     const saved=await readSpeakingResult(db,user.id,id);
     if (saved) return Response.json({id,phase:'closed',result:saved},{headers:privateHeaders});
-    const {call}=await ownedCall(request,owner);
+    const {call}=await ownedCall(owner);
     return await speakRoom(user.id,call.id,'status');
   } catch (error) {
     return apiFailure(error,'Chưa mở được cuộc gọi.',privateHeaders);
@@ -47,7 +42,7 @@ export async function GET(request:Request,context:Context) {
 export async function POST(request:Request,context:Context) {
   try {
     const command=await parseSpeakingRequest(request,speakingAction);
-    const {db,user,call}=await ownedCall(request,await callOwner(context),command.action==='end');
+    const {db,user,call}=await ownedCall(await callOwner(context));
     if (command.action==='reconnect') return await speakRoom(user.id,call.id,'reconnect',{generation:command.generation,offer:command.offer});
     if (command.action==='playback') return await speakRoom(user.id,call.id,'playback',{generation:command.generation,fromMs:command.fromMs,toMs:command.toMs});
     if (command.action==='captions') return await speakRoom(user.id,call.id,'captions',{generation:command.generation});

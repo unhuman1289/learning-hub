@@ -153,7 +153,6 @@
           "required": [
             "ref",
             "displayName",
-            "role",
             "explainLanguage",
             "personalPrompt"
           ],
@@ -175,7 +174,6 @@
             }
           },
           "required": [
-            "role",
             "explainLanguage"
           ],
           "additionalProperties": false

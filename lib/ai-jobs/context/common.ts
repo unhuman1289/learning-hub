@@ -50,14 +50,13 @@ export async function contextHash(value: unknown) {
 }
 export async function learnerContext(db: EvidenceDb, id: string, environment: string) {
   const settings = await db
-    .prepare('SELECT role,display_name,explain_language,daily_target_minutes,preferences,ai_budget,personal_prompt FROM learner_settings WHERE user_id=?')
+    .prepare('SELECT display_name,explain_language,daily_target_minutes,preferences,ai_budget,personal_prompt FROM learner_settings WHERE user_id=?')
     .bind(id)
     .first<Record<string, unknown>>();
   return {
     public: {
       ref: 'lrn_' + (await sha256Hex(environment + ':' + id)).slice(0, 12),
       displayName: safeText(settings?.display_name || 'Người học').slice(0, 80),
-      role: settings?.role === 'child' ? ('child' as const) : ('adult' as const),
       explainLanguage: String(settings?.explain_language ?? 'vi'),
       personalPrompt: safeText(settings?.personal_prompt ?? '').slice(0, 4000),
     },

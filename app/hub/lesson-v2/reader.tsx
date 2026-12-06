@@ -56,7 +56,7 @@ export function LessonReader({
 }) {
   performance.mark("f3:reader-render-start");
   const session = useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClosed, onCompleted });
-  const { lesson, child, answers, history, readonly, busy, pending, error, feedbackError, state } = session;
+  const { lesson, answers, history, readonly, busy, pending, error, feedbackError, state } = session;
   const [grouped, setGrouped] = useState(false);
   const [repairing, setRepairing] = useState<string | null>(null);
   useEffect(() => {
@@ -190,7 +190,7 @@ export function LessonReader({
     <LessonFlow key={session.verification ? "preview" : "verified"} initialItem={initialItem} positions={positions} onPosition={remember} groups={session.hadPrefetch && !grouped ? lesson.items.map((_, i) => [i + 1]) : lessonGroups(lesson.items)} count={lesson.items.length} subject={subject} materials={materials}
       locked={busy || uploadingPhotos.length > 0 || !!session.verification || (session.hadPrefetch && !grouped)} status={state} hint={session.pageEdgeHint} onHintSeen={session.pageEdgeHintSeen}
       workError={comparison ? "" : workError}
-      tutor={!frozen && lesson.items.length ? current => <Suspense fallback={null}><Tutor lessonId={id} items={lesson.items.map(item=>item.id)} number={current} child={child} /></Suspense> : undefined} page={(index, jump, active) => {
+      tutor={!frozen && lesson.items.length ? current => <Suspense fallback={null}><Tutor lessonId={id} items={lesson.items.map(item=>item.id)} number={current} /></Suspense> : undefined} page={(index, jump, active) => {
         if (index === 0) return <>
           <h1 tabIndex={-1} data-lesson-heading className="font-print text-4xl leading-tight">{lesson.title}</h1>
           <p className="mt-3">{lesson.objective}</p>
@@ -199,7 +199,7 @@ export function LessonReader({
         </>;
         if (index === summaryIndex && session.verification) return <h1 className="font-print text-4xl">Tổng kết bài</h1>;
         if (index === summaryIndex) return <>
-          <LessonSummary child={child} offlinePending={session.offline && pending} workError={comparison ? "" : workError} items={lesson.items} answers={answers} history={history} lessonId={id} subjectId={lesson.subjectId} learner={learner} waiting={session.waitingForGrade} pending={pending} readOnly={readonly} go={go}
+          <LessonSummary offlinePending={session.offline && pending} workError={comparison ? "" : workError} items={lesson.items} answers={answers} history={history} lessonId={id} subjectId={lesson.subjectId} learner={learner} waiting={session.waitingForGrade} pending={pending} readOnly={readonly} go={go}
             onQuestion={itemId => {
               const itemIndex = lesson.items.findIndex(item => item.id === itemId);
               if (itemIndex >= 0) jump(itemIndex + 1);
@@ -261,7 +261,7 @@ export function LessonReader({
               latest?.assessment_state ? assessmentMessage(latest.assessment_state, current.job_status) :
                 awaiting ? words.status.grading : words.status.gradeLater : undefined}
           feedback={current ? onCodeLine => <>
-            <Feedback submission={current} items={[item]} onCodeLine={onCodeLine} readOnly={frozen} child={child}
+            <Feedback submission={current} items={[item]} onCodeLine={onCodeLine} readOnly={frozen}
               formatText={formatText} onRefresh={() => void session.refreshFeedback()} />
             <PreviousFeedback entries={previous} item={item} readOnly={frozen} formatText={formatText} />
           </> : undefined} />

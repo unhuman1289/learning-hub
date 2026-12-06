@@ -6,7 +6,6 @@ import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { startSpeakingInput } from '../../../../lib/speaking/contracts';
 import { admitSpeakingCall, findExpiredOpenCall, resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
 import { listSpeakingResults } from '../../../../lib/speaking/results';
-import { validSpeakingGrant } from '../../../../lib/speaking/grant';
 import { parseSpeakingRequest, speakRoom } from '../../../../lib/speaking/http';
 
 export const dynamic='force-dynamic';
@@ -31,11 +30,8 @@ export async function POST(request:Request) {
     const user=await getHubUser(db);
     if (!user) return signIn();
     const input=await parseSpeakingRequest(request,startSpeakingInput);
-    if (!speakingReady(env,user.profileMode)) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
+    if (!speakingReady(env)) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
     const now=Date.now();
-    if (user.profileMode && !await validSpeakingGrant(env.PROFILE_COOKIE_SECRET,request.headers.get('cookie'),
-      {learner:user.id,subject:input.subjectId,request:input.requestId},now,true))
-      throw new ApiError(403,'Xác thực người lớn trước khi gọi.');
     const expired=await findExpiredOpenCall(db,user.id,now);
     if (expired) {
       await resolveSpeakingNotebook(db,user.id,input.subjectId);

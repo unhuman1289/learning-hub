@@ -780,13 +780,6 @@ html[data-vt="turn"] .lesson-spread { view-transition-name: lesson-page; }
 .spine-slot[data-out="true"] .spine-cover { pointer-events: auto; }
 .spine-slot:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 
-[data-age="child"] {
-  --paper-line-height: 2rem;
-}
-[data-age="child"] :is(.bg-ruled, .bg-graph) {
-  font-size: 1.1875rem;
-}
-
 .profile-hooks {
   background: linear-gradient(to bottom, var(--color-oak-light), var(--color-oak-dark)) top / 100% 12px no-repeat;
 }

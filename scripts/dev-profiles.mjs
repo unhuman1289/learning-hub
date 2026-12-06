@@ -159,7 +159,7 @@ const args = [
 if (process.env.E2E_AI_CONTROLS === '1' && !testAssessment) args.push('--var', 'OPENAI_ENABLED:true');
 if (testSpeaking) args.push(
   '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture',
-  '--var','SPEAKING_ENABLED:true','--var','SPEAKING_ADULT_CODE:synthetic-adult-code',
+  '--var','SPEAKING_ENABLED:true','--var','SPEAKING_PRIVACY_VERIFIED:true','--var','SPEAKING_ENDPOINT_ZDR_VERIFIED:true',
   '--var','SPEAKING_PER_LEARNER:4','--var','SPEAKING_PER_DAY:8',
 );
 // The fixture has a Queue producer and no consumer. The fake runner applies the result through Job API v2.

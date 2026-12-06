@@ -44,11 +44,8 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
     if (route !== requested && route.view === "book") window.history.replaceState({}, "", routeHref(route));
   }, [route, requested]);
   const [newNotebook, setNewNotebook] = useState(false);
-  const viewedRole = viewingId ? shelf.learners.find((item) => item.id === viewingId)?.role : shelf.self?.role;
-  // Children study in notebooks a guardian opens for them; adults, guardians and admins may open one.
-  // Everyone opens notebooks on their own shelf (children included); on another shelf, an adult who manages it.
-  const canOpenNotebook = viewingId === null || viewedRole !== undefined || shelf.self?.role !== "child";
-  const canEditNotebook = viewingId === null ? shelf.self?.role !== "child" && !!shelf.self : canOpenNotebook;
+  const canOpenNotebook = viewingId === null || shelf.learners.some(item => item.id === viewingId);
+  const canEditNotebook = viewingId === null ? !!shelf.self : canOpenNotebook;
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const drafts: Drafts = {
     values: draftValues,
@@ -124,7 +121,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
         <Beam />
       </header>
 
-      <main data-age={shelf.learners.find(l => viewingId ? l.id === viewingId : l.relation === "self")?.role} className={cx("px-4 pt-6 sm:px-6 lg:pb-16 lg:pt-8", nav.length >= 2 ? "pb-32" : "pb-8")}>
+      <main className={cx("px-4 pt-6 sm:px-6 lg:pb-16 lg:pt-8", nav.length >= 2 ? "pb-32" : "pb-8")}>
         {routeReady && route.view === "desk" && (
           <Desk
             name={name}

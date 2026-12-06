@@ -69,7 +69,6 @@ export function Feedback({
   onRefresh,
   formatText = (text:string)=>text,
   earlier = false,
-  child = false,
   onCodeLine,
 }: {
   formatText?:(text:string)=>string;
@@ -78,7 +77,6 @@ export function Feedback({
   readOnly?: boolean;
   onRefresh?: () => void;
   earlier?: boolean;
-  child?: boolean;
   onCodeLine?: (line: number) => void;
 }) {
   if (!submission) return null;
@@ -101,7 +99,7 @@ export function Feedback({
           {a.correction && <RedPen>✎ {linkedLines(formatText(a.correction), onCodeLine)}</RedPen>}
           {a.correctionHidden && <p className={pencil}>Thử sửa lại trước; bản sửa sẽ hiện nếu lần sau vẫn chưa đúng.</p>}
           {!a.result && <p className={pencil}>{assessmentMessage(a.assessment_state, submission.job_status)}</p>}
-          {!earlier && a.result && onRefresh && <DisputeControl attemptId={a.id} dispute={a.dispute ?? null} readOnly={readOnly} child={child} onChanged={onRefresh} />}
+          {!earlier && a.result && onRefresh && <DisputeControl attemptId={a.id} dispute={a.dispute ?? null} readOnly={readOnly} onChanged={onRefresh} />}
         </div>;
       })}
       {!earlier && submission.summary && <RedPen className="mt-7">{renderEmphasis(formatText(submission.summary))}</RedPen>}

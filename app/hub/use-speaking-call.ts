@@ -180,7 +180,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     } catch { /* Playback is available without an analyser. */ }
   }
 
-  async function connect(reconnect=false,adultCode?:string) {
+  async function connect(reconnect=false) {
     const last=active.current;
     const turn=++operation.current;
     dispose();
@@ -191,14 +191,6 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     setTalking(false);
     setAllowAudio(false);
     intent.current ??= crypto.randomUUID();
-    if (!reconnect && adultCode!==undefined) {
-      try {
-        await apiJson('/api/speaking/unlock',{method:'POST',json:{subjectId,requestId:intent.current,adultCode}});
-      } catch (cause) {
-        if (operation.current===turn) {setPhase("ready");setError((cause as Error).message);}
-        return;
-      }
-    }
     if (operation.current!==turn || document.hidden) { if (operation.current===turn) setPhase("ready");return; }
     let media:MediaStream;
     try {

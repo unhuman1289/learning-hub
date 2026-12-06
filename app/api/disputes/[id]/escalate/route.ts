@@ -6,7 +6,7 @@ import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
 import { escalateDispute } from '../../../../../lib/disputes/service';
 export const dynamic = 'force-dynamic';
 
-/** "Nhờ phụ huynh xem": the learner asks a person (a parent, or the admin for adults) to decide. */
+/** "Nhờ phụ huynh xem": the learner asks a person (a guardian or administrator) to decide. */
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const user = await getHubUser();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers: privateHeaders });

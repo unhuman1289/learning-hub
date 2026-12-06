@@ -220,7 +220,7 @@ test('dictation gives a hint in the summary and shows the fix only after a retry
   await expect(feedback).toContainText(/tag → morgen/i);
 });
 
-test('a child can save their own voice and cannot change other settings', async ({ page, context }) => {
+test('a learner can save their own voice and settings without age classification', async ({ page, context }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
   await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
@@ -229,15 +229,15 @@ test('a child can save their own voice and cannot change other settings', async 
   const settings = '/api/learners/me/settings';
   const voice = '/api/learners/me/voice';
   const before = (await (await request.get(settings)).json()).settings;
-  expect(before.role).toBe('child');
+  expect(before).not.toHaveProperty('role');
   expect((await request.post(voice, { headers, data: { voice: 'm' } })).ok()).toBe(true);
   expect((await request.post(voice, { headers, data: { voice: 'f', replaceAudioWithText: true } })).status()).toBe(400);
   expect((await request.post('/api/learners/demo-adult/voice', { headers, data: { voice: 'm' } })).status()).toBe(404);
   const expected = { ...before, preferences: { ...before.preferences, listeningVoice: 'm' } };
   const readSettings = async () => (await (await request.get(settings)).json()).settings;
-  const forbidden = await request.patch(settings, { headers, data: { preferences: { replaceAudioWithText: true } } });
-  expect(forbidden.status(), await forbidden.text()).toBe(403);
-  expect(await readSettings()).toEqual(expected);
+  const saved = await request.patch(settings, { headers, data: { dailyTargetMinutes: 50 } });
+  expect(saved.status(), await saved.text()).toBe(200);
+  expect(await readSettings()).toEqual({ ...expected, dailyTargetMinutes: 50 });
 });
 
 test.describe('giữ yêu cầu hỗ trợ nghe', () => {

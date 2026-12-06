@@ -146,7 +146,7 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     jobId: job.id,
     purpose: job.purpose,
     contextHash: 'sha256:' + '0'.repeat(64),
-    learner: dispute ? { role: learner.public.role, explainLanguage: learner.public.explainLanguage } : learner.public,
+    learner: dispute ? { explainLanguage: learner.public.explainLanguage } : learner.public,
     subject: {
       subjectId: subject.id,
       title: safeText(subject.title, sensitivity),

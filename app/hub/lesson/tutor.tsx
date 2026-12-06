@@ -21,7 +21,7 @@ function readTutor(lessonId:string, fresh:boolean) {
   return request;
 }
 
-export default function Tutor({lessonId,items,number,child}:{lessonId:string;items:string[];number:number;child:boolean}) {
+export default function Tutor({lessonId,items,number}:{lessonId:string;items:string[];number:number}) {
   const [choice,setChoice]=useState({page:number, value:number}), [address,setAddress]=useState<TutorAddress>({self:'con',call:''});
   const {self, call}=address;
   const Self=capitalize(self), formal=self==='cháu';
@@ -98,7 +98,7 @@ export default function Tutor({lessonId,items,number,child}:{lessonId:string;ite
     <button hidden={open} ref={trigger} type="button" aria-label="Hỏi Bột" aria-expanded={false} onClick={()=>{setChoice({page:number,value:number});setOpen(true);setState('greet');void load(true).catch(()=>{setOffline(true);setState('offline');});}} className="tutor-trigger">
       <span>{formal ? 'Hỏi Bột' : 'Hỏi Bột nè!'}</span><TutorPet size="corner" state="idle" />
     </button>
-    {open && <section role="dialog" aria-label="Trò chuyện với Bột" className={'tutor-sheet '+(child?'tutor-sheet-child':'')}>
+    {open && <section role="dialog" aria-label="Trò chuyện với Bột" className="tutor-sheet">
       <div className="tutor-chips"><div role="group" aria-label="Hỏi về câu nào">{items.map((id,index)=><button key={id} type="button" aria-pressed={selected===index+1} className="notebook-button notebook-choice" onClick={()=>setChoice({page:number,value:index+1})}>Câu {index+1}{number===index+1?' · đang mở':''}</button>)}</div><button type="button" className="notebook-button" aria-label="Đóng, Bột về chỗ ngồi" onClick={close}>×</button></div>
       <div className="tutor-messages" aria-live="polite">
         {!messages.length && <div className="tutor-bot"><TutorPet size="panel" state={state}/><p>{tutorGreeting({self,call})} Bài này có {items.length} câu, đang ở câu {number}{formal ? '.' : ' nè.'} Chỗ nào chưa hiểu cứ hỏi {self} nhé. {Self} sẽ gợi ý cách làm.</p></div>}

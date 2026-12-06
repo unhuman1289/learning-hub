@@ -11,7 +11,6 @@ type Briefing = Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignmen
   scenario: Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignment>>>["scenario"], "criteria">;
   callAvailable?:boolean;
   assessmentAvailable?:boolean;
-  pinRequired?:boolean;
 };
 const SpeakingPractice=lazy(()=>import("./speaking-practice").then(module=>({default:module.SpeakingPractice})));
 
@@ -45,7 +44,7 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
       </dl>
       {briefing.callAvailable && !briefing.completedAt && !learner
         ? <Suspense fallback={<p role="status">Đang mở điều khiển cuộc gọi…</p>}>
-          <SpeakingPractice subjectId={briefing.subjectId} assignmentId={topic ? null : id} pinRequired={!!briefing.pinRequired} assessmentAvailable={!!briefing.assessmentAvailable} />
+          <SpeakingPractice subjectId={briefing.subjectId} assignmentId={topic ? null : id} assessmentAvailable={!!briefing.assessmentAvailable} />
         </Suspense>
         : <p className="text-sm text-muted">{briefing.completedAt ? "Đã hoàn thành." : learner ? "Đang xem bài của người học." : "Chưa thể bắt đầu cuộc gọi."}</p>}
     </>}

@@ -36,9 +36,9 @@ export async function saveSpeakingResult(db:EvidenceDb,call:StoredCall,evidence:
         SELECT 1 FROM language_assignments a WHERE a.id=c.assignment_id AND a.skill='speak'
           AND a.learner_id=c.learner_id AND a.subject_id=c.subject_id AND a.completed_at IS NULL
       ) THEN 1 ELSE 0 END
-      FROM speaking_calls c JOIN user u ON u.id=c.learner_id JOIN learner_settings st ON st.user_id=c.learner_id
+      FROM speaking_calls c JOIN user u ON u.id=c.learner_id
       JOIN subjects s ON s.id=c.subject_id AND s.learner_id=c.learner_id
-      WHERE c.id=? AND c.learner_id=? AND c.status='closed' AND u.status='active' AND st.role='adult'
+      WHERE c.id=? AND c.learner_id=? AND c.status='closed' AND u.status='active'
         AND s.status='active' AND s.sensitivity='normal' AND s.learning_purpose='language'`)
       .bind(scenario.locale,scenario.title,level,speakingFeedback(level,scenario.locale),finishedAt,Number(completeAssignment),call.id,call.learner_id),
     db.prepare(`UPDATE language_assignments SET completed_at=?

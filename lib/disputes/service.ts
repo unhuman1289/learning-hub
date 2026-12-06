@@ -109,7 +109,7 @@ export async function createDispute(
   return { id, status, jobId };
 }
 
-/** Still disagreeing after an AI decision (or never asked for one): a parent, or the admin for adults, decides. */
+/** Still disagreeing after an AI decision (or never asked for one): a guardian or an administrator, decides. */
 export async function escalateDispute(db: EvidenceDb, learnerId: string, id: string) {
   const result = await db
     .prepare("UPDATE disputes SET status='needs_human' WHERE id=? AND learner_id=? AND status IN ('open','upheld')")

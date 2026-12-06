@@ -25,7 +25,7 @@ export async function GET(req: Request) {
   }
 }
 
-/** "Hỏi thêm", "Xin thêm bài" (learner or parent); "Tuần này ở trường", "Dặn planner" (adult learner or parent). */
+/** "Hỏi thêm", "Xin thêm bài" (learner or parent); "Tuần này ở trường", "Dặn planner" (learner or guardian). */
 export async function POST(req: Request) {
   const user = await getHubUser();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers: privateHeaders });

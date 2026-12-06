@@ -11,7 +11,6 @@ import {
   profileFromCookie,
   signValue,
 } from '../../../lib/household';
-import { speakingGrantCookie } from '../../../lib/speaking/grant';
 import { activeProfile, archiveProfile, checkManagePin, createProfile, listProfiles, setManagePin, updateProfileAvatar } from '../../../lib/profiles';
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -59,12 +58,11 @@ export async function POST(req: Request) {
           { current: id },
           cookie(PROFILE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, id), 365 * 86400, secure),
           cookie(MANAGE_COOKIE, '', 0, secure),
-          cookie(speakingGrantCookie, '', 0, secure),
         );
       }
       case 'leave':
         return reply({ current: null }, cookie(PROFILE_COOKIE, '', 0, secure),
-          cookie(MANAGE_COOKIE, '', 0, secure), cookie(speakingGrantCookie, '', 0, secure));
+          cookie(MANAGE_COOKIE, '', 0, secure));
       case 'manage': {
         if (!(await checkManagePin(db, body.pin))) throw new ApiError(403, 'PIN chưa đúng.');
         const until = String(Math.floor(Date.now() / 1000) + MANAGE_HOURS * 3600);

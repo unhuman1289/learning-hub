@@ -4,7 +4,7 @@ import { berlinHour, greetingFor, readGreetingFacts } from "./greeting.ts";
 import type { EvidenceDb } from "./evidence/submit.ts";
 import type { NotebookOverview } from "./learner-model/overview.ts";
 
-export async function readNotebookReport(db: EvidenceDb, learner: string, subject: string, overview: NotebookOverview | Promise<NotebookOverview>, now: Date, role: string, roadmap: { title: string }[] = []) {
+export async function readNotebookReport(db: EvidenceDb, learner: string, subject: string, overview: NotebookOverview | Promise<NotebookOverview>, now: Date, roadmap: { title: string }[] = []) {
   const [data, facts] = await Promise.all([overview, readGreetingFacts(db, learner, now, subject)]);
   const week = data.days.slice(-7);
   const previous = data.days.slice(0, 7);
@@ -24,7 +24,7 @@ export async function readNotebookReport(db: EvidenceDb, learner: string, subjec
     next: roadmap.slice(0, 3).map(step => step.title),
     errors: data.errors.slice(0, 2).map(error => error.label),
     cheer: greetingFor({ ...facts, firstTryThisWeek: current, firstTryLastWeek: last, minutesToday: 0, targetMinutes: 0 },
-      { name: "", day: berlinDay(now), hour: berlinHour(now), role }).cheer,
+      { name: "", day: berlinDay(now), hour: berlinHour(now) }).cheer,
   };
 }
 

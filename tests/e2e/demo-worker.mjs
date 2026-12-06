@@ -17,11 +17,15 @@ runLocalD1(['execute', 'learning-hub', '--command', `
 `]);
 if (process.env.E2E_TUTOR === '1') process.env.E2E_AI_CONTROLS='1';
 if (process.env.E2E_SPEAKING === '1') {
+  const day=berlinDay();
   runLocalD1(['execute','learning-hub','--command',`
     INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
-      VALUES('sub_99999999999999999999','demo-adult','Sổ Quan thoại thử','skill','active','language','zh-CN','demo-adult','t','t');
-    INSERT INTO speaking_calls(id,learner_id,subject_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status)
-      VALUES('sp_22222222222222222222','demo-adult','sub_99999999999999999999','synthetic-request','synthetic-hash','{}',1,'2026-12-01',1,300001,'closed');
+      VALUES('sub_99999999999999999999','demo-ech','Sổ Quan thoại thử','skill','active','language','zh-CN','demo-ech','t','t');
+    INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,language_plan)
+      VALUES('job_77777777777777777777','plan','daily','scheduled','demo-ech','sub_99999999999999999999','${day}',40,'succeeded','synthetic-e2e-mandarin','t','t','2099',1);
+    INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+      VALUES('la_77777777777777777777','demo-ech','sub_99999999999999999999','${day}','speak','job_77777777777777777777',
+        '${JSON.stringify(practiceTopic('zh-CN'))}',5,'t');
   `]);
 }
 if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {

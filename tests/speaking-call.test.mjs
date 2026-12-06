@@ -12,14 +12,13 @@ import { LiveCreateError, liveProvider } from '../lib/speaking/live.ts';
 import {saveSpeakingResult} from '../lib/speaking/results.ts';
 import {SpeakingCallRoom} from '../build/speaking-call.ts';
 import {createBackup} from '../lib/backup-store.ts';
-import {correctAdultCode,issueSpeakingGrant,validSpeakingGrant} from '../lib/speaking/grant.ts';
 import {buildRestoreSql} from '../lib/backup-contract.mjs';
 
 const startAt=Date.parse('2026-03-29T08:00:00Z');
 const learner='synthetic';
 const subject='sub_aaaaaaaaaaaaaaaaaaaa';
 const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
-const fakeEnv={SPEAKING_ENABLED:'true',OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'3'};
+const fakeEnv={SPEAKING_ENABLED:'true',SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'3'};
 
 function setup(t,locale='de-DE') {
   const db=memoryDb({through:'0047'});
@@ -61,16 +60,15 @@ test('a reconnect at 4:59 keeps the original deadline and a late provider answer
   assert.deepEqual(callControl(stopped.state,{type:'connect',generation:2},301_021).effects,[]);
 });
 
-test('admission requires explicit adult status, consent, quota, and suppresses duplicate calls',async t=>{
+test('admission requires active ownership, consent, quota, and suppresses duplicate calls',async t=>{
   const db=setup(t,'zh-CN');
   const input=startInput();
   await assert.rejects(admitSpeakingCall(db,{...fakeEnv,SPEAKING_PER_DAY:undefined},learner,input,startAt),{status:503});
   await assert.rejects(admitSpeakingCall(db,fakeEnv,'some-other-learner',input,startAt),{status:404});
+  db.sqlite.prepare("UPDATE user SET status='disabled' WHERE id=?").run(learner);
+  await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,input,startAt),{status:404});
+  db.sqlite.prepare("UPDATE user SET status='active' WHERE id=?").run(learner);
   db.sqlite.prepare("UPDATE learner_settings SET role='child' WHERE user_id=?").run(learner);
-  await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,input,startAt),{status:404});
-  db.sqlite.prepare("DELETE FROM learner_settings WHERE user_id=?").run(learner);
-  await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,input,startAt),{status:404});
-  db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')").run(learner);
   assert.throws(()=>startInput({consentVersion:0}));
   assert.throws(()=>startInput({offer:offer+'m=video 9 UDP/TLS/RTP/SAVPF 111\r\n'}));
   const first=await admitSpeakingCall(db,fakeEnv,learner,input,startAt);
@@ -101,6 +99,7 @@ test('provider uses server-only WebRTC, restricts browser commands and never req
   assert.deepEqual(body.session.client.data_channel.allowed_client_events,[]);
   assert.ok(body.session.client.data_channel.allowed_server_events.every(item=>!item.type.includes('transcript')));
   assert.match(body.session.input[0].content[0].text,/Standard Mandarin/);
+  assert.match(body.session.input[0].content[0].text,/redirect them to the task/);
   assert.equal(body.transport.sdp,offer);
   assert.equal(await provider.hangup('live_demo',signal),true);
   assert.match(requests[1].url,/\/live\/sessions\/live_demo\/hangup$/);
@@ -357,21 +356,26 @@ test('one verified explicit result completes only its assigned Speak row and all
   await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,startInput({assignmentId:id}),startAt+6000),{status:404});
 });
 
-test('adult grant binds the learner, notebook and request, and expires before reuse',async()=>{
-  const secret='fixture-only-long-secret-that-can-sign';
-  const scope={learner,subject,request:crypto.randomUUID()};
-  assert.equal(await correctAdultCode(undefined,'synthetic-adult-code'),false);
-  assert.equal(await correctAdultCode('synthetic-adult-code','synthetic-child-code'),false);
-  assert.equal(await correctAdultCode('synthetic-adult-code','synthetic-adult-code'),true);
-  const grant=await issueSpeakingGrant(secret,scope,startAt,true);
-  assert.match(grant,/HttpOnly; SameSite=Lax; Max-Age=480; Secure/);
-  assert.equal(await validSpeakingGrant(secret,grant,scope,startAt+59_000,true),true);
-  assert.equal(await validSpeakingGrant(secret,grant,scope,startAt+60_000,true),false);
-  assert.equal(await validSpeakingGrant(secret,grant,scope,startAt+60_000),true);
-  assert.equal(await validSpeakingGrant(secret,grant,scope,startAt+480_000),false);
-  assert.equal(await validSpeakingGrant(secret,grant,{...scope,learner:'demo-child'},startAt),false);
-  assert.equal(await validSpeakingGrant(secret,grant,{...scope,request:crypto.randomUUID()},startAt),false);
-  assert.equal(await validSpeakingGrant(secret,'',scope,startAt),false);
+test('the pilot and both household verification switches independently block admission',async t=>{
+  const db=setup(t);
+  for (const binding of ['SPEAKING_ENABLED','SPEAKING_PRIVACY_VERIFIED','SPEAKING_ENDPOINT_ZDR_VERIFIED']) {
+    await assert.rejects(admitSpeakingCall(db,{...fakeEnv,[binding]:undefined},learner,startInput(),startAt),{status:503});
+  }
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM speaking_calls').get().n,0);
+});
+
+test('a reserved call cannot reach the provider after either live verification is withdrawn',async t=>{
+  const db=setup(t);
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
+  for (const binding of ['SPEAKING_PRIVACY_VERIFIED','SPEAKING_ENDPOINT_ZDR_VERIFIED']) {
+    const room=new SpeakingCallRoom(roomStorage(),{...fakeEnv,DB:db,[binding]:'false'},
+      ()=>assert.fail('provider factory called with live guard disabled'),()=>startAt);
+    const command=action=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+      body:JSON.stringify({learner,id:call.id,action,generation:0,offer})}));
+    assert.equal((await command('connect')).status,503);
+    assert.equal((await command('reconnect')).status,503);
+  }
+  assert.equal((await readCall(db,learner,call.id)).status,'open');
 });
 
 test('missing create response retains a searchable trace and never pays for a blind retry',async t=>{
@@ -498,12 +502,12 @@ test('a different rubric stays incomplete even with valid checkpoint evidence',a
   assert.deepEqual(JSON.parse(saved.scenario),scenario);
 });
 
-test('concurrent admissions cannot exceed the household quota across different adult owners',async t=>{
+test('concurrent admissions cannot exceed the household quota across owners with different legacy categories',async t=>{
   const db=setup(t);
   const second='synthetic-second';
   const secondSubject='sub_bbbbbbbbbbbbbbbbbbbb';
   db.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Second demo','second@example.test','learner','active',1)").run(second);
-  db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')").run(second);
+  db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','child','{}')").run(second);
   db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
     VALUES(?,?,'Sổ ngôn ngữ thứ hai','skill','active','language','zh-CN',?,'t','t')`).run(secondSubject,second,second);
   const capped={...fakeEnv,SPEAKING_PER_LEARNER:'1',SPEAKING_PER_DAY:'1'};

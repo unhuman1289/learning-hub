@@ -68,7 +68,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     policy: {
       maxPrimaryPerSubjectPerDay: 1,
       maxReviewSetsPerSubjectPerDay: 1,
-      extraLessonsLeftToday: Math.max(0, (learner.public.role === 'child' ? 2 : 4) - (extra?.n ?? 0)),
+      extraLessonsLeftToday: Math.max(0, 2 - (extra?.n ?? 0)),
       historyDays: 14,
       duplicateWindowDays: 90,
     },
@@ -82,7 +82,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     const recoveringAudio = job.outcome && JSON.parse(job.outcome).reason === 'prepared_audio_missing';
     const listeningLocale = !recoveringAudio && targetSubject.sensitivity === 'normal' &&
       provider && tts?.languages.includes(provider) && tts.voices[provider] ? provider : null;
-    const speakingLocale = canPlanSpeaking && learner.settings?.role === 'adult' && targetSubject.sensitivity === 'normal' &&
+    const speakingLocale = canPlanSpeaking && targetSubject.sensitivity === 'normal' &&
       (provider === 'de-DE' || provider === 'zh-CN') ? provider : null;
     const readingSources = knowledge ? await readExcerptSources(db,knowledge) : [];
     const enabled: LanguageSkill[] = ['write'];

@@ -38,7 +38,7 @@ export const dailyContextMatchesSql = `ai_jobs.context_snapshot IS NOT NULL
           OR s.target_language IS NOT json_extract(ai_jobs.context_snapshot,'$.languagePlan.targetLanguage')
           OR NOT EXISTS(SELECT 1 FROM user u WHERE u.id=s.learner_id AND u.status='active')
           OR (json_type(ai_jobs.context_snapshot,'$.languagePlan.speakingLocale')='text' AND
-            (s.sensitivity<>'normal' OR NOT EXISTS(SELECT 1 FROM learner_settings st WHERE st.user_id=s.learner_id AND st.role='adult')))
+            s.sensitivity<>'normal')
           OR NOT (${languageSnapshotMatchesSql})))
       OR (ai_jobs.language_plan=0 AND (
           (CASE WHEN s.legacy_track IS NULL OR ai_jobs.adaptive=1

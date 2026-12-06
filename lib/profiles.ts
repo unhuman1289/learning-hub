@@ -13,7 +13,7 @@ type Db = {
   batch(statements: unknown[]): Promise<unknown>;
 };
 
-export type ProfileView = { id: string; displayName: string; avatar: string; role: 'adult' | 'child' };
+export type ProfileView = { id: string; displayName: string; avatar: string };
 
 /** Existing accounts are private until explicitly included. New household profiles need no account or email. */
 export function householdProfileVisible(row: { id: string; email: string }, legacyIds?: string) {
@@ -25,11 +25,11 @@ export function householdProfileVisible(row: { id: string; email: string }, lega
 export async function listProfiles(db: Db, legacyIds?: string): Promise<ProfileView[]> {
   const { results = [] } = await db
     .prepare(
-      "SELECT u.id, u.email, coalesce(s.display_name, u.name) AS display_name, coalesce(s.avatar,'') AS avatar, coalesce(s.role,'adult') AS role FROM user u LEFT JOIN learner_settings s ON s.user_id=u.id WHERE u.status='active' ORDER BY u.created_at, u.id",
+      "SELECT u.id, u.email, coalesce(s.display_name, u.name) AS display_name, coalesce(s.avatar,'') AS avatar FROM user u LEFT JOIN learner_settings s ON s.user_id=u.id WHERE u.status='active' ORDER BY u.created_at, u.id",
     )
     .bind()
-    .all<{ id: string; email: string; display_name: string; avatar: string; role: 'adult' | 'child' }>();
-  return results.filter((row) => householdProfileVisible(row, legacyIds)).map((r) => ({ id: r.id, displayName: r.display_name, avatar: r.avatar, role: r.role }));
+    .all<{ id: string; email: string; display_name: string; avatar: string }>();
+  return results.filter((row) => householdProfileVisible(row, legacyIds)).map((r) => ({ id: r.id, displayName: r.display_name, avatar: r.avatar }));
 }
 
 export async function activeProfile(db: Db, id: unknown, legacyIds?: string) {
@@ -61,10 +61,9 @@ export async function updateProfileAvatar(db: Db, id: unknown, value: unknown, l
 /** A new profile is a user row without password or real email, plus its settings. */
 export async function createProfile(db: Db, input: unknown, now = new Date()) {
   if (!input || typeof input !== 'object') throw new ApiError(400, 'Dữ liệu hồ sơ không hợp lệ.');
-  const { displayName, role, avatar } = input as Record<string, unknown>;
+  const { displayName, avatar } = input as Record<string, unknown>;
   if (typeof displayName !== 'string' || displayName.trim().length < 1 || displayName.trim().length > 40)
     throw new ApiError(400, 'Tên hiển thị cần 1–40 ký tự.');
-  if (role !== 'adult' && role !== 'child') throw new ApiError(400, 'Vai trò là người lớn hoặc trẻ em.');
   const icon = normalizeAvatar(avatar ?? '');
   const id = 'prf_' + crypto.randomUUID().replaceAll('-', '').slice(0, 20),
     name = displayName.trim(),
@@ -74,10 +73,10 @@ export async function createProfile(db: Db, input: unknown, now = new Date()) {
       .prepare("INSERT INTO user(id,name,email,email_verified,created_at,updated_at,role,status) VALUES(?,?,?,0,?,?,'learner','active')")
       .bind(id, name, 'profile+' + id + '@local.invalid', ms, ms),
     db
-      .prepare('INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,display_name,avatar) VALUES(?,30,?,?,?,?)')
-      .bind(id, now.toISOString(), role, name, icon),
+      .prepare('INSERT INTO learner_settings(user_id,daily_target_minutes,updated,display_name,avatar) VALUES(?,30,?,?,?)')
+      .bind(id, now.toISOString(), name, icon),
   ]);
-  return { id, displayName: name, avatar: icon, role } as ProfileView;
+  return { id, displayName: name, avatar: icon } satisfies ProfileView;
 }
 
 /** Hides a profile from the picker; its notebooks and history stay in the database. */

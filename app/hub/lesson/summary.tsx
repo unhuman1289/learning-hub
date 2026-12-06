@@ -18,9 +18,9 @@ import { words } from "../words";
 import { SubmissionDate } from "./submission-date";
 import type { TodayItem } from "../../../lib/today";
 
-export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, readOnly, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, history, child, offlinePending, workError }: {
+export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, readOnly, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, history, offlinePending, workError }: {
   lessonId: string; learner: string | null; waiting: boolean; pending: boolean; readOnly: boolean; progressKey?: string; onQuestion?: (id: string) => void;
-  items: ItemView[]; answers: DraftAnswers; history: SubmissionView[]; child: boolean; offlinePending: boolean; workError?: string;
+  items: ItemView[]; answers: DraftAnswers; history: SubmissionView[]; offlinePending: boolean; workError?: string;
   completed?: boolean; justCompleted?: boolean; subjectId: string; go: (route: Route) => void; submission: ReactNode; finish: (primary: boolean) => ReactNode; children: ReactNode;
 }) {
   const [data, setData] = useState<LessonSummaryData | null>(null), [error, setError] = useState("");
@@ -81,7 +81,7 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, 
             const mark = attempt?.result === "correct" ? "ĐÚNG" : attempt?.result === "incorrect" || attempt?.result === "partial" ? "SỬA LẠI" : attempt ? "· · ·" : answered ? "✓" : "–";
             const comment = attempt?.feedback || (attempt ? (attempt.result ? "Đã chấm" :
               assessmentMessage(attempt.assessment_state) ?? "Chờ lời phê") : answered ? "Đã làm" : "Chưa làm");
-            return <li key={item.id}><button type="button" onClick={() => onQuestion?.(item.id)} className={"flex w-full items-baseline gap-3 py-1 text-left focus-visible:outline-2 focus-visible:outline-accent-paper " + (child ? "min-h-12 text-lg" : "min-h-11")}>
+            return <li key={item.id}><button type="button" onClick={() => onQuestion?.(item.id)} className="flex min-h-11 w-full items-baseline gap-3 py-1 text-left focus-visible:outline-2 focus-visible:outline-accent-paper">
               <span className="shrink-0 font-hand text-xl">Câu {index + 1}</span>
               <span className={"shrink-0 rounded border px-2 font-hand text-lg " + (mark === "ĐÚNG" ? "border-[#6d8a62] text-[#4f6b45]" : mark === "SỬA LẠI" ? "border-brick text-brick" : "border-rule text-muted-paper")}>{mark}</span>
               <span className="min-w-0 truncate text-sm">{renderEmphasis(comment)}</span>

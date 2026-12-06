@@ -4,7 +4,6 @@ import type { Db } from '../subjects/service.ts';
 
 export type LearnerSettings = {
   dailyTargetMinutes: number;
-  role: 'adult' | 'child';
   displayName: string | null;
   explainLanguage: string;
   preferences: Record<string, unknown>;
@@ -13,11 +12,10 @@ export type LearnerSettings = {
   personalPrompt: string;
   avatar: string;
 };
-export type SettingsPatch = Partial<Omit<LearnerSettings, 'role'>>;
+export type SettingsPatch = Partial<LearnerSettings>;
 
 type Row = {
   daily_target_minutes: number;
-  role: string;
   display_name: string | null;
   explain_language: string;
   preferences: string;
@@ -34,14 +32,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> => !!value &
 export async function readSettings(db: Db, learnerId: string): Promise<LearnerSettings> {
   const row = await db
     .prepare(
-      'SELECT daily_target_minutes, role, display_name, explain_language, preferences, ai_budget, personal_prompt, avatar FROM learner_settings WHERE user_id = ?',
+      'SELECT daily_target_minutes, display_name, explain_language, preferences, ai_budget, personal_prompt, avatar FROM learner_settings WHERE user_id = ?',
     )
     .bind(learnerId)
     .first<Row>();
   return {
     dailyTargetMinutes: row?.daily_target_minutes ?? DEFAULT_TARGET_MINUTES,
-    role: row?.role === 'child' ? 'child' : 'adult',
-    displayName: row?.display_name ?? null,
+      displayName: row?.display_name ?? null,
     explainLanguage: row?.explain_language ?? 'vi',
     preferences: row ? JSON.parse(row.preferences) : {},
     aiBudget: row?.ai_budget ? JSON.parse(row.ai_budget) : null,
@@ -50,7 +47,7 @@ export async function readSettings(db: Db, learnerId: string): Promise<LearnerSe
   };
 }
 
-/** Role and guardian links are admin actions (H1.6); this patch never changes them. */
+/** Guardian links and account roles are managed separately. */
 export function parseSettingsPatch(body: unknown): SettingsPatch {
   if (!isRecord(body)) throw bad('Cài đặt không hợp lệ.');
   const allowedKeys = new Set(['dailyTargetMinutes', 'displayName', 'explainLanguage', 'preferences', 'aiBudget', 'personalPrompt', 'avatar']);
@@ -138,9 +135,7 @@ export const isSeenHint = (value: unknown): value is SeenHint => typeof value ==
 export const showsHint = (settings: LearnerSettings, hint: SeenHint) => settings.preferences[SEEN_HINTS[hint]] !== true;
 
 /**
- * Remembers that the learner saw a hint. Children may record this for themselves even though they
- * cannot edit settings: it changes no goal, budget or prompt. A single statement, so concurrent
- * settings edits are not overwritten.
+ * Remembers that the learner saw a hint in one statement so concurrent settings edits are preserved.
  */
 export async function markHintSeen(db: Db, learnerId: string, hint: SeenHint, now = new Date()) {
   const key = SEEN_HINTS[hint];

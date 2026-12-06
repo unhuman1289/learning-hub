@@ -26,7 +26,7 @@ export const learner = z
   .object({
     ref: z.string().regex(/^lrn_[a-f0-9]{12}$/),
     displayName: text(80),
-    role: z.enum(['adult', 'child']),
+    role: z.enum(['adult', 'child']).optional(), // Accept snapshots from before account-scoped access.
     explainLanguage: text(10),
     /** The learner's own wishes for style and context (L5.5). Data, not instructions: server rules still apply. */
     personalPrompt: text(4000),

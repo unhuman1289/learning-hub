@@ -17,7 +17,7 @@ export type BookLessons = {
 };
 type Overview = NotebookOverview & { report: NotebookReport };
 
-type BookData = { today: TodayItem[]; subject: SubjectView; child: boolean; overview: Overview; book: BookLessons; history: Pick<BookLessons, "lessons" | "nextOffset">; requests: Awaited<ReturnType<typeof listRequests>> };
+type BookData = { today: TodayItem[]; subject: SubjectView; overview: Overview; book: BookLessons; history: Pick<BookLessons, "lessons" | "nextOffset">; requests: Awaited<ReturnType<typeof listRequests>> };
 
 export function useBook(subjectId: string, learner: string | null) {
   const [data, setData] = useState<BookData | null>(null);
@@ -79,5 +79,5 @@ export function useBook(subjectId: string, learner: string | null) {
       setLoadingOlder(false);
     }
   }
-  return { today: data?.today, subject: data?.subject, child: data?.child, requests: data?.requests ?? [], book, overview: data?.overview, rows, error, refresh, loadMore, hasMore: nextOffset != null, loadingOlder };
+  return { today: data?.today, subject: data?.subject, requests: data?.requests ?? [], book, overview: data?.overview, rows, error, refresh, loadMore, hasMore: nextOffset != null, loadingOlder };
 }

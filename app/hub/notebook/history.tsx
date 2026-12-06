@@ -82,8 +82,8 @@ function HistoryPanel({ subjectId, learner, downloads = true }: { subjectId: str
   );
 }
 
-export function NotebookHistory({ data, subjectId, learner, child, go }: {
-  data: ReturnType<typeof useBook>; subjectId: string; learner: string | null; child: boolean; go: (route: Route) => void;
+export function NotebookHistory({ data, subjectId, learner, go }: {
+  data: ReturnType<typeof useBook>; subjectId: string; learner: string | null; go: (route: Route) => void;
 }) {
   const { book, rows, error, refresh, hasMore, loadingOlder, loadMore } = data;
   return <div className="pb-2">
@@ -108,7 +108,7 @@ export function NotebookHistory({ data, subjectId, learner, child, go }: {
     {hasMore && <button className={pencilLink} disabled={loadingOlder} onClick={() => void loadMore()}>
       {loadingOlder ? "Đang đọc…" : "Xem bài cũ hơn"}
     </button>}
-    {!child && <HistoryPanel subjectId={subjectId} learner={learner} />}
+    <HistoryPanel subjectId={subjectId} learner={learner} />
   </div>;
 }
 

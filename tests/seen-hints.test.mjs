@@ -13,7 +13,7 @@ test('a seen hint is stored in preferences without touching other settings', asy
   const settings = await readSettings(db, 'ech');
   assert.equal(showsHint(settings, 'pageEdge'), false);
   assert.deepEqual(settings.preferences, { topics: ['Tiere'], pageEdgeHintSeen: true });
-  assert.equal(settings.role, 'child');
+  assert.equal(db.sqlite.prepare("SELECT role FROM learner_settings WHERE user_id='ech'").get().role, 'child');
   assert.equal(settings.dailyTargetMinutes, 30);
   await updateSettings(db, 'ech', { preferences: { topics: ['Musik'] } });
   assert.deepEqual((await readSettings(db, 'ech')).preferences, { topics: ['Musik'], pageEdgeHintSeen: true }, 'editing preferences keeps seen hints');
@@ -26,7 +26,7 @@ test('a learner without settings gets the default row and the flag', async () =>
   const settings = await readSettings(db, 'vu');
   assert.equal(showsHint(settings, 'pageEdge'), false);
   assert.equal(settings.dailyTargetMinutes, 45);
-  assert.equal(settings.role, 'adult');
+  assert.equal('role' in settings, false);
   db.sqlite.close();
 });
 

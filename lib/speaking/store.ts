@@ -9,6 +9,7 @@ import { speakingDeadlineMs } from './control.ts';
 
 export type SpeakingBindings = {
   OPENAI_ENABLED?:string; OPENAI_API_KEY?:string; SPEAKING_ENABLED?:string;
+  SPEAKING_PRIVACY_VERIFIED?:string; SPEAKING_ENDPOINT_ZDR_VERIFIED?:string;
   SPEAKING_PER_LEARNER?:string; SPEAKING_PER_DAY?:string;
 };
 
@@ -18,23 +19,22 @@ export type StoredCall = {
   started_at:number; deadline_at:number; status:'open'|'closed'|'uncertain';
 };
 
+// Enable live traffic only after verifying household safeguards and ZDR for this endpoint and project.
 export function speakingQuota(env:SpeakingBindings):Quota|null {
-  if (env.OPENAI_ENABLED!=='true' || env.SPEAKING_ENABLED!=='true' || !env.OPENAI_API_KEY) return null;
+  if (env.OPENAI_ENABLED!=='true' || env.SPEAKING_ENABLED!=='true' || !env.OPENAI_API_KEY ||
+      env.SPEAKING_PRIVACY_VERIFIED!=='true' || env.SPEAKING_ENDPOINT_ZDR_VERIFIED!=='true') return null;
   const owner=Number(env.SPEAKING_PER_LEARNER), total=Number(env.SPEAKING_PER_DAY);
   if (!Number.isSafeInteger(owner) || !Number.isSafeInteger(total) || owner<1 || total<owner) return null;
   return {owner,total};
 }
 
-export function speakingReady(env:SpeakingBindings & {
-  SPEAKING_ROOM?:unknown; SPEAKING_ADULT_CODE?:string; PROFILE_COOKIE_SECRET?:string; HOUSEHOLD_LIMITER?:unknown;
-},profileMode=false) {
-  return !!env.SPEAKING_ROOM && !!speakingQuota(env) && (!profileMode ||
-    (!!env.HOUSEHOLD_LIMITER && (env.SPEAKING_ADULT_CODE?.length ?? 0)>=12 && (env.PROFILE_COOKIE_SECRET?.length ?? 0)>=32));
+export function speakingReady(env:SpeakingBindings & { SPEAKING_ROOM?:unknown }) {
+  return !!env.SPEAKING_ROOM && !!speakingQuota(env);
 }
 
 const eligibleNotebookSql = `SELECT s.target_language FROM subjects s JOIN user u ON u.id=s.learner_id
-  JOIN learner_settings st ON st.user_id=s.learner_id WHERE s.id=? AND s.learner_id=? AND s.status='active'
-    AND s.sensitivity='normal' AND s.learning_purpose='language' AND u.status='active' AND st.role='adult'`;
+  WHERE s.id=? AND s.learner_id=? AND s.status='active'
+    AND s.sensitivity='normal' AND s.learning_purpose='language' AND u.status='active'`;
 
 export async function resolveSpeakingNotebook(db:EvidenceDb,learner:string,subjectId:string) {
   const notebook=await db.prepare(eligibleNotebookSql).bind(subjectId,learner).first<{target_language:string}>();

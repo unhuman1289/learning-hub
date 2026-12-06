@@ -1,5 +1,4 @@
 import { readStudyDay } from '../../../../lib/study-day';
-import { learnerFacts } from '../../../../lib/access';
 import { getHubUser } from '../../../../lib/auth/session';
 import { measureStorage } from '../../../../db/timing';
 import { apiFailure } from '../../../../lib/api-error';
@@ -23,14 +22,13 @@ export async function GET(req: Request, context: Context) {
     if (learnerId instanceof Response) return learnerId;
     if (new URL(req.url).searchParams.get('view') === 'reader') {
       const own = user.id === learnerId;
-      const [lesson, submissions, facts, study, settings] = await Promise.all([
+      const [lesson, submissions, study, settings] = await Promise.all([
         readLessonV2(db, learnerId, id),
         readLessonSubmissions(db, learnerId, id),
-        user.learnerRole && user.id === learnerId ? { learnerRole: user.learnerRole } : learnerFacts(db, user, learnerId),
         readStudyDay(db, user.id),
         own ? readSettings(db, learnerId) : null,
       ]);
-      return Response.json({ lesson, submissions, child: facts.learnerRole === "child", study,
+      return Response.json({ lesson, submissions, study,
         displayName: settings?.displayName ?? "", pageEdgeHint: !!settings && showsHint(settings, 'pageEdge') }, { headers: { ...privateHeaders, "Server-Timing": timing.header() } });
     }
     const lesson=await readLessonV2(db,learnerId,id);

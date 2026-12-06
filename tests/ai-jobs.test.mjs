@@ -1046,7 +1046,7 @@ test('recheck context includes choice text and selected ids without learner iden
     assert.deepEqual(attempt.choices, [{ id: 'a', text: 'Ich kann heute kochen.' }, { id: 'b', text: 'Ich kann heute kocht.' }]);
     assert.equal(attempt.answer, '["a"]');
     assert.deepEqual(attempt.key, { type: 'choice', correct: ['b'] });
-    assert.deepEqual(Object.keys(context.learner).sort(), ['explainLanguage', 'role']);
+    assert.deepEqual(Object.keys(context.learner).sort(), ['explainLanguage']);
     assert.ok(!JSON.stringify(context).includes(learner));
     assert.ok(!JSON.stringify(context).includes('Học thử'));
   } finally { db.sqlite.close(); }

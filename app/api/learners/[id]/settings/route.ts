@@ -32,7 +32,7 @@ export async function GET(_req: Request, context: Context) {
   }
 }
 
-/** Daily minutes, nickname, explanation language, preferences, AI budget. Children cannot edit their own. */
+/** Daily minutes, nickname, explanation language, preferences, AI budget. */
 export async function PATCH(req: Request, context: Context) {
   const user = await getHubUser();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers });

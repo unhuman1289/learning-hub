@@ -20,10 +20,10 @@ function seeded() {
 
 test('viewable learners: self, wards for a guardian, every active account for an admin, never emails', async () => {
   const db = seeded();
-  const names = (list) => list.map((item) => `${item.name}:${item.relation}:${item.role}`);
-  assert.deepEqual(names(await listViewableLearners(db, { id: 'ech' })), ['Ếch:self:child']);
-  assert.deepEqual(names(await listViewableLearners(db, { id: 'ly' })), ['Ly:self:adult', 'Ếch:ward:child']);
-  assert.deepEqual(names(await listViewableLearners(db, { id: 'vu', role: 'admin' })), ['Vũ:self:adult', 'Ếch:member:child', 'Ly:member:adult']);
+  const names = (list) => list.map((item) => `${item.name}:${item.relation}`);
+  assert.deepEqual(names(await listViewableLearners(db, { id: 'ech' })), ['Ếch:self']);
+  assert.deepEqual(names(await listViewableLearners(db, { id: 'ly' })), ['Ly:self', 'Ếch:ward']);
+  assert.deepEqual(names(await listViewableLearners(db, { id: 'vu', role: 'admin' })), ['Vũ:self', 'Ếch:member', 'Ly:member']);
   assert.doesNotMatch(JSON.stringify(await listViewableLearners(db, { id: 'vu', role: 'admin' })), /@example/);
   db.sqlite.close();
 });

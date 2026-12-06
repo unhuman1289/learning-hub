@@ -190,7 +190,6 @@
       "required": [
         "ref",
         "displayName",
-        "role",
         "explainLanguage",
         "personalPrompt",
         "targetMinutes",

@@ -41,7 +41,7 @@ async function post(url: string, body?: unknown) {
 }
 
 /** "Chấm sai?" under a graded answer: dispute it, follow its status, and ask a parent when still unsure. */
-export function DisputeControl({ attemptId, dispute, readOnly, onChanged, child = false }: { attemptId: string; dispute: DisputeState; readOnly: boolean; child?: boolean; onChanged: () => void }) {
+export function DisputeControl({ attemptId, dispute, readOnly, onChanged }: { attemptId: string; dispute: DisputeState; readOnly: boolean; onChanged: () => void }) {
   const [open, setOpen] = useState(false),
     [reason, setReason] = useState<(typeof reasons)[number][0]>("answer_correct"),
     [message, setMessage] = useState(""),
@@ -54,10 +54,7 @@ export function DisputeControl({ attemptId, dispute, readOnly, onChanged, child 
     setBusy(true);
     setError("");
     try {
-      const created = await post(`/api/attempts/${attemptId}/disputes`, child
-        ? { reason: "other", message: "Nhờ bố mẹ xem", recheck: false }
-        : { reason, message, recheck });
-      if (child) await post(`/api/disputes/${created.id}/escalate`);
+      await post(`/api/attempts/${attemptId}/disputes`, { reason, message, recheck });
       setOpen(false);
       onChanged();
     } catch (e) {
@@ -91,13 +88,13 @@ export function DisputeControl({ attemptId, dispute, readOnly, onChanged, child 
         </p>
       )}
       {!readOnly && (!dispute || finished) && (
-        <button type="button" className={pencilLink} disabled={busy} onClick={() => child ? void send() : setOpen(true)}>
-          {child ? "Hỏi bố mẹ" : "Chấm sai?"}
+        <button type="button" className={pencilLink} disabled={busy} onClick={() => setOpen(true)}>
+          Chấm sai?
         </button>
       )}
       {!readOnly && dispute && (dispute.status === "upheld" || dispute.status === "open") && (
         <button type="button" className={pencilLink} disabled={busy} onClick={() => void escalate()}>
-          {child ? "Hỏi bố mẹ" : "Nhờ phụ huynh xem"}
+          Nhờ người phụ trách xem
         </button>
       )}
       {error && !open && <p role="alert">{error}</p>}

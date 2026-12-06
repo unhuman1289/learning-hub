@@ -22,8 +22,7 @@ export function SubjectView(props: { id: string; ownerId: string; drafts: Record
 function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, canDelete = false, canManage, go }: Parameters<typeof SubjectView>[0]) {
   const data = useBook(id, shelf.learner);
   const subject = data.subject;
-  const child = data.child ?? false;
-  const editable = !shelf.learner ? !child : canEdit;
+  const editable = !shelf.learner || canEdit;
   const [historyOpen, setHistoryOpen] = useState(page === "muc-luc");
   const closeSettings = useCallback(() => go({ view: "book", id, page: "hom-nay" }), [go, id]);
   if (!subject) return data.error
@@ -43,7 +42,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
       </RuledPage>
       <RuledPage as="section" className="notebook-u3-path">
         <h1 className="mb-5 hidden break-words font-print text-4xl leading-tight lg:block">{subject.title}</h1>
-        {data.overview ? <NotebookPath data={data.overview} child={child} showProgress={page === "tien-do"} roadmap={data.overview.report.progress}
+        {data.overview ? <NotebookPath data={data.overview} showProgress={page === "tien-do"} roadmap={data.overview.report.progress}
           subjectId={id} learner={shelf.learner} canEdit={editable} onChange={data.refresh} onPractice={practice} />
           : data.error ? <p role="alert">Chưa đọc được đường học. <button className={pencilLink} onClick={() => void data.refresh()}>Thử lại</button></p>
           : <p role="status">Đang đọc đường học…</p>}
@@ -54,9 +53,9 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
             if (!open && page === "muc-luc") go({ view: "book", id });
           }}>
           <summary className="min-h-11 cursor-pointer content-center font-hand text-xl text-accent-paper">Lịch sử</summary>
-          {(historyOpen || page === "muc-luc") && <NotebookHistory data={data} subjectId={id} learner={shelf.learner} child={child} go={go} />}
+          {(historyOpen || page === "muc-luc") && <NotebookHistory data={data} subjectId={id} learner={shelf.learner} go={go} />}
         </details>
-        {subject.learningPurpose==="language" && !shelf.learner && !child && <SpeakingHistory subjectId={id}/>}
+        {subject.learningPurpose==="language" && !shelf.learner && <SpeakingHistory subjectId={id}/>}
       </RuledPage>
     </div>
     {page === "cai-dat" && <Suspense fallback={<p role="status">Đang mở cài đặt…</p>}>

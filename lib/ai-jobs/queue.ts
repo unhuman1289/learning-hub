@@ -84,11 +84,10 @@ export async function enqueue(
   const existing = await findJob();
   if (existing) return { ...existing, created: false };
   const setting = await db
-    .prepare('SELECT role,ai_budget FROM learner_settings WHERE user_id=?')
+    .prepare('SELECT ai_budget FROM learner_settings WHERE user_id=?')
     .bind(input.learnerId)
-    .first<{ role: string; ai_budget: string | null }>();
-  const adult = setting?.role !== 'child',
-    budget = JSON.parse(setting?.ai_budget ?? '{}');
+    .first<{ ai_budget: string | null }>();
+  const budget = JSON.parse(setting?.ai_budget ?? '{}');
   const cap = Number(bindings.AI_JOBS_DAILY_CAP ?? 300);
   if (!Number.isInteger(cap) || cap < 1 || cap > 10000) throw new Error('Invalid job daily cap.');
   let trigger = input.purpose === 'daily' ? 'scheduled' : input.tonight ? 'deferred' : 'on_demand';
@@ -102,9 +101,9 @@ export async function enqueue(
     input.purpose === 'submission'
       ? Number(budget.assessPerDay ?? 60)
       : input.purpose === 'recheck'
-        ? Number(budget.recheckPerDay ?? (adult ? 10 : 5))
+        ? Number(budget.recheckPerDay ?? 5)
         : input.purpose === 'request' && !adaptive
-          ? Number(budget.requestNowPerDay ?? (adult ? 3 : 2))
+          ? Number(budget.requestNowPerDay ?? 2)
           : Infinity;
   if ((used?.n ?? 0) >= limit) {
     if (input.purpose === 'recheck') return { id: null, status: 'needs_human', trigger: 'deferred', created: false };

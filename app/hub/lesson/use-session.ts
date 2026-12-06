@@ -40,7 +40,7 @@ const conflictMessage: Record<string, string> = {
   state_conflict: "Trạng thái bài vừa thay đổi. Bài trên máy này vẫn còn.",
   legacy: "Chưa thể xác nhận lượt nộp. Bài trên máy này vẫn còn.",
 };
-type ReaderPayload = { lesson: Lesson; submissions: SubmissionView[]; child: boolean; study: StudyDay; pageEdgeHint?: boolean };
+type ReaderPayload = { lesson: Lesson; submissions: SubmissionView[]; study: StudyDay; pageEdgeHint?: boolean };
 class RequestError extends Error {
   constructor(
     message: string,
@@ -150,7 +150,6 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     readonly = learner !== null,
     url = `/api/lessons/${id}`,
     suffix = learner ? "?learner=" + encodeURIComponent(learner) : "";
-  const [child, setChild] = useState(prefetched?.child ?? false);
   const [pageEdgeHint, setPageEdgeHint] = useState(false);
   const cache = useRef(drafts);
   useEffect(() => {
@@ -216,9 +215,8 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     setVerification("loading");
     setError("");
     json<ReaderPayload>(url + "?" + query, { signal: controller.signal })
-      .then(({ lesson: result, submissions, child, study, pageEdgeHint }) => {
+      .then(({ lesson: result, submissions, study, pageEdgeHint }) => {
         if (generation.current !== version) return;
-        setChild(child);
         setPageEdgeHint(!readonly && !!pageEdgeHint);
         const remote = result.draft;
         const matching = recovery && sameAnswers(recovery, remote);
@@ -821,7 +819,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
   const unanswered = lesson?.items.filter(i => !i.revealed.solutionSeen && !history.some(s => s.attempts.some(a => a.item_id === i.id))).length ?? 0;
 
   return {
-    lesson, child, pageEdgeHint, pageEdgeHintSeen, answers, history, readonly, busy, pending, offline, error, feedbackError, state, verification, hadPrefetch: !!prefetched,
+    lesson, pageEdgeHint, pageEdgeHintSeen, answers, history, readonly, busy, pending, offline, error, feedbackError, state, verification, hadPrefetch: !!prefetched,
     waitingForGrade, unanswered, confirmFinish,
     justCompleted, setJustCompleted, setConfirmFinish, change, reveal, submit, complete, refreshFeedback,
     conflict, resolveConflict, localWork, retryReader, workChoices, chooseWork,

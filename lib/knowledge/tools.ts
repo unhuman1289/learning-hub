@@ -25,12 +25,11 @@ export const knowledgeTools={
 
 export async function knowledgePrincipal(db:EvidenceDb,userId:string,clientId:string,scopes:string[]):Promise<knowledge.KnowledgePrincipal>{
   const [user,client,consent]=await Promise.all([
-    db.prepare(`SELECT u.role AS role,u.status,coalesce(s.role,'adult') AS learner_role FROM user u
-      LEFT JOIN learner_settings s ON s.user_id=u.id WHERE u.id=?`).bind(userId).first<{role:string;status:string;learner_role:string}>(),
+    db.prepare(`SELECT u.role AS role,u.status FROM user u WHERE u.id=?`).bind(userId).first<{role:string;status:string}>(),
     db.prepare('SELECT disabled FROM oauthClient WHERE clientId=?').bind(clientId).first<{disabled:number|null}>(),
     db.prepare('SELECT scopes FROM oauthConsent WHERE userId=? AND clientId=?').bind(userId,clientId).first<{scopes:string}>(),
   ]);
-  if(user?.status!=='active'||user.role!=='admin'||user.learner_role==='child'||!client||client.disabled||
+  if(user?.status!=='active'||user.role!=='admin'||!client||client.disabled||
      !scopes.includes('hub:knowledge')||!consent||!JSON.parse(consent.scopes).includes('hub:knowledge'))
     throw new ApiError(403,'Cần quyền quản trị và sự đồng ý hub:knowledge.');
   return {clientId:'kb_'+(await sha256Hex(clientId+':'+userId)).slice(0,20)};

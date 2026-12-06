@@ -9,7 +9,8 @@ declare namespace Cloudflare {
     AI_QUEUE?:Queue;
     OPENAI_API_KEY?: string;
     SPEAKING_ENABLED?: string;
-    SPEAKING_ADULT_CODE?: string;
+    SPEAKING_PRIVACY_VERIFIED?: string;
+    SPEAKING_ENDPOINT_ZDR_VERIFIED?: string;
     SPEAKING_PER_LEARNER?: string;
     SPEAKING_PER_DAY?: string;
     SPEAKING_ROOM?: DurableObjectNamespace;
