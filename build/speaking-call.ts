@@ -53,6 +53,7 @@ export class SpeakingCallRoom {
     if (!db || !speakingCallId.test(body.id)) return issue(404,'Không tìm thấy cuộc gọi.');
     const call=await readCall(db,body.learner,body.id);
     if (!call) return issue(404,'Không tìm thấy cuộc gọi.');
+    if (call.abandoned_at!=null) return issue(410,'Lượt gọi cũ đã được bỏ theo dõi.');
     const room=await this.room(call);
     if (room.owner!==body.learner || room.id!==body.id) return issue(404,'Không tìm thấy cuộc gọi.');
     if (room.syncPending) await this.syncStatus();

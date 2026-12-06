@@ -17,7 +17,7 @@ export type SpeakingBindings = {
 type Quota = {owner:number;total:number};
 export type StoredCall = {
   id:string; learner_id:string; subject_id:string; assignment_id:string|null; request_id:string; request_hash:string; scenario:string;
-  started_at:number; deadline_at:number; status:'open'|'closed'|'uncertain';
+  started_at:number; deadline_at:number; abandoned_at:number|null; status:'open'|'closed'|'uncertain';
 };
 
 // Enable live traffic only after verifying household safeguards and ZDR for this endpoint and project.
@@ -50,7 +50,7 @@ export function readCall(db:EvidenceDb,learner:string,id:string) {
 }
 
 export function findPendingSpeakingCall(db:EvidenceDb,learner:string) {
-  return db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND status IN ('open','uncertain')")
+  return db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND status IN ('open','uncertain') AND abandoned_at IS NULL")
     .bind(learner).first<{id:string}>();
 }
 
@@ -68,6 +68,7 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
     const replay=await db.prepare('SELECT * FROM speaking_calls WHERE learner_id=? AND request_id=?')
       .bind(learner,input.requestId).first<StoredCall>();
     if (!replay) return null;
+    if (replay.abandoned_at!=null) throw new ApiError(409,'Lượt gọi cũ đã được bỏ theo dõi. Hãy bắt đầu lượt mới.');
     if (replay.request_hash!==requestHash) throw new ApiError(409,'Mã bắt đầu cuộc gọi đã dùng cho tình huống khác.');
     return {call:replay,created:false};
   };
