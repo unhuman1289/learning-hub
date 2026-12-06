@@ -44,6 +44,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const mediaOrigin=useRef<number|null>(null);
   const audibleWindow=useRef<AudioWindow|null>(null);
   const lastReport=useRef(-Infinity);
+  const sentAudio=useRef<AudioWindow|null>(null);
   const ccEnabled=useRef(false);
   const active=useRef<CallSession|null>(null);
   const timeout=useRef(0);
@@ -74,6 +75,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     mediaOrigin.current=null;
     audibleWindow.current=null;
     lastReport.current=-Infinity;
+    sentAudio.current=null;
     setCc(false);
     setCaptions([]);
     setReviewCaptions([]);
@@ -82,7 +84,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   },[]);
 
   const close=useCallback(async (retainCaptions:boolean)=>{
-    const id=active.current?.id;
+    const current=active.current;
+    const id=current?.id;
+    const pending=audibleWindow.current;
+    const playback=current && pending && pending.toMs-pending.fromMs>=150
+      ? {...pending,generation:current.generation} : undefined;
     const turn=++operation.current;
     dispose();
     setTalking(false);
@@ -96,7 +102,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     if (!id) {setPhase("ready");return;}
     setPhase("ending");
     try {
-      const saved=await apiJson<CallSession>(callUrl+"/"+id,{method:"POST",json:{action:"end"},keepalive:true});
+      const saved=await apiJson<CallSession>(callUrl+"/"+id,{method:"POST",json:{action:"end",...(playback && {playback})},keepalive:true});
       if (operation.current!==turn) return;
       setPhase(saved.phase==="closed" ? "review" : "ending");
     } catch {
@@ -114,8 +120,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     return active.current===current && operation.current===turn && saved?.accepted===true ? saved : null;
   },[]);
 
-  function reportPlayback(window:AudioWindow,now:number) {
-    if (window.toMs-window.fromMs<150 || now-lastReport.current<500) return;
+  function reportPlayback(window:AudioWindow,now:number,final=false) {
+    const sent=sentAudio.current;
+    if (window.toMs-window.fromMs<150 || (!final && now-lastReport.current<500) ||
+        (sent?.fromMs===window.fromMs && sent.toMs>=window.toMs)) return;
+    sentAudio.current={...window};
     lastReport.current=now;
     void record("playback",{...window});
   }
@@ -146,10 +155,13 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
           const previous=audibleWindow.current;
           if (at>=0 && at<=300_000 && isSpeaking && playhead>lastPlayhead) {
             if (previous && at-previous.toMs<=120 && at-previous.fromMs<=6000) previous.toMs=at;
-            else audibleWindow.current={fromMs:at,toMs:at};
+            else {
+              if (previous) reportPlayback(previous,at,true);
+              audibleWindow.current={fromMs:at,toMs:at};
+            }
             if (at-lastReport.current>=750 && audibleWindow.current) reportPlayback(audibleWindow.current,at);
           } else if (previous && at-previous.toMs>120) {
-            reportPlayback(previous,at);
+            reportPlayback(previous,at,true);
             audibleWindow.current=null;
           }
         }

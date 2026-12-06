@@ -60,6 +60,11 @@ const confirms:Record<SpeakingLocale,RegExp>={
   'zh-CN':/^(?:好的[，, ]*|我确认[，, ]*)?(?:星期四|周四)(?:上午)?(?:十点半|十点三十分|10\s*[:：]\s*30)(?:[，, ]*(?:可以|我有空|没问题|行|就这么定))[。！!\s]*$/u,
 };
 
+const courtesy:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:danke(?: schön| sehr)?|vielen dank|tschüss|auf wiedersehen)[.!\s]*$/iu,
+  'zh-CN':/^(?:谢谢(?:你|您)?|再见|拜拜)[。！!\s]*$/u,
+};
+
 export type AudioWindow={fromMs:number;toMs:number};
 
 export function addAudioWindow(windows:readonly AudioWindow[],input:AudioWindow,gap:number) {
@@ -96,10 +101,9 @@ export function markSpeakingEvidence(previous:SpeakingEvidence,fragments:readonl
     return request?.who==='learner' && request.end<=turn.at &&
       requestReschedule[locale].test(request.text) && !rejection[locale].test(request.text);
   });
-  const reply=question && turns.findLast(turn=>turn.who==='learner' && turn.at>=question.end &&
-    (anchor[locale].test(turn.text) || rejection[locale].test(turn.text)));
+  const reply=question && turns.findLast(turn=>turn.who==='learner' && turn.at>=question.end && !courtesy[locale].test(turn.text.trim()));
   const acknowledgment=reply && turns[turns.indexOf(reply)+1];
-  const confirmed=!!reply && anchor[locale].test(reply.text) && confirms[locale].test(reply.text) &&
+  const confirmed=!!reply && anchor[locale].test(reply.text) && confirms[locale].test(reply.text.trim()) &&
     !rejection[locale].test(reply.text) && acknowledgment?.who==='bot' && acknowledgment.at>=reply.end+150;
   const repeatedPrompt=!!question && prompts.filter(turn=>turn.at<=(reply?.at ?? Infinity)).length>1;
   return {...previous,heard:!!question,requestedChange:!!question,replied:confirmed,playback:!!question,

@@ -61,6 +61,7 @@ export class SpeakingCallRoom {
       case 'reconnect':
         return body.offer && body.generation!==undefined ? this.connect(call,body.offer,body.generation) : issue(400,'Thiếu kết nối âm thanh.');
       case 'end':
+        if (room.control.phase==='active') this.addPlayback(room,body);
         await this.end('end');
         return Response.json(this.publicState(await this.room(call)),{headers:noCache});
       case 'captions':
@@ -79,9 +80,7 @@ export class SpeakingCallRoom {
           await this.persistEvidence();
           return Response.json({accepted:true,captions:this.fragments},{headers:noCache});
         }
-        if (body.fromMs!==undefined && body.toMs!==undefined && body.toMs>body.fromMs &&
-            body.toMs-body.fromMs<=8000 && body.toMs<=this.now()-current.control.startedAt+100) {
-          this.audibleWindows=addAudioWindow(this.audibleWindows,{fromMs:body.fromMs,toMs:body.toMs},100);
+        if (this.addPlayback(current,body)) {
           await this.refreshEvidence();
           return Response.json({accepted:true},{headers:noCache});
         }
@@ -145,6 +144,25 @@ export class SpeakingCallRoom {
       room.proof=proof;
       await this.state.storage.put('call',room);
     });
+  }
+
+  private addPlayback(room:RoomState,body:RequestBody) {
+    if (room.control.generation!==body.generation || this.evidenceGeneration!==body.generation || !this.evidenceDeadlineAt ||
+        body.fromMs===undefined || body.toMs===undefined || body.toMs<=body.fromMs ||
+        body.toMs-body.fromMs>8000 || body.toMs>this.now()-room.control.startedAt+100) return false;
+    this.audibleWindows=addAudioWindow(this.audibleWindows,{fromMs:body.fromMs,toMs:body.toMs},100);
+    return true;
+  }
+
+  private finalizeEvidence(generation:number) {
+    if (this.evidenceGeneration!==generation || !this.evidenceDeadlineAt) return null;
+    if (this.scenario && assessesRescheduling(this.scenario))
+      this.evidence=markSpeakingEvidence(this.evidence,this.fragments,this.scenario.locale,this.audibleWindows,this.outputWindows);
+    this.evidenceDeadlineAt=0;
+    this.fragments=[];
+    this.audibleWindows=[];
+    this.outputWindows=[];
+    return {...this.evidence};
   }
 
   private refreshEvidence() {
@@ -339,16 +357,17 @@ export class SpeakingCallRoom {
       }
       if (event.type==='session.closed' && Number.isFinite(event.usage?.seconds) && event.usage.seconds>=0) {
         const seconds=Number(event.usage.seconds);
+        const evidence=this.finalizeEvidence(generation);
         this.state.waitUntil(this.state.blockConcurrencyWhile(async()=>{
           const room=await this.state.storage.get<RoomState>('call');
           if (!room?.pendingUsage[id] || room.pendingUsage[id].generation!==generation) return;
           room.finalUsage[String(generation)]=seconds;
+          if (evidence && room.control.generation===generation && room.control.phase==='active') room.proof=evidence;
           delete room.pendingUsage[id];
           await this.state.storage.put('call',room);
           await this.alarmFor(room);
         }));
         this.socketById.get(id)?.close();
-        if (this.evidenceGeneration===generation) this.fragments=[];
       }
     } catch { /* Event may be incomplete. Never log provider payloads. */ }
   }
@@ -392,13 +411,8 @@ export class SpeakingCallRoom {
   }
 
   private async end(reason:'end'|'deadline',stopImmediately=true) {
-    if (this.scenario && this.evidenceDeadlineAt && assessesRescheduling(this.scenario))
-      this.evidence=markSpeakingEvidence(this.evidence,this.fragments,this.scenario.locale,this.audibleWindows,this.outputWindows);
+    this.finalizeEvidence(this.evidenceGeneration);
     const transition=await this.transition({type:reason});
-    this.evidenceDeadlineAt=0;
-    this.fragments=[];
-    this.audibleWindows=[];
-    this.outputWindows=[];
     if (stopImmediately)
       for (const effect of transition.effects) if (effect.type==='stop') await this.stopTransport(effect.providerId);
     if (transition.room.syncPending) await this.syncStatus();

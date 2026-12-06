@@ -215,6 +215,10 @@ test('both locales distinguish supported evidence and restore only the single pe
     const negated=part('session.input_transcript.delta','e0',25,150,locale==='de-DE'
       ? 'Ich möchte meinen Termin nicht verschieben' : '我想改一下预约时间，但不可以');
     assert.equal(classifySpeakingEvidence(evaluate([negated,heard,short,reply,response]),'thu-5-1030'),'insufficient');
+    const newProposal=part('session.input_transcript.delta','altered-schedule',2500,2850,locale==='de-DE'
+      ? 'Mittwoch um halb elf passt mir.' : '星期三上午十点半可以。');
+    const acknowledgedCorrection=part('session.output_transcript.delta','ack2',3050,3300,'OK');
+    assert.equal(classifySpeakingEvidence(evaluate([...fragments,newProposal,acknowledgedCorrection]),'thu-5-1030'),'insufficient');
     for (const other of (locale==='de-DE'
       ? ['Donnerstag um halb elf?', 'Donnerstag um halb elf bin ich schon verplant', 'Donnerstag um halb elf hätte ich keine Zeit']
       : ['星期四上午十点半吗？','星期四上午十点半我没空','星期四上午十点半不方便'])) {
@@ -511,6 +515,7 @@ test('caption assistance survives reconnect and old media cannot supply the new 
   socket.message({type:'session.output_transcript.delta',event_id:'ack',start_ms:2000,end_ms:2200,delta:'Einverstanden.'});
   assert.equal((await send(second,'playback',{generation:1,fromMs:600,toMs:900})).status,409);
   assert.equal((await send(second,'playback',{generation:2,fromMs:600,toMs:900})).status,200);
+  socket.message({type:'session.closed',usage:{seconds:4}});
   await send(second,'end');
   const {evidence}=await (await send(makeRoom(),'evidence')).json();
   assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),'assisted');

@@ -61,7 +61,20 @@ for (const locale of ['de-DE','zh-CN']) {
         if (window.__denyMic) throw new DOMException('Denied','NotAllowedError');
         return stream;
       }}});
+      const audioClock=()=>window.__fakeAudioStart===undefined ? 0 : (performance.now()-window.__fakeAudioStart)/1000;
+      Object.defineProperty(HTMLMediaElement.prototype,'paused',{configurable:true,get:()=>window.__fakeAudioStart===undefined});
+      Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{configurable:true,get:audioClock});
+      HTMLMediaElement.prototype.play=async()=>{};
+      HTMLMediaElement.prototype.pause=()=>{};
+      window.AudioContext=class {
+        state='running';
+        createAnalyser(){return {fftSize:512,getByteTimeDomainData(samples){samples.fill(audioClock()<0.42 ? 156 : 128);}};}
+        createMediaStreamSource(){return {connect(){}};}
+        async resume(){}
+        async close(){}
+      };
       window.RTCPeerConnection=class {
+        constructor(){window.__fakeSpeakingPeer=this;}
         iceGatheringState='complete';
         channel={};
         createDataChannel(){window.__fakeSpeakingChannel=this.channel;return this.channel;}
@@ -112,6 +125,16 @@ for (const locale of ['de-DE','zh-CN']) {
     }
     await start.click();
     await expect(page.getByRole('button',{name:'Kết thúc',exact:true})).toBeVisible();
+    if (!mandarin) {
+      await page.evaluate(()=>{
+        window.__fakeSpeakingChannel.onmessage({data:JSON.stringify({type:'session.started'})});
+        window.__fakeAudioStart=performance.now();
+        window.__fakeSpeakingPeer.ontrack({track:{kind:'audio'},streams:[new MediaStream()]});
+      });
+      const playback=()=>requests.filter(command=>command.action==='playback');
+      await expect.poll(()=>playback().length).toBeGreaterThanOrEqual(2);
+      expect(playback().at(-1).toMs).toBeGreaterThan(playback()[0].toMs+90);
+    }
     const cc=page.getByRole('button',{name:'Phụ đề',exact:true});
     await cc.click();
     await expect(cc).toHaveAttribute('aria-pressed','true');
@@ -214,6 +237,7 @@ test('the real Worker authorizes a demo call, saves exactly one result and prese
     expect(result).toMatchObject({level:'independent',completedAssignment:assignmentId ? 1 : 0});
     const restored=await (await page.request.get(calls+'/'+verified.id)).json();
     expect(restored.result).toEqual(result);
+    if (assignmentId) expect((await (await page.request.get('/api/speaking/'+assignmentId)).json()).completedAt).toBe(result.finishedAt);
 
   }
 });
