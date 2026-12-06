@@ -42,11 +42,6 @@ export function captionLines(fragments:readonly Fragment[]) {
   return lines;
 }
 
-const anchor:Record<SpeakingLocale,RegExp> = {
-  'de-DE':/donnerstag(?:.{0,30})(?:halb\s*elf|zehn\s*uhr\s*dreißig|10\s*[:.]\s*30)/iu,
-  'zh-CN':/(?:星期四|周四)(?:.{0,12})(?:十点半|十点三十分|10\s*[:：]\s*30)/u,
-};
-
 const requestReschedule:Record<SpeakingLocale,RegExp>={
   'de-DE':/(?:kann(?:\s+ich|st\s+du|\s+man)?|könn(?:en|ten)\s+(?:wir|Sie)|(?:ich\s+)?(?:möchte|würde))(?=.{0,70}(?:termin|uhrzeit))(?=.{0,90}(?:verschieben|verlegen|ändern))/iu,
   'zh-CN':/(?:我(?:想|希望|需要)|可以|能不能|能否)(?:.{0,12})(?:改(?:一下|到|期|时间)|换(?:个|一下|到)|重新安排|调整)(?:.{0,12})(?:预约|时间|那天|日期|见面)?/u,
@@ -117,7 +112,11 @@ const acceptsUpdate:Record<SpeakingLocale,RegExp>={
 
 function substantiveClauses(text:string,locale:SpeakingLocale) {
   return (text.match(/(?:[^.!?。！？]|\.(?=\d))+(?:[.!?。！？]+|$)/gu) ?? [])
-    .map(clause=>clause.trim()).filter(clause=>clause && !courtesy[locale].test(clause));
+    .map(clause=>{
+      const parts=clause.split(/[,，]/u).map(part=>part.trim());
+      while (parts.length && (!parts.at(-1) || courtesy[locale].test(parts.at(-1)!))) parts.pop();
+      return parts.join(', ');
+    }).filter(Boolean);
 }
 
 const confirmsSchedule=(text:string,locale:SpeakingLocale)=>
@@ -129,11 +128,13 @@ export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly 
   providerAudio:readonly AudioWindow[]):SpeakingCheckpoint {
   const turns=captionLines(fragments);
   const reply=turns.findLast(turn=>turn.who==='learner' && substantiveClauses(turn.text,locale).length>0);
-  const acknowledgment=reply && turns[turns.indexOf(reply)+1];
-  const acknowledgmentClauses=acknowledgment?.who==='bot' ? substantiveClauses(acknowledgment.text,locale) : [];
+  const acknowledgments=reply ? turns.slice(turns.indexOf(reply)+1)
+    .filter(turn=>turn.who==='bot')
+    .map(turn=>({at:turn.at,clauses:substantiveClauses(turn.text,locale)}))
+    .filter(turn=>turn.clauses.length>0) : [];
   const confirmed=!!reply && confirmsSchedule(substantiveClauses(reply.text,locale).at(-1) ?? '',locale) &&
-    !!acknowledgment && acknowledgment.at>=reply.end+150 && acknowledgmentClauses.length>0 &&
-    acknowledgmentClauses.every(clause=>acceptsUpdate[locale].test(clause));
+    acknowledgments.length>0 && acknowledgments[0].at>=reply.end+150 &&
+    acknowledgments.every(turn=>turn.clauses.every(clause=>acceptsUpdate[locale].test(clause)));
   let requestOpen=false;
   let awaitingRepeat=false;
   let candidates:typeof turns=[];

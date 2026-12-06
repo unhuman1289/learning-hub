@@ -237,6 +237,10 @@ test('both locales distinguish supported evidence and restore only the single pe
       'thu-5-1030'),'assisted');
     assert.equal(classifySpeakingEvidence(evaluate(repeated,played,[...played,{fromMs:620,toMs:850}]),
       'thu-5-1030'),'assisted');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,repeatRequest,repeatOffer,reply,response],
+      [{fromMs:620,toMs:850}],[{fromMs:620,toMs:850}]),'thu-5-1030'),'insufficient');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,repeatOffer,reply,response],
+      [{fromMs:620,toMs:850}],[...played,{fromMs:620,toMs:850}]),'thu-5-1030'),'insufficient');
     const withdrawn=part('session.input_transcript.delta','withdrawn',420,540,locale==='de-DE'
       ? 'Lassen wir den Termin unverändert.' : '我们还是按原来的时间吧。');
     const beforeOffer=part('session.input_transcript.delta','pre-offer-withdrawal',155,190,withdrawn.text);
@@ -256,6 +260,15 @@ test('both locales distinguish supported evidence and restore only the single pe
     assert.equal(classifySpeakingEvidence(evaluate([asked,mismatchedOffer,reply,response]),'thu-5-1030'),'insufficient');
     const acceptedWithGoodbye=part('session.output_transcript.delta','positive-ack',1700,2200,locale==='de-DE'
       ? 'Einverstanden. Auf Wiedersehen!' : '好的。再见！');
+    const combinedGoodbye=part('session.output_transcript.delta','comma-ack',1700,2200,locale==='de-DE'
+      ? 'Einverstanden, auf Wiedersehen!' : '好的，再见！');
+    const commaCorrection=part('session.output_transcript.delta','comma-correction',1700,2200,locale==='de-DE'
+      ? 'Einverstanden, aber wir nehmen Freitag.' : '好的，不行，我们改成星期五。');
+    const laterCorrection=part('session.output_transcript.delta','later-correction',3100,3600,locale==='de-DE'
+      ? 'Nein, wir nehmen Freitag.' : '不行，我们改成星期五。');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,reply,combinedGoodbye]),'thu-5-1030'),'independent');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,reply,commaCorrection]),'thu-5-1030'),'insufficient');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,reply,response,laterCorrection]),'thu-5-1030'),'insufficient');
     const acceptedWithCorrection=part('session.output_transcript.delta','corrected-ack',1700,2200,locale==='de-DE'
       ? 'Einverstanden. Nein, wir nehmen Freitag.' : '好的。不行，我们改成星期五。');
     assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,reply,acceptedWithGoodbye]),'thu-5-1030'),'independent');
