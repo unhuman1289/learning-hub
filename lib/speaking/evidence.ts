@@ -98,9 +98,17 @@ const repeatRequest:Record<SpeakingLocale,RegExp>={
   'de-DE':/^(?:wie bitte|noch einmal(?: bitte)?|können sie das(?: bitte)? wiederholen|bitte wiederholen)[.!?\s]*$/iu,
   'zh-CN':/^(?:请(?:您|你)?再说一遍|可以再说一遍吗|请重复(?:一下)?|能再说一遍吗)[。！？!?\s]*$/u,
 };
-const offerAvailable:Record<SpeakingLocale,RegExp>={
-  'de-DE':/\b(?:anbieten|ist frei|wäre möglich|können wir einplanen|ich habe zeit)\b/iu,
-  'zh-CN':/(?:可以安排|可以改到|有空|可以预约|有时间)/u,
+const availableOffer:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:ich kann (?:am )?donnerstag um halb elf anbieten|(?:am )?donnerstag um halb elf (?:ist frei|wäre möglich))[.!\s]*$/iu,
+  'zh-CN':/^(?:(?:我们)?(?:可以安排|可以改到)(?:星期四|周四)上午十点半|(?:星期四|周四)上午十点半(?:有空|可以安排))[。！!\s]*$/u,
+};
+const echoedOffer:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:am )?donnerstag um halb elf[.!\s]*$/iu,
+  'zh-CN':/^(?:星期四|周四)上午十点半[。！!\s]*$/u,
+};
+const asksToConfirm:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:passt das|passt das für sie|können sie das bestätigen)[?\s]+$/iu,
+  'zh-CN':/^(?:可以吗|您看可以吗|请确认(?:一下)?)[？?。\s]+$/u,
 };
 const acceptsUpdate:Record<SpeakingLocale,RegExp>={
   'de-DE':/^(?:einverstanden|in ordnung|ok(?:ay)?|ich bestätige(?: den termin)?|der termin ist bestätigt)[.!\s]*$/iu,
@@ -120,14 +128,14 @@ type SpeakingCheckpoint={offers:(AudioWindow & {confirmed:boolean})[]; assisted:
 export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
   providerAudio:readonly AudioWindow[]):SpeakingCheckpoint {
   const turns=captionLines(fragments);
-  const prompts=turns.filter(turn=>turn.who==='bot' && anchor[locale].test(turn.text) &&
-    offerAvailable[locale].test(turn.text) && !rejection[locale].test(turn.text));
   const reply=turns.findLast(turn=>turn.who==='learner' && substantiveClauses(turn.text,locale).length>0);
   const acknowledgment=reply && turns[turns.indexOf(reply)+1];
+  const acknowledgmentClauses=acknowledgment?.who==='bot' ? substantiveClauses(acknowledgment.text,locale) : [];
   const confirmed=!!reply && confirmsSchedule(substantiveClauses(reply.text,locale).at(-1) ?? '',locale) &&
-    acknowledgment?.who==='bot' && acknowledgment.at>=reply.end+150 &&
-    acceptsUpdate[locale].test(acknowledgment.text.trim()) && !rejection[locale].test(acknowledgment.text);
+    !!acknowledgment && acknowledgment.at>=reply.end+150 && acknowledgmentClauses.length>0 &&
+    acknowledgmentClauses.every(clause=>acceptsUpdate[locale].test(clause));
   let requestOpen=false;
+  let awaitingRepeat=false;
   let candidates:typeof turns=[];
   let repetitions=0;
   for (const turn of turns) {
@@ -135,20 +143,34 @@ export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly 
       for (const phrase of substantiveClauses(turn.text,locale)) {
         if (withdrawnRequest[locale].test(phrase)) {
           requestOpen=false;
+          awaitingRepeat=false;
           candidates=[];
           repetitions=0;
         } else if (requestReschedule[locale].test(phrase) && !rejection[locale].test(phrase)) {
           requestOpen=true;
+          awaitingRepeat=false;
           candidates=[];
           repetitions=0;
         } else if (requestOpen && repeatRequest[locale].test(phrase)) {
-          continue;
+          awaitingRepeat=repetitions>0;
         } else {
           requestOpen=false;
+          awaitingRepeat=false;
           if (!confirmsSchedule(phrase,locale)) candidates=[];
         }
       }
-    } else if (requestOpen && prompts.includes(turn)) {
+    } else if (requestOpen) {
+      const statements=substantiveClauses(turn.text,locale).filter(clause=>!asksToConfirm[locale].test(clause));
+      if (!statements.length) continue;
+      const valid=statements.every(clause=>availableOffer[locale].test(clause) ||
+        (awaitingRepeat && echoedOffer[locale].test(clause)));
+      if (!valid) {
+        candidates=[];
+        repetitions=0;
+        awaitingRepeat=false;
+        continue;
+      }
+      awaitingRepeat=false;
       repetitions++;
       if (turn.end-turn.at>=120 && covers(turn,providerAudio,40)) candidates.push(turn);
     }

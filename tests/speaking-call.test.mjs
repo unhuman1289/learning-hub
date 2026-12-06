@@ -230,9 +230,12 @@ test('both locales distinguish supported evidence and restore only the single pe
     }
     assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),'independent');
     const repeatRequest=part('session.input_transcript.delta','repeat-request',420,540,locale==='de-DE' ? 'Wie bitte?' : '请再说一遍。');
-    const repeatOffer=part('session.output_transcript.delta','repeat-offer',620,850,prefix+words);
+    const repeatOffer=part('session.output_transcript.delta','repeat-offer',620,850,locale==='de-DE'
+      ? 'Donnerstag um halb elf.' : '星期四上午十点半。');
     const repeated=[asked,heard,short,repeatRequest,repeatOffer,reply,response];
     assert.equal(classifySpeakingEvidence(evaluate(repeated,[{fromMs:620,toMs:850}],[...played,{fromMs:620,toMs:850}]),
+      'thu-5-1030'),'assisted');
+    assert.equal(classifySpeakingEvidence(evaluate(repeated,played,[...played,{fromMs:620,toMs:850}]),
       'thu-5-1030'),'assisted');
     const withdrawn=part('session.input_transcript.delta','withdrawn',420,540,locale==='de-DE'
       ? 'Lassen wir den Termin unverändert.' : '我们还是按原来的时间吧。');
@@ -248,6 +251,15 @@ test('both locales distinguish supported evidence and restore only the single pe
     const invalidAcknowledgment=part('session.output_transcript.delta','negative-ack',1700,2200,locale==='de-DE' ? 'Nein.' : '不行。');
     assert.equal(classifySpeakingEvidence(evaluate([asked,invalidOffer,reply,response]),'thu-5-1030'),'insufficient');
     assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,reply,invalidAcknowledgment]),'thu-5-1030'),'insufficient');
+    const mismatchedOffer=part('session.output_transcript.delta','other-offer',200,360,locale==='de-DE'
+      ? 'Donnerstag um halb elf? Ich kann Freitag um zehn anbieten.' : '星期四上午十点半吗？我们可以安排星期五上午十点。');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,mismatchedOffer,reply,response]),'thu-5-1030'),'insufficient');
+    const acceptedWithGoodbye=part('session.output_transcript.delta','positive-ack',1700,2200,locale==='de-DE'
+      ? 'Einverstanden. Auf Wiedersehen!' : '好的。再见！');
+    const acceptedWithCorrection=part('session.output_transcript.delta','corrected-ack',1700,2200,locale==='de-DE'
+      ? 'Einverstanden. Nein, wir nehmen Freitag.' : '好的。不行，我们改成星期五。');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,reply,acceptedWithGoodbye]),'thu-5-1030'),'independent');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,reply,acceptedWithCorrection]),'thu-5-1030'),'insufficient');
     assert.equal(classifySpeakingEvidence({...evidence,assisted:true},'thu-5-1030'),'assisted');
     assert.equal(classifySpeakingEvidence({...evidence,playback:false},'thu-5-1030'),'insufficient');
     assert.equal(classifySpeakingEvidence(evidence,null),'insufficient');
@@ -365,7 +377,8 @@ test('missing create response retains a searchable trace and never pays for a bl
   assert.equal(count,1);
 });
 
-test('hangup followed by a D1 failure and restart recovers the proof and replayed usage',async t=>{
+for (const includeTail of [true,false]) test(
+  'hangup followed by D1 failure and restart recovers usage with '+(includeTail ? 'valid and rejected' : 'only rejected')+' final playback',async t=>{
   const db=setup(t);
   const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
   const storage=roomStorage(), sockets=[];
@@ -399,7 +412,8 @@ test('hangup followed by a D1 failure and restart recovers the proof and replaye
   now+=2300;
   await send(room,'playback',{generation:1,fromMs:600,toMs:800});
   assert.equal((await (await send(room,'end',{playback:[
-    {generation:1,fromMs:0,toMs:300_000},{generation:2,fromMs:600,toMs:900},{generation:1,fromMs:780,toMs:900},
+    {generation:1,fromMs:0,toMs:300_000},{generation:2,fromMs:600,toMs:900},
+    ...(includeTail ? [{generation:1,fromMs:780,toMs:900}] : []),
   ]})).json()).phase,'closing');
   assert.equal((await readCall(db,learner,call.id)).status,'open');
   assert.equal(storage.alarmAt,now+2500);
@@ -409,10 +423,10 @@ test('hangup followed by a D1 failure and restart recovers the proof and replaye
   await restarted.alarm();
   assert.equal((await readCall(db,learner,call.id)).status,'closed');
   const proof=await (await send(restarted,'evidence')).json();
-  assert.equal(classifySpeakingEvidence(proof.evidence,'thu-5-1030'),'independent');
+  assert.equal(classifySpeakingEvidence(proof.evidence,'thu-5-1030'),includeTail ? 'independent' : 'insufficient');
   await send(restarted,'captions',{generation:1});
   const supported=await (await send(restarted,'evidence')).json();
-  assert.equal(classifySpeakingEvidence(supported.evidence,'thu-5-1030'),'assisted');
+  assert.equal(classifySpeakingEvidence(supported.evidence,'thu-5-1030'),includeTail ? 'assisted' : 'insufficient');
   assert.equal((await (await send(restarted,'status')).json()).usageConfirmed,false);
   sockets.at(-1).message({type:'session.closed',usage:{seconds:41}});
   const finalized=await (await send(restarted,'status')).json();
@@ -512,8 +526,9 @@ test('restart before a transport is armed releases the reservation without an ou
   assert.equal((await admitSpeakingCall(db,fakeEnv,learner,startInput(),now)).created,true);
 });
 
-for (const missingTail of [false,true]) test(
-  'caption assistance survives reconnect and sealed proof survives restart'+(missingTail ? ' with a late playback tail' : ''),async t=>{
+for (const playback of ['complete','late valid','late rejected']) test(
+  'caption assistance and sealed proof survive restart with '+playback+' playback',async t=>{
+  const missingTail=playback!=='complete';
   const db=setup(t);
   const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
   const storage=roomStorage(), sockets=[];
@@ -543,10 +558,11 @@ for (const missingTail of [false,true]) test(
   socket.message({type:'session.closed',usage:{seconds:4}});
   const restarted=makeRoom();
   assert.equal((await send(restarted,'end',missingTail ? {playback:[
-    {generation:1,fromMs:0,toMs:900},{generation:2,fromMs:700,toMs:300_000},{generation:2,fromMs:780,toMs:900},
+    {generation:1,fromMs:0,toMs:900},{generation:2,fromMs:700,toMs:300_000},
+    ...(playback==='late valid' ? [{generation:2,fromMs:780,toMs:900}] : []),
   ]} : {})).status,200);
   const {evidence}=await (await send(makeRoom(),'evidence')).json();
-  assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),'assisted');
+  assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),playback==='late rejected' ? 'insufficient' : 'assisted');
 });
 
 test('late answers start sideband without waiting to hang up and count a terminal event only once',async t=>{
