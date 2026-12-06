@@ -93,6 +93,7 @@ export function useRoute() {
   useEffect(() => observeInp(), []);
   const [matched, setRoute] = useState<Route | null>(null);
   const [studyOrigin,setStudyOrigin] = useState<Route>();
+  const [bookReturnTo, setBookReturnTo] = useState<Route>();
   const route = matched ?? deskRoute;
   const current = useRef(route);
   const origin = useRef<StudyOrigin | null>(null);
@@ -117,6 +118,7 @@ export function useRoute() {
         origin.current=null;
         setStudyOrigin(undefined);
       }
+      setBookReturnTo(bookOrigin.current?.route);
       setRoute(next);
     };
     sync();
@@ -144,6 +146,7 @@ export function useRoute() {
     const update = () => {
       flushSync(() => {
         setStudyOrigin(isStudy(next) ? origin.current?.route : undefined);
+        setBookReturnTo(bookOrigin.current?.route);
         setRoute(next);
       });
       if (!restore.current) window.scrollTo({ top: 0 });
@@ -184,7 +187,7 @@ export function useRoute() {
     return ()=>{ cancelAnimationFrame(frame); clearTimeout(timer); observer.disconnect(); };
   },[route]);
 
-  return { route, go, ready: matched !== null, studyOrigin, bookReturnTo: bookOrigin.current?.route };
+  return { route, go, ready: matched !== null, studyOrigin, bookReturnTo };
 }
 
 function markNavigation(route: Route) {
