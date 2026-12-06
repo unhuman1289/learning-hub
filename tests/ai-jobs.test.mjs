@@ -3027,3 +3027,32 @@ test('W7b repair identifies the duplicate question and the daily practice kind b
   assert.match(logs.find(entry => entry.event === 'local_duplicates').errors[0].message, /Câu trùng/);
   assert.match(logs.find(entry => entry.event === 'plan_validation_error').errors[0].message, /review hoặc remediation/);
 });
+
+test('language planning uses persisted intent and canonical German keeps the legacy planning contract',async t=>{
+  for (const [legacyTrack,purpose,language,title,expectedFramework] of [
+    ['Deutsch',null,null,'Thư viện','de-cefr'],
+    [null,'language','zh-CN','Ga tàu',null],
+    [null,'knowledge',null,'Tim mạch',null],
+    [null,null,null,'HSK chưa xác minh',null],
+  ]) {
+    const db=seed();
+    t.after(()=>db.sqlite.close());
+    db.sqlite.prepare('UPDATE subjects SET legacy_track=?,learning_purpose=?,target_language=?,title=? WHERE id=?')
+      .run(legacyTrack,purpose,language,title,subject);
+    const queued=await enqueue(db,{}, {learnerId:learner,kind:'plan',purpose:'daily',subjectId:subject},now);
+    const [lease]=await leaseJobs(db,client,{
+      ...input,capabilities:['lesson-v3','adaptive-plan','language-plan-v1','language-scenario-v1'],
+    },'test',now);
+    assert.equal(lease.jobId,queued.id);
+    const job=await readJob(db,queued.id);
+    const context=JSON.parse(job.context_snapshot);
+    assert.equal(Boolean(context.languagePlan),Boolean(language));
+    if (language) {
+      assert.equal(context.languagePlan.targetLanguage,language);
+      assert.equal(context.languagePlan.speakingLocale,language);
+    }
+    if (expectedFramework) assert.equal(context.subjects[0].framework.key,expectedFramework);
+    assert.deepEqual({...db.sqlite.prepare('SELECT learning_purpose,target_language FROM subjects WHERE id=?').get(subject)},
+      {learning_purpose:purpose,target_language:language});
+  }
+});

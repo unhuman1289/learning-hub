@@ -1,3 +1,4 @@
+import { notebookLanguageSql } from '../subjects/intent.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { addDays } from '../learner-model/rules.ts';
 
@@ -11,11 +12,11 @@ export type AssignmentSummary = {
 };
 
 /** Readers contribute directly from learning_lessons. Speak is the only ledger-only assignment. */
-export async function readAssignmentSummaries(db: EvidenceDb, learner: string, day: string) {
+export async function readAssignmentSummaries(db: EvidenceDb, learner: string, day: string, subject?: string) {
   const weekOffset = (new Date(day+'T00:00:00Z').getUTCDay()+6)%7;
   const weekStart = addDays(day,-weekOffset);
   const {results=[]} = await db.prepare(`WITH scope AS (
-    SELECT ? AS learner,? AS day,? AS week_start
+    SELECT ? AS learner,? AS day,? AS week_start,? AS subject
   ), allocations AS (
     SELECT l.subject_id,l.assigned_date,l.completed_at,CASE WHEN l.draft<>'{}' THEN l.id END AS draft_id,
       CASE
@@ -29,13 +30,13 @@ export async function readAssignmentSummaries(db: EvidenceDb, learner: string, d
         ELSE 'not_started'
       END AS state
     FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id
-    JOIN scope ON l.user_id=scope.learner AND l.assigned_date<=scope.day
+    JOIN scope ON l.user_id=scope.learner AND l.assigned_date<=scope.day AND (scope.subject IS NULL OR l.subject_id=scope.subject)
     WHERE s.status='active' AND l.package_version IN ('2','3') AND (l.completed_at IS NULL OR l.assigned_date>=scope.week_start)
     UNION ALL
     SELECT a.subject_id,a.learning_day,a.completed_at,NULL,CASE WHEN a.completed_at IS NULL THEN 'not_started' ELSE 'completed' END
     FROM language_assignments a JOIN subjects s ON s.id=a.subject_id AND s.learner_id=a.learner_id
-    JOIN scope ON a.learner_id=scope.learner AND a.learning_day<=scope.day
-    WHERE a.skill='speak' AND s.status='active' AND s.learning_purpose='language'
+    JOIN scope ON a.learner_id=scope.learner AND a.learning_day<=scope.day AND (scope.subject IS NULL OR a.subject_id=scope.subject)
+    WHERE a.skill='speak' AND s.status='active' AND (${notebookLanguageSql('s')}) IS NOT NULL
       AND (a.completed_at IS NOT NULL OR a.learning_day=scope.day OR json_extract(a.scenario,'$.assessmentVersion')=1)
       AND (a.completed_at IS NULL OR a.learning_day>=scope.week_start)
   )
@@ -46,6 +47,6 @@ export async function readAssignmentSummaries(db: EvidenceDb, learner: string, d
     count(*) FILTER(WHERE assigned_date>=week_start) AS weekAssigned,
     count(*) FILTER(WHERE assigned_date>=week_start AND completed_at IS NOT NULL) AS weekCompleted,
     json_group_array(draft_id) FILTER(WHERE state='not_started' AND draft_id IS NOT NULL) AS maybeDrafts
-  FROM allocations CROSS JOIN scope GROUP BY subject_id`).bind(learner,day,weekStart).all<AssignmentSummary & {maybeDrafts:string}>();
+  FROM allocations CROSS JOIN scope GROUP BY subject_id`).bind(learner,day,weekStart,subject ?? null).all<AssignmentSummary & {maybeDrafts:string}>();
   return results;
 }

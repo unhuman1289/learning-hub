@@ -302,7 +302,7 @@ test('desk and notebook leave a correction first when a code draft is restored t
   const { NotebookToday } = await tsImport('../app/hub/notebook/today.tsx', import.meta.url);
   const go = () => {};
   const deskMarkup = renderToStaticMarkup(createElement(TodayBoard, {
-    actions: nextActions(desk, 'ech', null, {}), go, preparing: [], summaries: [], learner: null,
+    actions: nextActions(desk, 'ech', null, {}), go, preparing: [], summaries: [], subjects: [], learner: null,
   }));
   const bookMarkup = renderToStaticMarkup(createElement(NotebookToday, {
     actions: rankedActions(book, 'ech', null, {}), go, learner: null,

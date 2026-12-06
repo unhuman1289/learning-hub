@@ -1,8 +1,9 @@
+import { notebookLanguageSql } from '../subjects/intent.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { ApiError } from '../api-error.ts';
 import { assessesRescheduling, type SpeakingScenario } from './contracts.ts';
 import { classifySpeakingEvidence, speakingFeedback, type SpeakingEvidence } from './evidence.ts';
-import type { StoredCall } from './store.ts';
+import { resolveSpeakingNotebook, type StoredCall } from './store.ts';
 
 type Summary = {
   id:string; subjectId:string; assignmentId:string|null; locale:string; title:string;
@@ -26,6 +27,8 @@ export async function saveSpeakingResult(db:EvidenceDb,call:StoredCall,evidence:
   const existing=await readSpeakingResult(db,call.learner_id,call.id);
   if (existing) return existing;
   const scenario=JSON.parse(call.scenario) as SpeakingScenario;
+  const notebook=await resolveSpeakingNotebook(db,call.learner_id,call.subject_id);
+  if (notebook.locale!==scenario.locale) throw new ApiError(409,'Ngôn ngữ của sổ vừa thay đổi.');
   const level=assessesRescheduling(scenario) ? classifySpeakingEvidence(evidence,answer) : 'insufficient';
   const completeAssignment=Boolean(complete && call.assignment_id && level!=='insufficient');
   const finishedAt=now.toISOString();
@@ -39,8 +42,9 @@ export async function saveSpeakingResult(db:EvidenceDb,call:StoredCall,evidence:
       FROM speaking_calls c JOIN user u ON u.id=c.learner_id
       JOIN subjects s ON s.id=c.subject_id AND s.learner_id=c.learner_id
       WHERE c.id=? AND c.learner_id=? AND c.status='closed' AND u.status='active'
-        AND s.status='active' AND s.sensitivity='normal' AND s.learning_purpose='language'`)
-      .bind(scenario.locale,scenario.title,level,speakingFeedback(level,scenario.locale),finishedAt,Number(completeAssignment),call.id,call.learner_id),
+        AND s.status='active' AND s.sensitivity='normal' AND s.system_kind IS NOT 'explore'
+        AND (${notebookLanguageSql('s')})=?`)
+      .bind(scenario.locale,scenario.title,level,speakingFeedback(scenario.locale,evidence,answer,assessesRescheduling(scenario)),finishedAt,Number(completeAssignment),call.id,call.learner_id,notebook.targetLanguage),
     db.prepare(`UPDATE language_assignments SET completed_at=?
       WHERE skill='speak' AND completed_at IS NULL AND EXISTS(
         SELECT 1 FROM speaking_history h WHERE h.id=? AND h.learner_id=? AND h.assignment_id=language_assignments.id

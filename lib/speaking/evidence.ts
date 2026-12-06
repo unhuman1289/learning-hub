@@ -1,6 +1,6 @@
 import type { SpeakingFeedbackLevel, SpeakingLocale } from './contracts.ts';
 
-export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean };
+export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean; spoke?:boolean };
 export const emptySpeakingEvidence = ():SpeakingEvidence =>
   ({heard:false,requestedChange:false,replied:false,assisted:false,observed:false,playback:false});
 
@@ -185,7 +185,7 @@ export function evidenceAtCheckpoint(checkpoint:SpeakingCheckpoint,playback:read
   const {offers,assisted,observed}=checkpoint;
   const played=offers.filter(offer=>covers({at:offer.fromMs,end:offer.toMs},playback,60));
   return {assisted,observed,heard:!!played.length,requestedChange:!!offers.length,
-    replied:played.some(offer=>offer.confirmed),playback:!!played.length};
+    replied:played.some(offer=>offer.confirmed),playback:!!played.length,spoke:offers.some(offer=>offer.confirmed)};
 }
 
 /** Deltas have no completed-turn event. Require the next opposite turn and re-evaluate on corrections. */
@@ -200,8 +200,15 @@ export function classifySpeakingEvidence(evidence:SpeakingEvidence,answer:string
   return evidence.assisted ? 'assisted' : 'independent';
 }
 
-export function speakingFeedback(level:SpeakingFeedbackLevel,locale:SpeakingLocale) {
-  const suggestion=locale==='de-DE' ? 'Ví dụ: Donnerstag um halb elf passt mir.' : 'Ví dụ: 星期四上午十点半可以。';
-  if (level==='insufficient') return 'Chưa đủ dữ liệu để xác nhận lượt luyện này. Hãy hỏi lại và nhắc rõ ngày, giờ.';
-  return (level==='assisted' ? 'Bạn đã đề nghị đổi giờ và xác nhận lịch khi có hỗ trợ. ' : 'Bạn đã tự đề nghị đổi giờ và xác nhận lịch. ')+suggestion;
+export function speakingFeedback(locale:SpeakingLocale,evidence:SpeakingEvidence,answer:string|null,assessed:boolean) {
+  const listened=assessed && evidence.observed && evidence.playback && evidence.heard && answer==='thu-5-1030';
+  const spoke=assessed && evidence.observed && evidence.requestedChange && (evidence.spoke ?? evidence.replied);
+  const listening=listened
+    ? evidence.assisted ? 'Bạn đã xác nhận đúng giờ hẹn khi có hỗ trợ.' : 'Bạn đã nghe và xác nhận đúng giờ hẹn.'
+    : 'Chưa đủ dữ liệu để xác nhận bạn nghe đúng giờ hẹn.';
+  const example=locale==='de-DE' ? 'Donnerstag um halb elf passt mir.' : '星期四上午十点半可以。';
+  const speaking=spoke
+    ? 'Bạn đã đề nghị đổi giờ và xác nhận lịch.'
+    : 'Hãy đề nghị đổi giờ và nhắc lại ngày, giờ khi xác nhận.';
+  return `Nghe · ${listening}\nNói · ${speaking} Ví dụ: ${example}`;
 }

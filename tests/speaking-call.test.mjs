@@ -625,3 +625,39 @@ test('late answers start sideband without waiting to hang up and count a termina
   assert.equal(final.usageSeconds,4);
   assert.equal((await readCall(db,learner,call.id)).status,'closed');
 });
+
+test('older language notebooks use trusted intent or the canonical German track, with no writes to subject metadata',async t=>{
+  const db=setup(t);
+  const update=db.sqlite.prepare('UPDATE subjects SET legacy_track=?,learning_purpose=?,target_language=?,title=?,framework=?,status=? WHERE id=?');
+  const scope={...fakeEnv,SPEAKING_PER_LEARNER:'9',SPEAKING_PER_DAY:'20'};
+  for (const [index,track,purpose,language,title,framework,status,locale] of [
+    [0,'Deutsch',null,null,'Thư viện',null,'active','de-DE'],
+    [1,null,'language','zh-CN','Ga tàu',null,'active','zh-CN'],
+    [2,null,null,null,'Deutsch và HSK','{"key":"zh-hsk"}','active',null],
+    [3,'Deutsch','knowledge',null,'Ngữ pháp tiếng Đức',null,'active',null],
+    [4,'Deutsch',null,null,'Thư viện',null,'paused',null],
+  ]) {
+    update.run(track,purpose,language,title,framework,status,subject);
+    const input=startInput();
+    await assert.rejects(admitSpeakingCall(db,scope,'other-profile',input,startAt),{status:404});
+    if (!locale) {
+      await assert.rejects(admitSpeakingCall(db,scope,learner,input,startAt),{status:404});
+      continue;
+    }
+    const {call}=await admitSpeakingCall(db,scope,learner,input,startAt+index*1000);
+    assert.equal(JSON.parse(call.scenario).locale,locale);
+    assert.equal(call.deadline_at-call.started_at,300_000);
+    await finishSpeakingControl(db,learner,call.id,'closed');
+    const saved=await saveSpeakingResult(db,call,{...emptySpeakingEvidence(),observed:true,heard:true,playback:true},'thu-5-1030',true,new Date(startAt+5000));
+    assert.match(saved.feedback,/Nghe · Bạn đã nghe và xác nhận đúng giờ hẹn\.\nNói · Hãy đề nghị/);
+    assert.equal(saved.completedAssignment,0);
+    assert.deepEqual({...db.sqlite.prepare('SELECT learning_purpose,target_language FROM subjects WHERE id=?').get(subject)},
+      {learning_purpose:purpose,target_language:language});
+  }
+  update.run('Deutsch',null,null,'Thư viện',null,'active',subject);
+  for (let index=2;index<5;index++) {
+    const {call}=await admitSpeakingCall(db,scope,learner,startInput(),startAt+index*1000);
+    await finishSpeakingControl(db,learner,call.id,'closed');
+  }
+  await assert.rejects(admitSpeakingCall(db,scope,learner,startInput(),startAt+6000),{status:429});
+});

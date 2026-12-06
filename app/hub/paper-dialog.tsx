@@ -1,11 +1,12 @@
 "use client";
 
+import { words } from "./words";
 import { useEffect, useRef, type ReactNode } from "react";
 import { SketchIcon } from "./sketch-icons";
 import { RuledPage } from "../../components/notebook/paper";
 
 /** A sheet of notebook paper as a modal: focus moves in, Tab stays inside, Escape closes, focus returns. */
-export function PaperDialog({ title, labelId, onClose, children }: { title: string; labelId: string; onClose: () => void; children: ReactNode }) {
+export function PaperDialog({ title, labelId, onClose, children, createLayout = false }: { title: string; labelId: string; onClose: () => void; children: ReactNode; createLayout?: boolean }) {
   const dialog = useRef<HTMLElement>(null);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -22,6 +23,21 @@ export function PaperDialog({ title, labelId, onClose, children }: { title: stri
     document.addEventListener("keydown", key);
     return () => { document.removeEventListener("keydown", key); previous?.focus(); };
   }, [onClose]);
+
+  if (createLayout) return (
+    <div className="lh-create-overlay">
+      <section ref={dialog} role="dialog" aria-modal="true" aria-labelledby={labelId} className="lh-width">
+        <div className="lh-mast"><span className="lh-brand"><SketchIcon name="house" size={16} />{words.place.brand}</span></div>
+        <header className="lh-hero lh-inner-hero">
+          <button type="button" className="lh-text-button" onClick={onClose}>‹ Tủ sách</button>
+          <p className="lh-kicker">Tủ sách</p>
+          <h1 className="lh-title" id={labelId}>{title}</h1>
+          <p>Đặt tên và viết ngắn gọn điều bạn muốn học.</p>
+        </header>
+        {children}
+      </section>
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-30 flex animate-fade-in items-end justify-center bg-ink/50 p-0 backdrop-blur-[2px] sm:items-center sm:p-6" onClick={onClose}>

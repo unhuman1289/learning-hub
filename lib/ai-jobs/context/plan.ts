@@ -1,3 +1,4 @@
+import { legacyGermanWithoutIntent } from '../../subjects/intent.ts';
 import {coverageState,stepQuery} from '../../roadmap/coverage.ts';
 import {listSteps} from '../../roadmap/store.ts';
 import {decideNext,roadmapSignals} from '../../roadmap/progress.ts';
@@ -110,8 +111,9 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       ? { protocol: 2, title: safeText(s.opening_title ?? s.title, sensitivity), goal: safeText(s.opening_brief ?? '', sensitivity),
           frameworkLocked: Boolean(s.framework), explicitItemKinds: Boolean(itemKinds) }
       : null;
-    const framework = s.framework ? JSON.parse(String(s.framework)) as ReturnType<typeof inferFramework> :
-      opening ? frameworkFor({key:'milestones'}, '', '', '') : inferFramework(String(s.title),String(s.opening_brief??s.goal??""),String(s.curriculum??""));
+    const savedFramework = s.framework ? JSON.parse(String(s.framework)) as ReturnType<typeof inferFramework> : null;
+    const framework = savedFramework ?? (legacyGermanWithoutIntent(s) ? frameworkFor({key:'de-cefr'}, '', '', '') :
+      opening ? frameworkFor({key:'milestones'}, '', '', '') : inferFramework(String(s.title),String(s.opening_brief??s.goal??""),String(s.curriculum??"")));
     const lang = listeningLanguage(framework.key);
     const legacyRoadmap=JSON.parse(String(s.roadmap??'[]'));
     if (job.adaptive && !languageNotebook) {

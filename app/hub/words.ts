@@ -15,6 +15,7 @@ export const words = {
     ready: "Bài đã sẵn sàng.", notWritten: "Chưa soạn được bài.",
   },
   place: {
+    brand: "Learning Hub",
     desk: "Bàn học", shelf: "Tủ sách", settings: "Cài đặt", aboutYou: "Về bạn", notes: "Lời dặn",
     next: "Các bài sắp tới", days: "Ngày đã học", mistakes: "Hay nhầm", remember: "Ghi nhớ",
     product: "Sản phẩm", contents: "Mục lục",

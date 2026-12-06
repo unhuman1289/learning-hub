@@ -9,6 +9,7 @@ export type NotebookTab = "bai" | "muc-luc" | "muc-tieu";
 export type BookPage = "muc-luc" | "hom-nay" | "tien-do" | "cai-dat";
 export type Route =
   | { view: "desk" }
+  | { view: "shelf" }
   | { view: "admin" }
   | { view: "notebook"; track: TrackId; tab: NotebookTab; page?: string }
   | { view: "book"; id: string; page?: BookPage }
@@ -42,6 +43,7 @@ export function parseRoute(search: string): Route {
     return { view: "book", id: subject, page: page === "muc-luc" || page === "tien-do" || page === "cai-dat" ? page : "hom-nay" };
   }
   const page = params.get("trang");
+  if (page === "tu-sach") return { view: "shelf" };
   if (page === "quan-tri") return { view: "admin" };
   return { view: "desk" };
 }
@@ -52,6 +54,7 @@ export function routeHref(route: Route) {
     params.set("bai2", route.id);
     if (route.correction) params.set("xem", "sua");
   }
+  if (route.view === "shelf") params.set("trang", "tu-sach");
   if (route.view === "admin") params.set("trang", "quan-tri");
   if (route.view === "speaking") params.set("noi", route.id);
   if (route.view === "practice-speaking") params.set("luyenNoi", route.id);
@@ -90,9 +93,11 @@ export function useRoute() {
   useEffect(() => observeInp(), []);
   const [matched, setRoute] = useState<Route | null>(null);
   const [studyOrigin,setStudyOrigin] = useState<Route>();
+  const [bookReturnTo, setBookReturnTo] = useState<Route>();
   const route = matched ?? deskRoute;
   const current = useRef(route);
   const origin = useRef<StudyOrigin | null>(null);
+  const bookOrigin = useRef<StudyOrigin | null>(null);
   const restore = useRef<StudyOrigin | null>(null);
   useEffect(() => {
     current.current = route;
@@ -101,12 +106,19 @@ export function useRoute() {
   useEffect(() => {
     const sync = (event?: PopStateEvent) => {
       const next = parseRoute(window.location.search);
-      if (event) markNavigation(next);
+      if (event) {
+        markNavigation(next);
+        if (next.view !== "book" && !isStudy(next) && bookOrigin.current) {
+          if (routeHref(next) === routeHref(bookOrigin.current.route)) restore.current = bookOrigin.current;
+          bookOrigin.current = null;
+        }
+      }
       if (event && !isStudy(next) && origin.current) {
         if (routeHref(next)===routeHref(origin.current.route)) restore.current=origin.current;
         origin.current=null;
         setStudyOrigin(undefined);
       }
+      setBookReturnTo(bookOrigin.current?.route);
       setRoute(next);
     };
     sync();
@@ -118,6 +130,12 @@ export function useRoute() {
     if (next.view === "lesson") performance.mark("f3:go");
     markNavigation(next);
     const href = routeHref(next);
+    if (next.view === "book" && (current.current.view === "shelf" || current.current.view === "desk")) {
+      bookOrigin.current = { route: current.current, scroll: window.scrollY, href };
+    } else if (next.view !== "book" && !isStudy(next) && bookOrigin.current) {
+      if (href === routeHref(bookOrigin.current.route)) restore.current = bookOrigin.current;
+      bookOrigin.current = null;
+    }
     if (isStudy(next) && !isStudy(current.current)) {
       origin.current={route:current.current,scroll:window.scrollY,href:document.activeElement?.closest("a")?.getAttribute("href") ?? href};
     } else if (!isStudy(next) && origin.current) {
@@ -128,6 +146,7 @@ export function useRoute() {
     const update = () => {
       flushSync(() => {
         setStudyOrigin(isStudy(next) ? origin.current?.route : undefined);
+        setBookReturnTo(bookOrigin.current?.route);
         setRoute(next);
       });
       if (!restore.current) window.scrollTo({ top: 0 });
@@ -168,7 +187,7 @@ export function useRoute() {
     return ()=>{ cancelAnimationFrame(frame); clearTimeout(timer); observer.disconnect(); };
   },[route]);
 
-  return { route, go, ready: matched !== null, studyOrigin };
+  return { route, go, ready: matched !== null, studyOrigin, bookReturnTo };
 }
 
 function markNavigation(route: Route) {

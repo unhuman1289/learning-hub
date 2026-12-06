@@ -29,3 +29,81 @@
     to { transform: scale(1.045); }
   }
 }
+
+.speaking-screen {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  border: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: #fff3ec;
+  background: #231b1c;
+  padding: max(1rem,env(safe-area-inset-top)) max(1rem,env(safe-area-inset-right)) max(1rem,env(safe-area-inset-bottom)) max(1rem,env(safe-area-inset-left));
+}
+.speaking-screen::backdrop { background: #231b1c; }
+.speaking-screen .speaking-stage { max-width: min(33rem,calc(100dvh - 13rem)); border: 1px solid #fff3e544; border-radius: 1.4rem; }
+.speaking-screen .speaking-stage::after { content: ""; position: absolute; inset: 0; background: linear-gradient(#1b1416af, transparent 33%, transparent 76%, #21171a5c); pointer-events: none; }
+.speaking-screen-heading { position: absolute; z-index: 1; inset: .9rem auto auto 1rem; text-shadow: 0 1px 5px #1b1416; }
+.speaking-screen-heading span { font-size: .75rem; letter-spacing: .06em; }
+.speaking-screen-heading h2 { font-size: 1.875rem; line-height: 1.2; font-weight: 650; }
+.speaking-screen .speaking-time { z-index: 1; inset: .9rem .9rem auto auto; color: #fff3ec; background: #21191ddc; }
+.speaking-screen .text-muted { color: #e8d6d1; }
+.speaking-controls { display: flex; flex-wrap: wrap; justify-content: center; gap: .45rem; width: fit-content; max-width: 100%; margin: .65rem auto 0; border: 1px solid #fff3e550; border-radius: 1.75rem; padding: .35rem; background: #654d4f71; }
+.speaking-controls .notebook-button.lh-glass-control { color: #fff4ea; background: #5a454a; border-color: #fff3e54d; border-radius: 1.4rem; box-shadow: none; }
+.speaking-controls .notebook-button.lh-glass-control[aria-pressed=true] { color: #292022; background: #f4e3df; }
+.speaking-controls .notebook-button.lh-glass-control:focus-visible { outline-color: #fff4ea; outline-offset: 1px; }
+.speaking-controls .notebook-button.lh-glass-control.speaking-hangup { color: white; background: #b62440; }
+.speaking-captions { position: relative; max-width: 32rem; margin: .5rem auto 0; padding: 0 .7rem .4rem; border-radius: .75rem; color: #fff3ec; background: #3b2c2d; }
+.speaking-captions ol { max-height: 5rem; overflow: auto; }
+@supports (backdrop-filter: blur(1px)) {
+  .speaking-controls { backdrop-filter: blur(16px) saturate(135%); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .speaking-controls { background: #443536; backdrop-filter: none; }
+}
+.speaking-controls .notebook-button.lh-glass-control { font: 600 .875rem/1.2 system-ui,sans-serif; text-decoration: none; }
+.speaking-controls .notebook-button.lh-glass-control::before,
+.speaking-controls .notebook-button.lh-glass-control::after { content: none; }
+
+.speaking-screen {
+  padding: max(11px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(11px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+}
+.speaking-frame { width: min(100%, 550px); margin-inline: auto; }
+.speaking-screen .speaking-stage {
+  --stage-height: clamp(17rem, 100dvh - 9.5rem, 40rem);
+  max-width: none;
+  height: var(--stage-height);
+}
+.speaking-screen .speaking-portrait {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  width: max(100%, var(--stage-height));
+}
+.speaking-screen .speaking-stage::after {
+  background: linear-gradient(#1b1416cb, transparent 30%, transparent 58%, #21171ae8);
+}
+.speaking-screen-heading { inset: .65rem 4.7rem auto .8rem; }
+.speaking-screen-heading span { font-size: .64rem; font-weight: 700; text-transform: uppercase; letter-spacing: .11em; }
+.speaking-screen-heading h2 { font-size: clamp(1.75rem, 6vw, 2.65rem); letter-spacing: -.045em; }
+.speaking-screen-heading p { font-size: .76rem; }
+.speaking-screen .speaking-time { inset: .65rem .8rem auto auto; border: 1px solid #fff3e544; border-radius: 999px; font-size: .8rem; font-weight: 700; }
+.speaking-overlay { position: absolute; z-index: 1; inset: auto .8rem .65rem; text-align: center; }
+.speaking-state { display: inline-block; font-size: .83rem; text-shadow: 0 1px 5px #1b1416; }
+.speaking-state::before { content: "●"; color: #f0dbcf; margin-right: .4rem; }
+.speaking-state[data-talking]::before { color: #b6dfba; }
+.speaking-controls { width: min(100%, 430px); justify-content: space-evenly; background: #fff4f31b; }
+.speaking-control { display: grid; justify-items: center; font-size: .7rem; }
+.speaking-controls .speaking-control .notebook-button { width: 44px; height: 44px; padding: 0; border-radius: 50%; }
+.speaking-captions { background: #21191def; border: 1px solid #fff3e53b; }
+.speaking-captions ol { max-height: 3.5rem; }
+@media (prefers-reduced-transparency: reduce) {
+  .speaking-controls { background: #443536; }
+}

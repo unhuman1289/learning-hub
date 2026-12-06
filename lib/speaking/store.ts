@@ -5,6 +5,7 @@ import { randomId, sha256Hex } from '../hash.ts';
 import { speakingScenario } from '../contracts/language-plan.ts';
 import { readSpeakingAssignment } from '../lesson-v2/language-assignments.ts';
 import { localeForSpeaking, practiceTopic, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
+import { notebookLanguageSql } from '../subjects/intent.ts';
 import { speakingDeadlineMs } from './control.ts';
 
 export type SpeakingBindings = {
@@ -25,22 +26,23 @@ export function speakingQuota(env:SpeakingBindings):Quota|null {
       env.SPEAKING_PRIVACY_VERIFIED!=='true' || env.SPEAKING_ENDPOINT_ZDR_VERIFIED!=='true') return null;
   const owner=Number(env.SPEAKING_PER_LEARNER), total=Number(env.SPEAKING_PER_DAY);
   if (!Number.isSafeInteger(owner) || !Number.isSafeInteger(total) || owner<1 || total<owner) return null;
-  return {owner,total};
+  return {owner:Math.min(owner,5),total:Math.min(total,20)};
 }
 
 export function speakingReady(env:SpeakingBindings & { SPEAKING_ROOM?:unknown }) {
   return !!env.SPEAKING_ROOM && !!speakingQuota(env);
 }
 
-const eligibleNotebookSql = `SELECT s.target_language FROM subjects s JOIN user u ON u.id=s.learner_id
-  WHERE s.id=? AND s.learner_id=? AND s.status='active'
-    AND s.sensitivity='normal' AND s.learning_purpose='language' AND u.status='active'`;
+const eligibleNotebookSql = (includePaused = false) => `SELECT ${notebookLanguageSql('s')} AS target_language FROM subjects s JOIN user u ON u.id=s.learner_id
+  WHERE s.id=? AND s.learner_id=? AND s.status IN ('active'${includePaused ? ",'paused'" : ''})
+    AND s.sensitivity='normal' AND s.system_kind IS NOT 'explore' AND u.status='active'`;
 
-export async function resolveSpeakingNotebook(db:EvidenceDb,learner:string,subjectId:string) {
-  const notebook=await db.prepare(eligibleNotebookSql).bind(subjectId,learner).first<{target_language:string}>();
-  const locale=notebook && localeForSpeaking(notebook.target_language);
-  if (!notebook || !locale) throw new ApiError(404,'Sổ này chưa có cuộc gọi.');
-  return {locale,targetLanguage:notebook.target_language};
+export async function resolveSpeakingNotebook(db:EvidenceDb,learner:string,subjectId:string, options?: {includePaused?:boolean}) {
+  const notebook=await db.prepare(eligibleNotebookSql(options?.includePaused)).bind(subjectId,learner).first<{target_language:string|null}>();
+  const targetLanguage=notebook?.target_language;
+  const locale=targetLanguage && localeForSpeaking(targetLanguage);
+  if (!targetLanguage || !locale) throw new ApiError(404,'Sổ này chưa có cuộc gọi.');
+  return {locale,targetLanguage};
 }
 
 export function readCall(db:EvidenceDb,learner:string,id:string) {
@@ -77,7 +79,7 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   const row=await db.prepare(`INSERT OR IGNORE INTO speaking_calls
     (id,learner_id,subject_id,assignment_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status)
     SELECT ?,?,?,?,?,?,?,?,?,?,?,'open'
-    WHERE EXISTS(${eligibleNotebookSql} AND s.target_language=?)
+    WHERE EXISTS(${eligibleNotebookSql()} AND (${notebookLanguageSql('s')})=?)
       AND (? IS NULL OR EXISTS(SELECT 1 FROM language_assignments a WHERE a.id=? AND a.learner_id=? AND a.subject_id=?
         AND a.skill='speak' AND a.completed_at IS NULL AND a.learning_day<=? AND a.scenario=?))
       AND (SELECT count(*) FROM speaking_calls WHERE learning_day=?)<?
