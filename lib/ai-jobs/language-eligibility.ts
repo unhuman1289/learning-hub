@@ -5,13 +5,34 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 type Lane = LanguagePlanContext['lanes'][number];
 
 const skills = JSON.stringify(languageSkill.options);
-const primaryBeforeLanguages = (learner: string, subject: string, day: string, cutoff: string) => `EXISTS(
-  SELECT 1 FROM learning_lessons l
-  WHERE l.id=(SELECT p.id FROM learning_lessons p WHERE p.user_id=${learner} AND p.subject_id=${subject}
+const legacyPrimaryId = (learner:string,subject:string) => `SELECT p.id FROM learning_lessons p
+  WHERE p.user_id=${learner} AND p.subject_id=${subject}
     AND p.slot='primary' AND p.package_version IN ('2','3') AND p.language_skill IS NULL
-    ORDER BY p.assigned_date DESC,p.updated DESC,p.id DESC LIMIT 1)
+  ORDER BY p.assigned_date DESC,p.updated DESC,p.id DESC LIMIT 1`;
+
+const primaryBeforeLanguages = (learner: string, subject: string, day: string, cutoff: string, earlierPrimary = 'NULL') => `EXISTS(
+  SELECT 1 FROM learning_lessons l
+  WHERE l.id=(${legacyPrimaryId(learner,subject)})
     AND (l.assigned_date>=${day} OR coalesce(l.completed_at,'9999')>=${cutoff})
+    AND NOT (l.id IS ${earlierPrimary} AND l.assigned_date<${day} AND l.completed_at IS NULL)
 )`;
+
+export const skillSplitKeySuffix = ':skill-split';
+export function skillSplitReference(job:{dedupe_key?:string;ref_id:string|null}) {
+  return job.dedupe_key?.endsWith(skillSplitKeySuffix) ? job.ref_id : null;
+}
+
+// Scope is checked again by the shared lane query under both lease and apply.
+export function readSkillSplitTarget(db:EvidenceDb,learner:string,subject:string,day:string) {
+  return db.prepare(`SELECT l.id FROM subjects s JOIN user u ON u.id=s.learner_id
+    JOIN learning_lessons l ON l.id=(${legacyPrimaryId('s.learner_id','s.id')})
+    WHERE s.learner_id=? AND s.id=? AND s.status='active' AND u.status='active'
+      AND s.learning_purpose='language' AND s.target_language IS NOT NULL
+      AND s.sensitivity='normal' AND s.system_kind IS NOT 'explore'
+      AND l.assigned_date<? AND l.completed_at IS NULL
+      AND NOT EXISTS(SELECT 1 FROM language_assignments a WHERE a.learner_id=s.learner_id AND a.subject_id=s.id)`)
+    .bind(learner,subject,day).first<{id:string}>();
+}
 
 const laneLastAssignment = (learner: string, subject: string, skill: string) => `SELECT p.id FROM language_assignments p
   WHERE p.learner_id=${learner} AND p.subject_id=${subject} AND p.skill=${skill}
@@ -34,12 +55,12 @@ export function languageSubjectEligibleSql(subject: string, day: string, cutoff:
 }
 
 /** Shared by lease read and the assertion in the eventual write batch. */
-export const languageLaneCtes = (values = '?,?,?,?,?') => `WITH notebook(learner_id,subject_id,day,cutoff,enabled) AS (VALUES(${values})),
+export const languageLaneCtes = (values = '?,?,?,?,?,?') => `WITH notebook(learner_id,subject_id,day,cutoff,enabled,earlier_primary_id) AS (VALUES(${values})),
   lane_states AS (
     SELECT k.value AS skill,a.id AS latestAssignmentId,
       CASE
         WHEN a.learning_day>=n.day THEN 'assigned_today'
-        WHEN ${primaryBeforeLanguages('n.learner_id','n.subject_id','n.day','n.cutoff')} THEN 'initial_incomplete'
+        WHEN ${primaryBeforeLanguages('n.learner_id','n.subject_id','n.day','n.cutoff','n.earlier_primary_id')} THEN 'initial_incomplete'
         WHEN a.id IS NOT NULL AND ${hasCompletionGate} AND coalesce(l.completed_at,a.completed_at,'9999')>=n.cutoff THEN 'prior_incomplete'
         WHEN k.value='read' AND NOT EXISTS(SELECT 1 FROM json_each(n.enabled) WHERE value=k.value) THEN 'no_source'
         WHEN k.value='listen' AND NOT EXISTS(SELECT 1 FROM json_each(n.enabled) WHERE value=k.value) THEN 'audio_unavailable'
@@ -51,13 +72,13 @@ export const languageLaneCtes = (values = '?,?,?,?,?') => `WITH notebook(learner
     LEFT JOIN learning_lessons l ON l.id=a.reader_lesson_id
   )`;
 
-export function languageLaneBindings(learner: string, subject: string, day: string, enabled: readonly LanguageSkill[]) {
-  return [learner,subject,day,cutoffFor(day),JSON.stringify(enabled)];
+export function languageLaneBindings(learner: string, subject: string, day: string, enabled: readonly LanguageSkill[], earlierPrimary:string|null=null) {
+  return [learner,subject,day,cutoffFor(day),JSON.stringify(enabled),earlierPrimary];
 }
 
-export async function readLanguageLanes(db: EvidenceDb, learner: string, subject: string, day: string, enabled: readonly LanguageSkill[]) {
+export async function readLanguageLanes(db: EvidenceDb, learner: string, subject: string, day: string, enabled: readonly LanguageSkill[], earlierPrimary:string|null=null) {
   const {results=[]} = await db.prepare(`${languageLaneCtes()} SELECT * FROM lane_states`)
-    .bind(...languageLaneBindings(learner,subject,day,enabled)).all<Omit<Lane,'available'>>();
+    .bind(...languageLaneBindings(learner,subject,day,enabled,earlierPrimary)).all<Omit<Lane,'available'>>();
   return results.map(lane=>({...lane,available:lane.reason==='eligible'}));
 }
 
@@ -71,7 +92,8 @@ export const languageSnapshotMatchesSql = `json_extract(ai_jobs.context_snapshot
       json_array('write',
         CASE WHEN json_array_length(ai_jobs.context_snapshot,'$.languagePlan.readingSources')>0 THEN 'read' END,
         CASE WHEN json_type(ai_jobs.context_snapshot,'$.languagePlan.listeningLocale')='text' THEN 'listen' END,
-        CASE WHEN json_type(ai_jobs.context_snapshot,'$.languagePlan.speakingLocale')='text' THEN 'speak' END)`)}
+        CASE WHEN json_type(ai_jobs.context_snapshot,'$.languagePlan.speakingLocale')='text' THEN 'speak' END),
+      CASE WHEN ai_jobs.dedupe_key LIKE '%${skillSplitKeySuffix}' THEN ai_jobs.ref_id END`)}
     SELECT 1 FROM lane_states current
     LEFT JOIN json_each(ai_jobs.context_snapshot,'$.languagePlan.lanes') old ON json_extract(old.value,'$.skill')=current.skill
     WHERE current.latestAssignmentId IS NOT json_extract(old.value,'$.latestAssignmentId')

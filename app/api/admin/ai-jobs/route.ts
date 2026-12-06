@@ -53,17 +53,18 @@ export async function POST(req: Request) {
     if (raw.length > 2000) throw new ApiError(413, 'Yêu cầu quá lớn.');
     const x = JSON.parse(raw) as Record<string, unknown>;
     if (
-      Object.keys(x).some((k) => !['learnerId', 'subjectId', 'purpose','requestId'].includes(k)) ||
+      Object.keys(x).some((k) => !['learnerId', 'subjectId', 'purpose','requestId','splitSkills'].includes(k)) ||
       typeof x.learnerId !== 'string' ||
       !['initial','daily'].includes(String(x.purpose)) ||
       (x.purpose==='daily'&&typeof x.requestId!=='string') ||
-      (x.subjectId !== undefined && typeof x.subjectId !== 'string')
+      (x.subjectId !== undefined && typeof x.subjectId !== 'string') ||
+      (x.splitSkills !== undefined && (x.splitSkills !== true || x.purpose!=='daily' || !x.subjectId))
     )
       throw new ApiError(400, 'Dữ liệu không hợp lệ.');
     const db = storage(),
       learner = await db.prepare("SELECT id FROM user WHERE id=? AND status='active'").bind(x.learnerId).first();
     if (!learner) throw new ApiError(404, 'Không tìm thấy người học đang hoạt động.');
-    if(x.purpose==='daily')return Response.json({job:await createManualPlan(db,env,x.learnerId,x.requestId as string,x.subjectId as string|undefined)},{headers});
+    if(x.purpose==='daily')return Response.json({job:await createManualPlan(db,env,x.learnerId,x.requestId as string,x.subjectId as string|undefined,new Date(),x.splitSkills===true)},{headers});
     if (x.subjectId) {
       const subject = await db.prepare('SELECT id FROM subjects WHERE id=? AND learner_id=?').bind(x.subjectId, x.learnerId).first();
       if (!subject) throw new ApiError(404, 'Không tìm thấy sổ.');

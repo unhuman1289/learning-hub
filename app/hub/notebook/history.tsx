@@ -3,7 +3,6 @@ import { SketchIcon } from "../sketch-icons";
 
 import { notebookChapters } from "../../../lib/lesson-v2/notebook-chapters";
 import type { NotebookLessonRow } from "../../../lib/lesson-v2/notebook-list";
-import type { ShelfSubject } from "../use-shelf";
 import type { Route } from "../use-route";
 import { RouteLink } from "../ui";
 import type { useBook } from "./use-book";
@@ -112,32 +111,11 @@ export function NotebookHistory({ data, subjectId, learner, go }: {
   </div>;
 }
 
-function LessonHistoryLink({ row, go, notebook }: { row: Pick<NotebookLessonRow, "id" | "title" | "completedAt" | "correction" | "hasWork" | "firstSubmittedAt" | "lastResubmittedAt">; go: (route: Route) => void; notebook?: string }) {
+function LessonHistoryLink({ row, go }: { row: Pick<NotebookLessonRow, "id" | "title" | "completedAt" | "correction" | "hasWork" | "firstSubmittedAt" | "lastResubmittedAt">; go: (route: Route) => void }) {
   const state = row.completedAt ? "Đã xong" : row.correction ? "Cần sửa lại" : row.hasWork ? "Đang làm" : "Chưa mở";
   return <li className="min-w-0">
     <RouteLink route={{ view: "lesson", id: row.id }} go={go} className={pencilLink + " break-words"}>{row.title}</RouteLink>
-    <span className="text-sm text-muted-paper"> · {notebook ?? state}</span>
+    <span className="text-sm text-muted-paper"> · {state}</span>
     <SubmissionDate firstSubmittedAt={row.firstSubmittedAt} lastResubmittedAt={row.lastResubmittedAt} />
   </li>;
-}
-
-/** Recent completed lessons across the shelf, opened from the desk cupboard. */
-export function LearnedLessons({ subjects, learner, go }: { subjects: ShelfSubject[]; learner: string | null; go: (route: Route) => void }) {
-  const [rows, setRows] = useState<(NotebookLessonRow & { notebook: string })[] | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    const request = new AbortController();
-    const query = new URLSearchParams(learner ? { learner } : {});
-    Promise.all(subjects.filter(subject => subject.status !== "archived").map(async subject => {
-      const { lessons } = await apiJson<{ lessons: NotebookLessonRow[] }>(`/api/subjects/${subject.id}/lessons?${query}`, { signal: request.signal });
-      return lessons.filter(lesson => lesson.completedAt).map(lesson => ({ ...lesson, notebook: subject.title }));
-    })).then(lists => {
-      if (!request.signal.aborted) setRows(lists.flat().sort((a, b) => b.completedAt!.localeCompare(a.completedAt!)).slice(0, 60));
-    }).catch(cause => { if (!request.signal.aborted) setError(cause.message); });
-    return () => request.abort();
-  }, [learner, subjects]);
-  if (error) return <p role="alert">{error}</p>;
-  if (!rows) return <p role="status">Đang mở bài đã học…</p>;
-  if (!rows.length) return <p>Chưa có bài nào học xong.</p>;
-  return <ul>{rows.map(row => <LessonHistoryLink key={row.id} row={row} notebook={row.notebook} go={go} />)}</ul>;
 }

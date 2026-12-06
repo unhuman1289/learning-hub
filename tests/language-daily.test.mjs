@@ -202,6 +202,41 @@ test('cron, manual and preparation reuse one Berlin job and manual retries can f
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM ai_jobs WHERE subject_id=? AND learning_day=?').get(subject,day).n,1);
 });
 
+test('a targeted first skill split preserves yesterday’s unfinished primary and cannot be repeated',async t=>{
+  const db=setup(t);
+  const old=await insertLessonV2(db,{learnerId:learner,subjectId:subject,day:yesterday,lesson:lessonPackage(germanLesson)});
+  const load=()=>db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(old);
+  const before=load();
+  await queueDaily(db,{},now);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE purpose='daily'").get().n,0);
+  await assert.rejects(createManualPlan(db,{},'other-learner',crypto.randomUUID(),subject,now,true),{status:404});
+  const requestId=crypto.randomUUID();
+  const manual=await createManualPlan(db,{},learner,requestId,subject,now,true);
+  assert.ok(manual.created && manual.id);
+  const again=await createManualPlan(db,{},learner,requestId,subject,now,true);
+  assert.equal(again.id,manual.id);
+  assert.equal(again.created,false);
+  const [lease]=await leaseJobs(db,client,{...request,capabilities:request.capabilities.filter(value=>value!=='language-scenario-v1')},'test',now);
+  assert.equal(lease.jobId,manual.id);
+  const job=await readJob(db,manual.id);
+  const context=JSON.parse(job.context_snapshot);
+  assert.equal(job.ref_id,old);
+  assert.equal(context.languagePlan.lanes.find(l=>l.skill==='read').available,true);
+  assert.equal(context.languagePlan.lanes.find(l=>l.skill==='speak').reason,'call_unavailable');
+  const saved=await applyResult(db,client,job.id,lease.leaseToken,result(context,[reading()]),false,now);
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  assert.equal(saved.outcome.languagePlan.lanes.filter(l=>l.status==='saved').length,1);
+  assert.deepEqual(load(),before);
+  await assert.rejects(createManualPlan(db,{},learner,crypto.randomUUID(),subject,now,true),{status:409});
+});
+
+test('the first skill split refuses a primary assigned today',async t=>{
+  const db=setup(t);
+  await insertLessonV2(db,{learnerId:learner,subjectId:subject,day,lesson:lessonPackage(germanLesson)});
+  await assert.rejects(createManualPlan(db,{},learner,crypto.randomUUID(),subject,now,true),{status:409});
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE purpose='daily'").get().n,0);
+});
+
 test('a stale prepared language plan and a stale live lease replan only within the same job budget', async t => {
   const db = setup(t);
   const previous = await insertLessonV2(db,{learnerId:learner,subjectId:subject,day:yesterday,lesson:lessonPackage(germanLesson)});

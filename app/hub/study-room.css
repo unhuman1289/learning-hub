@@ -184,7 +184,6 @@
   --pet-height: calc(var(--pet-width) * 208 / 192);
   margin: 0;
 }
-.lh-utility { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 12px; }
 .lh-book-bar { display: flex; align-items: center; justify-content: space-between; margin-block: 12px 3px; }
 .lh-book-bar > a:last-child { min-width: 44px; justify-content: center; }
 .lh-reader-shell .lh-book-bar { margin-bottom: 10px; }
@@ -280,10 +279,6 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 .lh-skill-lane .lh-task { min-height: 44px; }
 .lh-skill-empty { color: var(--lh-muted); font-size: .79rem; }
 
-.lh-room-heading { padding-block: clamp(22px, 5vw, 50px) 18px; }
-.lh-heading-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 14px; }
-.lh-room-heading .lh-title { font-size: clamp(36px, 6vw, 65px); letter-spacing: -.035em; }
-.lh-week { color: var(--lh-muted); font-size: .77rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lh-oak-rail, .lh-oak-shelf { position: relative; margin-bottom: 8px; }
 .lh-oak-rail::after, .lh-oak-shelf::after {
   content: "";
@@ -316,3 +311,16 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 .lh-call-roles { margin-top: .3rem; }
 .lh-call-roles summary { cursor: pointer; }
 .lh-call-roles ul { margin-block: .35rem .7rem; font-size: .85rem; }
+
+
+.lh-room-actions { display: flex; justify-content: space-between; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: .85rem; }
+.lh-room-actions > button:only-child { margin-inline-start: auto; }
+.lh-mast + .lh-main { padding-top: clamp(12px, 2.8vw, 22px); }
+.lh-notebook-page { width: min(100%, 44rem); margin-inline: auto; }
+.lh-notebook-heading { margin: .25rem 0 1.05rem; }
+.lh-notebook-heading .lh-title { font-size: clamp(32px, 6vw, 52px); letter-spacing: -.035em; }
+.lh-notebook-heading p { margin-top: .2rem; font-size: .79rem; color: var(--lh-muted); }
+.lh-notebook-extras { margin-top: 1.15rem; }
+.lh-notebook-extras > details + details { border-top: 1px solid var(--lh-edge); }
+.lh-notebook-extras summary { cursor: pointer; display: list-item; align-content: center; }
+.lh-notebook-extras > details[open] { padding-bottom: .7rem; }

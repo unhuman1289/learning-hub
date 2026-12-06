@@ -1,5 +1,7 @@
 import {ApiError} from '../api-error.ts';
 import type {EvidenceDb} from '../evidence/submit.ts';
+import {berlinDay} from '../daily-policy.ts';
+import {readSkillSplitTarget,skillSplitKeySuffix} from './language-eligibility.ts';
 import {enqueue,type QueueBindings} from './queue.ts';
 export const manualRequestId=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function readManualPlan(db:EvidenceDb,learnerId:string,requestId:string){
@@ -9,7 +11,7 @@ export async function readManualPlan(db:EvidenceDb,learnerId:string,requestId:st
    UNION ALL SELECT id,status FROM ai_jobs WHERE learner_id=? AND kind='plan' AND purpose='daily' AND dedupe_key LIKE ?
    LIMIT 1`).bind(learnerId,requestId,learnerId,'%:manual:'+requestId).first<{id:string;status:string}>();
 }
-export async function createManualPlan(db:EvidenceDb,bindings:QueueBindings,learnerId:string,requestId:string,subjectId?:string,now=new Date()){
+export async function createManualPlan(db:EvidenceDb,bindings:QueueBindings,learnerId:string,requestId:string,subjectId?:string,now=new Date(),splitSkills=false){
  const saved=await readManualPlan(db,learnerId,requestId);if(saved)return {...saved,created:false};
  let selected=subjectId;
  if(selected){
@@ -19,8 +21,19 @@ export async function createManualPlan(db:EvidenceDb,bindings:QueueBindings,lear
   if(results.length!==1)throw new ApiError(400,results.length?'Cần chọn sổ khi người học có nhiều sổ đủ điều kiện soạn bài.':'Người học chưa có sổ đủ điều kiện soạn bài.');
   selected=results[0].id;
  }
- const job = await enqueue(db,bindings,{learnerId,subjectId:selected,kind:'plan',purpose:'daily',manualRunId:requestId},now);
+ let skillSplitPrimary:string|undefined;
+ if(splitSkills) {
+  if(!subjectId) throw new ApiError(400,'Cần chọn sổ ngôn ngữ để giao bài theo kỹ năng.');
+  const target=await readSkillSplitTarget(db,learnerId,subjectId,berlinDay(now));
+  if(!target) throw new ApiError(409,'Lượt tách kỹ năng chỉ dành cho sổ chưa có bài theo kỹ năng và còn bài chính từ ngày trước.');
+  skillSplitPrimary=target.id;
+ }
+ const job = await enqueue(db,bindings,{learnerId,subjectId:selected,kind:'plan',purpose:'daily',manualRunId:requestId,skillSplitPrimary},now);
  if (!job.id) return job;
+ if(splitSkills && !job.created) {
+  const existing=await db.prepare('SELECT dedupe_key FROM ai_jobs WHERE id=? AND learner_id=?').bind(job.id,learnerId).first<{dedupe_key:string}>();
+  if(!existing?.dedupe_key.endsWith(skillSplitKeySuffix)) throw new ApiError(409,'Sổ đã có lượt soạn hôm nay. Không tạo lượt trùng.');
+ }
  const alias = await db.prepare(`INSERT OR IGNORE INTO daily_manual_requests(learner_id,request_id,job_id)
    SELECT learner_id,?,id FROM ai_jobs WHERE id=? AND learner_id=? AND dedupe_key NOT LIKE '%:manual:%'`)
    .bind(requestId,job.id,learnerId).run();
