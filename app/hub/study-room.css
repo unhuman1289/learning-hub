@@ -174,14 +174,16 @@
   border: 6px solid #775640;
   border-radius: 4px;
   background: #bfaa9d;
-  aspect-ratio: 1.7;
   box-shadow: 0 12px 20px #50351d28;
 }
-.lh-scene .lhw-window { position: absolute; inset: 50% 0 auto; translate: 0 -50%; }
-.lh-scene .lh-desk-companion { position: absolute; right: 4%; bottom: 3%; }
+.lh-scene .lhw-window { aspect-ratio: 628 / 336; height: auto; }
+.lh-scene .lh-desk-companion { position: absolute; inset-inline-end: 6%; bottom: 5%; }
 .lh-scene .tutor-pet-fallback { width: 2rem; height: 2rem; font-size: .75rem; }
-.lh-scene .tutor-pet-window { max-width: 100%; max-height: 100%; }
-.lh-scene .tutor-pet { margin: 0; width: clamp(3rem, 7vw, 5.5rem); height: clamp(3rem, 7vw, 5.5rem); }
+.lh-scene .tutor-pet-desk {
+  --pet-width: clamp(64px, 13vw, 96px);
+  --pet-height: calc(var(--pet-width) * 208 / 192);
+  margin: 0;
+}
 .lh-scene-caption { margin-top: 10px; color: var(--lh-muted); font-size: .78rem; }
 .lh-scene-caption::before { content: "●"; color: #996675; margin-right: 8px; }
 .lh-utility { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 12px; }
@@ -220,7 +222,7 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   .lh-section-top { margin-bottom: 8px; }
   .lh-list { padding-inline: 11px; }
   .lh-row { min-height: 67px; gap: 6px; }
-  .lh-scene { border-width: 5px; aspect-ratio: 2.5; }
+  .lh-scene { border-width: 5px; }
 }
 @media (max-width: 380px) {
   .lh-row-main, .lh-task { gap: 7px; }
@@ -273,3 +275,12 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   .lh-create-spread { grid-template-columns: 1fr; gap: 5px; }
   .lh-create-aside { padding: 10px 0; }
 }
+
+.lh-skill-lane { padding-block: 9px; }
+.lh-skill-lane:not(:last-child) { border-bottom: 1px solid var(--lh-edge); }
+.lh-skill-heading { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; min-height: 36px; }
+.lh-skill-heading h3 { font-weight: 720; }
+.lh-skill-lane .lh-task { min-height: 44px; }
+.lh-skill-empty { color: var(--lh-muted); font-size: .79rem; }
+.lh-desk-actions { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; flex-shrink: 0; }
+.lh-desk-skills { color: var(--lh-wine) !important; }
