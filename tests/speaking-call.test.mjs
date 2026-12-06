@@ -241,6 +241,12 @@ test('both locales distinguish supported evidence and restore only the single pe
       [{fromMs:620,toMs:850}],[{fromMs:620,toMs:850}]),'thu-5-1030'),'insufficient');
     assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,repeatOffer,reply,response],
       [{fromMs:620,toMs:850}],[...played,{fromMs:620,toMs:850}]),'thu-5-1030'),'insufficient');
+    const unsolicited=part('session.output_transcript.delta','unrequested-repeat',1200,1430,locale==='de-DE'
+      ? 'Donnerstag um halb elf.' : '星期四上午十点半。');
+    const delayedAnswer=part('session.input_transcript.delta','after-unrequested-repeat',1900,2250,speech);
+    const delayedAck=part('session.output_transcript.delta','delayed-ack',2600,2850,'OK');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,unsolicited,delayedAnswer,delayedAck],
+      [{fromMs:1200,toMs:1430}],[...played,{fromMs:1200,toMs:1430}]),'thu-5-1030'),'insufficient');
     const withdrawn=part('session.input_transcript.delta','withdrawn',420,540,locale==='de-DE'
       ? 'Lassen wir den Termin unverändert.' : '我们还是按原来的时间吧。');
     const beforeOffer=part('session.input_transcript.delta','pre-offer-withdrawal',155,190,withdrawn.text);

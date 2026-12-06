@@ -218,8 +218,16 @@ test('the real Worker authorizes a demo call, saves exactly one result and prese
     const authorized=await page.request.post(unlock,{headers:origin,data:{...scope,adultCode:fakeCode}});
     expect(authorized.status()).toBe(200);
     expect((await attempt(payload,{Origin:'https://synthetic.invalid'})).status()).toBe(403);
-    const mismatched=await attempt({...payload,requestId:crypto.randomUUID()});
-    const message=await mismatched.text();
+    const mismatchedPayload={...payload,requestId:crypto.randomUUID()};
+    let mismatched=await attempt(mismatchedPayload);
+    let message=await mismatched.text();
+    // An unbundled local Worker can restart between requests. The same unauthorized
+    // request must still be rejected once that transport interruption has passed.
+    if (mismatched.status()===503 && message.includes('Your worker restarted mid-request')) {
+      expect((await page.request.get('/api/health')).ok()).toBe(true);
+      mismatched=await attempt(mismatchedPayload);
+      message=await mismatched.text();
+    }
     expect(mismatched.status(),message).toBe(403);
     const started=await attempt(payload);
     expect(started.status()).toBe(200);
