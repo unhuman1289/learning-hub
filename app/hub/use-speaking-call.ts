@@ -86,9 +86,9 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const close=useCallback(async (retainCaptions:boolean)=>{
     const current=active.current;
     const id=current?.id;
-    const pending=audibleWindow.current ?? sentAudio.current;
-    const playback=current && pending && pending.toMs-pending.fromMs>=150
-      ? {...pending,generation:current.generation} : undefined;
+    const observed=audibleWindow.current;
+    const pending=observed && observed.toMs-observed.fromMs>=150 ? observed : sentAudio.current;
+    const playback=current && pending ? {...pending,generation:current.generation} : undefined;
     const turn=++operation.current;
     dispose();
     setTalking(false);

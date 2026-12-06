@@ -229,6 +229,11 @@ test('both locales distinguish supported evidence and restore only the single pe
       assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,wrong,response]),'thu-5-1030'),'insufficient');
     }
     assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),'independent');
+    const repeatRequest=part('session.input_transcript.delta','repeat-request',420,540,locale==='de-DE' ? 'Wie bitte?' : '请再说一遍。');
+    const repeatOffer=part('session.output_transcript.delta','repeat-offer',620,850,prefix+words);
+    const repeated=[asked,heard,short,repeatRequest,repeatOffer,reply,response];
+    assert.equal(classifySpeakingEvidence(evaluate(repeated,[{fromMs:620,toMs:850}],[...played,{fromMs:620,toMs:850}]),
+      'thu-5-1030'),'assisted');
     assert.equal(classifySpeakingEvidence({...evidence,assisted:true},'thu-5-1030'),'assisted');
     assert.equal(classifySpeakingEvidence({...evidence,playback:false},'thu-5-1030'),'insufficient');
     assert.equal(classifySpeakingEvidence(evidence,null),'insufficient');

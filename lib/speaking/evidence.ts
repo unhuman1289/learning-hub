@@ -90,31 +90,31 @@ function covers(turn:{at:number;end:number},windows:readonly AudioWindow[],toler
   return windows.some(range=>range.fromMs<=turn.at+tolerance && range.toMs>=turn.end-tolerance);
 }
 
-type SpeakingCheckpoint={providerRange:AudioWindow|null;confirmed:boolean;assisted:boolean;observed:boolean};
+type SpeakingCheckpoint={offers:(AudioWindow & {confirmed:boolean})[]; assisted:boolean; observed:boolean};
 
 export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
   providerAudio:readonly AudioWindow[]):SpeakingCheckpoint {
   const turns=captionLines(fragments);
   const prompts=turns.filter(turn=>turn.who==='bot' && anchor[locale].test(turn.text));
-  const question=prompts.find(turn=>{
-    if (turn.end-turn.at<120 || !covers(turn,providerAudio,40)) return false;
-    const request=turns[turns.indexOf(turn)-1];
-    return request?.who==='learner' && request.end<=turn.at &&
-      requestReschedule[locale].test(request.text) && !rejection[locale].test(request.text);
-  });
-  const reply=question && turns.findLast(turn=>turn.who==='learner' && turn.at>=question.end && !courtesy[locale].test(turn.text.trim()));
+  const reply=turns.findLast(turn=>turn.who==='learner' && !courtesy[locale].test(turn.text.trim()));
   const acknowledgment=reply && turns[turns.indexOf(reply)+1];
   const confirmed=!!reply && anchor[locale].test(reply.text) && confirms[locale].test(reply.text.trim()) &&
     !rejection[locale].test(reply.text) && acknowledgment?.who==='bot' && acknowledgment.at>=reply.end+150;
-  const repeatedPrompt=!!question && prompts.filter(turn=>turn.at<=(reply?.at ?? Infinity)).length>1;
-  return {providerRange:question ? {fromMs:question.at,toMs:question.end} : null,confirmed,
-    assisted:previous.assisted || repeatedPrompt,observed:previous.observed};
+  const offers=prompts.filter(turn=>{
+    if (turn.end-turn.at<120 || !covers(turn,providerAudio,40)) return false;
+    const request=turns.findLast(candidate=>candidate.who==='learner' && candidate.end<=turn.at &&
+      requestReschedule[locale].test(candidate.text));
+    return !!request && !rejection[locale].test(request.text);
+  }).slice(-8).map(turn=>({fromMs:turn.at,toMs:turn.end,confirmed:confirmed && !!reply && reply.at>=turn.end}));
+  const repeatedPrompt=prompts.filter(prompt=>prompt.end<=(reply?.at ?? Infinity)).length>1;
+  return {offers,assisted:previous.assisted || repeatedPrompt,observed:previous.observed};
 }
 
 export function evidenceAtCheckpoint(checkpoint:SpeakingCheckpoint,playback:readonly AudioWindow[]):SpeakingEvidence {
-  const {providerRange,assisted,observed,confirmed}=checkpoint;
-  const played=!!providerRange && covers({at:providerRange.fromMs,end:providerRange.toMs},playback,60);
-  return {assisted,observed,heard:played,requestedChange:!!providerRange,replied:confirmed,playback:played};
+  const {offers,assisted,observed}=checkpoint;
+  const played=offers.filter(offer=>covers({at:offer.fromMs,end:offer.toMs},playback,60));
+  return {assisted,observed,heard:!!played.length,requestedChange:!!offers.length,
+    replied:played.some(offer=>offer.confirmed),playback:!!played.length};
 }
 
 /** Deltas have no completed-turn event. Require the next opposite turn and re-evaluate on corrections. */

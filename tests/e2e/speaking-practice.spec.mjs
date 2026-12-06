@@ -11,8 +11,9 @@ for (const locale of ['de-DE','zh-CN']) {
     const mandarin=locale==='zh-CN';
     const briefing=mandarin ? '/api/speaking/topic?subject='+topic : '/api/speaking/'+assigned;
     const requests=[];
-    let approvedRequest=null;
-    await page.exposeFunction('syntheticSpeakingResponse',(pathname,command)=>{
+    let approvedRequest=null,releaseTail;
+    const waitForEnd=new Promise(resolve=>{releaseTail=resolve;});
+    await page.exposeFunction('syntheticSpeakingResponse',async (pathname,command)=>{
       if (pathname==='/api/speaking/unlock') {
         if (command.adultCode!==fakeCode) return {body:{error:'Mã người lớn chưa đúng.'},status:403};
         approvedRequest=command.requestId;
@@ -27,7 +28,12 @@ for (const locale of ['de-DE','zh-CN']) {
         expect(command.consentVersion).toBe(1);
         return {...core,phase:'active',answer:'synthetic-sdp'};
       }
-      if (command?.action==='captions' || command?.action==='playback') return {accepted:true};
+      if (command?.action==='playback') {
+        if (!mandarin && requests.filter(item=>item.action==='playback').length>1) await waitForEnd;
+        return {accepted:true};
+      }
+      if (command?.action==='end') releaseTail();
+      if (command?.action==='captions') return {accepted:true};
       if (command?.action==='result') {
         expect(command.answer).toBe('thu-5-1030');
         expect(command.completeAssignment).toBe(!mandarin);
@@ -68,7 +74,10 @@ for (const locale of ['de-DE','zh-CN']) {
       HTMLMediaElement.prototype.pause=()=>{};
       window.AudioContext=class {
         state='running';
-        createAnalyser(){return {fftSize:512,getByteTimeDomainData(samples){samples.fill(audioClock()<0.42 ? 156 : 128);}};}
+        createAnalyser(){return {fftSize:512,getByteTimeDomainData(samples){
+          const burst=performance.now()-(window.__fakeAudioBurst ?? -Infinity)<85;
+          samples.fill(audioClock()<0.42 || burst ? 156 : 128);
+        }};}
         createMediaStreamSource(){return {connect(){}};}
         async resume(){}
         async close(){}
@@ -150,7 +159,17 @@ for (const locale of ['de-DE','zh-CN']) {
         delete document.hidden;
       });
       await expect(page.getByText(transcript,{exact:false})).toHaveCount(0);
-    } else await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
+    } else {
+      await page.getByRole('button',{name:'Kết thúc',exact:true}).evaluate(async button=>{
+        window.__fakeAudioBurst=performance.now();
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        button.click();
+      });
+      await expect.poll(()=>requests.some(command=>command.action==='end')).toBe(true);
+      const sentTail=requests.filter(command=>command.action==='playback').at(-1);
+      const closing=requests.find(command=>command.action==='end');
+      expect(closing?.playback).toMatchObject({fromMs:sentTail.fromMs,toMs:sentTail.toMs});
+    }
     await expect(page.getByRole('group',{name:'Bạn nghe được lịch nào?'})).toBeVisible();
     await expect(page.getByText(transcript,{exact:false})).toHaveCount(0);
     if (!mandarin) {

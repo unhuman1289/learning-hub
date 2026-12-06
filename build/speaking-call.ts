@@ -183,8 +183,8 @@ export class SpeakingCallRoom {
     let sealed:SealedEvidence|undefined;
     if (this.scenario && assessesRescheduling(this.scenario)) {
       const checkpoint=speakingCheckpoint(this.evidence,this.fragments,this.scenario.locale,this.outputWindows);
-      const range=checkpoint.providerRange;
-      const playback=range ? this.audibleWindows.filter(window=>window.toMs>=range.fromMs && window.fromMs<=range.toMs) : [];
+      const playback=this.audibleWindows.filter(window=>
+        checkpoint.offers.some(offer=>window.toMs>=offer.fromMs && window.fromMs<=offer.toMs));
       this.evidence=evidenceAtCheckpoint(checkpoint,playback);
       sealed={generation,checkpoint,playback,at:this.now()};
     }
