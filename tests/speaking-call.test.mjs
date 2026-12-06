@@ -191,8 +191,8 @@ test('both locales distinguish supported evidence and restore only the single pe
     await finishSpeakingControl(db,learner,call.id,'closed');
     const part=(type,id,start,end,delta)=>readCaption(JSON.stringify({type,event_id:id,start_ms:start,end_ms:end,delta}));
     const asked=part('session.input_transcript.delta','e0',25,150,request);
-    const prefix=locale==='de-DE' ? 'Donnerstag ' : '星期四';
-    const words=locale==='de-DE' ? 'um halb elf' : '上午十点半';
+    const prefix=locale==='de-DE' ? 'Ich kann Donnerstag ' : '我们可以安排星期四';
+    const words=locale==='de-DE' ? 'um halb elf anbieten.' : '上午十点半。';
     const heard=part('session.output_transcript.delta','e1',200,280,prefix);
     const short=part('session.output_transcript.delta','e1b',280,360,words);
     const reply=part('session.input_transcript.delta','e2',1100,1450,speech);
@@ -240,6 +240,14 @@ test('both locales distinguish supported evidence and restore only the single pe
     assert.equal(classifySpeakingEvidence(evaluate([asked,beforeOffer,heard,short,reply,response]),'thu-5-1030'),'insufficient');
     assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,withdrawn,repeatOffer,reply,response],
       [{fromMs:620,toMs:850}],[...played,{fromMs:620,toMs:850}]),'thu-5-1030'),'insufficient');
+    const newTopic=part('session.input_transcript.delta','other-topic',155,190,locale==='de-DE'
+      ? '. Sprechen wir lieber über die Bibliothek.' : '。我们先聊聊图书馆吧。');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,newTopic,heard,short,reply,response]),'thu-5-1030'),'insufficient');
+    const invalidOffer=part('session.output_transcript.delta','denied-offer',200,360,locale==='de-DE'
+      ? 'Donnerstag um halb elf ist leider nicht frei.' : '星期四上午十点半没有空。');
+    const invalidAcknowledgment=part('session.output_transcript.delta','negative-ack',1700,2200,locale==='de-DE' ? 'Nein.' : '不行。');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,invalidOffer,reply,response]),'thu-5-1030'),'insufficient');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,reply,invalidAcknowledgment]),'thu-5-1030'),'insufficient');
     assert.equal(classifySpeakingEvidence({...evidence,assisted:true},'thu-5-1030'),'assisted');
     assert.equal(classifySpeakingEvidence({...evidence,playback:false},'thu-5-1030'),'insufficient');
     assert.equal(classifySpeakingEvidence(evidence,null),'insufficient');
@@ -385,12 +393,14 @@ test('hangup followed by a D1 failure and restart recovers the proof and replaye
   const event=(type,id,start,end,text)=>sockets[0].message({type,event_id:id,start_ms:start,end_ms:end,delta:text});
   event('session.input_transcript.delta','request',100,400,'Ich möchte meinen Termin verschieben.');
   sockets[0].message({type:'session.output_audio.delta',start_ms:600,end_ms:900,delta:'do-not-store-reflected-audio'});
-  event('session.output_transcript.delta','time',600,900,'Donnerstag um halb elf');
+  event('session.output_transcript.delta','time',600,900,'Ich kann Donnerstag um halb elf anbieten.');
   event('session.input_transcript.delta','reply',1500,2000,'Donnerstag um halb elf passt.');
   event('session.output_transcript.delta','ack',2200,2400,'Einverstanden.');
   now+=2300;
-  await send(room,'playback',{generation:1,fromMs:600,toMs:900});
-  assert.equal((await (await send(room,'end')).json()).phase,'closing');
+  await send(room,'playback',{generation:1,fromMs:600,toMs:800});
+  assert.equal((await (await send(room,'end',{playback:[
+    {generation:1,fromMs:0,toMs:300_000},{generation:2,fromMs:600,toMs:900},{generation:1,fromMs:780,toMs:900},
+  ]})).json()).phase,'closing');
   assert.equal((await readCall(db,learner,call.id)).status,'open');
   assert.equal(storage.alarmAt,now+2500);
   sockets[0].close();
@@ -524,7 +534,7 @@ for (const missingTail of [false,true]) test(
   assert.equal((await send(second,'reconnect',{generation:1,offer})).status,200);
   const socket=sockets.at(-1);
   socket.message({type:'session.output_audio.delta',start_ms:600,end_ms:900,delta:'discarded'});
-  socket.message({type:'session.output_transcript.delta',event_id:'time',start_ms:600,end_ms:900,delta:'Donnerstag um halb elf'});
+  socket.message({type:'session.output_transcript.delta',event_id:'time',start_ms:600,end_ms:900,delta:'Ich kann Donnerstag um halb elf anbieten.'});
   socket.message({type:'session.input_transcript.delta',event_id:'request',start_ms:100,end_ms:400,delta:'Ich möchte den Termin verschieben.'});
   socket.message({type:'session.input_transcript.delta',event_id:'answer',start_ms:1300,end_ms:1800,delta:'Donnerstag um halb elf passt.'});
   socket.message({type:'session.output_transcript.delta',event_id:'ack',start_ms:2000,end_ms:2200,delta:'Einverstanden.'});
@@ -532,7 +542,9 @@ for (const missingTail of [false,true]) test(
   assert.equal((await send(second,'playback',{generation:2,fromMs:600,toMs:missingTail ? 800 : 900})).status,200);
   socket.message({type:'session.closed',usage:{seconds:4}});
   const restarted=makeRoom();
-  assert.equal((await send(restarted,'end',missingTail ? {playback:[{generation:2,fromMs:780,toMs:900}]} : {})).status,200);
+  assert.equal((await send(restarted,'end',missingTail ? {playback:[
+    {generation:1,fromMs:0,toMs:900},{generation:2,fromMs:700,toMs:300_000},{generation:2,fromMs:780,toMs:900},
+  ]} : {})).status,200);
   const {evidence}=await (await send(makeRoom(),'evidence')).json();
   assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),'assisted');
 });

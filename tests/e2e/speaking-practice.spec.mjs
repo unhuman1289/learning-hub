@@ -160,6 +160,7 @@ for (const locale of ['de-DE','zh-CN']) {
       });
       await expect(page.getByText(transcript,{exact:false})).toHaveCount(0);
     } else {
+      const sentTail=requests.filter(command=>command.action==='playback').at(-1);
       await page.getByRole('button',{name:'Kết thúc',exact:true}).evaluate(async button=>{
         window.__fakeAudioBurst=performance.now();
         await new Promise(resolve=>{
@@ -169,7 +170,6 @@ for (const locale of ['de-DE','zh-CN']) {
         button.click();
       });
       await expect.poll(()=>requests.some(command=>command.action==='end')).toBe(true);
-      const sentTail=requests.filter(command=>command.action==='playback').at(-1);
       const closing=requests.find(command=>command.action==='end');
       expect(closing?.playback).toEqual(expect.arrayContaining([
         expect.objectContaining({fromMs:sentTail.fromMs,toMs:sentTail.toMs}),

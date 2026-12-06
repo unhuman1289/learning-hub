@@ -98,6 +98,20 @@ const repeatRequest:Record<SpeakingLocale,RegExp>={
   'de-DE':/^(?:wie bitte|noch einmal(?: bitte)?|können sie das(?: bitte)? wiederholen|bitte wiederholen)[.!?\s]*$/iu,
   'zh-CN':/^(?:请(?:您|你)?再说一遍|可以再说一遍吗|请重复(?:一下)?|能再说一遍吗)[。！？!?\s]*$/u,
 };
+const offerAvailable:Record<SpeakingLocale,RegExp>={
+  'de-DE':/\b(?:anbieten|ist frei|wäre möglich|können wir einplanen|ich habe zeit)\b/iu,
+  'zh-CN':/(?:可以安排|可以改到|有空|可以预约|有时间)/u,
+};
+const acceptsUpdate:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:einverstanden|in ordnung|ok(?:ay)?|ich bestätige(?: den termin)?|der termin ist bestätigt)[.!\s]*$/iu,
+  'zh-CN':/^(?:好的|没问题|确认了|时间确认|就这么定|ok)[。！!\s]*$/iu,
+};
+
+function substantiveClauses(text:string,locale:SpeakingLocale) {
+  return (text.match(/(?:[^.!?。！？]|\.(?=\d))+(?:[.!?。！？]+|$)/gu) ?? [])
+    .map(clause=>clause.trim()).filter(clause=>clause && !courtesy[locale].test(clause));
+}
+
 const confirmsSchedule=(text:string,locale:SpeakingLocale)=>
   !/[?？]/u.test(text) && !rejection[locale].test(text) && confirms[locale].test(text.trim());
 
@@ -106,30 +120,33 @@ type SpeakingCheckpoint={offers:(AudioWindow & {confirmed:boolean})[]; assisted:
 export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
   providerAudio:readonly AudioWindow[]):SpeakingCheckpoint {
   const turns=captionLines(fragments);
-  const prompts=turns.filter(turn=>turn.who==='bot' && anchor[locale].test(turn.text));
-  const reply=turns.findLast(turn=>turn.who==='learner' && !courtesy[locale].test(turn.text.trim()));
+  const prompts=turns.filter(turn=>turn.who==='bot' && anchor[locale].test(turn.text) &&
+    offerAvailable[locale].test(turn.text) && !rejection[locale].test(turn.text));
+  const reply=turns.findLast(turn=>turn.who==='learner' && substantiveClauses(turn.text,locale).length>0);
   const acknowledgment=reply && turns[turns.indexOf(reply)+1];
-  const confirmed=!!reply && confirmsSchedule(reply.text,locale) &&
-    acknowledgment?.who==='bot' && acknowledgment.at>=reply.end+150;
+  const confirmed=!!reply && confirmsSchedule(substantiveClauses(reply.text,locale).at(-1) ?? '',locale) &&
+    acknowledgment?.who==='bot' && acknowledgment.at>=reply.end+150 &&
+    acceptsUpdate[locale].test(acknowledgment.text.trim()) && !rejection[locale].test(acknowledgment.text);
   let requestOpen=false;
   let candidates:typeof turns=[];
   let repetitions=0;
   for (const turn of turns) {
     if (turn.who==='learner') {
-      const phrase=turn.text.trim();
-      if (withdrawnRequest[locale].test(phrase)) {
-        requestOpen=false;
-        candidates=[];
-        repetitions=0;
-      } else if (requestReschedule[locale].test(phrase) && !rejection[locale].test(phrase)) {
-        requestOpen=true;
-        candidates=[];
-        repetitions=0;
-      } else if (courtesy[locale].test(phrase) || (requestOpen && repeatRequest[locale].test(phrase))) {
-        continue;
-      } else {
-        requestOpen=false;
-        if (!confirmsSchedule(phrase,locale)) candidates=[];
+      for (const phrase of substantiveClauses(turn.text,locale)) {
+        if (withdrawnRequest[locale].test(phrase)) {
+          requestOpen=false;
+          candidates=[];
+          repetitions=0;
+        } else if (requestReschedule[locale].test(phrase) && !rejection[locale].test(phrase)) {
+          requestOpen=true;
+          candidates=[];
+          repetitions=0;
+        } else if (requestOpen && repeatRequest[locale].test(phrase)) {
+          continue;
+        } else {
+          requestOpen=false;
+          if (!confirmsSchedule(phrase,locale)) candidates=[];
+        }
       }
     } else if (requestOpen && prompts.includes(turn)) {
       repetitions++;

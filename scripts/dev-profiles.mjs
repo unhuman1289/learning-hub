@@ -112,8 +112,8 @@ class FixtureSocket extends EventTarget {
     const input='session.input_transcript.delta', output='session.output_transcript.delta';
     emitText(input,'request',0,85,mandarin ? '我想改一下预约时间。' : 'Ich möchte meinen Termin verschieben.');
     emit({type:'session.output_audio.delta',start_ms:100,end_ms:260,delta:'fixture-never-retained'});
-    emitText(output,'prompt-start',100,180,mandarin ? '星期四' : 'Donnerstag ');
-    emitText(output,'prompt-end',180,260,mandarin ? '上午十点半' : 'um halb elf');
+    emitText(output,'prompt-start',100,180,mandarin ? '我们可以安排星期四' : 'Ich kann Donnerstag ');
+    emitText(output,'prompt-end',180,260,mandarin ? '上午十点半。' : 'um halb elf anbieten.');
     emitText(input,'reply',420,570,mandarin ? '星期四上午十点半可以。' : 'Donnerstag um halb elf passt.');
     emitText(output,'ack',750,900,mandarin ? '好的' : 'Einverstanden.');
   }
