@@ -11,9 +11,15 @@ for (const locale of ['de-DE','zh-CN']) {
     const assignmentId=mandarin ? mandarinAssignment : assigned;
     const briefing='/api/speaking/'+assignmentId;
     const requests=[];
+    let pendingChecks=0;
     let releaseTail;
     const waitForEnd=new Promise(resolve=>{releaseTail=resolve;});
     await page.exposeFunction('syntheticSpeakingResponse',async (pathname,command)=>{
+      if (pathname==='/api/speaking/calls/pending' && !command) {
+        pendingChecks++;
+        if (!mandarin && pendingChecks===1) return {status:503,body:{error:'Synthetic disconnect'}};
+        return {pending:false};
+      }
       if (command) requests.push(command);
       const now=Date.now();
       const core={id:callId,phase:'closed',generation:1,startedAt:now,deadlineAt:now+300_000,serverNow:now};
@@ -57,6 +63,7 @@ for (const locale of ['de-DE','zh-CN']) {
       Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{
         window.__micOpened++;
         if (window.__denyMic) throw new DOMException('Denied','NotAllowedError');
+        if (window.__deferMic) await new Promise(resolve=>{window.__releaseMic=resolve;});
         return stream;
       }}});
       const audioClock=()=>window.__fakeAudioStart===undefined ? 0 : (performance.now()-window.__fakeAudioStart)/1000;
@@ -104,13 +111,31 @@ for (const locale of ['de-DE','zh-CN']) {
     await expect(start).toBeDisabled();
     expect(await page.evaluate(()=>window.__micOpened)).toBe(0);
     await page.getByRole('checkbox').check();
+    if (!mandarin) {
+      await expect(page.getByRole('alert')).toContainText('Chưa kiểm tra được phiên cũ.');
+      await expect(start).toBeDisabled();
+      expect(await page.evaluate(()=>window.__micOpened)).toBe(0);
+      expect(requests).toHaveLength(0);
+      await page.getByRole('button',{name:'Kiểm tra lại',exact:true}).click();
+    }
     await expect(start).toBeEnabled();
     if (mandarin) {
       await page.evaluate(()=>{window.__denyMic=true;});
       await start.click();
       await expect(page.getByRole('alert')).toContainText('Chưa mở được mic.');
       expect(requests).toHaveLength(0);
-      await page.evaluate(()=>{window.__denyMic=false;});
+      await page.evaluate(()=>{window.__denyMic=false;window.__deferMic=true;});
+      await start.click();
+      await expect.poll(()=>page.evaluate(()=>typeof window.__releaseMic)).toBe('function');
+      await page.evaluate(()=>{
+        Object.defineProperty(document,'hidden',{configurable:true,value:true});
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.__releaseMic();
+      });
+      await expect(start).toBeVisible();
+      expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
+      expect(requests).toHaveLength(0);
+      await page.evaluate(()=>{delete document.hidden;window.__deferMic=false;window.__fakeMic.stopped=false;});
     }
     await start.click();
     await expect(page.getByRole('button',{name:'Kết thúc',exact:true})).toBeVisible();

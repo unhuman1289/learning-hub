@@ -4,6 +4,8 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 
 type Lane = LanguagePlanContext['lanes'][number];
 
+export const languageRequestSubjectSql = "s.learning_purpose='language' AND s.target_language IS NOT NULL AND s.sensitivity='normal' AND s.system_kind IS NOT 'explore' AND u.status='active'";
+
 const skills = JSON.stringify(languageSkill.options);
 const legacyPrimaryId = (learner:string,subject:string) => `SELECT p.id FROM learning_lessons p
   WHERE p.user_id=${learner} AND p.subject_id=${subject}

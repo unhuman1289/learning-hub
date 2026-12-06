@@ -12,6 +12,12 @@ const questionOptions=[["thu-5-1030","Thứ Năm, 10:30"],["thu-5-1130","Thứ N
 const levels:Record<string,string>={independent:"Độc lập",assisted:"Có hỗ trợ",insufficient:"Chưa đủ dữ liệu"};
 type PreviousCall={pending:boolean;uncertain?:boolean;canClose?:boolean};
 const previousEndpoint="/api/speaking/calls/pending";
+const previousErrorText="Chưa kiểm tra được phiên cũ.";
+async function readPrevious(options?: Parameters<typeof apiJson>[1]) {
+  const value=await apiJson<PreviousCall>(previousEndpoint,options);
+  if (typeof value?.pending!=="boolean") throw new Error(previousErrorText);
+  return value;
+}
 const monthFormat=new Intl.DateTimeFormat("en",{timeZone:"Europe/Berlin",month:"numeric"});
 
 export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,role,language}:{
@@ -26,18 +32,20 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
   useEffect(()=>{
     if (call.phase!=="ready") return;
     const controller=new AbortController();
-    void apiJson<PreviousCall>(previousEndpoint,{signal:controller.signal}).then(value=>{
+    void readPrevious({signal:controller.signal}).then(value=>{
       if (!controller.signal.aborted) setPrevious(value);
-    }).catch(()=>{});
+    }).catch(()=>{
+      if (!controller.signal.aborted) setPreviousError(previousErrorText);
+    });
     return ()=>controller.abort();
-  },[call.phase,call.error]);
+  },[call.phase]);
   async function checkPrevious(end:boolean) {
     setChecking(true);
     setPreviousError("");
     try {
-      const current=await apiJson<PreviousCall>(previousEndpoint,end ? {method:"POST",json:{action:"end"}} : undefined);
+      const current=await readPrevious(end ? {method:"POST",json:{action:"end"}} : undefined);
       setPrevious(current);
-    } catch {setPreviousError("Chưa kiểm tra được phiên cũ.");}
+    } catch {setPreviousError(previousErrorText);}
     finally {setChecking(false);}
   }
   const [previewTime]=useState(Date.now);
@@ -58,13 +66,22 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={event=>setConsent(event.target.checked)} />
         <span>Tôi đồng ý bật mic và gửi âm thanh tới OpenAI. Bột là giọng AI. Chỉ lưu nhận xét, không lưu âm thanh hay phụ đề.</span>
       </label>
-      {previous?.pending ? <div className="space-y-2">
-        <p role="status">{previous.uncertain ? "Chưa xác nhận được cuộc gọi cũ đã đóng. Mic ở trang này đang tắt." : "Hồ sơ còn một cuộc gọi đang mở."}</p>
-        <button type="button" className={buttonClass("secondary","lh-cta")} disabled={checking}
-          onClick={()=>void checkPrevious(previous.canClose===true)}>{checking ? "Đang kiểm tra…" : previous.canClose ? "Kết thúc cuộc gọi cũ" : "Kiểm tra lại"}</button>
-        {!!previousError && <p role="alert">{previousError}</p>}
-      </div> : <button type="button" className={buttonClass("primary","lh-cta")} disabled={!consent}
-        onClick={()=>{if (consent) void call.connect();}}>Bắt đầu gọi</button>}
+      {checking || (!previous && !previousError) ? <p role="status">Đang kiểm tra cuộc gọi cũ…</p>
+        : previousError ? <div className="space-y-2">
+          <p role="alert">{previousError}</p>
+          <button type="button" className={buttonClass("secondary","lh-cta")} onClick={()=>void checkPrevious(false)}>Kiểm tra lại</button>
+        </div> : previous?.pending ? <div className="space-y-2">
+          <p role="status">{previous.uncertain ? "Chưa xác nhận được cuộc gọi cũ đã đóng. Mic ở trang này đang tắt." : "Hồ sơ còn một cuộc gọi đang mở."}</p>
+          <button type="button" className={buttonClass("secondary","lh-cta")}
+            onClick={()=>void checkPrevious(previous.canClose===true)}>{previous.canClose ? "Kết thúc cuộc gọi cũ" : "Kiểm tra lại"}</button>
+        </div> : null}
+      {!previous?.pending && <button type="button" className={buttonClass("primary","lh-cta")}
+        disabled={!consent || checking || !!previousError || previous?.pending!==false}
+        onClick={()=>{
+          if (!consent || checking || previousError || previous?.pending!==false || document.hidden) return;
+          setPrevious(undefined);
+          void call.connect();
+        }}>Bắt đầu gọi</button>}
     </div>}
     {inCall && <dialog ref={callScreen} className="speaking-screen" aria-labelledby="speaking-live-heading" onCancel={event=>event.preventDefault()}>
       <div className="speaking-frame">

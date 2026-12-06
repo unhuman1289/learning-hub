@@ -28,8 +28,8 @@ function current(rows: RequestRow[], now: number, currentLessonId?: string) {
 const waiting = (row: RequestRow) => !row.resultLessonId && ["queued", "in_job"].includes(row.status) &&
   !["failed", "expired", "cancelled"].includes(row.jobStatus ?? "");
 
-export function AdaptiveRequests({ initial, subjectId, learner, go, onSaved, currentLessonId }: {
-  initial: RequestRow[]; subjectId: string; learner: string | null; go: (route: Route) => void; onSaved: () => void; currentLessonId?: string;
+export function AdaptiveRequests({ initial, subjectId, learner, go, onSaved, currentLessonId, personalOnly = false }: {
+  initial: RequestRow[]; subjectId: string; learner: string | null; go: (route: Route) => void; onSaved: () => void; currentLessonId?: string; personalOnly?: boolean;
 }) {
   const [rows, setRows] = useState<RequestRow[]>(() => current(initial, Date.now(), currentLessonId));
   const [personal, setPersonal] = useState(false);
@@ -99,8 +99,8 @@ export function AdaptiveRequests({ initial, subjectId, learner, go, onSaved, cur
   }
 
   return <div>
-    <div className="grid grid-cols-2 gap-x-3 text-center">
-      {actions.map(mode => {
+    <div className={personalOnly ? "mt-2 text-left" : "grid grid-cols-2 gap-x-3 text-center"}>
+      {(personalOnly ? actions.filter(mode=>mode==="personal") : actions).map(mode => {
         const row = rows.find(item => actionFor(item.mode) === mode);
         const ready = row?.resultLessonId;
         const pending = !!row && waiting(row);

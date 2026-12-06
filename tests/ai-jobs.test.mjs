@@ -3036,6 +3036,7 @@ test('language planning uses persisted intent and canonical German keeps the leg
     [null,null,null,'HSK chưa xác minh',null],
   ]) {
     const db=seed();
+    db.sqlite.exec(readFileSync(new URL("../drizzle/0047_speaking_calls.sql",import.meta.url),"utf8"));
     t.after(()=>db.sqlite.close());
     db.sqlite.prepare('UPDATE subjects SET legacy_track=?,learning_purpose=?,target_language=?,title=? WHERE id=?')
       .run(legacyTrack,purpose,language,title,subject);

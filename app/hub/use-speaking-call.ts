@@ -191,7 +191,8 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     setTalking(false);
     setAllowAudio(false);
     intent.current ??= crypto.randomUUID();
-    if (operation.current!==turn || document.hidden) { if (operation.current===turn) setPhase("ready");return; }
+    if (operation.current!==turn) return;
+    if (document.hidden) {setPhase(reconnect ? "network" : "ready");return;}
     let media:MediaStream;
     try {
       media=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
@@ -202,7 +203,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       }
       return;
     }
-    if (operation.current!==turn || document.hidden) {media.getTracks().forEach(track=>track.stop());return;}
+    if (operation.current!==turn || document.hidden) {
+      media.getTracks().forEach(track=>track.stop());
+      if (operation.current===turn) setPhase(reconnect ? "network" : "ready");
+      return;
+    }
     mic.current=media;
     try {
       const connection=new RTCPeerConnection();
