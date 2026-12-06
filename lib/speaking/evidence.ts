@@ -52,8 +52,8 @@ const requestReschedule:Record<SpeakingLocale,RegExp>={
   'zh-CN':/(?:我(?:想|希望|需要)|可以|能不能|能否)(?:.{0,12})(?:改(?:一下|到|期|时间)|换(?:个|一下|到)|重新安排|调整)(?:.{0,12})(?:预约|时间|那天|日期|见面)?/u,
 };
 const rejection:Record<SpeakingLocale,RegExp>={
-  'de-DE':/\b(?:nicht|nein|leider|statt|falsch|oder|kein\w*|unmöglich|aber|doch)\b|\?/iu,
-  'zh-CN':/(?:不行|不可以|不能|不是|不对|或者|改成|还是|没空|没有空|不方便|来不了|有事|要改|吗|[?？])/u,
+  'de-DE':/\b(?:nicht|nein|leider|statt|falsch|oder|kein\w*|unmöglich|aber|doch)\b/iu,
+  'zh-CN':/(?:不行|不可以|不能|不是|不对|或者|改成|还是|没空|没有空|不方便|来不了|有事|要改)/u,
 };
 const confirms:Record<SpeakingLocale,RegExp>={
   'de-DE':/^(?:ja[, ]+|gut[, ]+)?(?:am\s+)?donnerstag\s+(?:um\s+)?(?:halb\s*elf|zehn\s*uhr\s*dreißig|10\s*[:.]\s*30)[, ]+(?:passt(?:\s+mir)?(?:\s+gut)?|geht(?:\s+bei\s+mir)?|bin\s+ich\s+da|ist\s+in\s+ordnung)[.!\s]*$/iu,
@@ -90,6 +90,17 @@ function covers(turn:{at:number;end:number},windows:readonly AudioWindow[],toler
   return windows.some(range=>range.fromMs<=turn.at+tolerance && range.toMs>=turn.end-tolerance);
 }
 
+const withdrawnRequest:Record<SpeakingLocale,RegExp>={
+  'de-DE':/\b(?:unverändert|beim bisherigen termin bleiben|termin so lassen|doch beim alten termin)\b/iu,
+  'zh-CN':/(?:按原来(?:的时间)?|不用改|不改了|还是原来|保持原来的时间|原时间不变)/u,
+};
+const repeatRequest:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:wie bitte|noch einmal(?: bitte)?|können sie das(?: bitte)? wiederholen|bitte wiederholen)[.!?\s]*$/iu,
+  'zh-CN':/^(?:请(?:您|你)?再说一遍|可以再说一遍吗|请重复(?:一下)?|能再说一遍吗)[。！？!?\s]*$/u,
+};
+const confirmsSchedule=(text:string,locale:SpeakingLocale)=>
+  !/[?？]/u.test(text) && !rejection[locale].test(text) && confirms[locale].test(text.trim());
+
 type SpeakingCheckpoint={offers:(AudioWindow & {confirmed:boolean})[]; assisted:boolean; observed:boolean};
 
 export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
@@ -98,15 +109,35 @@ export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly 
   const prompts=turns.filter(turn=>turn.who==='bot' && anchor[locale].test(turn.text));
   const reply=turns.findLast(turn=>turn.who==='learner' && !courtesy[locale].test(turn.text.trim()));
   const acknowledgment=reply && turns[turns.indexOf(reply)+1];
-  const confirmed=!!reply && anchor[locale].test(reply.text) && confirms[locale].test(reply.text.trim()) &&
-    !rejection[locale].test(reply.text) && acknowledgment?.who==='bot' && acknowledgment.at>=reply.end+150;
-  const offers=prompts.filter(turn=>{
-    if (turn.end-turn.at<120 || !covers(turn,providerAudio,40)) return false;
-    const request=turns.findLast(candidate=>candidate.who==='learner' && candidate.end<=turn.at &&
-      requestReschedule[locale].test(candidate.text));
-    return !!request && !rejection[locale].test(request.text);
-  }).slice(-8).map(turn=>({fromMs:turn.at,toMs:turn.end,confirmed:confirmed && !!reply && reply.at>=turn.end}));
-  const repeatedPrompt=prompts.filter(prompt=>prompt.end<=(reply?.at ?? Infinity)).length>1;
+  const confirmed=!!reply && confirmsSchedule(reply.text,locale) &&
+    acknowledgment?.who==='bot' && acknowledgment.at>=reply.end+150;
+  let requestOpen=false;
+  let candidates:typeof turns=[];
+  let repetitions=0;
+  for (const turn of turns) {
+    if (turn.who==='learner') {
+      const phrase=turn.text.trim();
+      if (withdrawnRequest[locale].test(phrase)) {
+        requestOpen=false;
+        candidates=[];
+        repetitions=0;
+      } else if (requestReschedule[locale].test(phrase) && !rejection[locale].test(phrase)) {
+        requestOpen=true;
+        candidates=[];
+        repetitions=0;
+      } else if (courtesy[locale].test(phrase) || (requestOpen && repeatRequest[locale].test(phrase))) {
+        continue;
+      } else {
+        requestOpen=false;
+        if (!confirmsSchedule(phrase,locale)) candidates=[];
+      }
+    } else if (requestOpen && prompts.includes(turn)) {
+      repetitions++;
+      if (turn.end-turn.at>=120 && covers(turn,providerAudio,40)) candidates.push(turn);
+    }
+  }
+  const offers=candidates.slice(-8).map(turn=>({fromMs:turn.at,toMs:turn.end,confirmed:confirmed && !!reply && reply.at>=turn.end}));
+  const repeatedPrompt=repetitions>1;
   return {offers,assisted:previous.assisted || repeatedPrompt,observed:previous.observed};
 }
 

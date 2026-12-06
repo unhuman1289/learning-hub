@@ -234,6 +234,12 @@ test('both locales distinguish supported evidence and restore only the single pe
     const repeated=[asked,heard,short,repeatRequest,repeatOffer,reply,response];
     assert.equal(classifySpeakingEvidence(evaluate(repeated,[{fromMs:620,toMs:850}],[...played,{fromMs:620,toMs:850}]),
       'thu-5-1030'),'assisted');
+    const withdrawn=part('session.input_transcript.delta','withdrawn',420,540,locale==='de-DE'
+      ? 'Lassen wir den Termin unverändert.' : '我们还是按原来的时间吧。');
+    const beforeOffer=part('session.input_transcript.delta','pre-offer-withdrawal',155,190,withdrawn.text);
+    assert.equal(classifySpeakingEvidence(evaluate([asked,beforeOffer,heard,short,reply,response]),'thu-5-1030'),'insufficient');
+    assert.equal(classifySpeakingEvidence(evaluate([asked,heard,short,withdrawn,repeatOffer,reply,response],
+      [{fromMs:620,toMs:850}],[...played,{fromMs:620,toMs:850}]),'thu-5-1030'),'insufficient');
     assert.equal(classifySpeakingEvidence({...evidence,assisted:true},'thu-5-1030'),'assisted');
     assert.equal(classifySpeakingEvidence({...evidence,playback:false},'thu-5-1030'),'insufficient');
     assert.equal(classifySpeakingEvidence(evidence,null),'insufficient');
@@ -526,7 +532,7 @@ for (const missingTail of [false,true]) test(
   assert.equal((await send(second,'playback',{generation:2,fromMs:600,toMs:missingTail ? 800 : 900})).status,200);
   socket.message({type:'session.closed',usage:{seconds:4}});
   const restarted=makeRoom();
-  assert.equal((await send(restarted,'end',missingTail ? {generation:2,fromMs:780,toMs:900} : {})).status,200);
+  assert.equal((await send(restarted,'end',missingTail ? {playback:[{generation:2,fromMs:780,toMs:900}]} : {})).status,200);
   const {evidence}=await (await send(makeRoom(),'evidence')).json();
   assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),'assisted');
 });

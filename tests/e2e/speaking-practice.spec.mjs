@@ -75,7 +75,7 @@ for (const locale of ['de-DE','zh-CN']) {
       window.AudioContext=class {
         state='running';
         createAnalyser(){return {fftSize:512,getByteTimeDomainData(samples){
-          const burst=performance.now()-(window.__fakeAudioBurst ?? -Infinity)<85;
+          const burst=performance.now()-(window.__fakeAudioBurst ?? -Infinity)<360;
           samples.fill(audioClock()<0.42 || burst ? 156 : 128);
         }};}
         createMediaStreamSource(){return {connect(){}};}
@@ -162,13 +162,19 @@ for (const locale of ['de-DE','zh-CN']) {
     } else {
       await page.getByRole('button',{name:'Kết thúc',exact:true}).evaluate(async button=>{
         window.__fakeAudioBurst=performance.now();
-        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        await new Promise(resolve=>{
+          const wait=()=>performance.now()-window.__fakeAudioBurst>=220 ? resolve() : requestAnimationFrame(wait);
+          requestAnimationFrame(wait);
+        });
         button.click();
       });
       await expect.poll(()=>requests.some(command=>command.action==='end')).toBe(true);
       const sentTail=requests.filter(command=>command.action==='playback').at(-1);
       const closing=requests.find(command=>command.action==='end');
-      expect(closing?.playback).toMatchObject({fromMs:sentTail.fromMs,toMs:sentTail.toMs});
+      expect(closing?.playback).toEqual(expect.arrayContaining([
+        expect.objectContaining({fromMs:sentTail.fromMs,toMs:sentTail.toMs}),
+      ]));
+      expect(closing.playback.some(window=>window.fromMs>sentTail.toMs && window.toMs-window.fromMs>=150)).toBe(true);
     }
     await expect(page.getByRole('group',{name:'Bạn nghe được lịch nào?'})).toBeVisible();
     await expect(page.getByText(transcript,{exact:false})).toHaveCount(0);
@@ -212,7 +218,9 @@ test('the real Worker authorizes a demo call, saves exactly one result and prese
     const authorized=await page.request.post(unlock,{headers:origin,data:{...scope,adultCode:fakeCode}});
     expect(authorized.status()).toBe(200);
     expect((await attempt(payload,{Origin:'https://synthetic.invalid'})).status()).toBe(403);
-    expect((await attempt({...payload,requestId:crypto.randomUUID()})).status()).toBe(403);
+    const mismatched=await attempt({...payload,requestId:crypto.randomUUID()});
+    const message=await mismatched.text();
+    expect(mismatched.status(),message).toBe(403);
     const started=await attempt(payload);
     expect(started.status()).toBe(200);
     const call=await started.json();

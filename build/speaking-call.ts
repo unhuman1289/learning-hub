@@ -9,8 +9,9 @@ type Event=Parameters<typeof callControl>[1];
 type RoomState={owner:string;id:string;control:CallControl;cleanup:string[];tries:number;
   finalUsage:Record<string,number>; proof:ReturnType<typeof emptySpeakingEvidence>;
   syncPending:boolean; sealed?:SealedEvidence; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>};
-type RequestBody={learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence';
-  generation?:number;offer?:string;fromMs?:number;toMs?:number};
+type PlaybackReport={generation?:number;fromMs?:number;toMs?:number};
+type RequestBody=PlaybackReport & {learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence';
+  offer?:string;playback?:PlaybackReport[]};
 
 const noCache={'Cache-Control':'private, no-store'};
 const issue=(status:number,error:string)=>Response.json({error},{status,headers:noCache});
@@ -63,7 +64,8 @@ export class SpeakingCallRoom {
       case 'reconnect':
         return body.offer && body.generation!==undefined ? this.connect(call,body.offer,body.generation) : issue(400,'Thiếu kết nối âm thanh.');
       case 'end':
-        if (room.control.phase==='active' && !this.addPlayback(room,body)) await this.mergeFinalPlayback(body);
+        if (room.control.phase==='active' && body.playback?.length)
+          await this.mergeFinalPlayback(body.playback.filter(interval=>!this.addPlayback(room,interval)));
         await this.end('end');
         return Response.json(this.publicState(await this.room(call)),{headers:noCache});
       case 'captions': {
@@ -87,7 +89,7 @@ export class SpeakingCallRoom {
           await this.refreshEvidence();
           return Response.json({accepted:true},{headers:noCache});
         }
-        return await this.mergeFinalPlayback(body) ? Response.json({accepted:true},{headers:noCache})
+        return await this.mergeFinalPlayback([body]) ? Response.json({accepted:true},{headers:noCache})
           : issue(400,'Khoảng phát âm thanh chưa hợp lệ.');
       }
       case 'evidence': {
@@ -150,28 +152,30 @@ export class SpeakingCallRoom {
     });
   }
 
-  private playbackFrom(room:RoomState,body:RequestBody):AudioWindow|null {
+  private playbackFrom(room:RoomState,body:PlaybackReport):AudioWindow|null {
     if (room.control.generation!==body.generation || body.fromMs===undefined || body.toMs===undefined ||
         body.toMs<=body.fromMs || body.toMs-body.fromMs>8000 || body.toMs>this.now()-room.control.startedAt+100) return null;
     return {fromMs:body.fromMs,toMs:body.toMs};
   }
 
-  private addPlayback(room:RoomState,body:RequestBody) {
+  private addPlayback(room:RoomState,body:PlaybackReport) {
     const interval=this.playbackFrom(room,body);
     if (!interval || this.evidenceGeneration!==body.generation || !this.evidenceDeadlineAt) return false;
     this.audibleWindows=addAudioWindow(this.audibleWindows,interval,100);
     return true;
   }
 
-  private mergeFinalPlayback(body:RequestBody) {
-    if (body.fromMs===undefined || body.toMs===undefined) return Promise.resolve(false);
+  private mergeFinalPlayback(played:readonly PlaybackReport[]) {
+    if (!played.length) return Promise.resolve(false);
     return this.state.blockConcurrencyWhile(async()=>{
       const room=await this.state.storage.get<RoomState>('call');
       if (!room || room.control.phase!=='active') return false;
       const sealed=room.sealed;
-      const interval=this.playbackFrom(room,body);
-      if (!interval || !sealed || sealed.generation!==body.generation || this.now()-sealed.at>2500) return false;
-      sealed.playback=addAudioWindow(sealed.playback,interval,100);
+      if (!sealed || this.now()-sealed.at>2500) return false;
+      const windows=played.filter(item=>item.generation===sealed.generation)
+        .map(item=>this.playbackFrom(room,item)).filter(interval=>interval!==null);
+      if (!windows.length) return false;
+      sealed.playback=windows.reduce((prior,interval)=>addAudioWindow(prior,interval,100),sealed.playback);
       room.proof=evidenceAtCheckpoint(sealed.checkpoint,sealed.playback);
       await this.state.storage.put('call',room);
       return true;

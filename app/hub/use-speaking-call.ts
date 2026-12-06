@@ -45,6 +45,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const audibleWindow=useRef<AudioWindow|null>(null);
   const lastReport=useRef(-Infinity);
   const sentAudio=useRef<AudioWindow|null>(null);
+  const outstandingPlayback=useRef(new Set<AudioWindow>());
   const ccEnabled=useRef(false);
   const active=useRef<CallSession|null>(null);
   const timeout=useRef(0);
@@ -76,6 +77,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     audibleWindow.current=null;
     lastReport.current=-Infinity;
     sentAudio.current=null;
+    outstandingPlayback.current.clear();
     setCc(false);
     setCaptions([]);
     setReviewCaptions([]);
@@ -87,8 +89,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     const current=active.current;
     const id=current?.id;
     const observed=audibleWindow.current;
-    const pending=observed && observed.toMs-observed.fromMs>=150 ? observed : sentAudio.current;
-    const playback=current && pending ? {...pending,generation:current.generation} : undefined;
+    const windows=[...outstandingPlayback.current];
+    if (observed && observed.toMs-observed.fromMs>=150 &&
+        !windows.some(window=>window.fromMs===observed.fromMs && window.toMs>=observed.toMs)) windows.push(observed);
+    const playback=current && windows.length ? windows.map(window=>({...window,generation:current.generation})) : undefined;
     const turn=++operation.current;
     dispose();
     setTalking(false);
@@ -124,9 +128,13 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     const sent=sentAudio.current;
     if (window.toMs-window.fromMs<150 || (!final && now-lastReport.current<500) ||
         (sent?.fromMs===window.fromMs && sent.toMs>=window.toMs)) return;
-    sentAudio.current={...window};
+    const interval={...window};
+    sentAudio.current=interval;
     lastReport.current=now;
-    void record("playback",{...window});
+    const outstanding=outstandingPlayback.current;
+    outstanding.add(interval);
+    if (outstanding.size>7) outstanding.delete(outstanding.values().next().value!);
+    void record("playback",interval).then(accepted=>{if (accepted) outstanding.delete(interval);});
   }
 
   function monitorSpeech(stream:MediaStream) {

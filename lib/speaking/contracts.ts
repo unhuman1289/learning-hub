@@ -24,7 +24,7 @@ const playbackRange={
 
 export const speakingAction = z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('reconnect'),generation:z.number().int().min(1).max(2),offer}),
-  z.strictObject({action:z.literal('end'),playback:z.strictObject(playbackRange).optional()}),
+  z.strictObject({action:z.literal('end'),playback:z.array(z.strictObject(playbackRange)).max(8).optional()}),
   z.strictObject({action:z.literal('captions'),generation:z.number().int().min(1).max(2)}),
   z.strictObject({action:z.literal('playback'),...playbackRange}),
   z.strictObject({action:z.literal('result'),completeAssignment:z.boolean(),answer:z.enum(['thu-5-1030','thu-5-1130','thu-6-1030']).nullable()}),

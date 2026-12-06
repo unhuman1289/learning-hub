@@ -51,7 +51,7 @@ export async function POST(request:Request,context:Context) {
     if (command.action==='reconnect') return await speakRoom(user.id,call.id,'reconnect',{generation:command.generation,offer:command.offer});
     if (command.action==='playback') return await speakRoom(user.id,call.id,'playback',{generation:command.generation,fromMs:command.fromMs,toMs:command.toMs});
     if (command.action==='captions') return await speakRoom(user.id,call.id,'captions',{generation:command.generation});
-    if (command.action==='end') return await speakRoom(user.id,call.id,'end',command.playback);
+    if (command.action==='end') return await speakRoom(user.id,call.id,'end',{playback:command.playback});
     const prior=await readSpeakingResult(db,user.id,call.id);
     if (prior) return Response.json({result:prior},{headers:privateHeaders});
     if (call.status!=='closed') throw new ApiError(409,'Máy chủ chưa xác nhận cuộc gọi đã kết thúc.');
