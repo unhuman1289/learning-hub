@@ -1,13 +1,14 @@
 import { callControl, newCallControl, type CallControl } from '../lib/speaking/control.ts';
 import { assessesRescheduling, speakingCallId, type SpeakingScenario } from '../lib/speaking/contracts.ts';
-import { addAudioWindow, captionFragments, emptySpeakingEvidence, markSpeakingEvidence, readCaption, reflectedAudioWindow, type AudioWindow } from '../lib/speaking/evidence.ts';
+import { addAudioWindow, captionFragments, emptySpeakingEvidence, evidenceAtCheckpoint, markSpeakingEvidence, readCaption, reflectedAudioWindow, speakingCheckpoint, type AudioWindow } from '../lib/speaking/evidence.ts';
 import { LiveCreateError, liveProvider, type LiveProvider } from '../lib/speaking/live.ts';
 import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, speakingQuota, type StoredCall } from '../lib/speaking/store.ts';
 
+type SealedEvidence={generation:number;at:number;checkpoint:ReturnType<typeof speakingCheckpoint>;playback:AudioWindow[]};
 type Event=Parameters<typeof callControl>[1];
 type RoomState={owner:string;id:string;control:CallControl;cleanup:string[];tries:number;
   finalUsage:Record<string,number>; proof:ReturnType<typeof emptySpeakingEvidence>;
-  syncPending:boolean; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>};
+  syncPending:boolean; sealed?:SealedEvidence; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>};
 type RequestBody={learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence';
   generation?:number;offer?:string;fromMs?:number;toMs?:number};
 
@@ -24,6 +25,7 @@ export class SpeakingCallRoom {
   private readonly socketById=new Map<string,WebSocket>();
   private audibleWindows:AudioWindow[]=[];
   private outputWindows:AudioWindow[]=[];
+  private sealedEvidence:SealedEvidence|undefined;
   private scenario:SpeakingScenario|null=null;
   private fragments: Parameters<typeof captionFragments>[0] = [];
   private evidence=emptySpeakingEvidence();
@@ -61,30 +63,32 @@ export class SpeakingCallRoom {
       case 'reconnect':
         return body.offer && body.generation!==undefined ? this.connect(call,body.offer,body.generation) : issue(400,'Thiếu kết nối âm thanh.');
       case 'end':
-        if (room.control.phase==='active') this.addPlayback(room,body);
+        if (room.control.phase==='active' && !this.addPlayback(room,body)) await this.mergeFinalPlayback(body);
         await this.end('end');
         return Response.json(this.publicState(await this.room(call)),{headers:noCache});
-      case 'captions':
-      case 'playback': {
+      case 'captions': {
         const current=await this.room(call);
         if (current.control.generation!==body.generation) return issue(409,'Lượt gọi đã thay đổi.');
-        if (body.action==='captions' && current.control.phase==='closed') {
+        if (current.control.phase==='closed') {
           return await this.allowReviewCaptions(body.generation!) ? Response.json({accepted:true},{headers:noCache})
             : issue(409,'Phụ đề tạm thời đã hết hạn.');
         }
         if (current.control.phase!=='active' || this.evidenceGeneration!==body.generation ||
-            this.now()>=current.control.deadlineAt) return issue(409,'Lượt gọi đã thay đổi.');
-        if (body.action==='captions') {
-          // Captions can influence both the spoken reply and the later listening answer.
-          this.evidence.assisted=true;
-          await this.persistEvidence();
-          return Response.json({accepted:true,captions:this.fragments},{headers:noCache});
-        }
+            this.now()>=current.control.deadlineAt || !this.evidenceDeadlineAt) return issue(409,'Lượt gọi đã thay đổi.');
+        this.evidence.assisted=true;
+        await this.persistEvidence();
+        return Response.json({accepted:true,captions:this.fragments},{headers:noCache});
+      }
+      case 'playback': {
+        const current=await this.room(call);
+        if (current.control.phase!=='active' || current.control.generation!==body.generation || this.now()>=current.control.deadlineAt)
+          return issue(409,'Lượt gọi đã thay đổi.');
         if (this.addPlayback(current,body)) {
           await this.refreshEvidence();
           return Response.json({accepted:true},{headers:noCache});
         }
-        return issue(400,'Khoảng phát âm thanh chưa hợp lệ.');
+        return await this.mergeFinalPlayback(body) ? Response.json({accepted:true},{headers:noCache})
+          : issue(400,'Khoảng phát âm thanh chưa hợp lệ.');
       }
       case 'evidence': {
         const saved=await this.room(call);
@@ -146,23 +150,50 @@ export class SpeakingCallRoom {
     });
   }
 
+  private playbackFrom(room:RoomState,body:RequestBody):AudioWindow|null {
+    if (room.control.generation!==body.generation || body.fromMs===undefined || body.toMs===undefined ||
+        body.toMs<=body.fromMs || body.toMs-body.fromMs>8000 || body.toMs>this.now()-room.control.startedAt+100) return null;
+    return {fromMs:body.fromMs,toMs:body.toMs};
+  }
+
   private addPlayback(room:RoomState,body:RequestBody) {
-    if (room.control.generation!==body.generation || this.evidenceGeneration!==body.generation || !this.evidenceDeadlineAt ||
-        body.fromMs===undefined || body.toMs===undefined || body.toMs<=body.fromMs ||
-        body.toMs-body.fromMs>8000 || body.toMs>this.now()-room.control.startedAt+100) return false;
-    this.audibleWindows=addAudioWindow(this.audibleWindows,{fromMs:body.fromMs,toMs:body.toMs},100);
+    const interval=this.playbackFrom(room,body);
+    if (!interval || this.evidenceGeneration!==body.generation || !this.evidenceDeadlineAt) return false;
+    this.audibleWindows=addAudioWindow(this.audibleWindows,interval,100);
     return true;
+  }
+
+  private mergeFinalPlayback(body:RequestBody) {
+    if (body.fromMs===undefined || body.toMs===undefined) return Promise.resolve(false);
+    return this.state.blockConcurrencyWhile(async()=>{
+      const room=await this.state.storage.get<RoomState>('call');
+      if (!room || room.control.phase!=='active') return false;
+      const sealed=room.sealed;
+      const interval=this.playbackFrom(room,body);
+      if (!interval || !sealed || sealed.generation!==body.generation || this.now()-sealed.at>2500) return false;
+      sealed.playback=addAudioWindow(sealed.playback,interval,100);
+      room.proof=evidenceAtCheckpoint(sealed.checkpoint,sealed.playback);
+      await this.state.storage.put('call',room);
+      return true;
+    });
   }
 
   private finalizeEvidence(generation:number) {
     if (this.evidenceGeneration!==generation || !this.evidenceDeadlineAt) return null;
-    if (this.scenario && assessesRescheduling(this.scenario))
-      this.evidence=markSpeakingEvidence(this.evidence,this.fragments,this.scenario.locale,this.audibleWindows,this.outputWindows);
+    let sealed:SealedEvidence|undefined;
+    if (this.scenario && assessesRescheduling(this.scenario)) {
+      const checkpoint=speakingCheckpoint(this.evidence,this.fragments,this.scenario.locale,this.outputWindows);
+      const range=checkpoint.providerRange;
+      const playback=range ? this.audibleWindows.filter(window=>window.toMs>=range.fromMs && window.fromMs<=range.toMs) : [];
+      this.evidence=evidenceAtCheckpoint(checkpoint,playback);
+      sealed={generation,checkpoint,playback,at:this.now()};
+    }
     this.evidenceDeadlineAt=0;
     this.fragments=[];
     this.audibleWindows=[];
     this.outputWindows=[];
-    return {...this.evidence};
+    this.sealedEvidence=sealed;
+    return {proof:{...this.evidence},sealed};
   }
 
   private refreshEvidence() {
@@ -219,15 +250,24 @@ export class SpeakingCallRoom {
           pending.until=Math.min(pending.until,this.now()+usageGraceMs);
         }
       }
-      if (next.state.generation!==room.control.generation) room.proof={...emptySpeakingEvidence(),assisted:room.proof.assisted ||
-        (room.control.generation===this.evidenceGeneration && this.evidence.assisted)};
+      if (next.state.generation!==room.control.generation) {
+        room.proof={...emptySpeakingEvidence(),assisted:room.proof.assisted ||
+          (room.control.generation===this.evidenceGeneration && this.evidence.assisted)};
+        delete room.sealed;
+      }
       if ((event.type==='end' || event.type==='deadline') && room.control.phase==='active') {
-        room.proof=room.control.generation===this.evidenceGeneration ? {...this.evidence}
-          : {...emptySpeakingEvidence(),assisted:room.proof.assisted};
+        if (room.sealed?.generation!==room.control.generation) {
+          room.proof=room.control.generation===this.evidenceGeneration ? {...this.evidence}
+            : {...emptySpeakingEvidence(),assisted:room.proof.assisted};
+          if (this.sealedEvidence?.generation===room.control.generation) room.sealed=this.sealedEvidence;
+        }
       }
       const phaseChanged=next.state.phase!==room.control.phase;
       if (phaseChanged && ['closed','uncertain'].includes(next.state.phase)) room.syncPending=true;
-      if (phaseChanged && next.state.phase==='closed') room.closedAt=this.now();
+      if (phaseChanged && next.state.phase==='closed') {
+        room.closedAt=this.now();
+        delete room.sealed;
+      }
       const dispatchAllowed=event.type==='dispatch' && room.control.dispatchedGeneration!==event.generation &&
         next.state.dispatchedGeneration===event.generation;
       room.control=next.state;
@@ -266,6 +306,7 @@ export class SpeakingCallRoom {
     this.outputWindows=[];
     const scenario=JSON.parse(call.scenario) as SpeakingScenario;
     this.scenario=scenario;
+    this.sealedEvidence=undefined;
     const traceId='lh-voice-'+call.id+'-'+create.generation;
     let recorded=false;
     try { recorded=await recordSpeakingTransportTrace(db,call.learner_id,call.id,traceId); } catch { /* No outbound call without a trace. */ }
@@ -355,15 +396,20 @@ export class SpeakingCallRoom {
         this.evidence.observed=true;
         this.state.waitUntil(this.persistEvidence());
       }
-      if (event.type==='session.closed' && Number.isFinite(event.usage?.seconds) && event.usage.seconds>=0) {
-        const seconds=Number(event.usage.seconds);
+      if (event.type==='session.closed') {
+        const seconds=Number.isFinite(event.usage?.seconds) && event.usage.seconds>=0 ? Number(event.usage.seconds) : null;
         const evidence=this.finalizeEvidence(generation);
         this.state.waitUntil(this.state.blockConcurrencyWhile(async()=>{
           const room=await this.state.storage.get<RoomState>('call');
           if (!room?.pendingUsage[id] || room.pendingUsage[id].generation!==generation) return;
-          room.finalUsage[String(generation)]=seconds;
-          if (evidence && room.control.generation===generation && room.control.phase==='active') room.proof=evidence;
-          delete room.pendingUsage[id];
+          if (seconds!==null) {
+            room.finalUsage[String(generation)]=seconds;
+            delete room.pendingUsage[id];
+          }
+          if (evidence && room.control.generation===generation && room.control.phase==='active') {
+            room.proof=evidence.proof;
+            if (evidence.sealed) room.sealed=evidence.sealed;
+          }
           await this.state.storage.put('call',room);
           await this.alarmFor(room);
         }));

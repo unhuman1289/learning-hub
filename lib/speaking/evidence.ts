@@ -61,8 +61,8 @@ const confirms:Record<SpeakingLocale,RegExp>={
 };
 
 const courtesy:Record<SpeakingLocale,RegExp>={
-  'de-DE':/^(?:danke(?: schön| sehr)?|vielen dank|tschüss|auf wiedersehen)[.!\s]*$/iu,
-  'zh-CN':/^(?:谢谢(?:你|您)?|再见|拜拜)[。！!\s]*$/u,
+  'de-DE':/^(?:(?:danke(?: schön| sehr)?|vielen dank|tschüss|auf wiedersehen)[,.!\s]*)+$/iu,
+  'zh-CN':/^(?:(?:谢谢(?:你|您)?|再见|拜拜)[，,。！!\s]*)+$/u,
 };
 
 export type AudioWindow={fromMs:number;toMs:number};
@@ -90,13 +90,14 @@ function covers(turn:{at:number;end:number},windows:readonly AudioWindow[],toler
   return windows.some(range=>range.fromMs<=turn.at+tolerance && range.toMs>=turn.end-tolerance);
 }
 
-/** Deltas have no completed-turn event. Require the next opposite turn and re-evaluate on corrections. */
-export function markSpeakingEvidence(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
-  playback:readonly AudioWindow[]=[],providerAudio:readonly AudioWindow[]=[]):SpeakingEvidence {
+type SpeakingCheckpoint={providerRange:AudioWindow|null;confirmed:boolean;assisted:boolean;observed:boolean};
+
+export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
+  providerAudio:readonly AudioWindow[]):SpeakingCheckpoint {
   const turns=captionLines(fragments);
   const prompts=turns.filter(turn=>turn.who==='bot' && anchor[locale].test(turn.text));
   const question=prompts.find(turn=>{
-    if (turn.end-turn.at<120 || !covers(turn,playback,60) || !covers(turn,providerAudio,40)) return false;
+    if (turn.end-turn.at<120 || !covers(turn,providerAudio,40)) return false;
     const request=turns[turns.indexOf(turn)-1];
     return request?.who==='learner' && request.end<=turn.at &&
       requestReschedule[locale].test(request.text) && !rejection[locale].test(request.text);
@@ -106,8 +107,20 @@ export function markSpeakingEvidence(previous:SpeakingEvidence,fragments:readonl
   const confirmed=!!reply && anchor[locale].test(reply.text) && confirms[locale].test(reply.text.trim()) &&
     !rejection[locale].test(reply.text) && acknowledgment?.who==='bot' && acknowledgment.at>=reply.end+150;
   const repeatedPrompt=!!question && prompts.filter(turn=>turn.at<=(reply?.at ?? Infinity)).length>1;
-  return {...previous,heard:!!question,requestedChange:!!question,replied:confirmed,playback:!!question,
-    assisted:previous.assisted || repeatedPrompt};
+  return {providerRange:question ? {fromMs:question.at,toMs:question.end} : null,confirmed,
+    assisted:previous.assisted || repeatedPrompt,observed:previous.observed};
+}
+
+export function evidenceAtCheckpoint(checkpoint:SpeakingCheckpoint,playback:readonly AudioWindow[]):SpeakingEvidence {
+  const {providerRange,assisted,observed,confirmed}=checkpoint;
+  const played=!!providerRange && covers({at:providerRange.fromMs,end:providerRange.toMs},playback,60);
+  return {assisted,observed,heard:played,requestedChange:!!providerRange,replied:confirmed,playback:played};
+}
+
+/** Deltas have no completed-turn event. Require the next opposite turn and re-evaluate on corrections. */
+export function markSpeakingEvidence(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
+  playback:readonly AudioWindow[]=[],providerAudio:readonly AudioWindow[]=[]):SpeakingEvidence {
+  return evidenceAtCheckpoint(speakingCheckpoint(previous,fragments,locale,providerAudio),playback);
 }
 
 export function classifySpeakingEvidence(evidence:SpeakingEvidence,answer:string|null):SpeakingFeedbackLevel {

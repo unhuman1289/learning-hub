@@ -125,6 +125,8 @@ for (const locale of ['de-DE','zh-CN']) {
     }
     await start.click();
     await expect(page.getByRole('button',{name:'Kết thúc',exact:true})).toBeVisible();
+    const cc=page.getByRole('button',{name:'Phụ đề',exact:true});
+    await expect(cc).toBeVisible();
     if (!mandarin) {
       await page.evaluate(()=>{
         window.__fakeSpeakingChannel.onmessage({data:JSON.stringify({type:'session.started'})});
@@ -135,7 +137,6 @@ for (const locale of ['de-DE','zh-CN']) {
       await expect.poll(()=>playback().length).toBeGreaterThanOrEqual(2);
       expect(playback().at(-1).toMs).toBeGreaterThan(playback()[0].toMs+90);
     }
-    const cc=page.getByRole('button',{name:'Phụ đề',exact:true});
     await cc.click();
     await expect(cc).toHaveAttribute('aria-pressed','true');
     const transcript=mandarin ? '星期四上午十点半' : 'Donnerstag um halb elf';

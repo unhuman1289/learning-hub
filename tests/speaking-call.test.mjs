@@ -215,6 +215,9 @@ test('both locales distinguish supported evidence and restore only the single pe
     const negated=part('session.input_transcript.delta','e0',25,150,locale==='de-DE'
       ? 'Ich möchte meinen Termin nicht verschieben' : '我想改一下预约时间，但不可以');
     assert.equal(classifySpeakingEvidence(evaluate([negated,heard,short,reply,response]),'thu-5-1030'),'insufficient');
+    const goodbye=part('session.input_transcript.delta','goodbye',2500,2850,locale==='de-DE'
+      ? 'Danke, tschüss!' : '谢谢，再见！');
+    assert.equal(classifySpeakingEvidence(evaluate([...fragments,goodbye]),'thu-5-1030'),'independent');
     const newProposal=part('session.input_transcript.delta','altered-schedule',2500,2850,locale==='de-DE'
       ? 'Mittwoch um halb elf passt mir.' : '星期三上午十点半可以。');
     const acknowledgedCorrection=part('session.output_transcript.delta','ack2',3050,3300,'OK');
@@ -488,7 +491,8 @@ test('restart before a transport is armed releases the reservation without an ou
   assert.equal((await admitSpeakingCall(db,fakeEnv,learner,startInput(),now)).created,true);
 });
 
-test('caption assistance survives reconnect and old media cannot supply the new result',async t=>{
+for (const missingTail of [false,true]) test(
+  'caption assistance survives reconnect and sealed proof survives restart'+(missingTail ? ' with a late playback tail' : ''),async t=>{
   const db=setup(t);
   const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
   const storage=roomStorage(), sockets=[];
@@ -514,9 +518,10 @@ test('caption assistance survives reconnect and old media cannot supply the new 
   socket.message({type:'session.input_transcript.delta',event_id:'answer',start_ms:1300,end_ms:1800,delta:'Donnerstag um halb elf passt.'});
   socket.message({type:'session.output_transcript.delta',event_id:'ack',start_ms:2000,end_ms:2200,delta:'Einverstanden.'});
   assert.equal((await send(second,'playback',{generation:1,fromMs:600,toMs:900})).status,409);
-  assert.equal((await send(second,'playback',{generation:2,fromMs:600,toMs:900})).status,200);
+  assert.equal((await send(second,'playback',{generation:2,fromMs:600,toMs:missingTail ? 800 : 900})).status,200);
   socket.message({type:'session.closed',usage:{seconds:4}});
-  await send(second,'end');
+  const restarted=makeRoom();
+  assert.equal((await send(restarted,'end',missingTail ? {generation:2,fromMs:780,toMs:900} : {})).status,200);
   const {evidence}=await (await send(makeRoom(),'evidence')).json();
   assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),'assisted');
 });
