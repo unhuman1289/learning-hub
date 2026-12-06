@@ -7,7 +7,6 @@ import { getHubUser } from '../../../lib/auth/session';
 import { resolveLearner } from '../../../lib/access';
 import { apiFailure } from '../../../lib/api-error';
 import { todayFor } from '../../../lib/today';
-import { speakingReady } from '../../../lib/speaking/store';
 import { deviceHour } from '../../../lib/greeting';
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -40,7 +39,7 @@ export async function GET(req: Request) {
       return [{ subjectId: subject.id, title: subject.title, writing: plan.some(job => job.status === 'leased') }];
     });
     return Response.json(
-      { ...today, subjects, learners, adaptiveSubjects, preparing, gradingActive: grading, speakingReady: learner === user.id && speakingReady(env) },
+      { ...today, subjects, learners, adaptiveSubjects, preparing, gradingActive: grading },
       { headers: { ...headers, "Server-Timing": timing.header(), "X-LH-Profile": user.id } },
     );
   } catch (e) {

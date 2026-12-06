@@ -72,10 +72,8 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   await expect(dock.getByRole('link')).toHaveCount(2);
   await page.locator('.lh-scene').scrollIntoViewIfNeeded();
   await expect(page.locator('.lh-scene svg > *').first()).toBeAttached();
-  for (const title of ['Deutsch','汉语']) {
-    const row=desk.locator('li').filter({has:page.getByRole('link',{name:'Xem sổ '+title,exact:true})});
-    await expect(row.getByRole('link',{name:'Gọi Bột · '+title})).toBeVisible();
-  }
+  await expect(desk.getByRole('link',{name:/Gọi Bột|Luyện nói với Bột/})).toHaveCount(0);
+  await expect(desk.getByRole('link',{name:'Mở bài Nói'})).toBeVisible();
   const scene=page.locator('.lh-scene');
   const pet=scene.locator('.tutor-pet-window');
   await expect(pet.locator('img')).toBeVisible();
@@ -107,7 +105,7 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   await expect(create).toBeFocused();
   await page.getByRole('link',{name:'Mở sổ Tim mạch thử'}).click();
   await expect(page.getByText('Sổ kiến thức',{exact:true})).toBeVisible();
-  await expect(page.getByRole('link',{name:'Gọi Bột',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'Luyện nói với Bột',exact:true})).toHaveCount(0);
   await saveShot('02c-so-kien-thuc');
   await page.getByRole('link',{name:'Đóng sổ'}).click();
   const shelfBook=page.getByRole('link',{name:'Mở sổ Deutsch'});
@@ -127,12 +125,12 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
     for (const name of ['Đọc','Viết','Nghe','Nói']) {
       await expect(skills.getByRole('heading',{name,exact:true})).toBeVisible();
     }
-    const call=skills.getByRole('link',{name:'Gọi Bột',exact:true});
+    const call=skills.getByRole('link',{name:'Luyện nói với Bột',exact:true});
     await expect(call).toBeVisible();
     await fit();
     await saveShot(subject===german ? "02d-so-duc" : "02e-so-trung");
     await call.click();
-    await expect(page.getByRole('heading',{name:'Gọi Bột',exact:true})).toBeFocused();
+    await expect(page.getByRole('heading',{name:'Luyện nói',exact:true})).toBeFocused();
     await expect(page.getByText(language+' · 5 phút')).toBeVisible();
     await expect(dock).toHaveCount(0);
     const start=page.getByRole('button',{name:'Bắt đầu gọi'});
@@ -146,7 +144,22 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
     expect(await page.evaluate(()=>window.fixtureMicRequests)).toBe(before+1);
     {
       await page.evaluate(()=>{window.fixtureMicAllowed=true;});
-      await start.click();
+      if (subject===german) {
+        const ids=[];
+        const replay=async route=>{
+          if (route.request().method()!=='POST') return route.fallback();
+          ids.push(route.request().postDataJSON().requestId);
+          if (ids.length!==1) return route.fallback();
+          const now=Date.now();
+          await route.fulfill({json:{id:'sp_10000000000000000000',phase:'closed',generation:1,startedAt:now-1000,deadlineAt:now+299000,serverNow:now}});
+        };
+        await page.route('**/api/speaking/calls',replay);
+        await start.click();
+        await expect(page.getByRole('alert')).toContainText('Lượt gọi trước đã đóng.');
+        await start.click();
+        await expect.poll(()=>new Set(ids).size).toBe(2);
+        await page.unroute('**/api/speaking/calls',replay);
+      } else await start.click();
       const cc=page.getByRole('button',{name:'Phụ đề',exact:true});
       const end=page.getByRole('button',{name:'Kết thúc',exact:true});
       await expect(cc).toBeVisible();
@@ -248,7 +261,6 @@ test('API Worker giữ quyền và lưu kết quả tự chọn cho hai sổ cũ
   const today=await (await request.get('/api/today')).json();
   expect(today.assignmentSummaries.find(row=>row.subjectId===knowledge)).toMatchObject({weekAssigned:1,weekCompleted:1});
   expect(today.items.some(item=>item.speakingId===assignment)).toBe(true);
-  expect(today.speakingReady).toBe(true);
   for (const [subject,locale] of [[german,'de-DE'],[chinese,'zh-CN']]) {
     expect((await (await book(subject)).json()).book).toMatchObject({speakingAvailable:true,speakingNotebook:true});
     const briefing=await topic(subject);
@@ -262,7 +274,9 @@ test('API Worker giữ quyền và lưu kết quả tự chọn cho hai sổ cũ
     const pending='/api/speaking/calls/pending';
     expect(await (await request.get(pending)).json()).toMatchObject({pending:true,uncertain:false});
     expect((await request.post(pending,{headers:{Origin:'https://wrong.example'},data:{action:'end'}})).status()).toBe(403);
-    expect(await (await post(pending,{action:'end'})).json()).toMatchObject({pending:false});
+    const ended=await post(pending,{action:'end'});
+    expect(ended.ok(),await ended.text()).toBe(true);
+    expect(await ended.json()).toMatchObject({pending:false});
     expect(await (await request.get(pending)).json()).toMatchObject({pending:false});
     const saved=await post(path,{action:'result',answer:null,completeAssignment:false});
     expect(saved.status()).toBe(200);

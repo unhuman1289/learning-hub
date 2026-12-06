@@ -4,14 +4,12 @@ import { buttonClass, RouteLink } from "./ui";
 import type { Route } from "./use-route";
 import type { AssignmentSummary } from "../../lib/lesson-v2/assignment-summary";
 import type { ShelfSubject } from "./use-shelf";
-import { localeForSpeaking } from "../../lib/speaking/contracts";
-import { notebookLanguage, NotebookBadge } from "./notebook-glance";
+import { NotebookBadge } from "./notebook-glance";
 
-export function TodayBoard({ go, actions, loading, preparing, summaries, subjects, loadError, reload, speakingReady }: {
+export function TodayBoard({ go, actions, loading, preparing, summaries, subjects, loadError, reload }: {
   go: (route: Route) => void;
   actions: ReadonlyMap<string, NextAction>;
   loading: boolean;
-  speakingReady: boolean;
   preparing: { subjectId: string; title: string; writing: boolean }[];
   summaries?: AssignmentSummary[];
   subjects: readonly ShelfSubject[];
@@ -34,9 +32,6 @@ export function TodayBoard({ go, actions, loading, preparing, summaries, subject
           const summary = summaryBySubject.get(id);
           const job = preparingBySubject.get(id);
           const title = subject?.title ?? action?.item.subjectTitle ?? job?.title ?? "";
-          const language = subject && notebookLanguage(subject);
-          const callable = speakingReady && !!language && !!localeForSpeaking(language) &&
-            subject?.status === "active" && subject.sensitivity === "normal" && subject.systemKind !== "explore";
           const state = subject?.status === "paused" ? "Tạm dừng"
             : job ? job.writing ? action ? "Đang soạn thêm" : "Đang soạn"
               : action ? "Chờ soạn thêm" : "Chờ soạn"
@@ -52,15 +47,11 @@ export function TodayBoard({ go, actions, loading, preparing, summaries, subject
                 {summary && <AssignmentCounts summary={summary} />}
                 </span>
               </span>
-              {!action && !callable && <span className="lh-row-next ml-auto" aria-hidden="true">›</span>}
+              {!action && <span className="lh-row-next ml-auto" aria-hidden="true">›</span>}
             </RouteLink>
-            {(action || callable) && <div className="lh-desk-actions">
             {action && <RouteLink route={action.route} go={go} className={buttonClass(id === ordered[0] ? "primary" : "secondary","lh-row-next")}>
               {action.label} <span aria-hidden="true">→</span>
             </RouteLink>}
-            {callable && <RouteLink route={{view:"practice-speaking",id}} go={go}
-              aria-label={`Gọi Bột · ${title}`} className="lh-text-button">Gọi Bột</RouteLink>}
-            </div>}
           </li>;
         })}
       </ul>}

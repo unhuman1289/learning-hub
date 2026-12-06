@@ -250,6 +250,15 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
         void apiJson(callUrl+"/"+saved.id,{method:"POST",json:{action:"end"},keepalive:true}).catch(()=>{});
         return;
       }
+      // This is an exact replay of a failed earlier start, not a new conversation.
+      // Let the next explicit tap use a new key only after the server confirms the old one closed.
+      if (!reconnect && !last && saved.phase==="closed") {
+        intent.current=undefined;
+        dispose();
+        setPhase("ready");
+        setError("Lượt gọi trước đã đóng. Bấm Bắt đầu gọi để thử lại.");
+        return;
+      }
       active.current=saved;
       setSession(saved);
       const receivedAt=performance.now();

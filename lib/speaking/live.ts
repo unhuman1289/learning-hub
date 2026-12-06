@@ -79,12 +79,30 @@ export function liveProvider(apiKey:string,fetcher:typeof fetch=fetch) {
         return socket;
       } catch { return null; }
     },
-    async hangup(id:string,signal:AbortSignal) {
-      if (!providerIdPattern.test(id)) return false;
-      try {
-        const response=await fetcher(endpoint+'/'+id+'/hangup',{method:'POST',redirect:'error',signal,headers:authorization});
-        return response.ok || response.status===404 || response.status===410;
-      } catch { return false; }
+    hangup(id:string,signal:AbortSignal,socket:WebSocket|null=null) {
+      // The HTTP hangup endpoint ends SIP calls, not these Live WebRTC sessions.
+      if (!socket || !providerIdPattern.test(id) || signal.aborted) return Promise.resolve(false);
+      return new Promise<boolean>(resolve=>{
+        const finish=(closed:boolean)=>{
+          socket.removeEventListener('message',onMessage);
+          socket.removeEventListener('close',onClose);
+          signal.removeEventListener('abort',onClose);
+          resolve(closed);
+        };
+        const onClose=()=>finish(false);
+        const onMessage=(e:MessageEvent)=>{
+          if (typeof e.data!=='string' || e.data.length>16_384) return;
+          try {
+            const event=JSON.parse(e.data);
+            if (event.type==='session.closed' && event.session?.id===id) finish(true);
+          } catch { /* An incomplete frame is not proof of closure. */ }
+        };
+        socket.addEventListener('message',onMessage);
+        socket.addEventListener('close',onClose);
+        signal.addEventListener('abort',onClose,{once:true});
+        try { socket.send(JSON.stringify({type:'session.close'})); }
+        catch { finish(false); }
+      });
     },
   };
 }

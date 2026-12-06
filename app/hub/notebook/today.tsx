@@ -44,9 +44,9 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
   const reason = selected?.reason || action?.item.reason;
   const writing = [book.nightly?.status, book.initial?.status].some(status => status === "queued" || status === "leased");
   const canRequest = !learner && subject.status === "active" && !book.setup;
-  const call = book.speakingAvailable && !learner &&
+  const practice = book.speakingAvailable && !learner &&
     <RouteLink route={{view:"practice-speaking",id:subject.id}} go={go}
-      className={buttonClass("secondary","lh-cta")}>Gọi Bột</RouteLink>;
+      className={buttonClass("secondary","lh-cta")}>Luyện nói với Bột</RouteLink>;
   const taskLink = ({item,route,label,localDraft}: NextAction) =>
     <RouteLink route={route} go={go} aria-label={label+" · "+item.title} className="lh-task">
       <span className="min-w-0">
@@ -67,13 +67,13 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
         <ul aria-label="Bốn kỹ năng">
         {(Object.keys(languageSkillLabels) as (keyof typeof languageSkillLabels)[]).map(skill=>{
           const lane = tagged.filter(({item})=>item.languageSkill===skill);
+          const hasPractice = skill==="speak" && !lane.length && !!practice;
           return <li className="lh-skill-lane" key={skill}>
             <div className="lh-skill-heading">
               <h3>{languageSkillLabels[skill]}</h3>
-              {!!tagged.length && !lane.length && <span className="lh-skill-empty">Chưa giao</span>}
+              {hasPractice ? practice : !!tagged.length && !lane.length && <span className="lh-skill-empty">Chưa giao</span>}
             </div>
             {!!lane.length && <ul>{lane.map(task=><li key={task.item.id}>{taskLink(task)}</li>)}</ul>}
-            {skill==="speak" && call}
           </li>;
         })}
       </ul></> : showTasks ? <ul>
@@ -96,7 +96,6 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
         <h3 className="font-semibold">Bài học hiện có</h3>
         <ul className="lh-panel lh-list">{ordinary.map(task=><li key={task.item.id} className="lh-row">{taskLink(task)}</li>)}</ul>
       </section>}
-      {!language && call && <div className="mt-3">{call}</div>}
       {!language && !showTasks && !!extras.length && <details className="mt-3"><summary className="min-h-11 cursor-pointer content-center font-hand text-lg text-accent-paper">{extras.some(row => row.slot === "primary") ? "Bài khác" : "Bài luyện thêm"} · {extras.length}</summary>
         <ul>{extras.map(row => <li key={row.id}><RouteLink route={{ view: "lesson", id: row.id }} go={go} className={pencilLink}>{row.title}</RouteLink>
           {row.minutes ? <span className={pencil}> · {row.minutes} phút</span> : null}</li>)}</ul></details>}

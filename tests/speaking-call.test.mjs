@@ -97,8 +97,7 @@ test('provider uses server-only WebRTC, restricts browser commands and never req
   const requests=[];
   const provider=liveProvider('synthetic-fixture',async(url,request)=>{
     requests.push({url,request});
-    return url.endsWith('/hangup') ? new Response(null,{status:204})
-      : Response.json({session:{id:'live_demo'},transport:{type:'webrtc',sdp:offer}});
+    return Response.json({session:{id:'live_demo'},transport:{type:'webrtc',sdp:offer}});
   });
   const signal=new AbortController().signal;
   assert.deepEqual(await provider.create(practiceTopic('zh-CN'),offer,signal,'synthetic-trace'),{id:'live_demo',answer:offer});
@@ -111,8 +110,18 @@ test('provider uses server-only WebRTC, restricts browser commands and never req
   assert.match(body.session.input[0].content[0].text,/Standard Mandarin/);
   assert.match(body.session.input[0].content[0].text,/redirect them to the task/);
   assert.equal(body.transport.sdp,offer);
-  assert.equal(await provider.hangup('live_demo',signal),true);
-  assert.match(requests[1].url,/\/live\/sessions\/live_demo\/hangup$/);
+  const socket=new FixtureSocket();
+  const closed=provider.hangup('live_demo',signal,socket);
+  assert.deepEqual(socket.commands,[{type:'session.close'}]);
+  socket.message({type:'session.closed',session:{id:'live_demo'}});
+  assert.equal(await closed,true);
+  assert.equal(requests.length,1,'WebRTC closure must not call the SIP HTTP endpoint');
+  const controller=new AbortController();
+  const wrong=provider.hangup('live_demo',controller.signal,socket);
+  socket.message({type:'session.closed',session:{id:'live_other'},usage:{seconds:4}});
+  controller.abort();
+  assert.equal(await wrong,false);
+  assert.equal(await provider.hangup('live_demo',signal,null),false);
 });
 
 class FixtureSocket extends EventTarget {
@@ -160,7 +169,7 @@ test('an alarm in a restarted room fences a late replacement and hangs up both k
     async attach(){const socket=new FixtureSocket();sockets.push(socket);return socket;},
     async hangup(id){
       stopped.push(id);
-      if (id==='live_first') sockets[0].message({type:'session.closed',usage:{seconds:299}});
+      if (id==='live_first') sockets[0].message({type:'session.closed',session:{id},usage:{seconds:299}});
       return true;
     },
   };
@@ -461,7 +470,7 @@ for (const includeTail of [true,false]) test(
   const supported=await (await send(restarted,'evidence')).json();
   assert.equal(classifySpeakingEvidence(supported.evidence,'thu-5-1030'),includeTail ? 'assisted' : 'insufficient');
   assert.equal((await (await send(restarted,'status')).json()).usageConfirmed,false);
-  sockets.at(-1).message({type:'session.closed',usage:{seconds:41}});
+  sockets.at(-1).message({type:'session.closed',session:{id:'live_demo'},usage:{seconds:41}});
   const finalized=await (await send(restarted,'status')).json();
   assert.equal(finalized.usageConfirmed,true);
   assert.equal(finalized.usageSeconds,41);
@@ -588,7 +597,7 @@ for (const playback of ['complete','late valid','late rejected']) test(
   socket.message({type:'session.output_transcript.delta',event_id:'ack',start_ms:2000,end_ms:2200,delta:'Einverstanden.'});
   assert.equal((await send(second,'playback',{generation:1,fromMs:600,toMs:900})).status,409);
   assert.equal((await send(second,'playback',{generation:2,fromMs:600,toMs:missingTail ? 800 : 900})).status,200);
-  socket.message({type:'session.closed',usage:{seconds:4}});
+  socket.message({type:'session.closed',session:{id:'live_demo2'},usage:{seconds:4}});
   const restarted=makeRoom();
   assert.equal((await send(restarted,'end',missingTail ? {playback:[
     {generation:1,fromMs:0,toMs:900},{generation:2,fromMs:700,toMs:300_000},
@@ -598,25 +607,52 @@ for (const playback of ['complete','late valid','late rejected']) test(
   assert.equal(classifySpeakingEvidence(evidence,'thu-5-1030'),playback==='late rejected' ? 'insufficient' : 'assisted');
 });
 
-test('late answers start sideband without waiting to hang up and count a terminal event only once',async t=>{
+test('a provider-closed event without usage releases only the matching active WebRTC call',async t=>{
+  const db=setup(t);
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
+  const storage=roomStorage(), sockets=[];
+  let n=0;
+  const fake={
+    async create(){return {id:'live_generation_'+(++n),answer:offer};},
+    async attach(){const socket=new FixtureSocket();sockets.push(socket);return socket;},
+    async hangup(){return true;},
+  };
+  const room=new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>fake,()=>startAt);
+  const send=(action,body={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner,action,...body})}));
+  const phase=async()=>await (await send('status')).json();
+  assert.equal((await send('connect',{generation:0,offer})).status,200);
+  assert.equal((await send('reconnect',{generation:1,offer})).status,200);
+  sockets[0].message({type:'session.closed',session:{id:'live_generation_1'},usage:{seconds:4}});
+  sockets[1].message({type:'session.closed',session:{id:'wrong_session'}});
+  assert.equal((await phase()).phase,'active');
+  assert.equal((await readCall(db,learner,call.id)).status,'open');
+  sockets[1].message({type:'session.closed',session:{id:'live_generation_2'}});
+  const ended=await phase();
+  assert.equal(ended.phase,'closed');
+  assert.equal(ended.canClose,false);
+  assert.equal(ended.usageConfirmed,false);
+  assert.equal((await readCall(db,learner,call.id)).status,'closed');
+  assert.equal((await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt+1000)).created,true);
+});
+
+test('late answers wait for authenticated sideband closure and count a terminal event only once',async t=>{
   const db=setup(t);
   const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
   const storage=roomStorage();
-  let now=startAt, receive, start, acceptDelay, attaching=false, ended=false;
+  let now=startAt, receive, start, acceptDelay, attaching=false, announceAttach;
   const entered=new Promise(resolve=>{start=resolve;});
   const answer=new Promise(resolve=>{receive=resolve;});
   const attachment=new Promise(resolve=>{acceptDelay=resolve;});
+  const attachStarted=new Promise(resolve=>{announceAttach=resolve;});
   const socket=new FixtureSocket();
-  socket.accept=()=>{
-    if (ended) socket.message({type:'session.closed',usage:{seconds:4}});
-  };
   const fake={
     async create(){start();return answer;},
-    async attach(){attaching=true;await attachment;return socket;},
-    async hangup(){
+    async attach(){attaching=true;announceAttach();await attachment;return socket;},
+    async hangup(id,_signal,verifiedSocket){
       assert.equal(attaching,true);
-      ended=true;
-      acceptDelay();
+      assert.equal(verifiedSocket,socket);
+      socket.message({type:'session.closed',session:{id},usage:{seconds:4}});
       return true;
     },
   };
@@ -629,6 +665,9 @@ test('late answers start sideband without waiting to hang up and count a termina
   now=call.deadline_at;
   await makeRoom().alarm();
   receive({id:'live_late',answer:offer});
+  await attachStarted;
+  assert.equal((await readCall(db,learner,call.id)).status,'uncertain');
+  acceptDelay();
   assert.equal((await connecting).status,409);
   const final=await (await send(room,'status')).json();
   assert.equal(final.usageConfirmed,true);

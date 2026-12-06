@@ -8,7 +8,7 @@ type SealedEvidence={generation:number;at:number;checkpoint:ReturnType<typeof sp
 type Event=Parameters<typeof callControl>[1];
 type RoomState={owner:string;id:string;control:CallControl;cleanup:string[];tries:number;
   finalUsage:Record<string,number>; proof:ReturnType<typeof emptySpeakingEvidence>;
-  syncPending:boolean; sealed?:SealedEvidence; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>};
+  syncPending:boolean; confirmedClosed?:string[]; sealed?:SealedEvidence; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>};
 type PlaybackReport={generation?:number;fromMs?:number;toMs?:number};
 type RequestBody=PlaybackReport & {learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence';
   offer?:string;playback?:PlaybackReport[]};
@@ -64,7 +64,7 @@ export class SpeakingCallRoom {
       case 'reconnect':
         return body.offer && body.generation!==undefined ? this.connect(call,body.offer,body.generation) : issue(400,'Thiếu kết nối âm thanh.');
       case 'end':
-        if (room.control.phase==='active' && body.playback?.length)
+        if (['active','closed'].includes(room.control.phase) && body.playback?.length)
           await this.mergeFinalPlayback(body.playback.filter(interval=>!this.addPlayback(room,interval)));
         await this.end('end');
         return Response.json(this.publicState(await this.room(call)),{headers:noCache});
@@ -111,6 +111,7 @@ export class SpeakingCallRoom {
     const visiblePhase=phase==='closed' && room.syncPending ? 'closing' : phase;
     return {id:room.id,phase:visiblePhase,generation,deadlineAt,startedAt,serverNow:this.now(),
       usageSeconds:Object.values(room.finalUsage).reduce((sum,value)=>sum+value,0),
+      canClose:!!room.control.providerId && visiblePhase!=='closed',
       usageConfirmed:Object.keys(room.finalUsage).length===generation && generation>0};
   }
 
@@ -169,7 +170,7 @@ export class SpeakingCallRoom {
     if (!played.length) return Promise.resolve(false);
     return this.state.blockConcurrencyWhile(async()=>{
       const room=await this.state.storage.get<RoomState>('call');
-      if (!room || room.control.phase!=='active') return false;
+      if (!room || !['active','closed'].includes(room.control.phase)) return false;
       const sealed=room.sealed;
       if (!sealed || this.now()-sealed.at>2500) return false;
       const windows=played.filter(item=>item.generation===sealed.generation)
@@ -404,24 +405,45 @@ export class SpeakingCallRoom {
         this.evidence.observed=true;
         this.state.waitUntil(this.persistEvidence());
       }
-      if (event.type==='session.closed') {
+      if (event.type==='session.closed' && event.session?.id===id) {
         const seconds=Number.isFinite(event.usage?.seconds) && event.usage.seconds>=0 ? Number(event.usage.seconds) : null;
-        const evidence=this.finalizeEvidence(generation);
         this.state.waitUntil(this.state.blockConcurrencyWhile(async()=>{
           const room=await this.state.storage.get<RoomState>('call');
-          if (!room?.pendingUsage[id] || room.pendingUsage[id].generation!==generation) return;
-          if (seconds!==null) {
+          if (!room) return false;
+          const current=room.control.providerId===id && room.control.generation===generation;
+          const known=room.pendingUsage[id]?.generation===generation;
+          if (!current && !known) return false;
+          // An explicit WebRTC close request already owns its D1 acknowledgement.
+          // An unsolicited closure or a terminal failure is reconciled here.
+          const syncNow=room.control.phase==='active' || room.control.phase==='uncertain' || room.control.phase==='closed';
+          room.confirmedClosed=[...new Set([...(room.confirmedClosed ?? []),id])];
+          if (seconds!==null && room.finalUsage[String(generation)]===undefined)
             room.finalUsage[String(generation)]=seconds;
-            delete room.pendingUsage[id];
-          }
-          if (evidence && room.control.generation===generation && room.control.phase==='active') {
-            room.proof=evidence.proof;
-            if (evidence.sealed) room.sealed=evidence.sealed;
+          delete room.pendingUsage[id];
+          if (current && room.control.phase!=='replacing') {
+            const evidence=this.finalizeEvidence(generation);
+            if (evidence) {
+              room.proof=evidence.proof;
+              if (evidence.sealed) room.sealed=evidence.sealed;
+            }
+            room.control=callControl(room.control,{type:'stopped',providerId:id},this.now()).state;
+            room.closedAt ??= this.now();
+            room.syncPending=true;
+            room.cleanup=room.cleanup.filter(handle=>handle!==id);
+          } else if (room.control.providerId!==id) {
+            room.cleanup=room.cleanup.filter(handle=>handle!==id);
+            if (room.control.phase==='closed') room.syncPending=true;
           }
           await this.state.storage.put('call',room);
           await this.alarmFor(room);
+          return {syncNow};
+        }).then(async checked=>{
+          if (!checked) return;
+          const socket=this.socketById.get(id);
+          this.socketById.delete(id);
+          socket?.close();
+          if (checked.syncNow) await this.syncStatus();
         }));
-        this.socketById.get(id)?.close();
       }
     } catch { /* Event may be incomplete. Never log provider payloads. */ }
   }
@@ -445,17 +467,18 @@ export class SpeakingCallRoom {
 
   private async stopTransport(id:string,canCreate=false) {
     if (!this.env.OPENAI_API_KEY) return null;
-    const socket=this.socketById.get(id);
-    if (!socket) {
-      // Start sideband before hangup may emit its final event. Media stop never waits for the handshake.
-      const room=await this.state.storage.get<RoomState>('call');
-      const pending=room?.pendingUsage[id];
-      if (pending) this.state.waitUntil(this.ensureSideband(id,pending.generation));
+    const before=await this.state.storage.get<RoomState>('call');
+    const pending=before?.pendingUsage[id];
+    let confirmed=before?.confirmedClosed?.includes(id) ?? false;
+    if (!confirmed) {
+      const generation=pending?.generation ?? (before?.control.providerId===id ? before.control.generation : undefined);
+      const socket=this.socketById.get(id) ?? (generation===undefined ? null : await this.ensureSideband(id,generation));
+      const afterAttach=await this.state.storage.get<RoomState>('call');
+      confirmed=afterAttach?.confirmedClosed?.includes(id) ?? false;
+      if (!confirmed) confirmed=await this.provider.hangup(id,AbortSignal.timeout(2500),socket);
+      if (!confirmed) confirmed=(await this.state.storage.get<RoomState>('call'))?.confirmedClosed?.includes(id) ?? false;
     }
-    try { socket?.send(JSON.stringify({type:'session.close'})); }
-    catch { /* The HTTP hangup can still close the media leg. */ }
-    const stopped=await this.provider.hangup(id,AbortSignal.timeout(2000));
-    if (!stopped) return null;
+    if (!confirmed) return null;
     const stoppedState=await this.transition({type:'stopped',providerId:id});
     const replacement=stoppedState.effects.find(effect=>effect.type==='create');
     const state=!canCreate && replacement
