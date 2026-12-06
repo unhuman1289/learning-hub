@@ -1,4 +1,5 @@
 import {expect,test} from '@playwright/test';
+import {pathToFileURL} from 'node:url';
 
 const german='sub_10000000000000000001';
 const chinese='sub_10000000000000000002';
@@ -232,7 +233,8 @@ test('API Worker giữ quyền và lưu kết quả tự chọn cho hai sổ cũ
 });
 
 test('chụp mockup duyệt nguyên bản ở cùng viewport, offline',async ({page},testInfo)=>{
-  const source=new URL('../../../../tasks/LH-006/unified-inputs/Learning Hub - Mini Bot ban than.html',import.meta.url).href;
+  test.skip(!process.env.LH007_REFERENCE_HTML, 'Optional local reference capture requires the approved mockup.');
+  const source=pathToFileURL(process.env.LH007_REFERENCE_HTML).href;
   await page.route(/^https?:/,route=>route.abort());
   await page.goto(source);
   const screens=[
