@@ -45,7 +45,7 @@ function lessonPackage(entry) {
 }
 
 function setup(t, locale = 'de-DE') {
-  const db = memoryDb({through:"0047"});
+  const db = memoryDb({through:"0049"});
   t.after(()=>db.sqlite.close());
   db.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").run(learner);
   db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')").run(learner);

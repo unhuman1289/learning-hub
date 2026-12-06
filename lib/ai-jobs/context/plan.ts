@@ -13,6 +13,7 @@ import type { EvidenceDb } from '../../evidence/submit.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { planContext, type PlanContext } from '../../contracts/ai-common.ts';
 import { contextHash, learnerContext, skillContext, slots, safeText, type Job } from './common.ts';
+import { findPendingSpeakingCall } from '../../speaking/store.ts';
 import { learningPreferences } from '../../learners/settings.ts';
 const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
@@ -83,9 +84,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     context.planningGuidance +=
       " Ưu tiên một bài ngắn cho mỗi kỹ năng đủ điều kiện nếu nằm trong tổng phút; không tạo bài cho kỹ năng thiếu nguồn, âm thanh hoặc đường gọi.";
     if (earlierPrimary) context.planningGuidance += " Bài cũ được giữ riêng, không dùng làm bài theo kỹ năng.";
-    const blockedCall=canPlanSpeaking && await db.prepare(
-      "SELECT 1 FROM speaking_calls WHERE learner_id=? AND status IN ('open','uncertain')"
-    ).bind(job.learner_id).first();
+    const blockedCall=canPlanSpeaking && await findPendingSpeakingCall(db,job.learner_id);
     const provider = providerLocales[new Intl.Locale(targetLanguage).language as keyof typeof providerLocales];
     const recoveringAudio = job.outcome && JSON.parse(job.outcome).reason === 'prepared_audio_missing';
     const listeningLocale = !recoveringAudio && targetSubject.sensitivity === 'normal' &&

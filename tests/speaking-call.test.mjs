@@ -5,7 +5,7 @@ import {memoryDb} from './d1-adapter.mjs';
 import {readLanguageLanes} from '../lib/ai-jobs/language-eligibility.ts';
 import {readOpenSpeakingAssignments,readSpeakingAssignment} from '../lib/lesson-v2/language-assignments.ts';
 import {readAssignmentSummaries} from '../lib/lesson-v2/assignment-summary.ts';
-import {admitSpeakingCall,finishSpeakingControl,readCall} from '../lib/speaking/store.ts';
+import {admitSpeakingCall,findPendingSpeakingCall,finishSpeakingControl,readCall,recordSpeakingTransportTrace} from '../lib/speaking/store.ts';
 import {practiceTopic,startSpeakingInput} from '../lib/speaking/contracts.ts';
 import {captionFragments,classifySpeakingEvidence,emptySpeakingEvidence,markSpeakingEvidence,readCaption} from '../lib/speaking/evidence.ts';
 import { LiveCreateError, liveProvider } from '../lib/speaking/live.ts';
@@ -21,7 +21,7 @@ const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
 const fakeEnv={SPEAKING_ENABLED:'true',SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'3'};
 
 function setup(t,locale='de-DE') {
-  const db=memoryDb({through:'0047'});
+  const db=memoryDb({through:'0049'});
   t.after(()=>db.sqlite.close());
   db.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").run(learner);
   db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')").run(learner);
@@ -308,7 +308,7 @@ test('both locales distinguish supported evidence and restore only the single pe
     const backup=await createBackup(db,learner,clock,'synthetic');
     assert.ok(!('speaking_calls' in backup.tables));
     assert.ok(!('scenario' in backup.tables.speaking_history[0]));
-    const restored=memoryDb({through:'0047'});
+    const restored=memoryDb({through:'0049'});
     t.after(()=>restored.sqlite.close());
     restored.sqlite.exec(buildRestoreSql(backup));
     assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM speaking_calls').get().n,0);
@@ -506,7 +506,7 @@ test('a different rubric stays incomplete even with valid checkpoint evidence',a
   assert.equal(result.level,'insufficient');
   assert.equal(result.completedAssignment,0);
   const backup=await createBackup(second,learner,new Date(startAt+2000),'compatibility');
-  const restored=memoryDb({through:'0047'});
+  const restored=memoryDb({through:'0049'});
   t.after(()=>restored.sqlite.close());
   restored.sqlite.exec(buildRestoreSql(backup));
   const lane=async at=>(await readLanguageLanes(restored,learner,subject,at,['speak'])).find(row=>row.skill==='speak');
@@ -709,4 +709,42 @@ test('older language notebooks use trusted intent or the canonical German track,
     await finishSpeakingControl(db,learner,call.id,'closed');
   }
   await assert.rejects(admitSpeakingCall(db,scope,learner,startInput(),startAt+6000),{status:429});
+});
+
+
+test('an operator can release one expired unknown call without marking it closed or refunding quota',async t=>{
+  const db=setup(t);
+  const oldInput=startInput();
+  const old=(await admitSpeakingCall(db,fakeEnv,learner,oldInput,startAt)).call;
+  const releasedAt=old.deadline_at+60000;
+  const abandon=db.sqlite.prepare('UPDATE speaking_calls SET abandoned_at=? WHERE id=?');
+  assert.throws(()=>abandon.run(releasedAt,old.id),/expired uncertain/);
+  const trace='synthetic-recovery-trace';
+  assert.equal(await recordSpeakingTransportTrace(db,learner,old.id,trace),true);
+  await finishSpeakingControl(db,learner,old.id,'uncertain');
+  assert.throws(()=>abandon.run(old.deadline_at-1,old.id),/expired uncertain/);
+  assert.throws(()=>db.sqlite.prepare("UPDATE speaking_calls SET abandoned_at=?,status='closed' WHERE id=?").run(releasedAt,old.id),/expired uncertain/);
+  assert.equal((await findPendingSpeakingCall(db,learner)).id,old.id);
+  await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,startInput(),releasedAt),{status:409});
+  assert.equal(abandon.run(releasedAt,old.id).changes,1);
+  assert.throws(()=>abandon.run(releasedAt+1,old.id),/only applies once/);
+  const historical=await readCall(db,learner,old.id);
+  assert.equal(historical.status,'uncertain');
+  assert.equal(historical.abandoned_at,releasedAt);
+  assert.equal(db.sqlite.prepare('SELECT transport_trace_id FROM speaking_calls WHERE id=?').get(old.id).transport_trace_id,trace);
+  assert.equal(await findPendingSpeakingCall(db,learner),null);
+  await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,oldInput,releasedAt),{status:409});
+  const room=new SpeakingCallRoom({}, {DB:db}, ()=>{assert.fail('provider invoked for an abandoned call');});
+  const response=await room.fetch(new Request('https://unit.example',{method:'POST',
+    body:JSON.stringify({learner,id:old.id,action:'reconnect',generation:1,offer})}));
+  assert.equal(response.status,410);
+  const next=(await admitSpeakingCall(db,fakeEnv,learner,startInput(),releasedAt+1)).call;
+  assert.equal(next.abandoned_at,null);
+  assert.equal(next.deadline_at-next.started_at,300000);
+  await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,startInput(),releasedAt+2),{status:409});
+  await finishSpeakingControl(db,learner,next.id,'closed');
+  await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,startInput(),releasedAt+3),{status:429});
+  // A genuine late terminal event may still record closure; its abandonment evidence persists.
+  await finishSpeakingControl(db,learner,old.id,'closed');
+  assert.equal((await readCall(db,learner,old.id)).abandoned_at,releasedAt);
 });
