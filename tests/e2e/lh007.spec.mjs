@@ -41,8 +41,14 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
       addTrack(){}
       async createOffer(){return {type:'offer',sdp:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'};}
       async setLocalDescription(description){this.localDescription=description;}
-      async setRemoteDescription(){}
-      close(){}
+      connectionState='new';
+      async setRemoteDescription(){
+        // Like a browser: the remote track arrives with the answer; ICE/DTLS connects a little later.
+        this.ontrack?.({track:{kind:'audio'},streams:[new MediaStream()]});
+        if (window.__manualPeer) return;
+        setTimeout(()=>{this.connectionState='connected';this.onconnectionstatechange?.();},50);
+      }
+      close(){this.connectionState='closed';}
     };
   });
   const saveShot=async name=>page.screenshot({path:testInfo.outputPath(name+'.png'),animations:'disabled'});

@@ -10,6 +10,10 @@ export type SpeakingResult={id:string;level:string;feedback:string;completedAssi
 type CallPhase="ready"|"connecting"|"active"|"network"|"ending"|"review"|"result";
 type Captions=readonly NonNullable<ReturnType<typeof readCaption>>[];
 const callUrl="/api/speaking/calls";
+// A provider answer is not media. Show the call as live only after ICE/DTLS connects and remote audio exists.
+const connectTimeoutMs=12_000;
+// WebRTC "disconnected" often recovers by itself (Safari network handover); "failed"/"closed" do not.
+const disconnectGraceMs=5_000;
 
 function gatherOffer(peer:RTCPeerConnection) {
   if (peer.iceGatheringState==="complete") return Promise.resolve();
@@ -35,6 +39,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const [reviewCaptions,setReviewCaptions]=useState<Captions>([]);
   const [reviewAvailable,setReviewAvailable]=useState(false);
   const [saving,setSaving]=useState(false);
+  const [unstable,setUnstable]=useState(false);
   const audio=useRef<HTMLAudioElement>(null);
   const peer=useRef<RTCPeerConnection|null>(null);
   const mic=useRef<MediaStream|null>(null);
@@ -50,11 +55,15 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const ccEnabled=useRef(false);
   const active=useRef<CallSession|null>(null);
   const timeout=useRef(0);
+  const linkTimers=useRef({connect:0,grace:0});
   const clock=useRef({remaining:300_000,started:0});
   const operation=useRef(0);
   const intent=useRef<string>(undefined);
 
   const dispose=useCallback(()=>{
+    clearTimeout(linkTimers.current.connect);
+    clearTimeout(linkTimers.current.grace);
+    setUnstable(false);
     mic.current?.getTracks().forEach(track=>track.stop());
     mic.current=null;
     const before=peer.current;
@@ -213,6 +222,21 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     try {
       const connection=new RTCPeerConnection();
       peer.current=connection;
+      const current=()=>peer.current===connection && operation.current===turn;
+      let answered=false, remoteAudio=false, live=false;
+      const lost=()=>{
+        dispose();
+        clearCaptions();
+        setTalking(false);
+        setPhase("network");
+        setError("Đã mất kết nối. Có thể nối lại trong thời gian còn lại.");
+      };
+      const promote=()=>{
+        if (!current() || !answered || live || !remoteAudio || connection.connectionState!=="connected") return;
+        live=true;
+        clearTimeout(linkTimers.current.connect);
+        setPhase("active");
+      };
       const events=connection.createDataChannel("oai-events");
       events.onmessage=event=>{
         if (peer.current!==connection || typeof event.data!=="string" || event.data.length>16_384) return;
@@ -233,14 +257,24 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
         player.srcObject=stream;
         void player.play().catch(()=>setAllowAudio(true));
         monitorSpeech(stream);
+        remoteAudio=true;
+        promote();
       };
       connection.onconnectionstatechange=()=>{
-        if (peer.current!==connection || !["disconnected","failed","closed"].includes(connection.connectionState)) return;
-        dispose();
-        clearCaptions();
-        setTalking(false);
-        setPhase("network");
-        setError("Đã mất kết nối. Có thể nối lại trong thời gian còn lại.");
+        if (!current()) return;
+        const state=connection.connectionState;
+        if (state==="connected") {
+          clearTimeout(linkTimers.current.grace);
+          setUnstable(false);
+          promote();
+        } else if (state==="disconnected") {
+          // Keep mic and provider generation; only a lasting outage needs an explicit reconnect.
+          setUnstable(true);
+          clearTimeout(linkTimers.current.grace);
+          linkTimers.current.grace=window.setTimeout(()=>{
+            if (current() && connection.connectionState!=="connected") lost();
+          },disconnectGraceMs);
+        } else if (state==="failed" || state==="closed") lost();
       };
       media.getAudioTracks().forEach(track=>connection.addTrack(track,media));
       await connection.setLocalDescription(await connection.createOffer());
@@ -280,8 +314,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       if (!clock.current.remaining) {await close(false);return;}
       await connection.setRemoteDescription({type:"answer",sdp:saved.answer});
       if (operation.current===turn) {
-        if (performance.now()-clock.current.started>=clock.current.remaining) await close(false);
-        else setPhase("active");
+        if (performance.now()-clock.current.started>=clock.current.remaining) {await close(false);return;}
+        answered=true;
+        promote();
+        if (!live) linkTimers.current.connect=window.setTimeout(()=>{if (current() && !live) lost();},connectTimeoutMs);
       }
     } catch (cause) {
       if (operation.current!==turn) return;
@@ -411,7 +447,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       setReviewCaptions(reviewBuffer.current);
   }
 
-  const ui={phase,error,session,result,remaining,muted,talking,allowAudio,cc,captions:captionLines(captions),
+  const ui={phase,error,session,result,remaining,muted,talking,unstable,allowAudio,cc,captions:captionLines(captions),
     reviewCaptions:captionLines(reviewCaptions),reviewAvailable,saving,connect,close,save,toggleMute,toggleCaptions,showReviewCaptions,startAudio};
   return {ui,audio};
 }

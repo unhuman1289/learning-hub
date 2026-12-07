@@ -94,7 +94,7 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
           <div className="speaking-overlay">
             <p className="speaking-state" data-talking={call.talking || undefined} role="status">
               {call.phase==="connecting" ? "Đang kết nối…" : call.phase==="network" ? "Mất kết nối." :
-                call.phase==="ending" ? "Đang xác nhận cuộc gọi đã kết thúc…" : call.talking ? "Bột đang nói" : "Đang nghe"}
+                call.phase==="ending" ? "Đang xác nhận cuộc gọi đã kết thúc…" : call.unstable ? "Kết nối chập chờn, đang chờ nối lại…" : call.talking ? "Bột đang nói" : "Đang nghe"}
             </p>
             {!!call.captions.length && call.phase==="active" && call.cc &&
               <details className="speaking-captions" open>
