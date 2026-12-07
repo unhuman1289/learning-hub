@@ -31,7 +31,7 @@ function setup(t,locale='de-DE') {
 }
 
 function startInput(extra={}) {
-  return startSpeakingInput.parse({requestId:crypto.randomUUID(),subjectId:subject,assignmentId:null,consentVersion:1,offer,...extra});
+  return startSpeakingInput.parse({requestId:crypto.randomUUID(),subjectId:subject,assignmentId:null,consentVersion:2,offer,...extra});
 }
 
 test('a reconnect at 4:59 keeps the original deadline and a late provider answer is hung up',()=>{
@@ -70,6 +70,8 @@ test('admission requires active ownership, consent, quota, and suppresses duplic
   db.sqlite.prepare("UPDATE user SET status='active' WHERE id=?").run(learner);
   db.sqlite.prepare("UPDATE learner_settings SET role='child' WHERE user_id=?").run(learner);
   assert.throws(()=>startInput({consentVersion:0}));
+  assert.throws(()=>startInput({consentVersion:1}));
+  await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,{...input,consentVersion:1},startAt),{status:400});
   assert.throws(()=>startInput({offer:offer+'m=video 9 UDP/TLS/RTP/SAVPF 111\r\n'}));
   const first=await admitSpeakingCall(db,fakeEnv,learner,input,startAt);
   assert.equal(first.created,true);
@@ -91,6 +93,44 @@ test('provider accepts opaque safe session IDs and keeps ambiguous HTTP outcomes
     if (!expected) assert.equal((await operation).id,id);
     else await assert.rejects(operation,error=>error instanceof LiveCreateError && error.uncertain && error.kind===expected && error.status===status);
   }
+});
+
+test('Live create and sideband never follow redirects in the Worker',async t=>{
+  const warn=t.mock.method(console,'warn',()=>{});
+  const requests=[];
+  const provider=liveProvider('synthetic-fixture',async(_url,options)=>{
+    requests.push(options);
+    return new Response(null,{status:307,headers:{Location:'https://synthetic.invalid/never-fetch'}});
+  });
+  const signal=new AbortController().signal;
+  await assert.rejects(provider.create(practiceTopic('de-DE'),offer,signal),{kind:'http',status:307,uncertain:true});
+  assert.equal(await provider.attach('fixture_session',signal),null);
+  assert.deepEqual(requests.map(options=>options.redirect),['manual','manual']);
+  assert.equal(warn.mock.calls[0].arguments[1].status,307);
+});
+
+test('voice diagnostics distinguish timeouts and failed upgrades without logging payloads',async t=>{
+  const warn=t.mock.method(console,'warn',()=>{});
+  const signal=new AbortController().signal;
+  const timedOut=AbortSignal.abort(new DOMException('private upstream content','TimeoutError'));
+  const failingFetcher=async()=>{throw new Error('private upstream content');};
+  const broken=liveProvider('synthetic-fixture',failingFetcher);
+  await assert.rejects(broken.create(practiceTopic('de-DE'),offer,timedOut),{kind:'timeout',uncertain:true});
+  await assert.rejects(broken.create(practiceTopic('de-DE'),offer,signal),{kind:'transport',uncertain:true});
+  assert.equal(await broken.attach('fixture_session',timedOut),null);
+  assert.equal(await broken.attach('fixture_session',signal),null);
+  const upgrade=liveProvider('synthetic-fixture',async()=>new Response('private upstream content',{status:503}));
+  assert.equal(await upgrade.attach('fixture_session',signal),null);
+  const missing=liveProvider('synthetic-fixture',async()=>({status:101,webSocket:null}));
+  assert.equal(await missing.attach('fixture_session',signal),null);
+  const spurious=liveProvider('synthetic-fixture',async()=>({status:200,webSocket:new FixtureSocket()}));
+  assert.equal(await spurious.attach('fixture_session',signal),null);
+  assert.deepEqual(warn.mock.calls.map(({arguments:[message,{kind,status,elapsedMs}]})=>{
+    assert.equal(message,'Speaking sideband upgrade failed');
+    assert.ok(Number.isInteger(elapsedMs) && elapsedMs>=0);
+    return [kind,status];
+  }),[['timeout',undefined],['transport',undefined],['http',503],['missing_socket',101],['http',200]]);
+  assert.doesNotMatch(JSON.stringify(warn.mock.calls.map(call=>call.arguments)),/private upstream content|synthetic-fixture|fixture_session/);
 });
 
 test('provider uses server-only WebRTC, restricts browser commands and never requests stored recordings',async()=>{
@@ -393,6 +433,20 @@ test('a reserved call cannot reach the provider after either live verification i
       body:JSON.stringify({learner,id:call.id,action,generation:0,offer})}));
     assert.equal((await command('connect')).status,503);
     assert.equal((await command('reconnect')).status,503);
+  }
+  assert.equal((await readCall(db,learner,call.id)).status,'open');
+});
+
+test('a reservation with obsolete consent cannot create or reconnect a provider transport',async t=>{
+  const db=setup(t);
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
+  db.sqlite.prepare('UPDATE speaking_calls SET consent_version=1 WHERE id=?').run(call.id);
+  const room=new SpeakingCallRoom(roomStorage(),{...fakeEnv,DB:db},
+    ()=>assert.fail('provider factory called with obsolete consent'),()=>startAt);
+  for (const action of ['connect','reconnect']) {
+    const response=await room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+      body:JSON.stringify({learner,id:call.id,action,generation:0,offer})}));
+    assert.equal(response.status,403);
   }
   assert.equal((await readCall(db,learner,call.id)).status,'open');
 });

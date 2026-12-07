@@ -1,5 +1,5 @@
 import { callControl, newCallControl, type CallControl } from '../lib/speaking/control.ts';
-import { assessesRescheduling, speakingCallId, type SpeakingScenario } from '../lib/speaking/contracts.ts';
+import { assessesRescheduling, speakingCallId, speakingConsentVersion, type SpeakingScenario } from '../lib/speaking/contracts.ts';
 import { addAudioWindow, captionFragments, emptySpeakingEvidence, evidenceAtCheckpoint, markSpeakingEvidence, readCaption, reflectedAudioWindow, speakingCheckpoint, type AudioWindow } from '../lib/speaking/evidence.ts';
 import { LiveCreateError, liveProvider, type LiveProvider } from '../lib/speaking/live.ts';
 import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, speakingQuota, type StoredCall } from '../lib/speaking/store.ts';
@@ -287,6 +287,7 @@ export class SpeakingCallRoom {
   private async connect(call:StoredCall,offer:string,generation:number) {
     const db=this.env.DB!;
     if (!speakingQuota(this.env)) return issue(503,'Cuộc gọi đang tạm tắt.');
+    if (call.consent_version!==speakingConsentVersion) return issue(403,'Cần đồng ý với thông báo quyền riêng tư hiện tại.');
     try { await resolveSpeakingNotebook(db,call.learner_id,call.subject_id); }
     catch { return issue(404,'Sổ này chưa có cuộc gọi.'); }
     const step=await this.transition({type:'connect',generation});
@@ -323,13 +324,14 @@ export class SpeakingCallRoom {
       return issue(503,'Chưa đặt được kết nối cuộc gọi.');
     }
     let answer:Awaited<ReturnType<LiveProvider['create']>>;
+    const createBegan=performance.now();
     try {
       answer=await this.provider.create(scenario,offer,AbortSignal.timeout(Math.max(1,Math.min(20_000,call.deadline_at-this.now()))),traceId);
     } catch (error) {
       // Record only deterministic error categories/status, never credentials, SDP or transcripts.
       console.warn('Speaking provider setup failed',error instanceof LiveCreateError
-        ? {kind:error.kind,status:error.status,uncertain:error.uncertain,providerHandle:!!error.providerId}
-        : {kind:'unexpected'});
+        ? {kind:error.kind,status:error.status,uncertain:error.uncertain,providerHandle:!!error.providerId,elapsedMs:Math.round(performance.now()-createBegan)}
+        : {kind:'unexpected',elapsedMs:Math.round(performance.now()-createBegan)});
       if (error instanceof LiveCreateError && error.providerId) {
         // A malformed answer can still include a live provider handle.
         await this.transition({type:'rejectTransport',generation:create.generation,providerId:error.providerId});
@@ -350,6 +352,9 @@ export class SpeakingCallRoom {
     const current=await this.room(call);
     if (!socket || current.control.phase!=='active' || current.control.generation!==create.generation ||
         current.control.providerId!==answer.id || this.now()>=current.control.deadlineAt) {
+      console.warn('Speaking call rejected after create',{
+        kind:socket ? 'state_changed' : 'sideband_unavailable',phase:current.control.phase,
+      });
       socket?.close();
       const alreadyReplacing=current.control.phase==='replacing' && current.control.providerId===answer.id;
       if (!alreadyReplacing) {

@@ -4,8 +4,17 @@ import { ApiError } from '../api-error';
 import { privateHeaders } from '../lesson-v2/route-helpers';
 import { readBoundedText } from '../mcp/body';
 
+// Match the other local Wrangler auth routes: an unread rejected POST can poison the next request.
+export async function drainLocalSpeakingRequest(request:Request) {
+  if (env.ENVIRONMENT==='local' && env.APP_ENV==='local' && !request.bodyUsed)
+    await request.arrayBuffer().catch(()=>{});
+}
+
 export async function parseSpeakingRequest<T>(request:Request,schema:z.ZodType<T>) {
-  if (request.headers.get('origin')!==new URL(request.url).origin) throw new ApiError(403,'Nguồn yêu cầu không hợp lệ.');
+  if (request.headers.get('origin')!==new URL(request.url).origin) {
+    await drainLocalSpeakingRequest(request);
+    throw new ApiError(403,'Nguồn yêu cầu không hợp lệ.');
+  }
   const text=await readBoundedText(request,20_480);
   if (text===null) throw new ApiError(413,'Gói kết nối quá lớn.');
   let value:unknown;

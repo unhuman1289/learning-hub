@@ -8,7 +8,7 @@ const liveAnswer=z.object({
   transport:z.object({type:z.literal('webrtc'),sdp:z.string().min(20).max(16_384)}),
 });
 
-type CreateFailure = 'transport' | 'http' | 'invalid_json' | 'invalid_answer';
+type CreateFailure = 'timeout' | 'transport' | 'http' | 'invalid_json' | 'invalid_answer';
 
 export class LiveCreateError extends Error {
   readonly uncertain:boolean;
@@ -51,16 +51,22 @@ export function liveRequest(scenario:SpeakingScenario,offer:string) {
 
 export function liveProvider(apiKey:string,fetcher:typeof fetch=fetch) {
   const authorization={Authorization:'Bearer '+apiKey};
+  // This Worker runtime rejects redirect:'error' before sending. Manual mode
+  // still prevents forwarding the auth header; neither call accepts a 3xx.
   return {
     async create(scenario:SpeakingScenario,offer:string,signal:AbortSignal,traceId?:string) {
       let response:Response;
       try {
-        response=await fetcher(endpoint,{method:'POST',redirect:'error',signal,
+        response=await fetcher(endpoint,{method:'POST',redirect:'manual',signal,
           headers:{...authorization,'Content-Type':'application/json',...(traceId && {'X-Client-Request-Id':traceId})},body:JSON.stringify(liveRequest(scenario,offer))});
       } catch {
-        throw new LiveCreateError(true);
+        throw new LiveCreateError(true,undefined,signal.aborted ? 'timeout' : 'transport');
       }
-      if (!response.ok) throw new LiveCreateError(response.status>=500 || response.status===408,undefined,'http',response.status);
+      if (!response.ok) {
+        const {status}=response;
+        // A redirect does not prove that the first endpoint created no session.
+        throw new LiveCreateError((status>=300 && status<400) || status>=500 || status===408,undefined,'http',status);
+      }
       let raw:unknown;
       try { raw=await response.json(); } catch { throw new LiveCreateError(true,undefined,'invalid_json',response.status); }
       const verified=liveAnswer.safeParse(raw);
@@ -72,12 +78,19 @@ export function liveProvider(apiKey:string,fetcher:typeof fetch=fetch) {
     },
     async attach(id:string,signal:AbortSignal) {
       if (!providerIdPattern.test(id)) return null;
+      const began=performance.now();
+      const elapsedMs=()=>Math.round(performance.now()-began);
       try {
-        const response=await fetcher(endpoint+'/'+id+'/attach',{redirect:'error',signal,headers:{...authorization,Upgrade:'websocket'}});
+        const response=await fetcher(endpoint+'/'+id+'/attach',{redirect:'manual',signal,headers:{...authorization,Upgrade:'websocket'}});
         const socket=response.webSocket;
-        if (!socket) return null;
-        return socket;
-      } catch { return null; }
+        if (response.status===101 && socket) return socket;
+        console.warn('Speaking sideband upgrade failed',{
+          kind:response.status===101 ? 'missing_socket' : 'http',status:response.status,elapsedMs:elapsedMs(),
+        });
+      } catch {
+        console.warn('Speaking sideband upgrade failed',{kind:signal.aborted ? 'timeout' : 'transport',elapsedMs:elapsedMs()});
+      }
+      return null;
     },
     hangup(id:string,signal:AbortSignal,socket:WebSocket|null=null) {
       // The HTTP hangup endpoint ends SIP calls, not these Live WebRTC sessions.

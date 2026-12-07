@@ -64,7 +64,7 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
     {call.phase==="ready" && <div className="space-y-3">
       <label className="flex min-h-11 items-start gap-3 leading-6">
         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={event=>setConsent(event.target.checked)} />
-        <span>Tôi đồng ý bật mic và gửi âm thanh tới OpenAI. Bột là giọng AI. Chỉ lưu nhận xét, không lưu âm thanh hay phụ đề.</span>
+        <span>Tôi đồng ý bật mic và gửi âm thanh tới OpenAI. Bột là giọng AI. Theo chính sách lưu giữ mặc định, OpenAI có thể giữ nội dung trong nhật ký an toàn tối đa 30 ngày. Chỉ luyện hội thoại giả định; không nói thông tin riêng tư hoặc dữ liệu bệnh nhân. Phòng học lưu nhận xét, không ghi âm hay lưu toàn bộ bản chép lời.</span>
       </label>
       {checking || (!previous && !previousError) ? <p role="status">Đang kiểm tra cuộc gọi cũ…</p>
         : previousError ? <div className="space-y-2">
@@ -162,6 +162,6 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
       <p className="whitespace-pre-line">{call.result.feedback}</p>
       <p className="text-sm text-muted">{call.result.completedAssignment ? "Đã lưu nhận xét và hoàn thành bài Nói." : "Đã lưu nhận xét."}</p>
     </div>}
-    {!inCall && !previous?.pending && call.error && <p className="mt-3 text-brick" role="alert">{call.error}</p>}
+    {!inCall && call.error && <p className="mt-3 text-brick" role="alert">{call.error}</p>}
   </section>;
 }

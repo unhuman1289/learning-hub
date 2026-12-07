@@ -4,7 +4,7 @@ import { berlinDay } from '../daily-policy.ts';
 import { randomId, sha256Hex } from '../hash.ts';
 import { speakingScenario } from '../contracts/language-plan.ts';
 import { readSpeakingAssignment } from '../lesson-v2/language-assignments.ts';
-import { localeForSpeaking, practiceTopic, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
+import { localeForSpeaking, practiceTopic, speakingConsentVersion, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
 import { speakingDeadlineMs } from './control.ts';
 
@@ -17,7 +17,7 @@ export type SpeakingBindings = {
 type Quota = {owner:number;total:number};
 export type StoredCall = {
   id:string; learner_id:string; subject_id:string; assignment_id:string|null; request_id:string; request_hash:string; scenario:string;
-  started_at:number; deadline_at:number; abandoned_at:number|null; status:'open'|'closed'|'uncertain';
+  started_at:number; deadline_at:number; abandoned_at:number|null; consent_version:number; status:'open'|'closed'|'uncertain';
 };
 
 // Enable live traffic only after verifying household safeguards and ZDR for this endpoint and project.
@@ -62,6 +62,7 @@ export function findExpiredOpenCall(db:EvidenceDb,learner:string,now:number) {
 export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learner:string,input:StartSpeakingInput,now:number) {
   const quota=speakingQuota(env);
   if (!quota) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
+  if (input.consentVersion!==speakingConsentVersion) throw new ApiError(400,'Cần đồng ý với thông báo quyền riêng tư hiện tại.');
   const notebook=await resolveSpeakingNotebook(db,learner,input.subjectId);
   const requestHash=await sha256Hex(JSON.stringify([input.subjectId,input.assignmentId,input.consentVersion]));
   const findReplay=async()=>{

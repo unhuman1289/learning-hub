@@ -12,13 +12,14 @@ for (const locale of ['de-DE','zh-CN']) {
     const briefing='/api/speaking/'+assignmentId;
     const requests=[];
     let pendingChecks=0;
+    let failedStart=false;
     let releaseTail;
     const waitForEnd=new Promise(resolve=>{releaseTail=resolve;});
     await page.exposeFunction('syntheticSpeakingResponse',async (pathname,command)=>{
       if (pathname==='/api/speaking/calls/pending' && !command) {
         pendingChecks++;
         if (!mandarin && pendingChecks===1) return {status:503,body:{error:'Synthetic disconnect'}};
-        return {pending:false};
+        return failedStart ? {pending:true,uncertain:true,canClose:false} : {pending:false};
       }
       if (command) requests.push(command);
       const now=Date.now();
@@ -26,7 +27,11 @@ for (const locale of ['de-DE','zh-CN']) {
       if (pathname==='/api/speaking/calls') {
         expect(command.assignmentId).toBe(assignmentId);
         expect(command.requestId).toMatch(/^[a-f0-9-]{36}$/);
-        expect(command.consentVersion).toBe(1);
+        expect(command.consentVersion).toBe(2);
+        if (!mandarin && requests.filter(item=>item.offer).length===1) {
+          failedStart=true;
+          return {status:503,body:{error:'Chưa kết nối được cuộc gọi.'}};
+        }
         return {...core,phase:'active',answer:'synthetic-sdp'};
       }
       if (command?.action==='playback') {
@@ -102,7 +107,7 @@ for (const locale of ['de-DE','zh-CN']) {
     expect(saved.scenario.locale).toBe(locale);
     expect(saved.callAvailable).toBe(true);
     const startBody={requestId:crypto.randomUUID(),subjectId:saved.subjectId,assignmentId,
-      consentVersion:1,offer:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'};
+      consentVersion:2,offer:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'};
     const realCalls='/api/speaking/calls';
     expect((await page.request.post(realCalls,{data:startBody,headers:{Origin:'https://synthetic.invalid'}})).status()).toBe(403);
     expect((await page.request.post(realCalls,{data:{...startBody,consentVersion:0},headers:{Origin:baseURL}})).status()).toBe(400);
@@ -136,6 +141,18 @@ for (const locale of ['de-DE','zh-CN']) {
       expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
       expect(requests).toHaveLength(0);
       await page.evaluate(()=>{delete document.hidden;window.__deferMic=false;window.__fakeMic.stopped=false;});
+    }
+    if (!mandarin) {
+      await start.click();
+      await expect(page.getByText('Chưa xác nhận được cuộc gọi cũ đã đóng.',{exact:false})).toBeVisible();
+      await expect(page.getByRole('alert')).toHaveText('Chưa kết nối được cuộc gọi.');
+      await expect(start).toHaveCount(0);
+      expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
+      expect(requests.filter(item=>item.offer)).toHaveLength(1);
+      failedStart=false;
+      await page.getByRole('button',{name:'Kiểm tra lại',exact:true}).click();
+      await expect(start).toBeEnabled();
+      await page.evaluate(()=>{window.__fakeMic.stopped=false;});
     }
     await start.click();
     await expect(page.getByRole('button',{name:'Kết thúc',exact:true})).toBeVisible();
@@ -212,7 +229,7 @@ test('the real Worker scopes DE and ZH calls to their owners and saves one resul
   const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
   for (const [owner,subjectId,assignmentId] of [['demo-adult','sub_88888888888888888888',assigned],['demo-ech',topic,mandarinAssignment]]) {
     const requestId=crypto.randomUUID();
-    const payload={subjectId,requestId,assignmentId,offer,consentVersion:1};
+    const payload={subjectId,requestId,assignmentId,offer,consentVersion:2};
     const attempt=(data,headers=origin)=>request.post(calls,{headers,data});
     await select('demo-admin');
     expect((await request.get('/api/admin/family')).status()).toBe(403);

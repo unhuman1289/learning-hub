@@ -248,7 +248,7 @@ test('API Worker giữ quyền và lưu kết quả tự chọn cho hai sổ cũ
   const post=async(path,data)=>request.post(path,{headers,data});
   const topic=subject=>request.get('/api/speaking/topic?subject='+subject);
   const book=subject=>request.get('/api/subjects/'+subject+'?view=book');
-  const start=subjectId=>post('/api/speaking/calls',{subjectId,assignmentId:null,consentVersion:1,
+  const start=subjectId=>post('/api/speaking/calls',{subjectId,assignmentId:null,consentVersion:2,
     requestId:crypto.randomUUID(),offer:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'});
   await select('demo-ech');
   expect((await (await book(echGerman)).json()).book).toMatchObject({speakingAvailable:true,speakingNotebook:true});

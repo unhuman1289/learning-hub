@@ -2,6 +2,7 @@
 
 import { useCallback,useEffect,useRef,useState } from "react";
 import { apiJson } from "./api";
+import { speakingConsentVersion } from "../../lib/speaking/contracts";
 import { captionLines, type AudioWindow, type readCaption } from "../../lib/speaking/evidence";
 
 export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string};
@@ -250,7 +251,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       const requestedAt=performance.now();
       const saved=reconnect && last
         ? await apiJson<CallSession>(callUrl+"/"+last.id,{method:"POST",json:{action:"reconnect",generation:last.generation,offer}})
-        : await apiJson<CallSession>(callUrl,{method:"POST",json:{requestId:intent.current,subjectId,assignmentId,consentVersion:1,offer}});
+        : await apiJson<CallSession>(callUrl,{method:"POST",json:{requestId:intent.current,subjectId,assignmentId,consentVersion:speakingConsentVersion,offer}});
       if (operation.current!==turn) {
         void apiJson(callUrl+"/"+saved.id,{method:"POST",json:{action:"end"},keepalive:true}).catch(()=>{});
         return;

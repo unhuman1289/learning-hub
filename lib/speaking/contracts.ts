@@ -3,7 +3,7 @@ import { speakingScenario } from '../contracts/language-plan.ts';
 
 export type SpeakingScenario = z.infer<typeof speakingScenario>;
 export type SpeakingLocale = SpeakingScenario['locale'];
-export const speakingConsentVersion = 1;
+export const speakingConsentVersion = 2;
 export const speakingCallId = /^sp_[a-f0-9]{20}$/;
 
 const offer = z.string().min(20).max(16_384).refine(value =>
