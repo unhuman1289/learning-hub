@@ -146,15 +146,16 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
         recall.hints.length || recall.input === 'long' || recall.attachment !== 'none' || !recall.estMinutes || recall.estMinutes > 2 ||
         validated.estMinutes - recall.estMinutes < 5 ||
         validated.items.at(-1)?.id !== recall.id || (entry.skill === 'listen' && !recall.audio) ||
-        !last || !['check','independent','output'].includes(last.stage) || last.itemIds.at(-1) !== recall.id ||
-        !(validated.sheet || validated.knowledge.length || validated.sections.some(section => section.text.trim()))) {
+        last?.stage !== 'independent' || last.itemIds.at(-1) !== recall.id ||
+        validated.template !== 'skill' || !validated.sheet ||
+        !validated.stages.slice(0, validated.stages.indexOf(last)).some(stage => stage.stage === 'sheet')) {
         issue(path+'/recallItemId','language_recall','Câu ôn cuối cần kỹ năng đúng hạn, ngữ liệu hướng dẫn và tối đa 2 phút tự làm.');
         continue;
       }
       const current = await dueLanguageRecall(db, job.learner_id, subject.subjectId, job.learning_day, [target.lane]);
       if (current?.skillId !== target.skillId) throw new DailyContextChanged();
       guards.push(guardLanguageRecall(db, job.learner_id, subject.subjectId, job.learning_day, target, job.id, token));
-      validated = { ...validated, why: ('Học kỹ năng mới rồi tự ôn một câu đến hạn. ' + validated.why).slice(0, 400) };
+      validated = { ...validated, why: ('Có một câu tự ôn kỹ năng đến hạn ở cuối bài. ' + validated.why).slice(0, 400) };
     }
     const refs = [...validated.targetSkills,...validated.items.flatMap(item=>[
       ...item.skills,...(item.rubric ?? []).flatMap(criterion=>criterion.skill ? [criterion.skill] : []),

@@ -101,8 +101,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     const maxMinutes = Math.max(0, Math.min(DAILY_LESSON_MINUTES, target));
     const lanes = await readLanguageLanes(db,job.learner_id,subjectId,job.learning_day,enabled,earlierPrimary);
     const recallTarget = maxMinutes > 5 ? await dueLanguageRecall(db, job.learner_id, subjectId, job.learning_day,
-      lanes.flatMap(lane => lane.available && lane.skill !== 'speak' ? [lane.skill] : [])) : null;
-    context.planningGuidance += " Dạy kỹ năng mới bằng phần giải thích hoặc ngữ liệu trước khi kiểm tra. Nếu có recallTarget và còn thời gian, có thể thêm đúng một câu ôn cuối bài, tối đa 2 phút, không có gợi ý; đánh dấu recallItemId và giải thích mục đích ôn.";
+      lanes.flatMap(lane => lane.available && (lane.skill === 'write' || lane.skill === 'listen') ? [lane.skill] : [])) : null;
     context.languagePlan = {
       protocol:1,subjectId,targetLanguage,cutoff:cutoffFor(job.learning_day),
       maxMinutes,listeningLocale,speakingLocale,readingSources,lanes,

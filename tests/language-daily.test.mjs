@@ -6,6 +6,7 @@ import { enqueue, queueDaily, queuePreparedDaily } from '../lib/ai-jobs/queue.ts
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { applyPreparedDaily, applyResult } from '../lib/ai-jobs/result.ts';
 import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
+import { submitLesson } from '../lib/evidence/submit.ts';
 import { beginDailyCron, finishDailyCron, reconcileDailyCron } from '../lib/ai-jobs/daily-journal.ts';
 import { collectAlerts, sendPendingNightlyAlertDigest } from '../lib/alerts.ts';
 import { requestLanguagePlan, readRequestedLanguagePlan } from '../lib/ai-jobs/request-language-plan.ts';
@@ -108,16 +109,19 @@ test('ordinary Xin bài shares the automatic guard and day identity, including a
 });
 
 test('a language reader can add one short verified due recall, preserving the original grade', async t => {
+  const prompt = readFileSync(new URL('../integrations/runner-prompts/plan-request.md',import.meta.url),'utf8');
+  assert.match(prompt,/recallTarget.*independent.*Bỏ qua `recallItemId` khi thiếu đích ôn/);
   const db = setup(t);
-  const previous = await insertLessonV2(db, { learnerId: learner, subjectId: subject, day: yesterday, lesson: lessonPackage(germanLesson) });
-  const stamp = '2026-03-28T15:00:00Z';
-  db.sqlite.prepare("UPDATE learning_lessons SET language_skill='read',completed_at=? WHERE id=?").run(stamp, previous);
+  const priorDay = '2026-03-26';
+  const previous = await insertLessonV2(db, { learnerId: learner, subjectId: subject, day: priorDay, lesson: lessonPackage(germanLesson) });
+  const stamp = priorDay + 'T15:00:00Z';
+  db.sqlite.prepare("UPDATE learning_lessons SET language_skill='listen',completed_at=? WHERE id=?").run(stamp, previous);
   db.sqlite.prepare("UPDATE lesson_items SET stage='independent' WHERE lesson_id=? AND item_id='i1'").run(previous);
   db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,client_submission_id,request_hash,status,created_at)
     VALUES('prior-sub',?,?,'prior','h','graded',?)`).run(learner, previous, stamp);
-  db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,answer,support,context,status,current_grade_id,day,created_at)
-    VALUES('prior-try','prior-sub',?,?,'i1',?,json_array(?),'recall',1,'x','none','lesson','graded','prior-grade',?,?)`)
-    .run(learner, previous, subject, skill, yesterday, stamp);
+  db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,answer,support,context,status,current_grade_id,day,created_at,stimulus)
+    VALUES('prior-try','prior-sub',?,?,'i1',?,json_array(?),'recall',1,'x','none','lesson','graded','prior-grade',?,?,'audio')`)
+    .run(learner, previous, subject, skill, priorDay, stamp);
   db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
     VALUES('prior-grade','prior-try','auto','correct',1,'saved',?)`).run(stamp);
   db.sqlite.prepare(`INSERT INTO skill_states(skill_id,learner_id,subject_id,mastery,mastery_ceiling,dim_knowledge,dim_recognition,
@@ -125,16 +129,26 @@ test('a language reader can add one short verified due recall, preserving the or
     VALUES(?,?,?,'demonstrated','demonstrated',3,3,3,3,1,'h','x',?,?)`).run(skill, learner, subject, stamp, day);
   const grade = () => db.sqlite.prepare("SELECT * FROM grades WHERE id='prior-grade'").get();
   const original = grade();
-  const {job,lease,context} = await start(db);
-  assert.deepEqual(context.languagePlan.recallTarget,{lane:'read',skillId:skill});
-  const entry = reading();
+  const {job,lease,context} = await start(db,{...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices});
+  assert.deepEqual(context.languagePlan.recallTarget,{lane:'listen',skillId:skill});
+  const read = reading();
+  read.recallItemId = read.lesson.items.at(-1).id;
+  assert.ok((await applyResult(db,client,job.id,lease.leaseToken,result(context,[read]),true,now)).errors
+    .some(error=>error.code==='language_recall'));
+  const entry = listening();
   const items = entry.lesson.items;
+  items.push(items.shift());
   const recall = items.at(-1);
-  Object.assign(recall,{activity:'recall',input:'short',attachment:'none',hints:[],estMinutes:2});
+  entry.lesson.stages[0].itemIds = ['i2'];
+  entry.lesson.stages.unshift({stage:'sheet',itemIds:[]});
+  entry.lesson.stages.find(stage=>stage.stage==='independent').itemIds.push(recall.id);
+  Object.assign(recall,{activity:'recall',attachment:'none',hints:[],estMinutes:2});
   for (const item of items.slice(0,-1)) item.estMinutes = 3;
   entry.lesson.estMinutes = items.reduce((total,item)=>total+item.estMinutes,0);
   entry.recallItemId = recall.id;
-  const apply = dry => applyResult(db,client,job.id,lease.leaseToken,result(context,[entry]),dry,now);
+  await seedCachedVoices(db,job,context,entry);
+  const bucket = {head:async()=>({size:512})};
+  const apply = dry => applyResult(db,client,job.id,lease.leaseToken,result(context,[entry]),dry,now,undefined,bucket);
   recall.hints = ['Gợi ý'];
   const hinted = await apply(true);
   assert.ok(hinted.errors.some(error=>error.code==='language_recall'),JSON.stringify(hinted));
@@ -147,8 +161,17 @@ test('a language reader can add one short verified due recall, preserving the or
   db.sqlite.prepare('UPDATE skill_states SET next_review_day=? WHERE skill_id=?').run(day,skill);
   const saved = await apply(false);
   assert.equal(saved.status,200,JSON.stringify(saved));
+  const stored = db.sqlite.prepare("SELECT id,reason FROM learning_lessons WHERE origin_job_id=?").get(job.id);
+  assert.match(stored.reason,/tự ôn kỹ năng đến hạn/);
+  assert.equal(db.sqlite.prepare("SELECT stage FROM lesson_items WHERE lesson_id=? AND item_id=?").get(stored.id,recall.id).stage,'independent');
+  db.sqlite.prepare("UPDATE learning_lessons SET listen_log=? WHERE id=?").run(JSON.stringify({[recall.id]:1}),stored.id);
+  const submission = await submitLesson(db,learner,stored.id,{
+    clientSubmissionId:'answer-due-recall',draftRevision:0,answers:{[recall.id]:{answer:'b'}},
+  },now);
+  assert.equal(submission.attempts[0].result,'correct');
+  assert.equal(submission.attempts[0].support,'none');
+  assert.ok(db.sqlite.prepare('SELECT next_review_day FROM skill_states WHERE skill_id=?').get(skill).next_review_day > day);
   assert.deepEqual(grade(),original);
-  assert.match(db.sqlite.prepare("SELECT reason FROM learning_lessons WHERE origin_job_id=?").get(job.id).reason,/tự ôn một câu/);
 });
 async function seedCachedVoices(db,job,context,entry) {
   const voice=context.tts.voices['de-DE'];

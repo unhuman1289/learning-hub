@@ -67,6 +67,8 @@ Mỗi sổ, theo thứ tự ưu tiên:
 
 **Yêu cầu của phụ huynh** (`school_topic`, `note`, `extra_practice`) được ưu tiên trong giới hạn của sổ.
 
+**Bài theo kỹ năng ngôn ngữ.** Cho người học tiếp cận ngữ liệu hoặc phiếu hướng dẫn trước phần kiểm tra kiến thức mới. Nếu một kỹ năng cũ thật sự đến hạn, liên quan và còn thời gian, mỗi kế hoạch ngày của sổ có thể thêm một câu tự ôn ở cuối bài Viết hoặc Nghe dùng khuôn `skill`. Câu ở cuối giai đoạn `independent`, dùng đúng kỹ năng được cấp trong `recallTarget`, tối đa hai phút, trả lời ngắn hoặc theo dạng đóng, không gợi ý hoặc tệp đính kèm. Bài Nghe cần âm thanh cho câu ôn. Bỏ qua mục `recallItemId` khi thiếu đích ôn, thiếu ngữ liệu hoặc thời gian, hoặc khi khuôn bài không có giai đoạn tự làm. Bài Đọc giữ nguyên khuôn `reading`.
+
 ## 3. Bốn cấp: tập trung → xen kẽ → kết nối → tổng hợp
 
 | Cấp | Cách học | Khi nào | Loại bài | Điều kiện server kiểm |
