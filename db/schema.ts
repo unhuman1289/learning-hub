@@ -80,6 +80,7 @@ export const subjects = sqliteTable('subjects', {
  sensitivity:text('sensitivity').notNull().default('normal'),goal:text('goal').notNull().default(''),level:text('level').notNull().default(''),
  curriculum:text('curriculum').notNull().default(''),openingBrief:text('opening_brief'),limits:text('limits').notNull(),weight:integer('weight').notNull().default(3),
  setupProtocol:integer('setup_protocol').notNull().default(1),openingTitle:text('opening_title'),
+ openingProtocol:integer('opening_protocol').notNull().default(0),
  learningPurpose:text('learning_purpose',{enum:['knowledge','language']}),targetLanguage:text('target_language'),
  status:text('status').notNull().default('setup'),aiEnabled:integer('ai_enabled').notNull().default(0),legacyTrack:text('legacy_track'),
  progressSummary:text('progress_summary').notNull().default(''),progressUpdatedAt:text('progress_updated_at'),revision:integer('revision').notNull().default(0),
@@ -137,3 +138,9 @@ export const languageJourneySteps = sqliteTable('language_journey_steps', {
   label:text('label').notNull(),optional:integer('optional',{mode:'boolean'}).notNull(),
   deferredAt:text('deferred_at'),revision:integer('revision').notNull().default(0),
 },table=>[primaryKey({columns:[table.journeyId,table.ordinal]})]);
+
+export const goalAssignments = sqliteTable('goal_assignments', {
+ lessonId:text('lesson_id').primaryKey().notNull().references(()=>dailyLessons.id,{onDelete:'cascade'}),
+ learnerId:text('learner_id').notNull(),subjectId:text('subject_id').notNull().references(()=>subjects.id),
+ jobId:text('job_id').notNull().unique(),metadata:text('metadata').notNull(),metadataHash:text('metadata_hash').notNull(),
+});

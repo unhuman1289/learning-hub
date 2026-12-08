@@ -1,0 +1,30 @@
+import { z } from 'zod/v4';
+
+export const goalAssignmentCapability = 'goal-assignment-v1';
+const id = z.string().regex(/^[a-zA-Z0-9_:-]{1,120}$/);
+const brief = (max: number) => z.string().trim().min(1).max(max);
+const modality = z.enum(['domain', 'read', 'write', 'listen']);
+
+export const goalAssignmentMetadata = z.strictObject({
+  protocol: z.literal(1),
+  situation: brief(500),
+  objective: brief(300),
+  output: brief(250),
+  sourceIds: z.array(id).max(6),
+  steps: z.array(z.strictObject({
+    id: z.string().regex(/^[a-z0-9-]{1,32}$/),
+    label: brief(100),
+    reason: brief(160),
+    items: z.array(z.strictObject({id, skill: id, modality})).min(1).max(25),
+  })).min(1).max(8),
+});
+
+export const goalAssignmentContext = z.strictObject({
+  protocol: z.literal(1),
+  cutoffPolicy: z.enum(['completion', 'submission']),
+  maxMinutes: z.number().int().min(1).max(120),
+  listeningLanguages: z.array(z.enum(['de', 'en', 'zh', 'vi'])).max(4),
+});
+
+export const goalAssignmentResult = z.strictObject({ protocol: z.literal(1), scenario: goalAssignmentMetadata.nullable() });
+export type GoalAssignmentMetadata = z.infer<typeof goalAssignmentMetadata>;
