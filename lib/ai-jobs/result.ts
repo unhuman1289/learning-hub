@@ -2,7 +2,7 @@ import { isClassifiedOpening } from '../subjects/intent.ts';
 import { latestPendingAttemptSql } from './assessment-status.ts';
 import { berlinDay } from '../daily-policy.ts';
 import {checkCoverage} from '../roadmap/coverage.ts';
-import {jobGapStatements} from '../knowledge/service.ts';
+import {assertJobKnowledgeScope, JobKnowledgeChanged, jobKnowledgeAllowedSql, jobGapStatements} from '../knowledge/service.ts';
 import { estimateCost } from './cost.ts';
 import { planResult, assessResult, type PlanContext, type AssessContext } from '../contracts/ai-common.ts';
 import type { Job } from './context/common.ts';
@@ -48,6 +48,7 @@ export async function applyResult(
     if (job.result_hash !== hash) throw new ApiError(409, 'Job đã hoàn tất với kết quả khác.');
     return { status: 200, outcome: JSON.parse(job.outcome!), replayed: true };
   }
+  await assertJobKnowledgeScope(db,job);
   const preparingDaily = !internalPreparedJob && job.kind === 'plan' && job.purpose === 'daily' && (job.ref_id || job.journey_version===1) && job.learning_day > berlinDay(now);
   const checkDailyContext = job.kind === 'plan' && job.purpose === 'daily' &&
     (preparingDaily || internalPreparedJob || options.checkDailyContext || job.language_plan === 1 || goalAssignment);
@@ -157,7 +158,7 @@ export async function applyResult(
     }
     const saved = await db.prepare(`INSERT OR IGNORE INTO prepared_daily_plans(job_id,result,result_hash,created_at)
       SELECT id,?,?,? FROM ai_jobs WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>?
-        AND apply_token IS NULL AND ${dailyGuard.sql}`)
+        AND apply_token IS NULL AND ${jobKnowledgeAllowedSql} AND ${dailyGuard.sql}`)
       .bind(JSON.stringify(input), hash, now.toISOString(), id, job.lease_token_sha256, now.toISOString(), now.toISOString(),
         ...dailyGuard.bindings).run();
     if (!saved.meta.changes) {
@@ -171,6 +172,7 @@ export async function applyResult(
         if (finished.result_hash !== hash) throw new ApiError(409, 'Job đã hoàn tất với kết quả khác.');
         return { status: 200, outcome: JSON.parse(finished.outcome), replayed: true };
       }
+      await assertJobKnowledgeScope(db,job);
       await assertDailyContext(db, job);
       throw new ApiError(409, 'Lease hoặc dữ liệu vừa thay đổi; đọc lại job.');
     }
@@ -212,10 +214,10 @@ export async function applyResult(
   const guardDailyClaim = checkDailyContext || validNoop;
   const claim = internalPreparedJob
     ? db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND expires_at>? AND apply_token IS NULL
-        AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?) AND ${dailyGuard.sql}`)
+        AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?) AND ${jobKnowledgeAllowedSql} AND ${dailyGuard.sql}`)
       .bind(token, id, now.toISOString(), hash, ...dailyGuard.bindings)
     : db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>? AND apply_token IS NULL
-        AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)
+        AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id) AND ${jobKnowledgeAllowedSql}
         ${guardDailyClaim ? 'AND ' + dailyGuard.sql : ''}`)
       .bind(token, id, job.lease_token_sha256, now.toISOString(), now.toISOString(), ...(guardDailyClaim ? dailyGuard.bindings : []));
   let outcomeSql: string, outcomeParams: unknown[];
@@ -326,6 +328,7 @@ export async function applyResult(
     return { status: 200, outcome: { prepared: true }, replayed: true };
   }
   if (!(saved && ['succeeded','failed','cancelled'].includes(saved.status) && saved.outcome) || saved.result_hash !== hash) {
+    await assertJobKnowledgeScope(db,job);
     if (checkDailyContext && (saved?.status === 'leased' || saved?.status === 'prepared')) await assertDailyContext(db, job);
     throw new ApiError(409, 'Lease hoặc dữ liệu vừa thay đổi; đọc lại job trước khi thử.');
   }
@@ -376,7 +379,7 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
       ]);
       if (applied.status === 422) failed++;
     } catch (error) {
-      if (error instanceof DailyContextChanged) {
+      if (error instanceof DailyContextChanged || error instanceof JobKnowledgeChanged) {
         if (job.language_plan === 1) {
           await finishStalePreparedDaily(db,job,job.prepared_hash,now);
           continue;

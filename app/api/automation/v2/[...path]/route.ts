@@ -1,3 +1,4 @@
+import { assertJobKnowledgeScope } from '../../../../../lib/knowledge/service';
 import { languageJourneyCapability, languageScenarioCapability, languagePlanCapability } from '../../../../../lib/contracts/language-plan';
 import { goalAssignmentCapability } from '../../../../../lib/contracts/goal-assignment';
 import { notebookIntentCapability } from '../../../../../lib/subjects/intent';
@@ -155,7 +156,10 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
       return Response.json(await uploadAudio(db, env.UPLOADS, req, job, path[3],
         () => leasedJob(db, client, id, token)), { headers });
     }
-    if (action === 'context' && req.method === 'GET') return Response.json(JSON.parse(job.context_snapshot!), { headers });
+    if (action === 'context' && req.method === 'GET') {
+      await assertJobKnowledgeScope(db,job);
+      return Response.json(JSON.parse(job.context_snapshot!), { headers });
+    }
     if (action === 'fail' && req.method === 'POST') {
       const input = z
         .object({ error: z.string().min(1).max(1000), retryable: z.boolean() })

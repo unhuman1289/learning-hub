@@ -7,10 +7,11 @@ import { lessonSource } from '../contracts/lesson-items.ts';
 
 export type KnowledgePrincipal = { clientId: string };
 type Version = { seq: number; id: string; status: string; parent_seq: number | null; created_by: string; created_at: string };
-const lineage = `WITH RECURSIVE lineage(seq) AS (
-  SELECT seq FROM knowledge_versions WHERE seq=?
+const lineageSql = (versionFilter:string) => `WITH RECURSIVE lineage(seq) AS (
+  SELECT seq FROM knowledge_versions WHERE ${versionFilter}
   UNION ALL SELECT v.parent_seq FROM knowledge_versions v JOIN lineage l ON l.seq=v.seq WHERE v.parent_seq IS NOT NULL
 )`;
+const lineage = lineageSql('seq=?');
 const visibleSource = `s.added_seq IN (SELECT seq FROM lineage)
   AND NOT EXISTS (SELECT 1 FROM knowledge_changes c JOIN lineage v ON v.seq=c.version_seq
     WHERE c.action IN ('deprecate','update_source') AND c.target_id=s.id)`;
@@ -18,6 +19,35 @@ const visibleNote = `n.added_seq IN (SELECT seq FROM lineage)
   AND (n.removed_seq IS NULL OR n.removed_seq NOT IN (SELECT seq FROM lineage))`;
 const visibleLink = `l.added_seq IN (SELECT seq FROM lineage)
   AND (l.removed_seq IS NULL OR l.removed_seq NOT IN (SELECT seq FROM lineage))`;
+// A notebook link cannot grant topic-wide access. Explicit topic-only links are shared with normal notebooks.
+export const notebookLink = (subject:string, link:string) => `(${link}.subject_id=${subject}.id OR
+  (${link}.subject_id IS NULL AND ${subject}.sensitivity='normal' AND ${link}.topic_key=${subject}.topic_key))`;
+
+// Used within the same SQL statement that reserves a provider call or claims an apply.
+export const jobKnowledgeAllowedSql = `NOT EXISTS(
+  ${lineageSql("status='active'")}
+  SELECT 1 FROM json_each(ai_jobs.context_snapshot,'$.knowledge.notes') note
+  WHERE NOT EXISTS(
+    SELECT 1 FROM subjects subject
+    JOIN knowledge_notes n ON n.id=json_extract(note.value,'$.id')
+    JOIN knowledge_sources s ON s.id=n.source_id AND s.id=json_extract(note.value,'$.sourceId')
+    WHERE subject.id=coalesce(ai_jobs.subject_id,
+      CASE WHEN ai_jobs.kind='plan' AND json_array_length(ai_jobs.context_snapshot,'$.subjects')=1
+           THEN json_extract(ai_jobs.context_snapshot,'$.subjects[0].subjectId') END)
+      AND subject.learner_id=ai_jobs.learner_id AND ${visibleNote} AND ${visibleSource}
+      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink} AND ${notebookLink('subject','l')})
+  ))`;
+
+export class JobKnowledgeChanged extends ApiError {
+  constructor() {super(409,'Nguồn của công việc đã thay đổi. Đọc lại trạng thái công việc.');}
+}
+
+export async function assertJobKnowledgeScope(db:Db, job:{id:string;context_snapshot:string|null}) {
+  if(!job.context_snapshot || !JSON.parse(job.context_snapshot)?.knowledge?.notes) return;
+  if(!await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND context_snapshot=? AND ${jobKnowledgeAllowedSql}`)
+    .bind(job.id,job.context_snapshot).first()) throw new JobKnowledgeChanged();
+}
+
 const version = (db: Db, id: string) => db.prepare('SELECT * FROM knowledge_versions WHERE id=?').bind(id).first<Version>();
 const active = (db: Db) => db.prepare("SELECT * FROM knowledge_versions WHERE status='active'").bind().first<Version>();
 const conflict = (message: string) => new ApiError(409, message);
@@ -56,27 +86,29 @@ async function replay(db: Db, principal: KnowledgePrincipal, key: string, value:
   return { hash, target: row?.target_id };
 }
 
-export async function scoreNotes(db: Db, query: string, subjectId: string|null, seq: number, k: number, topicKey?:string) {
+export async function scoreNotes(db: Db, query: string, subjectId: string|null, seq: number, k: number, topicKey?:string, learnerId?:string) {
   const keys = terms(query, 32);
   if (!keys.length) return [];
   const { results = [] } = await db.prepare(`${lineage}
     SELECT n.id,n.heading,n.body,s.id AS sourceId,s.url,s.title,s.publisher,s.published_at,s.read_scope,
       sum(t.weight) AS score
     FROM knowledge_terms t JOIN knowledge_notes n ON n.id=t.note_id JOIN knowledge_sources s ON s.id=n.source_id
+    ${learnerId ? 'JOIN subjects subject ON subject.id=? AND subject.learner_id=?' : ''}
     WHERE ${visibleSource} AND ${visibleNote} AND t.term IN (SELECT value FROM json_each(?))
-      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink} AND (l.subject_id=? OR l.topic_key=coalesce(?,(SELECT topic_key FROM subjects WHERE id=?))))
+      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink} AND ${learnerId ? notebookLink('subject','l') : '(l.subject_id=? OR l.topic_key=coalesce(?,(SELECT topic_key FROM subjects WHERE id=?)))'})
     GROUP BY n.id ORDER BY score DESC,s.retrieved_at DESC,n.id LIMIT ?`)
-    .bind(seq, JSON.stringify(keys), subjectId,topicKey??null,subjectId, Math.max(1,Math.min(20,k))).all<{
+    .bind(seq, ...(learnerId ? [subjectId,learnerId] : []), JSON.stringify(keys),
+      ...(learnerId ? [] : [subjectId,topicKey??null,subjectId]), Math.max(1,Math.min(20,k))).all<{
       id: string; heading: string; body: string; sourceId: string; url: string; title: string;
       publisher: string; published_at: string | null; read_scope: string; score: number;
     }>();
   return results;
 }
 
-export async function contextExcerpt(db: Db, {subjectId, query, maxBytes = 4096, forStepIds, missingForStepIds}: {subjectId: string; query: string; maxBytes?: number;forStepIds?:string[];missingForStepIds?:string[]}) {
+export async function contextExcerpt(db: Db, {subjectId, learnerId, query, maxBytes = 4096, forStepIds, missingForStepIds}: {subjectId: string;learnerId?:string; query: string; maxBytes?: number;forStepIds?:string[];missingForStepIds?:string[]}) {
   const current = await active(db);
   if (!current) return missingForStepIds?.length ? {versionSeq:null,notes:[],forStepIds,missingForStepIds} : undefined;
-  const notes = await scoreNotes(db, query, subjectId, current.seq, 6);
+  const notes = await scoreNotes(db, query, subjectId, current.seq, 6,undefined,learnerId);
   const excerpt = { versionSeq: current.seq, notes: [] as typeof notes, ...(forStepIds?.length?{forStepIds}:{}), ...(missingForStepIds?.length?{missingForStepIds}:{}) };
   for (const note of notes) {
     const next = { ...excerpt, notes: [...excerpt.notes, note] };
@@ -93,7 +125,7 @@ export async function readExcerptSources(db:Db, excerpt:{versionSeq:number|null;
     ${currentGoalSubject ? `AND EXISTS(SELECT 1 FROM knowledge_versions WHERE seq=? AND status='active')
       AND EXISTS(SELECT 1 FROM knowledge_notes n JOIN knowledge_links l ON l.note_id=n.id
         JOIN subjects subject ON subject.id=? WHERE n.source_id=s.id AND n.id IN (SELECT value FROM json_each(?))
-        AND (l.subject_id=subject.id OR l.topic_key=subject.topic_key)
+        AND ${notebookLink('subject','l')}
         AND ${visibleNote} AND ${visibleLink})` : ''}
     AND s.id IN (SELECT value FROM json_each(?)) ORDER BY s.id`)
     .bind(excerpt.versionSeq,...(currentGoalSubject ? [excerpt.versionSeq,currentGoalSubject,JSON.stringify(excerpt.notes.map(note=>note.id))] : []),

@@ -1,3 +1,4 @@
+import { assertJobKnowledgeScope, jobKnowledgeAllowedSql } from '../lib/knowledge/service.ts';
 import { Buffer } from 'node:buffer';
 import { consumeCalibration, recoverCalibrationJobs } from './calibration-queue.ts';
 import { answerTutor } from '../lib/tutor/openai.ts';
@@ -169,10 +170,12 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
           ${active.assignment_protocol===1 ? ',assignment_call_serial=openai_calls+1' : ''}
           WHERE id=? AND openai_calls<${openAiCallLimitSql('ai_jobs')}
           AND status='leased' AND lease_token_sha256=? AND ?=1
+          AND ${jobKnowledgeAllowedSql}
           ${openingStillCurrent}
           ${planGuard ? 'AND ' + planGuard.sql : ''}`)
           .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...(planGuard?.bindings ?? [])).run();
         if (!counted.meta.changes) {
+          await assertJobKnowledgeScope(db,active);
           await checkPlan?.();
           const error = new Error('Sổ hoặc quyền chạy vừa thay đổi, hay đã hết số lượt gọi.');
           // No reservation was recorded by this attempt. The fail handler retries
@@ -220,7 +223,10 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       }
       const processed = await processJob({
         attachment: async (_lease: unknown, attachmentId: string) => { const image = photoData.get(attachmentId); if (!image) throw new Error('Ảnh đã hết hạn.'); return image; },
-        context: async () => JSON.parse(active.context_snapshot!),
+        context: async () => {
+          await assertJobKnowledgeScope(db,active);
+          return JSON.parse(active.context_snapshot!);
+        },
         checkPlan,
         heartbeat: async () => heartbeat(db, client, id, token),
         result: async (_lease: unknown, body: unknown, dry: boolean) => {
