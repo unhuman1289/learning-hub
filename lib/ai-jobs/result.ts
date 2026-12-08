@@ -322,6 +322,7 @@ export async function applyResult(
   if (!claimed && saved?.prepared_result_hash) {
     if (saved.prepared_result_hash !== hash) throw new ApiError(409, 'Job đã được soạn với kết quả khác.');
     if (internalPreparedJob) {
+      await assertJobKnowledgeScope(db,job);
       await assertDailyContext(db, job);
       throw new ApiError(409, 'Lượt soạn đang được xử lý; đọc lại job.');
     }

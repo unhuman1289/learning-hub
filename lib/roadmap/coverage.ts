@@ -15,7 +15,7 @@ export async function coverageState(db:EvidenceDb,learnerId:string,subjectId:str
  if(!target.length)return {target,missing:[] as RoadmapStep[]};
  const active=await db.prepare("SELECT seq FROM knowledge_versions WHERE status='active'").bind().first<{seq:number}>();
  if(!active)return {target,missing:target};
- const hits=await Promise.all(target.map(step=>scoreNotes(db,stepQuery(step),subjectId,active.seq,1)));
+ const hits=await Promise.all(target.map(step=>scoreNotes(db,stepQuery(step),subjectId,active.seq,1,undefined,learnerId)));
  return {target,missing:target.filter((_step,i)=>hits[i].length===0)};
 }
 

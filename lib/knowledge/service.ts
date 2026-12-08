@@ -23,18 +23,27 @@ const visibleLink = `l.added_seq IN (SELECT seq FROM lineage)
 export const notebookLink = (subject:string, link:string) => `(${link}.subject_id=${subject}.id OR
   (${link}.subject_id IS NULL AND ${subject}.sensitivity='normal' AND ${link}.topic_key=${subject}.topic_key))`;
 
-// Used within the same SQL statement that reserves a provider call or claims an apply.
+// A roadmap excerpt may replace knowledge.notes without replacing the reading list.
+// Check both dependencies within the same call reservation or result claim.
 export const jobKnowledgeAllowedSql = `NOT EXISTS(
-  ${lineageSql("status='active'")}
-  SELECT 1 FROM json_each(ai_jobs.context_snapshot,'$.knowledge.notes') note
+  ${lineageSql("status='active'")}, dependencies(source_id,note_id,reading) AS (
+    SELECT json_extract(value,'$.sourceId'),json_extract(value,'$.id'),0
+    FROM json_each(ai_jobs.context_snapshot,'$.knowledge.notes')
+    UNION ALL
+    SELECT json_extract(value,'$.id'),NULL,1
+    FROM json_each(ai_jobs.context_snapshot,'$.languagePlan.readingSources')
+  )
+  SELECT 1 FROM dependencies d
   WHERE NOT EXISTS(
     SELECT 1 FROM subjects subject
-    JOIN knowledge_notes n ON n.id=json_extract(note.value,'$.id')
-    JOIN knowledge_sources s ON s.id=n.source_id AND s.id=json_extract(note.value,'$.sourceId')
+    JOIN knowledge_sources s ON s.id=d.source_id
+    JOIN knowledge_notes n ON n.source_id=s.id AND (d.reading=1 OR n.id=d.note_id)
     WHERE subject.id=coalesce(ai_jobs.subject_id,
       CASE WHEN ai_jobs.kind='plan' AND json_array_length(ai_jobs.context_snapshot,'$.subjects')=1
            THEN json_extract(ai_jobs.context_snapshot,'$.subjects[0].subjectId') END)
       AND subject.learner_id=ai_jobs.learner_id AND ${visibleNote} AND ${visibleSource}
+      AND (d.reading=0 OR (subject.id=json_extract(ai_jobs.context_snapshot,'$.languagePlan.subjectId')
+        AND s.read_scope IN ('full','partial')))
       AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink} AND ${notebookLink('subject','l')})
   ))`;
 
@@ -43,7 +52,9 @@ export class JobKnowledgeChanged extends ApiError {
 }
 
 export async function assertJobKnowledgeScope(db:Db, job:{id:string;context_snapshot:string|null}) {
-  if(!job.context_snapshot || !JSON.parse(job.context_snapshot)?.knowledge?.notes) return;
+  if(!job.context_snapshot) return;
+  const context=JSON.parse(job.context_snapshot);
+  if(!context?.knowledge?.notes && !context?.languagePlan?.readingSources) return;
   if(!await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND context_snapshot=? AND ${jobKnowledgeAllowedSql}`)
     .bind(job.id,job.context_snapshot).first()) throw new JobKnowledgeChanged();
 }

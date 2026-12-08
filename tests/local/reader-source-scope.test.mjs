@@ -9,9 +9,9 @@ import {insertLessonV2} from '../../lib/lesson-v2/store.ts';
 import {saveDraft,completeLesson} from '../../lib/lesson-v2/actions.ts';
 import {submitLesson} from '../../lib/evidence/submit.ts';
 import {createDispute} from '../../lib/disputes/service.ts';
-import {enqueue} from '../../lib/ai-jobs/queue.ts';
+import {enqueue,queuePreparedDaily} from '../../lib/ai-jobs/queue.ts';
 import {leaseJobs,readJob} from '../../lib/ai-jobs/lease.ts';
-import {applyResult} from '../../lib/ai-jobs/result.ts';
+import {applyPreparedDaily,applyResult} from '../../lib/ai-jobs/result.ts';
 import {sha256Hex} from '../../lib/hash.ts';
 import {consumeOpenAi} from '../../build/openai-queue.ts';
 
@@ -34,7 +34,7 @@ hooks.deregister();
 const secret='a'.repeat(40);
 const client={id:'scope-fixture',accessClientId:'local-synthetic',keySha256:await sha256Hex(secret),learnerIds:[learner],
   scopes:['jobs:plan','jobs:assess'],purposes:['daily','submission','recheck'],triggers:['scheduled','on_demand','deferred']};
-const config={runner:{name:'scope-fixture',version:'1',model:'synthetic'},capabilities:['lesson-v3','roadmap-v2','adaptive-plan'],max:1};
+const config={runner:{name:'scope-fixture',version:'1',model:'synthetic'},capabilities:['lesson-v3','roadmap-v2','adaptive-plan','language-plan-v1'],max:1};
 const base=JSON.parse(readFileSync(new URL('../../fixtures/contracts/lesson-v2/deutsch-modalverb.json',import.meta.url)));
 const other='sub_05400000000000000009';
 
@@ -70,9 +70,11 @@ async function setup(t, initialScope=subject) {
   return {db,job};
 }
 const notes=context=>context.knowledge?.notes.map(note=>note.body)??[];
-const contextRoute=lease=>automation.GET(new Request('http://localhost/api/automation/v2/jobs/'+lease.jobId+'/context',{
-  headers:{Authorization:'Bearer lhk_'+client.id+'_'+secret,'X-Lease-Token':lease.leaseToken},
-}),{params:Promise.resolve({path:['jobs',lease.jobId,'context']})});
+const jobRoute=(lease,action,body)=>automation[body?'POST':'GET'](new Request('http://localhost/api/automation/v2/jobs/'+lease.jobId+'/'+action,{
+  method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,
+  headers:{Authorization:'Bearer lhk_'+client.id+'_'+secret,'X-Lease-Token':lease.leaseToken,'Content-Type':'application/json'},
+}),{params:Promise.resolve({path:['jobs',lease.jobId,action]})});
+const contextRoute=lease=>jobRoute(lease,'context');
 async function leaseFor(db,job,kinds=['assess']) {
   const [lease]=await leaseJobs(db,client,{...config,kinds,jobId:job.id},'local',now);
   assert.equal(lease.jobId,job.id);
@@ -189,4 +191,147 @@ test('recheck blocks a revoked source and preserves the original grade and dispu
   assert.equal((await readJob(db,dispute.jobId)).outcome,null);
   db.sqlite.prepare("DELETE FROM knowledge_changes WHERE id='fixture-revoke'").run();
   assert.equal((await applyResult(db,client,dispute.jobId,lease.leaseToken,body,false,now)).status,200);
+});
+
+const readingPackage=JSON.parse(readFileSync(new URL('../../fixtures/lessons/reading-d1.json',import.meta.url)));
+const readingMetadata=/reading-only-title|fixture\.example\.test\/reading-only/;
+const yesterday=new Date(now.getTime()-86400000);
+const fixtureSkill='sk_scopeFixture';
+
+async function readingDaily(t,prepared=false) {
+  const {db}=await setup(t);
+  db.sqlite.prepare(`UPDATE subjects SET title='Lesekalender',goal='',learning_purpose='language',target_language='de-DE'
+    WHERE id=?`).run(subject);
+  const seedSource=db.sqlite.prepare(`INSERT INTO knowledge_sources(id,url,title,publisher,source_type,read_scope,retrieved_at,language,added_seq,created_by)
+    VALUES(?,?,?,'Fixture','official_doc','full','2026-03-20T08:00:00Z','de',1,'fixture')`);
+  for(const [id,term,linked] of [['reading-only','lesekalender',subject],['roadmap-only','wegweiser',subject],['foreign-only','auskunft',other]]) {
+    seedSource.run(id,'https://fixture.example.test/'+id,id+'-title');
+    db.sqlite.prepare('INSERT INTO knowledge_notes(id,source_id,heading,body,added_seq) VALUES(?,?,?,?,1)').run(id+'-note',id,term,term);
+    db.sqlite.prepare('INSERT INTO knowledge_terms(note_id,term,weight) VALUES(?,?,5)').run(id+'-note',term);
+    db.sqlite.prepare("INSERT INTO knowledge_links(note_id,subject_id,topic_key,added_seq) VALUES(?,?,'grammar',1)").run(id+'-note',linked);
+  }
+  for(const [index,title] of ['Wegweiser','Auskunft'].entries()) {
+    db.sqlite.prepare(`INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,situation,skill_ids,requires,band,kind,status,origin,created_at,updated_at)
+      VALUES(?,?,?,?,?,'Situation','',?,'[]',1,'new','planned','migration','t','t')`).run('roadmap-'+index,learner,subject,index+1,title,JSON.stringify([fixtureSkill]));
+  }
+  const prior=db.sqlite.prepare("SELECT id FROM learning_lessons WHERE slot='primary'").get().id;
+  db.sqlite.prepare("UPDATE ai_jobs SET learning_day='2026-03-28' WHERE id=(SELECT origin_job_id FROM learning_lessons WHERE id=?)").run(prior);
+  db.sqlite.prepare("UPDATE learning_lessons SET assigned_date='2026-03-28',completed_at=? WHERE id=?").run(yesterday.toISOString(),prior);
+  if(prepared) {
+    t.mock.timers.setTime(yesterday.getTime()+8*3600000);
+    db.setSqlClock(new Date());
+    db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+      VALUES('reading-prior-sub',?,?,'whole-lesson','reading-prior','fixture','graded',?)`).run(learner,prior,yesterday.toISOString());
+  }
+  const job=prepared?await queuePreparedDaily(db,{},learner,prior,new Date()):
+    await enqueue(db,{}, {kind:'plan',purpose:'daily',learnerId:learner,subjectId:subject},now);
+  assert.ok(job?.id);
+  assert.deepEqual({...db.sqlite.prepare('SELECT language_plan,assignment_protocol FROM ai_jobs WHERE id=?').get(job.id)},
+    {language_plan:1,assignment_protocol:0});
+  const delivered=()=>db.sqlite.prepare('SELECT id,payload FROM learning_lessons WHERE origin_job_id=?').all(job.id);
+  return {db,job,delivered};
+}
+
+function readingResult(context) {
+  const items=readingPackage.items.map(item=>({...item,skills:[fixtureSkill],...(item.rubric&&{
+    rubric:item.rubric.map(rule=>({...rule,skill:fixtureSkill})),
+  })}));
+  const lesson={...readingPackage,contract:'lesson-package/3',knowledge:[],kind:'new',sources:[],items,
+    reasonRefs:[fixtureSkill],targetSkills:[fixtureSkill]};
+  return {contract:'plan-result/1',contextHash:context.contextHash,summary:'Kế hoạch đọc thử',subjects:[],explorations:[],
+    languagePlan:{protocol:1,subjectId:subject,expectedRevision:context.subjects[0].revision,
+      assignments:[{type:'reader',skill:'read',sourceIds:['reading-only'],lesson}],reason:'Luyện đọc trước.'},
+    usage:{model:'synthetic',inputTokens:0,outputTokens:0,ms:0}};
+}
+async function readFrozen(lease) {
+  const response=await contextRoute(lease);
+  assert.equal(response.status,200,await response.clone().text());
+  const context=await response.json();
+  assert.deepEqual(context.languagePlan.readingSources.map(source=>source.id),['reading-only']);
+  assert.deepEqual(context.knowledge.notes.map(note=>note.sourceId),['roadmap-only']);
+  assert.equal(context.languagePlan.listeningLocale,null);
+  assert.equal(context.languagePlan.speakingLocale,null);
+  return context;
+}
+function withdrawReading(db) {
+  db.sqlite.prepare("UPDATE knowledge_links SET subject_id=? WHERE note_id='reading-only-note'").run(other);
+}
+
+test('foreign same-topic roadmap coverage still reports the missing owned source',async t=>{
+  const {db,job}=await readingDaily(t);
+  const context=await readFrozen(await leaseFor(db,job,['plan']));
+  assert.deepEqual(context.knowledge.missingForStepIds,['roadmap-1']);
+});
+
+test('revoked reading-only metadata cannot leave the context endpoint',async t=>{
+  const {db,job}=await readingDaily(t);
+  const lease=await leaseFor(db,job,['plan']);
+  assert.match(JSON.stringify(await readFrozen(lease)),readingMetadata);
+  withdrawReading(db);
+  const denied=await contextRoute(lease);
+  assert.equal(denied.status,409);
+  assert.doesNotMatch(await denied.text(),readingMetadata);
+});
+
+for (const withdraw of [false,true]) test(`built-in plan reserves and dispatches only with current reading authority (${withdraw?'revoked':'authorized'})`,async t=>{
+  const {db,job,delivered}=await readingDaily(t);
+  db.sqlite.prepare("INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at) VALUES(?,1,0,'synthetic','t')").run(subject);
+  const prepare=db.prepare;
+  let injected=false,calls=0;
+  if(withdraw) t.mock.method(db,'prepare',sql=>{
+    if(!injected && sql.includes('SET openai_calls=openai_calls+1')) {injected=true;withdrawReading(db);}
+    return prepare(sql);
+  });
+  await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>{}}]},
+    {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-no-provider'},()=> 'Synthetic reading',async (_url,request)=>{
+      calls++;
+      const context=JSON.parse((await readJob(db,job.id)).context_snapshot);
+      assert.deepEqual(context.knowledge.notes.map(note=>note.sourceId),['roadmap-only']);
+      assert.match(request.body,readingMetadata);
+      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(readingResult(context))}]}]});
+    });
+  assert.equal(injected,withdraw);
+  assert.equal(calls,withdraw?0:1);
+  assert.equal((await readJob(db,job.id)).openai_calls,calls);
+  assert.equal(delivered().length,withdraw?0:1);
+});
+
+test('cached reading result is denied after revocation and an exact committed result remains replayable',async t=>{
+  const {db,job,delivered}=await readingDaily(t);
+  const lease=await leaseFor(db,job,['plan']);
+  const body=readingResult(await readFrozen(lease));
+  withdrawReading(db);
+  assert.equal((await jobRoute(lease,'result',body)).status,409);
+  assert.equal(delivered().length,0);
+  db.sqlite.prepare("UPDATE knowledge_links SET subject_id=? WHERE note_id='reading-only-note'").run(subject);
+  const response=await jobRoute(lease,'result',body);
+  assert.equal(response.status,200,await response.clone().text());
+  const saved=await response.json();
+  assert.equal(delivered().length,1);
+  assert.match(delivered()[0].payload,readingMetadata);
+  withdrawReading(db);
+  assert.deepEqual(await (await jobRoute(lease,'result',body)).json(),{...saved,replayed:true});
+  assert.equal(delivered().length,1);
+});
+
+for(const withdraw of [false,true]) test(`prepared reading delivery checks authority at its atomic claim (${withdraw?'revoked':'authorized'})`,async t=>{
+  const {db,job,delivered}=await readingDaily(t,true);
+  const [lease]=await leaseJobs(db,client,{...config,kinds:['plan'],jobId:job.id},'local',new Date());
+  assert.equal(lease.jobId,job.id);
+  const response=await jobRoute(lease,'result',readingResult(await readFrozen(lease)));
+  assert.equal(response.status,200,await response.clone().text());
+  assert.deepEqual((await response.json()).outcome,{prepared:true});
+  t.mock.timers.setTime(now.getTime());
+  db.setSqlClock(now);
+  const batch=db.batch;
+  let injected=false;
+  if(withdraw) t.mock.method(db,'batch',statements=>{
+    if(!injected && statements[0]?.sql.includes('UPDATE ai_jobs SET apply_token=')) {injected=true;withdrawReading(db);}
+    return batch(statements);
+  });
+  assert.deepEqual(await applyPreparedDaily(db,now),{failed:0});
+  assert.equal(injected,withdraw);
+  assert.equal(delivered().length,withdraw?0:1);
+  if(!withdraw) assert.match(delivered()[0].payload,readingMetadata);
+  assert.equal((await readJob(db,job.id)).status,withdraw?'queued':'succeeded');
 });
