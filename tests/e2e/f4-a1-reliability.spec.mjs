@@ -382,8 +382,12 @@ test.describe('A1 service worker navigation fallback', () => {
     await context.setOffline(false);
     // Chromium's offline emulation may leave a cached navigation in place.
     // Exercise the same retry that is offered to the learner if it does.
-    const reconnect = page.getByRole('button', { name: 'Thử kết nối lại' });
-    if (await reconnect.isVisible()) await reconnect.evaluate(button => button.click());
+    await page.evaluate(() => {
+      const reconnect = document.querySelector('#reconnect');
+      if (reconnect instanceof HTMLButtonElement) setTimeout(() => reconnect.click(), 0);
+    }).catch(error => {
+      if (!/Execution context was destroyed|navigation/i.test(error.message)) throw error;
+    });
     await expect.poll(async () => {
       const result = await page.request.get(lessonApi + '/submissions?clientSubmissionId=' + saved.clientSubmissionId);
       return result.ok() ? (await result.json()).submission?.attempts?.find(attempt => attempt.item_id === item.id)?.answer : null;
