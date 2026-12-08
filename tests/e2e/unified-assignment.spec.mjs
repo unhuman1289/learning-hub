@@ -10,7 +10,7 @@ async function signIn(page,name='Người học thử') {
   await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
 }
 
-for (const domain of [false,true]) test(`one notebook and saved reader for the ${domain?'German-medium domain':'language'} goal`,async ({page,browser,browserName},info)=>{
+for (const domain of [false,true]) test(`one notebook and saved reader for the ${domain?'German-medium domain':'language'} goal`,async ({page,browser,browserName,request:runnerRequest},info)=>{
   const goal = domain ? domainGoal : languageGoal;
   const title = domain ? 'Ca mô phỏng thử' : 'Lịch hẹn thử';
   await page.setViewportSize(browserName==='webkit' ? {width:390,height:844} : {width:360,height:640});
@@ -33,7 +33,7 @@ for (const domain of [false,true]) test(`one notebook and saved reader for the $
   const bookId = new URL(page.url()).searchParams.get('sach');
   const origin = new URL(page.url()).origin;
   const authorization = JSON.parse(await readFile('.wrangler/demo-runner.json','utf8')).bearer;
-  const call = (path,options={})=>page.request.fetch(origin.replace('127.0.0.1','localhost')+'/api/automation/v2'+path,{...options,headers:{Authorization:authorization,...options.headers}});
+  const call = (path,options={})=>runnerRequest.fetch(origin+'/api/automation/v2'+path,{...options,headers:{Authorization:authorization,...options.headers}});
   const capabilities=['lesson-v3','roadmap-v2','adaptive-plan','goal-assignment-v1'];
   const leaseInput={kinds:['plan'],purposes:['initial'],subjectIds:[bookId],max:1,runner:{name:'synthetic-browser',version:'1',model:'fixture'}};
   const old = await call('/jobs/lease',{method:'POST',data:{...leaseInput,capabilities:capabilities.slice(0,-1)}});
@@ -58,8 +58,9 @@ for (const domain of [false,true]) test(`one notebook and saved reader for the $
   withAudio.subjects[0].primaryLesson.items[0].audio={lang:'de-DE',rate:0.8,maxPlays:2,transcript:'after_answer',
     lines:[{speaker:'a',text:'Fiktiver Hinweis für den Browsertest.'}]};
   const mediaRejected=await call('/jobs/'+job.jobId+'/result?dryRun=1',{method:'POST',headers,data:withAudio});
-  expect(mediaRejected.status()).toBe(422);
-  expect((await mediaRejected.json()).errors.some(issue=>issue.code==='goal_audio')).toBe(true);
+  const mediaResponse=await mediaRejected.text();
+  expect(mediaRejected.status(),mediaResponse).toBe(422);
+  expect(JSON.parse(mediaResponse).errors.some(issue=>issue.code==='goal_audio')).toBe(true);
   const dry = await call('/jobs/'+job.jobId+'/result?dryRun=1',{method:'POST',headers,data});
   expect(dry.ok(),await dry.text()).toBe(true);
   const applied = await call('/jobs/'+job.jobId+'/result',{method:'POST',headers,data});
