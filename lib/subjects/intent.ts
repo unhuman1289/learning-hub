@@ -13,7 +13,7 @@ export function isClassifiedOpening(job: {kind: string; purpose: string; runner?
 }
 
 export const openAiCallLimitSql = (job: string) => `CASE WHEN ${job}.kind='plan' AND ${job}.purpose='initial'
-  AND json_extract(${job}.context_snapshot,'$.subjects[0].opening.protocol')=2 THEN 1 ELSE 2 END`;
+  AND (${job}.assignment_protocol=1 OR json_extract(${job}.context_snapshot,'$.subjects[0].opening.protocol')=2) THEN 1 ELSE 2 END`;
 
 // Migration 0007's canonical Deutsch track is the only legacy language track.
 export const notebookLanguageSql = (subject: string) => `CASE

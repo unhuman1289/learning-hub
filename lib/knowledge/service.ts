@@ -81,13 +81,21 @@ export async function contextExcerpt(db: Db, {subjectId, query, maxBytes = 4096,
   return excerpt.notes.length||excerpt.missingForStepIds?.length ? excerpt : undefined;
 }
 
-export async function readExcerptSources(db:Db, excerpt:NonNullable<Awaited<ReturnType<typeof contextExcerpt>>>) {
+export async function readExcerptSources(db:Db, excerpt:{versionSeq:number|null;notes:readonly {id:string;sourceId:string}[]}, currentGoalSubject?: string) {
   if (!excerpt.versionSeq || !excerpt.notes.length) return [];
   const {results=[]} = await db.prepare(`${lineage}
     SELECT s.id,s.url,s.title,s.read_scope AS readScope,s.retrieved_at AS retrievedAt,s.published_at AS publishedAt
-    FROM knowledge_sources s WHERE ${visibleSource} AND s.read_scope IN ('full','partial')
+    FROM knowledge_sources s WHERE ${visibleSource} AND s.read_scope IN ('full','partial'${currentGoalSubject ? ",'abstract'" : ""})
+    ${currentGoalSubject ? `AND EXISTS(SELECT 1 FROM knowledge_versions WHERE seq=? AND status='active')
+      AND EXISTS(SELECT 1 FROM knowledge_notes n JOIN knowledge_links l ON l.note_id=n.id
+        JOIN subjects subject ON subject.id=? WHERE n.source_id=s.id AND n.id IN (SELECT value FROM json_each(?))
+        AND (l.subject_id=subject.id OR l.topic_key=subject.topic_key)
+        AND n.added_seq IN (SELECT seq FROM lineage) AND l.added_seq IN (SELECT seq FROM lineage)
+        AND (n.removed_seq IS NULL OR n.removed_seq NOT IN (SELECT seq FROM lineage))
+        AND (l.removed_seq IS NULL OR l.removed_seq NOT IN (SELECT seq FROM lineage)))` : ''}
     AND s.id IN (SELECT value FROM json_each(?)) ORDER BY s.id`)
-    .bind(excerpt.versionSeq,JSON.stringify([...new Set(excerpt.notes.map(note=>note.sourceId))])).all<{
+    .bind(excerpt.versionSeq,...(currentGoalSubject ? [excerpt.versionSeq,currentGoalSubject,JSON.stringify(excerpt.notes.map(note=>note.id))] : []),
+      JSON.stringify([...new Set(excerpt.notes.map(note=>note.sourceId))])).all<{
       id:string;url:string;title:string;readScope:string;retrievedAt:string;publishedAt:string|null;
     }>();
   return results.flatMap(({id,...source})=>{

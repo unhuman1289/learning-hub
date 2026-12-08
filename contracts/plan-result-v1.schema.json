@@ -5379,6 +5379,132 @@
         }
       ]
     },
+    "goalAssignment": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "number",
+          "const": 1
+        },
+        "scenario": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "protocol": {
+                  "type": "number",
+                  "const": 1
+                },
+                "situation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                },
+                "objective": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "output": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 250
+                },
+                "sourceIds": {
+                  "maxItems": 6,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9_:-]{1,120}$"
+                  }
+                },
+                "steps": {
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9-]{1,32}$"
+                      },
+                      "label": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                      },
+                      "reason": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 160
+                      },
+                      "items": {
+                        "minItems": 1,
+                        "maxItems": 25,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9_:-]{1,120}$"
+                            },
+                            "skill": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9_:-]{1,120}$"
+                            },
+                            "modality": {
+                              "type": "string",
+                              "enum": [
+                                "domain",
+                                "read",
+                                "write",
+                                "listen"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "skill",
+                            "modality"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "label",
+                      "reason",
+                      "items"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "protocol",
+                "situation",
+                "objective",
+                "output",
+                "sourceIds",
+                "steps"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "scenario"
+      ],
+      "additionalProperties": false
+    },
     "knowledgeGaps": {
       "maxItems": 3,
       "type": "array",

@@ -19,6 +19,7 @@ declare namespace Cloudflare {
     OPENAI_REALTIME_TTS_SUBJECT_IDS?: string;
     HOUSEHOLD_LIMITER?: RateLimit;
     OPENAI_ENABLED?: string;
+    GOAL_ASSIGNMENT_WRITER?: string;
     ASSETS?: Fetcher;
     DB?: D1Database;
     BUCKET?: R2Bucket;

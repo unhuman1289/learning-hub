@@ -39,7 +39,7 @@ const calls = {
 const noCall = async()=>null;
 const migration = readFileSync(new URL('../drizzle/0050_language_journeys.sql',import.meta.url),'utf8');
 
-function seed(t,{source=true,through='0050'}={}) {
+function seed(t,{source=true,through='0051'}={}) {
   const db = memoryDb({through});
   t.after(()=>db.sqlite.close());
   for (const id of [learner,other]) {
@@ -89,6 +89,7 @@ test('migration preserves an already leased v1 job and defaults future non-langu
   assert.equal(journey_version,0);
   assert.deepEqual(after,{...before});
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM language_journeys').get().n,0);
+  db.sqlite.exec(readFileSync(new URL('../drizzle/0051_goal_assignment.sql',import.meta.url),'utf8'));
   const general = await enqueue(db,{}, {kind:'plan',purpose:'daily',learnerId:other,subjectId:'sub_01010101010101010101'},now);
   assert.equal((await readJob(db,general.id)).journey_version,0);
 });

@@ -91,6 +91,7 @@ export const planResult = z
     contract: z.literal('plan-result/1'),
     contextHash: hash,
     languagePlan: languagePlanResult.optional(),
+    goalAssignment: goalAssignmentResult.optional(),
     knowledgeGaps,
     summary: text(3000),
     subjects: z
@@ -290,6 +291,7 @@ const subject = z
   })
   .strict();
 import { adaptiveDecision } from "../ai-jobs/adaptive.ts";
+import { goalAssignmentContext, goalAssignmentResult } from './goal-assignment.ts';
 
 export const planContext = z
   .object({
@@ -320,6 +322,7 @@ export const planContext = z
     adaptive: adaptiveDecision.optional(),
     roadmapProtocol: z.literal(2).optional(),
     languagePlan: languagePlanContext.optional(),
+    goalAssignment: goalAssignmentContext.optional(),
     tts: z.object({ languages: z.array(audioLanguage).min(1).max(4), voices: ttsVoices }).strict().optional(),
     frameworks: z.array(z.object({key:z.string(),label:z.string(),levels:z.array(z.string())}).strict()).optional(),
     subjects: z.array(subject).max(30),

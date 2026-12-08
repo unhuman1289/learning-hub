@@ -10,6 +10,7 @@ import { containsContactDetails } from '../../automation/privacy.ts';
 import { skillIdForKey, sha256Hex } from '../../hash.ts';
 import { DEFAULT_LIMITS } from '../../subjects/sql.ts';
 import type { Job } from '../context/common.ts';
+import { goalAssignmentWrites, goalLessonInput } from './goal-assignment.ts';
 
 type Issue = (path: string, code: string, message: string) => void;
 type Statement = ReturnType<EvidenceDb['prepare']>;
@@ -79,11 +80,18 @@ export async function prepareExplorations(
     }
     const explore = !subjectId,
       targetId = subjectId ?? (await exploreSubjectId(job.learner_id));
+    const scenario = result.goalAssignment?.scenario;
+    if (context.goalAssignment && (!scenario || targetId!==job.subject_id || e.requestId!==job.ref_id)) {
+      issue(path,'goal_scope','Bài thêm phải thuộc đúng sổ và yêu cầu của lượt soạn.');
+      continue;
+    }
+    const preparedInput = context.goalAssignment && scenario ? await goalLessonInput(db,context,job,e.lesson,scenario,token,issue,path+'/lesson',guards) : e.lesson;
+    if (!preparedInput) continue;
     const listening = context.adaptive?.listening;
     const draftIssues = listeningIssues(e.lesson.items, listening, known?.framework?.key);
     for (const problem of draftIssues) issue(path + '/lesson' + problem.path, problem.code, problem.message);
     if (draftIssues.length) continue;
-    const audio = await resolveLessonAudio(db, e.lesson, context.tts, audioBucket);
+    const audio = await resolveLessonAudio(db, preparedInput, context.tts, audioBucket);
     const checked = validateLessonPackage(audio.lesson, { listening,
       maxDifficulty: context.adaptive?.difficulty?.max ?? known?.limits.maxDifficulty ?? DEFAULT_LIMITS.maxDifficulty,
       minDifficulty:context.adaptive?.difficulty?.min,
@@ -190,7 +198,7 @@ export async function prepareExplorations(
     // The older request flow accepts setup notebooks; the adaptive request API requires active.
     if(known)guards.push(
       db.prepare(`INSERT INTO ai_apply_guards(token,valid) SELECT ?,
-        EXISTS(SELECT 1 FROM subjects WHERE id=? AND learner_id=? AND revision=? AND status IN ('active','setup'))
+        EXISTS(SELECT 1 FROM subjects WHERE id=? AND learner_id=? AND revision=? AND ${context.goalAssignment ? "status='active' AND EXISTS(SELECT 1 FROM user WHERE id=subjects.learner_id AND status='active')" : "status IN ('active','setup')"})
         AND EXISTS(SELECT 1 FROM learner_requests WHERE id=? AND learner_id=? AND job_id=? AND status IN ('queued','in_job'))
         WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
         .bind(token+':request:'+e.requestId,targetId,job.learner_id,known.revision,e.requestId,job.learner_id,job.id,...args));
@@ -250,6 +258,8 @@ export async function prepareExplorations(
             ...args,
           ),
       );
+    if (context.goalAssignment && scenario)
+      statements.push(...await goalAssignmentWrites(db,job,id,resolved,scenario,resolve,token,issue,path+'/goalAssignment'));
     statements.push(
       db
         .prepare(

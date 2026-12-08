@@ -6,6 +6,7 @@ import { ApiError } from '../api-error.ts';
 import { activeDailySubjectSql, dailyGeneralSubjectEligibleSql, dailySubjectEligibleSql, primaryBlocksDailySql, wholeLessonSubmissionSql } from './daily-eligibility.ts';
 import { journeySubjectEligibleSql, languageRequestSubjectSql, skillSplitKeySuffix } from './language-eligibility.ts';
 import { usesAdaptivePlan } from '../subjects/sql.ts';
+import { goalDailyEligibilitySql, goalWriterCohort, type GoalWriterBindings } from './goal-policy.ts';
 
 const initialSubjectEligibleSql = `s.status='setup' AND s.legacy_track IS NULL AND s.system_kind IS NULL AND u.status='active'
   AND NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.subject_id=s.id AND l.user_id=s.learner_id AND l.slot='primary')`;
@@ -18,7 +19,7 @@ const replaceableDailySql = `j.status IN ('failed','expired') AND j.dedupe_key N
   AND coalesce(json_array_length(j.outcome,'$.extraLessonIds'),0)=0
   AND NOT EXISTS(SELECT 1 FROM json_each(j.outcome,'$.subjects') WHERE json_array_length(value,'$.lessonIds')>0)`;
 
-export type QueueBindings = {
+export type QueueBindings = GoalWriterBindings & {
   ENVIRONMENT?: string;
   OPENAI_ENABLED?: string;
   ADAPTIVE_PILOT_SUBJECT_ID?: string;
@@ -57,21 +58,19 @@ export async function enqueue(
   },
   now = new Date(),
 ) {
-  const subject = input.subjectId && (input.purpose === 'daily' || input.adaptiveRequest)
-    ? await db.prepare('SELECT id,legacy_track,learning_purpose FROM subjects WHERE id=? AND learner_id=?')
-      .bind(input.subjectId, input.learnerId).first<{ id: string; legacy_track: string | null; learning_purpose: string | null }>()
+  const day = input.learningDay ?? berlinDay(now), stamp = now.toISOString();
+  const subject = input.subjectId && input.kind === 'plan'
+    ? await db.prepare('SELECT * FROM subjects WHERE id=? AND learner_id=?')
+      .bind(input.subjectId, input.learnerId).first<{ id: string; legacy_track: string | null; learning_purpose: string | null; opening_protocol?: number }>()
     : null;
+  const goalAssignment = !!subject && (input.purpose === 'initial' ? subject.opening_protocol === 1 :
+    goalWriterCohort(bindings,day).includes(input.learnerId));
+  const goalDaily = goalAssignment && input.purpose === 'daily';
   const adaptive = input.kind === 'assess'
     ? !!input.subjectId && input.subjectId === bindings.ADAPTIVE_PILOT_SUBJECT_ID
-    : !!subject && usesAdaptivePlan(subject.id, subject.legacy_track, bindings.ADAPTIVE_PILOT_SUBJECT_ID);
-  const languagePlan = input.purpose === 'daily' && subject?.learning_purpose === 'language';
-  if (input.explicitLanguageRequest && (!languagePlan || input.kind!=='plan'))
-    throw new ApiError(409,'Sổ không còn đủ điều kiện soạn bài theo kỹ năng.');
-  if (input.skillSplitPrimary && (!languagePlan || input.kind!=='plan' || (!input.manualRunId && !input.explicitLanguageRequest)))
-    throw new Error('Skill split requires an explicit language planning request.');
-  const day = input.learningDay ?? berlinDay(now),
-    stamp = now.toISOString(),
-    dailyKey = languagePlan ? day+(input.skillSplitPrimary ? skillSplitKeySuffix : '') : input.manualRunId ? 'manual:' + input.manualRunId : input.subjectId && adaptive ? day : input.dailyRunId ?? stamp,
+    : !!subject && (input.purpose === 'daily' || input.adaptiveRequest === true) && usesAdaptivePlan(subject.id, subject.legacy_track, bindings.ADAPTIVE_PILOT_SUBJECT_ID);
+  const languagePlan = !goalDaily && input.purpose === 'daily' && subject?.learning_purpose === 'language';
+  const dailyKey = goalDaily ? day : languagePlan ? day+(input.skillSplitPrimary ? skillSplitKeySuffix : '') : input.manualRunId ? 'manual:' + input.manualRunId : input.subjectId && adaptive ? day : input.dailyRunId ?? stamp,
     dedupe = input.scheduledDaily && !languagePlan ? input.scheduledDaily.dedupeKey + ':r1' :
       input.kind +
       ':' +
@@ -82,13 +81,22 @@ export async function enqueue(
       (input.purpose === 'daily' ? (input.subjectId ? input.subjectId + ':' : '') + dailyKey : (input.refId ?? input.subjectId ?? day));
   const sameDaily = `j.learner_id=? AND j.subject_id=? AND j.learning_day=? AND ${scheduledPlanSql}`;
   const sameDailyBindings = [input.learnerId,input.subjectId,day];
+  const useDailyIdentity = languagePlan || goalDaily;
+  const excludeReplacement = goalDaily && input.scheduledDaily?.id;
   const findJob = () => db
     .prepare(`SELECT id,status,trigger,kind,purpose,priority FROM ai_jobs j WHERE j.dedupe_key=?
-      ${languagePlan ? 'OR ('+sameDaily+') ORDER BY j.dedupe_key=? DESC,j.created_at,j.id LIMIT 1' : ''}`)
-    .bind(dedupe,...(languagePlan ? [...sameDailyBindings,dedupe] : []))
+      ${useDailyIdentity ? 'OR ('+sameDaily+(excludeReplacement ? ' AND j.id<>?' : '')+') ORDER BY j.dedupe_key=? DESC,j.created_at DESC,j.id DESC LIMIT 1' : ''}`)
+    .bind(dedupe,...(useDailyIdentity ? [...sameDailyBindings,...(excludeReplacement ? [excludeReplacement] : []),dedupe] : []))
     .first<{id:string;status:string;trigger:string;kind:string;purpose:string;priority:number}>();
   const existing = await findJob();
   if (existing) return { ...existing, created: false };
+  if (!goalAssignment && subject && (subject.opening_protocol === 1 || (input.purpose !== 'initial' &&
+    await db.prepare('SELECT 1 FROM goal_assignments WHERE learner_id=? AND subject_id=? LIMIT 1').bind(input.learnerId,subject.id).first())))
+    return { id:null,status:'unchanged',trigger:'scheduled',created:false };
+  if (input.explicitLanguageRequest && !languagePlan && !goalDaily)
+    throw new ApiError(409,'Sổ không còn đủ điều kiện soạn bài theo kỹ năng.');
+  if (input.skillSplitPrimary && (!languagePlan || (!input.manualRunId && !input.explicitLanguageRequest)))
+    throw new ApiError(409,'Bài trước vẫn được giữ để học tiếp.');
   const setting = await db
     .prepare('SELECT ai_budget FROM learner_settings WHERE user_id=?')
     .bind(input.learnerId)
@@ -134,13 +142,13 @@ export async function enqueue(
       : 0;
   const id = 'job_' + crypto.randomUUID().replaceAll('-', '').slice(0, 20),
     expires = input.purpose === 'daily' ? cutoffFor(addDays(day, 1)) : new Date(now.getTime() + 36 * 3600000).toISOString();
-  const scheduledGuard = input.scheduledDaily === undefined ? '' : `
+  const scheduledGuard = goalDaily || input.scheduledDaily === undefined ? '' : `
     AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
       WHERE s.id=? AND s.learner_id=? AND ${languagePlan
         ? `${activeDailySubjectSql} AND ${languageRequestSubjectSql}` : dailyGeneralSubjectEligibleSql})
     ${languagePlan ? '' : `AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=? AND j.subject_id=?
       AND j.learning_day=? AND ${scheduledPlanSql} AND (j.id IS NOT ? OR NOT (${replaceableDailySql})))`}`;
-  const scheduledBindings = input.scheduledDaily === undefined ? [] : [
+  const scheduledBindings = goalDaily || input.scheduledDaily === undefined ? [] : [
     input.subjectId, input.learnerId,
     ...(languagePlan ? [] : [
       bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '',day,cutoffFor(day),input.learnerId,input.subjectId,day,input.scheduledDaily?.id ?? null,
@@ -149,14 +157,14 @@ export async function enqueue(
   const openingEligible = input.openingNotebook ? `SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
     WHERE s.id=? AND s.learner_id=? AND ${initialSubjectEligibleSql}` : '';
   const openingBindings = input.openingNotebook ? [input.subjectId, input.learnerId] : [];
-  const explicitGuard = input.explicitLanguageRequest ? ` AND EXISTS(
+  const explicitGuard = !goalDaily && input.explicitLanguageRequest ? ` AND EXISTS(
     SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
     WHERE s.id=? AND s.learner_id=? AND s.status='active' AND ${languageRequestSubjectSql})` : '';
   const journeyGuard = languagePlan ? ` AND EXISTS(
     SELECT 1 FROM (SELECT ? AS learner,? AS subject,? AS day,? AS cutoff,? AS earlier) cfg
     WHERE ${journeySubjectEligibleSql('cfg.learner','cfg.subject','cfg.day','cfg.cutoff','cfg.earlier')})` : '';
   const journeyBindings = languagePlan ? [input.learnerId,input.subjectId,day,cutoffFor(day),input.skillSplitPrimary ?? null] : [];
-  const preparedGuard = input.submittedPrimaryId ? ` AND EXISTS(
+  const preparedGuard = !goalDaily && input.submittedPrimaryId ? ` AND EXISTS(
     SELECT 1 FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id
     JOIN user u ON u.id=l.user_id WHERE l.id=? AND l.user_id=? AND l.subject_id=?
       AND l.slot='primary' AND (${wholeLessonSubmissionSql})<?
@@ -164,17 +172,23 @@ export async function enqueue(
       AND ${languagePlan ? "s.learning_purpose='language' AND s.sensitivity='normal'" : `s.learning_purpose IS NOT 'language'
         AND NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.user_id=s.learner_id AND l.subject_id=s.id
           AND l.slot='primary' AND (${primaryBlocksDailySql(true)}))`})` : '';
-  const preparedBindings = input.submittedPrimaryId ? [
+  const preparedBindings = !goalDaily && input.submittedPrimaryId ? [
     input.submittedPrimaryId,input.learnerId,input.subjectId,cutoffFor(day),...(languagePlan ? [] : [day,cutoffFor(day)]),
   ] : [];
-  const explicitBindings = input.explicitLanguageRequest ? [input.subjectId,input.learnerId] : [];
+  const explicitBindings = !goalDaily && input.explicitLanguageRequest ? [input.subjectId,input.learnerId] : [];
+  const goalGuard = goalDaily ? `AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
+    CROSS JOIN (SELECT ? AS day,? AS cutoff,? AS pilot) cfg
+    WHERE s.learner_id=? AND s.id=? AND ${goalDailyEligibilitySql('cfg.day','cfg.cutoff','cfg.pilot')})
+    AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE ${sameDaily} AND (j.id IS NOT ? OR NOT (${replaceableDailySql})))` : '';
+  const goalBindings = goalDaily ? [day,cutoffFor(day),bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '',input.learnerId,input.subjectId,
+    ...sameDailyBindings,input.scheduledDaily?.id ?? null] : [];
   // Bound both system and per-learner budgets in SQL to prevent concurrent requests exceeding caps.
   const result = await db
     .prepare(
-      `INSERT OR IGNORE INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,needs_vision,adaptive,language_plan,journey_version)
- SELECT ?,?,?,CASE WHEN ?='on_demand' AND (SELECT count(*) FROM ai_jobs WHERE learner_id=? AND learning_day=? AND purpose=? AND trigger='on_demand')>=? THEN 'deferred' ELSE ? END,?,?,?,?,?, 'queued',?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM ai_jobs WHERE learning_day=?)<? ${preparedGuard}${scheduledGuard}
+      `INSERT OR IGNORE INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,needs_vision,adaptive,language_plan,journey_version,assignment_protocol)
+ SELECT ?,?,?,CASE WHEN ?='on_demand' AND (SELECT count(*) FROM ai_jobs WHERE learner_id=? AND learning_day=? AND purpose=? AND trigger='on_demand')>=? THEN 'deferred' ELSE ? END,?,?,?,?,?, 'queued',?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM ai_jobs WHERE learning_day=?)<? ${preparedGuard}${scheduledGuard}
        ${languagePlan ? 'AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE '+sameDaily+')' : ''}
-       ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}${explicitGuard}${journeyGuard}`,
+       ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}${explicitGuard}${journeyGuard}${goalGuard}`,
     )
     .bind(
       id,
@@ -199,6 +213,7 @@ export async function enqueue(
       Number(adaptive),
       Number(languagePlan),
       Number(languagePlan),
+      Number(goalAssignment),
       day,
       cap,
       ...preparedBindings,
@@ -207,6 +222,7 @@ export async function enqueue(
       ...openingBindings,
       ...explicitBindings,
       ...journeyBindings,
+      ...goalBindings,
     )
     .run();
   const saved = await findJob();
@@ -214,7 +230,7 @@ export async function enqueue(
   if (!saved && input.openingNotebook &&
       !await db.prepare(openingEligible).bind(...openingBindings).first())
     return { id: null, status: 'unchanged', trigger, created: false };
-  if (!saved && input.scheduledDaily !== undefined) {
+  if (!saved && (goalDaily || input.scheduledDaily !== undefined)) {
     const usage = await db.prepare('SELECT count(*) AS n FROM ai_jobs WHERE learning_day=?').bind(day).first<{ n: number }>();
     if ((usage?.n ?? 0) < cap) return { id: null, status: 'unchanged', trigger, created: false };
   }
@@ -253,21 +269,33 @@ export async function recoverInitialPlans(db: EvidenceDb, bindings: QueueBinding
   }
 }
 
+export function scheduledSubjectPredicate(bindings: QueueBindings, day: string) {
+  const pilot = bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '';
+  const cohort = goalWriterCohort(bindings,day);
+  const legacy = `s.opening_protocol=0 AND NOT EXISTS(SELECT 1 FROM goal_assignments a WHERE a.learner_id=s.learner_id AND a.subject_id=s.id)
+    AND (${dailySubjectEligibleSql})`;
+  if (!cohort.length) return {sql:legacy,bindings:[pilot,day,cutoffFor(day)]};
+  return {sql:`CASE WHEN s.learner_id IN (SELECT value FROM json_each(?)) THEN EXISTS(
+    SELECT 1 FROM (SELECT ? AS day,? AS cutoff,? AS pilot) cfg WHERE ${goalDailyEligibilitySql('cfg.day','cfg.cutoff','cfg.pilot')})
+    ELSE (${legacy}) END`,bindings:[JSON.stringify(cohort),day,cutoffFor(day),pilot,pilot,day,cutoffFor(day)]};
+}
+
 export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: Date, onlySubjects?: readonly string[], onlyMissing=false) {
   const day = berlinDay(now);
+  const eligible = scheduledSubjectPredicate(bindings,day);
   // One plan job per notebook keeps each lease, context and apply within the Free CPU and D1 query budget.
   const { results = [] } = await db
     .prepare(
       `SELECT s.id,s.learner_id,j.id AS prior_id,j.dedupe_key AS prior_key
        FROM subjects s JOIN user u ON u.id=s.learner_id
        LEFT JOIN ai_jobs j ON j.learner_id=s.learner_id AND j.subject_id=s.id AND j.learning_day=? AND ${scheduledPlanSql}
-       WHERE ${dailySubjectEligibleSql} AND (j.id IS NULL OR (s.learning_purpose IS NOT 'language' AND ${replaceableDailySql}
+       WHERE ${eligible.sql} AND (j.id IS NULL OR ((s.learning_purpose IS NOT 'language' OR j.assignment_protocol=1) AND ${replaceableDailySql}
          AND NOT EXISTS(SELECT 1 FROM ai_jobs other WHERE other.learner_id=j.learner_id
            AND other.subject_id=j.subject_id AND other.learning_day=j.learning_day
            AND other.kind='plan' AND other.purpose='daily' AND other.trigger='scheduled' AND other.id<>j.id)))
        ORDER BY s.learner_id,s.weight DESC,s.id`,
     )
-    .bind(day, bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day))
+    .bind(day, ...eligible.bindings)
     .all<{ id: string; learner_id: string; prior_id: string | null; prior_key: string | null }>();
   // One notebook's failure (daily cap, D1 hiccup) must not stop the others.
   let failed = 0;

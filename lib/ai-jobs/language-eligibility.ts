@@ -50,7 +50,7 @@ const requiredStepUnsettled = (cutoff: string) => `(l.completed_at IS NULL OR l.
     ORDER BY recent.created_at DESC,recent.id DESC LIMIT 1
   ) AND (sub.status<>'graded' OR sub.graded_at>=${cutoff})))`;
 
-const journeyUnfinished = (learner: string, subject: string, day: string, cutoff: string) => `EXISTS(
+export const journeyUnfinished = (learner: string, subject: string, day: string, cutoff: string) => `EXISTS(
   SELECT 1 FROM language_journeys j WHERE j.learner_id=${learner} AND j.subject_id=${subject}
     AND (j.learning_day>=${day} OR EXISTS(
       SELECT 1 FROM language_journey_steps st JOIN language_assignments a ON a.id=st.assignment_id

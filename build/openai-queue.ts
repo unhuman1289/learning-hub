@@ -11,6 +11,7 @@ import { assertDailyContext, dailyContextGuard, DailyContextChanged, dailyContex
 import { ApiError } from '../lib/api-error.ts';
 import { failLeasedJob, heartbeat, leasedJob, leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { languageJourneyCapability, languageScenarioCapability, languagePlanCapability } from '../lib/contracts/language-plan.ts';
+import { goalAssignmentCapability } from '../lib/contracts/goal-assignment.ts';
 import { isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
 import { aiSubjectEnabled, aiSubjects, queuePlanSubject } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
@@ -137,7 +138,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const tts = planSubject?.tts === 1 && (realtime || !legacySpeechRetired());
       const [lease] = await leaseJobs(db, client, {
         kinds: [job.kind], subjectIds: [job.subject_id], jobId: id, max: 1,
-        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, 'vision', ...(tts ? ['tts'] : [])],
+        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, 'vision', ...(tts ? ['tts'] : [])],
         ...(tts ? { ttsVoices: realtime ? openAiRealtimeLanguageVoices : job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
         runner: { name: 'openai-staging', version: '1', model: 'openai' },
       }, 'staging', new Date(), env);
@@ -153,17 +154,20 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       ownedLeaseHash = active.lease_token_sha256;
       const planGuard = job.kind === 'plan' && job.purpose === 'daily' ? dailyContextGuard(active) : null;
       const checkPlan = planGuard ? () => assertDailyContext(db,active) : undefined;
-      const openingStillCurrent = isClassifiedOpening(active) ? `
+      const openingStillCurrent = isClassifiedOpening(active) || active.assignment_protocol===1 && active.purpose==='initial' ? `
         AND lease_expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now') AND expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
         AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id AND u.status='active'
-          WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.status='setup' AND s.setup_protocol=2
+          WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.status='setup'
+            AND CASE WHEN ai_jobs.assignment_protocol=1 THEN s.opening_protocol=1 ELSE s.setup_protocol=2 END
             AND s.revision=json_extract(ai_jobs.context_snapshot,'$.subjects[0].revision'))` : '';
       let speechLimit = false;
       const logAudioFailure = (event: string, details: object) => console.warn(JSON.stringify({
         component: 'openai-queue-tts', jobId: id, leaseCount: active.lease_count, event, ...details,
       }));
       const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, beforeFetch: async () => {
-        const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1 WHERE id=? AND openai_calls<${openAiCallLimitSql('ai_jobs')}
+        const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1
+          ${active.assignment_protocol===1 ? ',assignment_call_serial=openai_calls+1' : ''}
+          WHERE id=? AND openai_calls<${openAiCallLimitSql('ai_jobs')}
           AND status='leased' AND lease_token_sha256=? AND ?=1
           ${openingStillCurrent}
           ${planGuard ? 'AND ' + planGuard.sql : ''}`)

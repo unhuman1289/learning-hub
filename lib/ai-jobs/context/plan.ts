@@ -18,6 +18,7 @@ import { planContext, type PlanContext } from '../../contracts/ai-common.ts';
 import { contextHash, learnerContext, skillContext, slots, safeText, type Job } from './common.ts';
 import { findPendingSpeakingCall, readySpeakingLocale, type SpeakingBindings } from '../../speaking/store.ts';
 import { learningPreferences } from '../../learners/settings.ts';
+import { goalDailyEligible } from '../goal-policy.ts';
 const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
 export async function buildPlanContext(db: EvidenceDb, job: Job, environment: string, roadmapV2=false, tts?: PlanContext['tts'], authorsSpeaking = false, speaking: SpeakingBindings = {}, allowRecall = true): Promise<PlanContext> {
@@ -49,8 +50,9 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
           ? safeText(v)
           : v;
   const targetSubject = subjects.length===1 ? subjects[0] : undefined;
+  const goalAssignment = job.assignment_protocol === 1;
   const languageNotebook = job.language_plan === 1 && targetSubject?.learning_purpose === 'language' && typeof targetSubject.target_language === 'string';
-  const knowledge = targetSubject&&(!roadmapV2 || languageNotebook) ? await contextExcerpt(db, {
+  const knowledge = targetSubject&&(!roadmapV2 || languageNotebook || goalAssignment) ? await contextExcerpt(db, {
     subjectId:String(targetSubject.id),query:[targetSubject.title,targetSubject.goal,targetSubject.curriculum].map(value=>String(value??'')).join(' '),
   }) : undefined;
   const context: Record<string, unknown> = {
@@ -133,7 +135,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
   for (const s of subjects) {
     const id = String(s.id),
       sensitivity = s.sensitivity as 'normal' | 'clinical' | 'child_dev',
-      data = await skillContext(db, job.learner_id, id);
+      data = await skillContext(db, job.learner_id, id, !goalAssignment);
     const steps=await listSteps(db,job.learner_id,id);
     const { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, itemKinds } = JSON.parse(String(s.limits));
     const opening = job.purpose === 'initial' && s.status === 'setup' && s.setup_protocol === 2
@@ -141,7 +143,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
           frameworkLocked: Boolean(s.framework), explicitItemKinds: Boolean(itemKinds) }
       : null;
     const savedFramework = s.framework ? JSON.parse(String(s.framework)) as ReturnType<typeof inferFramework> : null;
-    const framework = savedFramework ?? (legacyGermanWithoutIntent(s) ? frameworkFor({key:'de-cefr'}, '', '', '') :
+    const framework = savedFramework ?? (goalAssignment ? frameworkFor({key:'milestones'}, '', '', '') : legacyGermanWithoutIntent(s) ? frameworkFor({key:'de-cefr'}, '', '', '') :
       opening ? frameworkFor({key:'milestones'}, '', '', '') : inferFramework(String(s.title),String(s.opening_brief??s.goal??""),String(s.curriculum??"")));
     const lang = listeningLanguage(framework.key);
     const legacyRoadmap=JSON.parse(String(s.roadmap??'[]'));
@@ -149,7 +151,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       const requested=requestMetadata?.metadata?JSON.parse(requestMetadata.metadata):{};
       const mode=requested.mode??'practice';
       let listening;
-      if (roadmapV2 && lang && tts?.languages.includes(lang) && tts.voices[lang]) {
+      if (!goalAssignment && roadmapV2 && lang && tts?.languages.includes(lang) && tts.voices[lang]) {
         const [completed, observed] = await Promise.all([
           db.prepare('SELECT count(*) AS n FROM learning_lessons WHERE user_id=? AND subject_id=? AND completed_at IS NOT NULL')
             .bind(job.learner_id, id).first<{ n: number }>(),
@@ -168,7 +170,8 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       const coverage=await coverageState(db,job.learner_id,id,steps);
       const chosen=(context.adaptive as {step?:{id:string}}|undefined)?.step?.id;
       const ordered=[...new Map([...steps.filter(step=>step.id===chosen),...coverage.target].map(step=>[step.id,step])).values()].slice(0,3);
-      const query=ordered.map(step=>stepQuery(step,data.skills)).join(' ')||String(s.title);
+      const stepTerms=ordered.map(step=>stepQuery(step,data.skills)).join(' ');
+      const query=goalAssignment ? [stepTerms,s.goal,s.curriculum].filter(Boolean).join(' ') : stepTerms||String(s.title);
       const found=await contextExcerpt(db,{subjectId:id,query,forStepIds:ordered.map(step=>step.id),missingForStepIds:coverage.missing.map(step=>step.id)});
       if(found)context.knowledge=found;
     }
@@ -232,6 +235,23 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       SELECT *,row_number() OVER (PARTITION BY lesson_id ORDER BY updated_at DESC,created_at DESC,submission_id DESC) AS position
       FROM lesson_reflections WHERE learner_id=? AND subject_id=?
     ) WHERE position=1 ORDER BY updated_at DESC,created_at DESC,submission_id DESC LIMIT 10`).bind(job.learner_id,id).all<Record<string,unknown>>();
+    const useSubmission = job.purpose === 'daily' && (s.legacy_track === null || !!job.adaptive);
+    const slot = await slots(db, job.learner_id, id, job.learning_day, useSubmission);
+    if (goalAssignment && job.purpose === 'daily') {
+      slot.eligibleForPrimary = await goalDailyEligible(db,job.learner_id,id,job.learning_day,job.adaptive ? id : '');
+      slot.reason = slot.eligibleForPrimary ? 'eligible' : 'prior_work_or_slot_taken';
+    }
+    if (goalAssignment) {
+      const excerpt = (context.knowledge ?? knowledge) as NonNullable<PlanContext['knowledge']> | undefined;
+      const openedSources = excerpt ? await readExcerptSources(db,excerpt,id) : [];
+      if (excerpt) context.knowledge = {...excerpt,notes:excerpt.notes.filter(note=>openedSources.some(source=>source.id===note.sourceId))};
+      const replaceAudio = JSON.parse(String(learner.settings?.preferences ?? '{}')).replaceAudioWithText === true;
+      context.goalAssignment = {
+        protocol:1, cutoffPolicy:s.legacy_track === null || job.adaptive ? 'submission' : 'completion',
+        maxMinutes:Math.max(1,Math.min(target,job.purpose==='initial' ? 20 : job.purpose==='request' ? EXTRA_LESSON_MINUTES : DAILY_LESSON_MINUTES)),
+        listeningLanguages:replaceAudio ? [] : tts?.languages ?? [], openedSources,
+      };
+    }
     list.push({
       ...(opening ? { opening } : {}),
       framework: {key:framework.key,label:safeText(framework.label,sensitivity),
@@ -239,7 +259,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
         ...(framework.levelTo?{levelTo:safeText(framework.levelTo,sensitivity)}:{})},
       roadmap: (steps.length ? steps.filter(step=>step.status!=='retired').slice(-80).map(({id,title,objective,situation,skills,requires,mode,status,band,levelLabel})=>({id,title,objective,situation,skills,requires,mode,status,band,levelLabel})) : legacyRoadmap)
         .map((step:{title:string;objective:string;situation:string;skills:string[];mode:string})=>({...step,title:safeText(step.title,sensitivity),objective:safeText(step.objective,sensitivity),situation:safeText(step.situation,sensitivity)})),
-      learnerReflections: reflections.map(f=>({submissionId:String(f.submission_id),lessonId:String(f.lesson_id),difficulty:String(f.difficulty),usefulness:String(f.usefulness),minutes:Number(f.minutes),note:safeText(f.note,sensitivity).slice(0,1500),updatedAt:String(f.updated_at)})),
+      learnerReflections: reflections.map(f=>({submissionId:String(f.submission_id),lessonId:String(f.lesson_id),difficulty:String(f.difficulty),usefulness:String(f.usefulness),minutes:Number(f.minutes),note:goalAssignment ? '' : safeText(f.note,sensitivity).slice(0,1500),updatedAt:String(f.updated_at)})),
       subjectId: id,
       title: safeText(s.title, sensitivity),
       template: s.template,
@@ -252,7 +272,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       weight: s.weight,
       revision: s.revision,
       progressSummary: safeText(s.progress_summary, sensitivity),
-      slot: await slots(db, job.learner_id, id, job.learning_day, job.purpose === 'daily' && (s.legacy_track === null || !!job.adaptive)),
+      slot,
       skills: data.skills,
       errorPatterns: data.errors.map((e) => ({ ...e, examples: e.examples.map((x) => safeText(x, sensitivity)) })),
       recentLessons: recent,

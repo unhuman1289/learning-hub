@@ -1,20 +1,21 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
-import { berlinDay, cutoffFor } from '../daily-policy.ts';
-import { dailySubjectEligibleSql } from './daily-eligibility.ts';
+import { berlinDay } from '../daily-policy.ts';
 import { hasUncheckedLanguageAudio, languageReceiptsCtes, languageAudioProofBindings,
   languageAudioProofCtes, readVerifiedLanguageAudio, type LanguageAudioProof } from './language-receipt.ts';
-import type { QueueBindings } from './queue.ts';
+import { goalDeliverySavedSql } from './goal-receipt.ts';
+import { scheduledSubjectPredicate, type QueueBindings } from './queue.ts';
 
 /** Capture the first midnight eligibility snapshot; repeated invocations keep it unchanged. */
 export async function beginDailyCron(db: EvidenceDb, bindings: QueueBindings, at: Date) {
   const day=berlinDay(at);
+  const eligible=scheduledSubjectPredicate(bindings,day);
   return db.prepare(`INSERT INTO daily_cron_runs(learning_day,scheduled_at,captured_at,status,snapshot)
     SELECT ?,?,?, 'running',coalesce(json_group_array(json_object('subjectId',s.id,'learnerId',s.learner_id,
-      'eligible',json(CASE WHEN ${dailySubjectEligibleSql} THEN 'true' ELSE 'false' END),
+      'eligible',json(CASE WHEN ${eligible.sql} THEN 'true' ELSE 'false' END),
       'previousPrimaryId',(SELECT l.id FROM learning_lessons l WHERE l.user_id=s.learner_id AND l.subject_id=s.id AND l.slot='primary' ORDER BY l.assigned_date DESC,l.updated DESC,l.id DESC LIMIT 1))),'[]')
     FROM subjects s JOIN user u ON u.id=s.learner_id WHERE s.status='active' AND u.status='active' AND s.system_kind IS NOT 'explore'
     ON CONFLICT(learning_day) DO NOTHING`)
-    .bind(day,at.toISOString(),new Date().toISOString(),bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '',day,cutoffFor(day)).run();
+    .bind(day,at.toISOString(),new Date().toISOString(),...eligible.bindings).run();
 }
 
 /** Record an unknown baseline before recovery if the midnight snapshot was not captured. */
@@ -60,11 +61,11 @@ function reconcileFromProof(db:EvidenceDb,day:string,proof:LanguageAudioProof) {
           AND EXISTS(SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=t.subject_id AND json_extract(c.value,'$.slot.eligibleForPrimary')=0)))
         AND j.learner_id=t.learner_id AND (j.subject_id=t.subject_id OR j.subject_id IS NULL)
         AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled' AND j.learning_day=t.day AND j.status='succeeded' AND j.language_plan=0
-        AND json_extract(o.value,'$.subjectId')=t.subject_id LIMIT 1) AS saved_id,
+        AND json_extract(o.value,'$.subjectId')=t.subject_id AND (j.assignment_protocol=0 OR (${goalDeliverySavedSql})) LIMIT 1) AS saved_id,
       EXISTS(SELECT 1 FROM ai_jobs j JOIN json_each(j.outcome,'$.subjects') o
         WHERE j.learner_id=t.learner_id AND (j.subject_id=t.subject_id OR j.subject_id IS NULL)
         AND j.learning_day=t.day AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
-        AND j.language_plan=0 AND j.status IN ('succeeded','cancelled') AND (json_extract(j.context_snapshot,'$.adaptive.mode')='none' OR EXISTS(
+        AND j.language_plan=0 AND j.status IN ('succeeded','cancelled') AND (json_extract(j.outcome,'$.goalAssignment.protocol')=1 OR json_extract(j.context_snapshot,'$.adaptive.mode')='none' OR EXISTS(
           SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=t.subject_id AND json_extract(c.value,'$.slot.eligibleForPrimary')=0))
         AND json_extract(o.value,'$.subjectId')=t.subject_id AND json_extract(o.value,'$.status')='no_action') AS no_action,
       (t.previous_id IS NULL OR EXISTS(SELECT 1 FROM learning_lessons l WHERE l.id=t.previous_id AND l.user_id=t.learner_id AND l.subject_id=t.subject_id))

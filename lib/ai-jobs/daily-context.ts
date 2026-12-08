@@ -6,6 +6,7 @@ import { primaryBlocksDailySql, primarySnapshotSql } from './daily-eligibility.t
 import { journeyApplyEligibleSql, languageSnapshotMatchesSql } from './language-eligibility.ts';
 import { assessmentActiveSql, assessmentJoins } from './assessment-status.ts';
 import { openAiCallLimitSql } from '../subjects/intent.ts';
+import { goalPrimaryAvailableSql } from './goal-policy.ts';
 
 export const dailyContextChangedMessage = 'Sổ hoặc bài đang học đã thay đổi; cần soạn lại với ngữ cảnh mới.';
 
@@ -71,6 +72,22 @@ const journeyContextMatchesSql = `ai_jobs.journey_version=1
 /** Compile the version-specific guard so the legacy predicates do not increase D1 expression depth. */
 export function dailyContextGuard(job: Job) {
   const cutoff = cutoffFor(job.learning_day);
+  if (job.assignment_protocol === 1) {
+    const submission = "json_extract(ai_jobs.context_snapshot,'$.goalAssignment.cutoffPolicy')='submission'";
+    const snapshot = (usesSubmission: boolean) => primarySnapshotSql(usesSubmission,'s.learner_id','s.id');
+    return {sql:`json_extract(ai_jobs.context_snapshot,'$.goalAssignment.protocol')=1
+      AND json_extract(ai_jobs.context_snapshot,'$.subjects[0].subjectId')=ai_jobs.subject_id
+      AND NOT (${pendingPrimaryAssessmentSql}) AND EXISTS(
+        SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
+        CROSS JOIN (SELECT ? AS day,? AS cutoff) cfg
+        WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.status='active' AND u.status='active'
+          AND s.system_kind IS NOT 'explore' AND (s.legacy_track IS NULL OR s.ai_enabled=1)
+          AND s.revision=json_extract(ai_jobs.context_snapshot,'$.subjects[0].revision')
+          AND (CASE WHEN ${submission} THEN (${snapshot(true)}) ELSE (${snapshot(false)}) END)
+            IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].slot.openPrimaryLessonId')
+          AND (${goalPrimaryAvailableSql('s.learner_id','s.id','cfg.day','cfg.cutoff',submission)})
+            IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].slot.eligibleForPrimary'))`,bindings:[job.learning_day,cutoff]};
+  }
   return job.journey_version===1
     ? {sql:journeyContextMatchesSql,bindings:[cutoff]}
     : {sql:dailyContextMatchesSql,bindings:[job.learning_day,cutoff]};

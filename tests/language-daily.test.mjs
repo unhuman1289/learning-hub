@@ -53,7 +53,7 @@ const readySpeaking = {
 };
 
 function setup(t, locale = 'de-DE') {
-  const db = memoryDb({through:"0050"});
+  const db = memoryDb({through:"0051"});
   t.after(()=>db.sqlite.close());
   db.sqlite.exec(`CREATE TRIGGER fixture_baseline_language_queue AFTER INSERT ON ai_jobs
     WHEN NEW.journey_version=1 BEGIN UPDATE ai_jobs SET journey_version=0 WHERE id=NEW.id; END;`);
@@ -267,7 +267,7 @@ test('rollback pauses new recall leases and drains saved preparations on a fresh
   const capabilities={...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices};
   const restore=async (source,at)=>{
     const snapshot=await createBackup(source,learner,at,'synthetic-rollback');
-    const fresh=memoryDb({through:'0050'});
+    const fresh=memoryDb({through:'0051'});
     t.after(()=>fresh.sqlite.close());
     // Account identities live outside the learning-data backup.
     fresh.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").run(learner);

@@ -1,4 +1,6 @@
 import { z } from 'zod/v4';
+import { lessonSource } from './lesson-items.ts';
+import { audioLanguage } from './lesson-package-v3.ts';
 
 export const goalAssignmentCapability = 'goal-assignment-v1';
 const id = z.string().regex(/^[a-zA-Z0-9_:-]{1,120}$/);
@@ -23,7 +25,8 @@ export const goalAssignmentContext = z.strictObject({
   protocol: z.literal(1),
   cutoffPolicy: z.enum(['completion', 'submission']),
   maxMinutes: z.number().int().min(1).max(120),
-  listeningLanguages: z.array(z.enum(['de', 'en', 'zh', 'vi'])).max(4),
+  listeningLanguages: z.array(audioLanguage).max(4),
+  openedSources: z.array(lessonSource.extend({id}).strict()).max(6),
 });
 
 export const goalAssignmentResult = z.strictObject({ protocol: z.literal(1), scenario: goalAssignmentMetadata.nullable() });

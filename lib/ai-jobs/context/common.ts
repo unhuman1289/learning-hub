@@ -10,6 +10,7 @@ export type Job = {
   dedupe_key?:string;
   language_plan?: number;
   journey_version?: number;
+  assignment_protocol?: number;
   runner?: string | null;
   id: string;
   kind: 'plan' | 'assess';
@@ -65,7 +66,7 @@ export async function learnerContext(db: EvidenceDb, id: string, environment: st
     settings,
   };
 }
-export async function skillContext(db: EvidenceDb, learnerId: string, subjectId: string) {
+export async function skillContext(db: EvidenceDb, learnerId: string, subjectId: string, includeExamples = true) {
   const data = await readSubjectSkills(db, learnerId, subjectId);
   return {
     skills: data.skills.map((s) => ({
@@ -91,7 +92,7 @@ export async function skillContext(db: EvidenceDb, learnerId: string, subjectId:
     })),
     errors: await (async () => {
       // Example answers for every pattern in one query.
-      const ids = [...new Set(data.errors.flatMap((e) => JSON.parse(e.example_attempt_ids as string) as string[]))];
+      const ids = !includeExamples ? [] : [...new Set(data.errors.flatMap((e) => JSON.parse(e.example_attempt_ids as string) as string[]))];
       const answers = new Map<string, string>();
       // D1 binds at most 100 parameters per query.
       for (let start = 0; start < ids.length; start += 90) {
