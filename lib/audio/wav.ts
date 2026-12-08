@@ -2,6 +2,15 @@ const rate = 24_000;
 const bytesPerSecond = rate * 2;
 const headerSize = 44;
 export const MAX_AUDIO_BYTES = 1024 * 1024;
+export const PCM_WAV_HEADER_BYTES = headerSize;
+
+export function pcmWavDurationMs(bytes: ArrayBuffer) {
+  const length = bytes.byteLength - headerSize;
+  if (length <= 0 || length % 2 || bytes.byteLength > MAX_AUDIO_BYTES) return null;
+  const view = new Uint8Array(bytes);
+  if (!wavHeader(length).every((byte,index)=>byte===view[index])) return null;
+  return Math.max(1,Math.round(length / bytesPerSecond * 1_000));
+}
 
 /** The Queue uses mono signed 16-bit little-endian PCM at 24 kHz. */
 export function pcmWav(turns: Uint8Array[]): ArrayBuffer {

@@ -3,7 +3,7 @@ import { consumeCalibration, recoverCalibrationJobs } from './calibration-queue.
 import { answerTutor } from '../lib/tutor/openai.ts';
 import { QueueAudioError, speechJobLimit, uploadOpenAiPlanAudio } from './openai-tts.ts';
 import { uploadAudio } from '../lib/audio/upload.ts';
-import { openAiGermanVoices, openAiLanguageVoices } from '../lib/audio/openai-voices.ts';
+import { legacySpeechRetired, openAiGermanVoices, openAiLanguageVoices, openAiRealtimeLanguageVoices } from '../lib/audio/openai-voices.ts';
 import { openAiEngine } from '../lib/ai/openai.mjs';
 import { contractFor, processJob } from '../lib/ai/job.mjs';
 import { applyResult } from '../lib/ai-jobs/result.ts';
@@ -132,11 +132,13 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
     let stage = 'lease';
     let assessDiagnostic: string | null = null;
     try {
-      const tts = planSubject?.tts === 1;
+      const realtime = job.language_plan === 1 && (env.OPENAI_REALTIME_TTS_SUBJECT_IDS ?? '')
+        .split(',').some(subject=>subject.trim()===job.subject_id);
+      const tts = planSubject?.tts === 1 && (realtime || !legacySpeechRetired());
       const [lease] = await leaseJobs(db, client, {
         kinds: [job.kind], subjectIds: [job.subject_id], jobId: id, max: 1,
         capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, 'vision', ...(tts ? ['tts'] : [])],
-        ...(tts ? { ttsVoices: job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
+        ...(tts ? { ttsVoices: realtime ? openAiRealtimeLanguageVoices : job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
         runner: { name: 'openai-staging', version: '1', model: 'openai' },
       }, 'staging');
       if (!lease) {
@@ -237,7 +239,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
           try {
             return await uploadOpenAiPlanAudio(context, result, apiKey, async (request, hash) => {
               const verify = () => leasedJob(db, client, id, token);
-              return uploadAudio(db, bucket, request, await verify(), hash, verify);
+              return uploadAudio(db, bucket, request, await verify(), hash, verify,new Date(),realtime);
             }, uploaded, entry => console.info(JSON.stringify({ component: 'openai-queue-tts', jobId: id, ...entry })),
             fetcher, db, id, speechJobLimit(env.OPENAI_SPEECH_MAX_PER_JOB), async () => {
               if (env.OPENAI_ENABLED !== 'true') throw new Error('OpenAI hiện đã tắt.');

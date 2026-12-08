@@ -9,6 +9,7 @@ import { audioVariant } from '../lib/audio/hash.mjs';
 import { resolveLessonAudio } from '../lib/audio/lesson.ts';
 import { playAudio } from '../lib/audio/playback.ts';
 import { pcmWav } from '../lib/audio/wav.ts';
+import { openAiLanguageVoices, openAiRealtimeLanguageVoices } from '../lib/audio/openai-voices.ts';
 import { uploadAudio, MAX_AUDIO_BYTES } from '../lib/audio/upload.ts';
 import { readLessonV2 } from '../lib/lesson-v2/store.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
@@ -25,7 +26,7 @@ const fixture = variant => readFileSync(new URL('./fixtures/audio/de-DE-' + vari
 const lesson = JSON.parse(readFileSync(new URL('../fixtures/lessons/deutsch-modalverb.json', import.meta.url)));
 const client = { id: 'test-tts', scopes: ['jobs:plan'], purposes: ['daily'], triggers: ['scheduled'], learnerIds: [learnerId] };
 
-async function setup(t) {
+async function setup(t, voices = pair) {
   const db = memoryDb();
   t.after(() => db.sqlite.close());
   db.sqlite.exec(`INSERT INTO user(id,name,email,email_verified,created_at,updated_at,role,status)
@@ -36,13 +37,13 @@ async function setup(t) {
     VALUES ('${subject}','${learnerId}','Deutsch','skill','active',1,'Modalverben','A2','${learnerId}','now','now','Deutsch');`);
   await enqueue(db, {}, { learnerId, kind: 'plan', purpose: 'daily' }, now);
   const [lease] = await leaseJobs(db, client, {
-    kinds: ['plan'], max: 1, capabilities: ['lesson-v3', 'tts'], ttsVoices: { [lang]: pair },
+    kinds: ['plan'], max: 1, capabilities: ['lesson-v3', 'tts'], ttsVoices: { [lang]: voices },
     runner: { name: 'test', version: '1', model: 'none' },
   }, 'test', now);
   const verify = (token = lease.leaseToken) => leasedJob(db, client, lease.jobId, token, now);
   const job = await verify();
   const context = JSON.parse(job.context_snapshot);
-  assert.deepEqual(context.tts, { languages: [lang], voices: { [lang]: pair } });
+  assert.deepEqual(context.tts, { languages: [lang], voices: { [lang]: voices } });
   const objects = new Map();
   const bucket = {
     async put(key, bytes, options) {
@@ -59,15 +60,41 @@ async function setup(t) {
       return { body: range ? object.bytes.slice(range.offset, range.offset + range.length) : object.bytes };
     },
   };
-  async function put(variant, { bytes = fixture(variant), hash, mime = 'audio/mp4', token } = {}) {
-    const expected = (await audioVariant(audio, pair, variant)).hash;
+  async function put(variant, { bytes = fixture(variant), hash, mime = 'audio/mp4', token, internal = false } = {}) {
+    const expected = (await audioVariant(audio, voices, variant)).hash;
     const req = new Request('https://test.invalid/audio', { method: 'PUT', body: bytes, headers: {
       'Content-Type': mime, 'X-Audio-Spec': Buffer.from(JSON.stringify({ audio, variant })).toString('base64'),
     } });
-    return uploadAudio(db, bucket, req, await verify(token), hash ?? expected, verify, now);
+    return uploadAudio(db, bucket, req, await verify(token), hash ?? expected, verify, now, internal);
   }
   return { db, lease, context, bucket, objects, put };
 }
+
+test('PCM WAV requires internal authority, preserves old hashes and supports private range playback',async t=>{
+  const voices=openAiRealtimeLanguageVoices[lang];
+  const {db,put,context,objects,bucket,lease}=await setup(t,voices);
+  const bytes=pcmWav([new Uint8Array(48_000)]);
+  const wav={bytes,mime:'audio/wav'};
+  await assert.rejects(put('f',wav),{status:415});
+  await assert.rejects(put('f',{...wav,bytes:fixture('f'),internal:true}),{status:415});
+  const first=await put('f',{...wav,internal:true});
+  assert.equal(first.durationMs,1000);
+  assert.deepEqual(await put('f',{...wav,internal:true}),first);
+  assert.notEqual(first.hash,(await audioVariant(audio,openAiLanguageVoices[lang],'f')).hash);
+  await put('m',{...wav,internal:true});
+  const draft=structuredClone(lesson);
+  draft.items[0].audio=audio;
+  const result=fakeResult(context,draft);
+  const saved=await applyResult(db,client,lease.jobId,lease.leaseToken,result,false,now,undefined,bucket);
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  assert.equal(objects.size,2);
+  const request=new Request('http://local.test/audio',{headers:{Range:'bytes=0-3'}});
+  const response=await playAudio(db,bucket,{id:learnerId},request,first.hash);
+  assert.equal(response.status,206);
+  assert.equal(response.headers.get('content-type'),'audio/wav');
+  assert.equal(await response.text(),'RIFF');
+  await assert.rejects(playAudio(db,bucket,{id:'other'},request,first.hash),{status:404});
+});
 
 test('audio upload requires a live plan lease, matching hash and a bounded M4A', async t => {
   const { db, put, objects } = await setup(t);

@@ -9,8 +9,8 @@ import { AUDIO_HASH, audioVariant } from './hash.mjs';
 import { m4aDurationMs } from './mp4.ts';
 import { aacDurationMs } from './aac.ts';
 
-import { MAX_AUDIO_BYTES } from './wav.ts';
-import { OPENAI_VOICE_PREFIX } from './openai-voices.ts';
+import { MAX_AUDIO_BYTES, pcmWavDurationMs } from './wav.ts';
+import { OPENAI_REALTIME_VOICE_PREFIX, OPENAI_VOICE_PREFIX } from './openai-voices.ts';
 export { MAX_AUDIO_BYTES } from './wav.ts';
 export class AudioStorageError extends ApiError {
   readonly code;
@@ -58,27 +58,30 @@ async function readAudio(req: Request) {
 
 export async function uploadAudio(
   db: EvidenceDb, bucket: Pick<R2Bucket, 'put' | 'head'>, req: Request, job: Job, hash: string,
-  recheckLease: () => Promise<unknown>, now = new Date(),
+  recheckLease: () => Promise<unknown>, now = new Date(), allowInternalWav = false,
 ) {
   if (job.kind !== 'plan' || !AUDIO_HASH.test(hash)) throw new ApiError(404, 'Không tìm thấy âm thanh.');
   const mime = req.headers.get('Content-Type')?.toLowerCase();
-  if (mime !== 'audio/mp4' && mime !== 'audio/aac') throw new ApiError(415, 'Cần tệp M4A hoặc AAC.');
+  if (mime !== 'audio/mp4' && mime !== 'audio/aac' && !(allowInternalWav && mime==='audio/wav'))
+    throw new ApiError(415, 'Định dạng âm thanh không được hỗ trợ.');
   const { audio, variant } = readMetadata(req);
   const context = JSON.parse(job.context_snapshot!) as PlanContext;
   const pair = context.tts?.voices[audio.lang];
   if (!pair || !context.tts?.languages.includes(audio.lang)) throw new ApiError(409, 'Lease chưa có giọng đọc cho ngôn ngữ này.');
   const openai = pair.f.startsWith(OPENAI_VOICE_PREFIX) && pair.m.startsWith(OPENAI_VOICE_PREFIX);
-  if (mime !== (openai ? 'audio/aac' : 'audio/mp4')) throw new ApiError(415, 'Định dạng âm thanh không khớp giọng đọc.');
+  const realtime = pair.f.startsWith(OPENAI_REALTIME_VOICE_PREFIX) && pair.m.startsWith(OPENAI_REALTIME_VOICE_PREFIX);
+  if (mime !== (realtime ? 'audio/wav' : openai ? 'audio/aac' : 'audio/mp4'))
+    throw new ApiError(415, 'Định dạng âm thanh không khớp giọng đọc.');
   const dialogue = audio.lines.map(line => line.text).join('\n');
   if (containsContactDetails(dialogue) || context.subjects.some(subject => containsPossibleClinicalIdentifier(dialogue, subject.sensitivity)))
     throw new ApiError(400, 'Lời thoại có thể chứa định danh.');
   const expected = await audioVariant(audio, pair, variant);
   if (expected.hash !== hash) throw new ApiError(400, 'Mã âm thanh không khớp lời thoại và giọng.');
   const bytes = await readAudio(req);
-  const durationMs = openai ? aacDurationMs(bytes) : m4aDurationMs(bytes);
+  const durationMs = realtime ? pcmWavDurationMs(bytes) : openai ? aacDurationMs(bytes) : m4aDurationMs(bytes);
   if (!durationMs) throw new ApiError(415, 'Tệp âm thanh không hợp lệ.');
   await recheckLease();
-  const key = 'audio/' + hash + (openai ? '.aac' : '.m4a');
+  const key = 'audio/' + hash + (realtime ? '.wav' : openai ? '.aac' : '.m4a');
   // R2's precondition also covers concurrent uploads from separate leases.
   let object;
   try {

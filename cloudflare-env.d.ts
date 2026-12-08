@@ -15,6 +15,7 @@ declare namespace Cloudflare {
     SPEAKING_PER_DAY?: string;
     SPEAKING_ROOM?: DurableObjectNamespace;
     OPENAI_SPEECH_MAX_PER_JOB?: string;
+    OPENAI_REALTIME_TTS_SUBJECT_IDS?: string;
     HOUSEHOLD_LIMITER?: RateLimit;
     OPENAI_ENABLED?: string;
     ASSETS?: Fetcher;

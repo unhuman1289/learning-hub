@@ -17,7 +17,8 @@ import { todayFor } from '../lib/today.ts';
 import { readSpeakingAssignment } from '../lib/lesson-v2/language-assignments.ts';
 import { processJob } from '../lib/ai/job.mjs';
 import { audioVariant } from '../lib/audio/hash.mjs';
-import { openAiLanguageVoices } from '../lib/audio/openai-voices.ts';
+import { pcmWavDurationMs } from '../lib/audio/wav.ts';
+import { openAiLanguageVoices, openAiRealtimeLanguageVoices } from '../lib/audio/openai-voices.ts';
 import { consumeOpenAi } from '../build/openai-queue.ts';
 import { createBackup } from '../lib/backup-store.ts';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
@@ -512,6 +513,105 @@ test('Queue preflights both audio variants before spending and retries an afford
   assert.equal(speechCalls,0);
   assert.equal((await readJob(db,job.id)).status,'succeeded');
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM ai_jobs WHERE subject_id=?').get(subject).n,1);
+});
+
+test('built-in Queue classifies non-plan envelopes before reading TTS scope',async t=>{
+  const db=setup(t);
+  t.mock.timers.enable({apis:['Date'],now});
+  db.setSqlClock(now);
+  const env={DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',UPLOADS:{head:async()=>null}};
+  db.sqlite.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200)
+    INSERT INTO subjects(id,learner_id,title,template,status,created_by,created_at,updated_at)
+    SELECT 'scope-'||i,?,'Sổ thử '||i,'skill','paused',?,'t','t' FROM n`).run(learner,learner);
+  const prepare=db.prepare,reads=[];
+  t.mock.method(db,'prepare',sql=>{
+    if (sql.includes('LEFT JOIN ai_subject_controls c ON c.subject_id=s.id')) reads.push(sql);
+    return prepare(sql);
+  });
+  const message=body=>({body,ack:()=>{},retry:()=>{}});
+  await consumeOpenAi({messages:[
+    message({jobId:'malformed'}),message({jobId:'job_00000000000000000000'}),
+    message({tutorTurnId:'tur_00000000-0000-0000-0000-000000000000'}),
+    message({calibrationJobId:'cal_00000000-0000-0000-0000-000000000000'}),
+  ]},env,()=>'',async()=>assert.fail('provider request'),'synthetic tutor prompt');
+  assert.deepEqual(reads,[]);
+  await queueDaily(db,env,now);
+  const job=db.sqlite.prepare('SELECT id FROM ai_jobs WHERE subject_id=?').get(subject);
+  await consumeOpenAi({messages:[message({jobId:job.id})]},env,()=>'',
+    async (url)=>{
+      assert.equal(url,'https://api.openai.com/v1/responses');
+      const context=JSON.parse((await readJob(db,job.id)).context_snapshot);
+      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(context,[reading()]))}]}],
+        usage:{input_tokens:1,output_tokens:1}});
+    });
+  assert.equal((await readJob(db,job.id)).status,'succeeded');
+  assert.equal(reads.length,1);
+  assert.match(reads[0],/WHERE s.id=\?/);
+});
+
+test('flagged Queue saves both Realtime WAV variants and acknowledgement replay adds no provider turns',async t=>{
+  const db=setup(t);
+  t.mock.timers.enable({apis:['Date'],now});
+  db.setSqlClock(now);
+  const objects=new Map();
+  const bucket={
+    head:async key=>objects.get(key)??null,
+    put:async (key,bytes,options)=>{
+      assert.equal(options.httpMetadata.contentType,'audio/wav');
+      assert.ok(pcmWavDurationMs(bytes)>0);
+      if(objects.has(key)) return null;
+      const object={size:bytes.byteLength,customMetadata:options.customMetadata};
+      objects.set(key,object);
+      return object;
+    },
+  };
+  const env={DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',
+    OPENAI_REALTIME_TTS_SUBJECT_IDS:subject,UPLOADS:bucket};
+  await queueDaily(db,env,now);
+  const job=db.sqlite.prepare('SELECT id FROM ai_jobs WHERE subject_id=?').get(subject);
+  let acks=0,turns=0;
+  const entry=listening();
+  const messages=[{body:{jobId:job.id},ack:()=>acks++,retry:()=>assert.fail('queue retry')}];
+  const fetcher=async url=>{
+    if(url.endsWith('/responses')) {
+      const context=JSON.parse((await readJob(db,job.id)).context_snapshot);
+      assert.deepEqual(context.tts.voices,openAiRealtimeLanguageVoices);
+      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(context,[entry]))}]}],
+        usage:{input_tokens:1,output_tokens:1}});
+    }
+    assert.equal(url,'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
+    turns++;
+    const listeners=new Map();
+    const emit=value=>queueMicrotask(()=>listeners.get('message')?.({data:JSON.stringify(value)}));
+    return {status:101,webSocket:{
+      addEventListener:(type,fn)=>listeners.set(type,fn),
+      removeEventListener:type=>listeners.delete(type),
+      accept:()=>emit({type:'session.created'}),
+      close:()=>{},
+      send(data){
+        const event=JSON.parse(data);
+        if(event.type==='session.update') return emit({type:'session.updated',session:event.session});
+        assert.equal(event.type,'response.create');
+        const stream={response_id:'fixture-response',item_id:'fixture-item',output_index:0,content_index:0};
+        emit({type:'response.created',response:{id:stream.response_id}});
+        emit({type:'response.output_audio.delta',delta:Buffer.alloc(24_000,1).toString('base64'),...stream});
+        emit({type:'response.output_audio.done',...stream});
+        emit({type:'response.output_audio_transcript.done',transcript:event.response.input[0].content[0].text,...stream});
+        emit({type:'response.done',response:{id:stream.response_id,status:'completed'}});
+      },
+    }};
+  };
+  const run=()=>consumeOpenAi({messages},env,()=>'synthetic',fetcher);
+  await run();
+  const saved=await readJob(db,job.id);
+  assert.equal(saved.status,'succeeded',saved.error);
+  assert.equal(JSON.parse(saved.outcome).languagePlan.lanes.find(lane=>lane.skill==='listen').status,'saved');
+  assert.equal(objects.size,4);
+  assert.equal(turns,12);
+  await run();
+  assert.equal(acks,2);
+  assert.equal(turns,12);
+  assert.equal((await readJob(db,job.id)).outcome,saved.outcome);
 });
 
 test('Read is omitted when no opened material is available and a claimed source ID cannot be invented',async t=>{

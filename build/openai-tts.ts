@@ -2,9 +2,10 @@ import type { EvidenceDb } from '../lib/evidence/submit.ts';
 import { audioVariant } from '../lib/audio/hash.mjs';
 import { ApiError } from '../lib/api-error.ts';
 import { AudioStorageError, type uploadAudio } from '../lib/audio/upload.ts';
-import { MAX_AUDIO_BYTES } from '../lib/audio/wav.ts';
+import { MAX_AUDIO_BYTES, PCM_WAV_HEADER_BYTES, pcmWav } from '../lib/audio/wav.ts';
 import { aacDurationMs } from '../lib/audio/aac.ts';
-import { OPENAI_SPEECH_MODEL, OPENAI_VOICE_PREFIX } from '../lib/audio/openai-voices.ts';
+import { legacySpeechRetired, OPENAI_REALTIME_SPEECH_MODEL, OPENAI_REALTIME_VOICE_PREFIX, OPENAI_SPEECH_MODEL, OPENAI_VOICE_PREFIX } from '../lib/audio/openai-voices.ts';
+import { dialRealtimeTts, realtimeTts } from './realtime-tts.ts';
 import { containsContactDetails } from '../lib/automation/privacy.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import type { PlanContext, PlanResult } from '../lib/contracts/ai-common.ts';
@@ -37,13 +38,19 @@ const speechLanguage: Record<AudioSpec['lang'],string> = {
   'de-DE':'German','en-US':'American English','zh-CN':'Mandarin Chinese','vi-VN':'Vietnamese',
 };
 const speechTurnHash = (audio:AudioSpec,line:AudioSpec['lines'][number],voice:string) =>
-  sha256Hex(JSON.stringify([OPENAI_SPEECH_MODEL,audio.lang,audio.rate,voice,line.text,'aac']));
+  sha256Hex(JSON.stringify(voice.startsWith(OPENAI_REALTIME_VOICE_PREFIX)
+    ? [OPENAI_REALTIME_SPEECH_MODEL,audio.lang,audio.rate,voice,line.text,'pcm-wav-24000-v1']
+    : [OPENAI_SPEECH_MODEL,audio.lang,audio.rate,voice,line.text,'aac']));
 
 export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number], voice: string, apiKey: string,
   fetcher: typeof fetch, signal: AbortSignal, location: Pick<AudioDiagnostic, 'path' | 'variant'>, db?: EvidenceDb, jobId?: string, maxPerJob = 12) {
   const speechError = (code: string, httpStatus?: number) => new QueueAudioError({
     ...location, stage: 'speech_api', code, ...(httpStatus !== undefined ? { httpStatus } : {}),
   });
+  const realtime = voice.startsWith(OPENAI_REALTIME_VOICE_PREFIX);
+  if (realtime && (audio.lang!=='de-DE' && audio.lang!=='zh-CN' || audio.rate<0.25 || audio.rate>1.5))
+    throw speechError('realtime_scope');
+  if (!realtime && legacySpeechRetired()) throw speechError('speech_model_retired');
   if (db) {
     const hash = await speechTurnHash(audio,line,voice);
     await db.prepare('INSERT OR IGNORE INTO ai_speech_calls(hash,openai_calls) VALUES(?,0)').bind(hash).run();
@@ -58,6 +65,20 @@ export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number],
     if (!reserved.meta.changes) throw speechError('speech_job_limit');
     const count = await db.prepare("UPDATE ai_speech_calls SET openai_calls=openai_calls+1 WHERE hash=? AND openai_calls<2 AND EXISTS(SELECT 1 FROM ai_jobs j LEFT JOIN ai_subject_controls c ON c.subject_id=j.subject_id WHERE j.id=? AND j.status='leased' AND coalesce(c.tts_enabled,1)=1)").bind(hash,jobId).run();
     if (!count.meta.changes) throw speechError('speech_call_limit');
+  }
+  if (realtime && (audio.lang==='de-DE' || audio.lang==='zh-CN')) {
+    try {
+      const socket = await dialRealtimeTts(apiKey,fetcher,signal);
+      if (signal.aborted) { socket.close(); throw speechError('speech_timeout'); }
+      const wav = await realtimeTts({
+        text:line.text,voice:voice.slice(OPENAI_REALTIME_VOICE_PREFIX.length),locale:audio.lang,rate:audio.rate,
+        signal,dial:()=>socket,
+      });
+      return new Uint8Array(wav,PCM_WAV_HEADER_BYTES);
+    } catch (error) {
+      if (error instanceof QueueAudioError) throw error;
+      throw speechError(signal.aborted ? 'speech_timeout' : 'realtime_speech_failed');
+    }
   }
   let response;
   try {
@@ -200,19 +221,26 @@ export async function uploadOpenAiPlanAudio(
       });
     }
     log({ variant, ms: Date.now() - start, count: pending.size });
-    for (const [hash, { audio, path }] of pending) {
+    for (const [hash, { audio, path, voices }] of pending) {
       const pieces = clips.get(hash)!;
-      const length = pieces.reduce((sum, piece) => sum + piece.length, 0);
-      if (length > MAX_AUDIO_BYTES) throw new QueueAudioError({ stage: 'audio_format', code: 'aac_size_limit', path, variant });
-      const bytes = new Uint8Array(length);
-      let offset = 0;
-      for (const piece of pieces) { bytes.set(piece, offset); offset += piece.length; }
-      if (!aacDurationMs(bytes.buffer)) throw new QueueAudioError({ stage: 'audio_format', code: 'aac_invalid', path, variant });
+      const realtime = voices[0].startsWith(OPENAI_REALTIME_VOICE_PREFIX);
+      let bytes: Uint8Array<ArrayBuffer>;
+      if (realtime) {
+        try { bytes = new Uint8Array(pcmWav(pieces)); }
+        catch { throw new QueueAudioError({stage:'audio_format',code:'wav_invalid',path,variant}); }
+      } else {
+        const length = pieces.reduce((sum, piece) => sum + piece.length, 0);
+        if (length > MAX_AUDIO_BYTES) throw new QueueAudioError({ stage: 'audio_format', code: 'aac_size_limit', path, variant });
+        bytes = new Uint8Array(length);
+        let offset = 0;
+        for (const piece of pieces) { bytes.set(piece, offset); offset += piece.length; }
+        if (!aacDurationMs(bytes.buffer)) throw new QueueAudioError({ stage: 'audio_format', code: 'aac_invalid', path, variant });
+      }
       const encoded = new TextEncoder().encode(JSON.stringify({ audio, variant }));
       const spec = btoa(String.fromCharCode(...encoded));
       const request = new Request('https://queue.internal/audio', {
         method: 'PUT', body: bytes,
-        headers: { 'Content-Type': 'audio/aac', 'X-Audio-Spec': spec },
+        headers: { 'Content-Type': realtime ? 'audio/wav' : 'audio/aac', 'X-Audio-Spec': spec },
       });
       try {
         await upload(request, hash);
