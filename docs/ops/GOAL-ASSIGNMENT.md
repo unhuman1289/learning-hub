@@ -9,17 +9,21 @@ Job mới dùng chung gói bài, bản nháp, lượt nộp và điểm hiện c
 - Chạy `npm run test:e2e -- --config playwright.goal.config.mjs` trên WebKit iPhone 13 và Chromium Pixel 7. Bộ test dùng hồ sơ demo và gửi kết quả giả lập qua job API v2 trên loopback.
 - `tests/unified-assignment.test.mjs` kiểm tra snapshot từ `0049` và `0050`, khôi phục D1 hỗn hợp với bản nháp, điểm, phản đối và bước nói đã hoãn, rồi tiếp tục nộp bài. Các ca kiểm tra sai lệch bao gồm thiếu job hoặc biên nhận, sai tập câu, sai tham chiếu âm thanh và sửa kết quả đã soạn.
 
-## Trình tự chuyển đổi
+## Chuyển bản đọc và xử lý tương thích
 
 1. Xác nhận đích, quyền truy cập và D1 từ checkout phát hành. Ghi mốc sao lưu riêng rồi khôi phục thử trên D1 cô lập. Đối chiếu trạng thái job, ID bài, thứ tự câu, băm biên nhận và các tham chiếu âm thanh. R2 cần có bản sao riêng. Đối chiếu khóa và dung lượng thực tế của từng tệp được tham chiếu.
-2. Để trống `GOAL_ASSIGNMENT_WRITER`. Áp dụng `0051_goal_assignment.sql` và `0052_goal_writer_boundaries.sql` trước khi thay Worker. `0052` khóa danh tính của lượt mở sổ theo hợp đồng đã lưu. Nó giữ nguyên ID và chuyển sang `cancelled` đối với lượt đặt chỗ sai hợp đồng còn nguyên trạng. Dừng chuyển đổi nếu phát hiện lượt sai hợp đồng đã thuê, đã gọi mô hình, hoặc đã ghi bài. Đọc trạng thái và biên nhận để xác định dữ liệu cần giữ.
+2. Để trống `GOAL_ASSIGNMENT_WRITER`. Từ schema live 0049, áp dụng lần lượt `0050_language_journeys.sql` → `0051_goal_assignment.sql` → `0052_goal_writer_boundaries.sql` trước khi thay Worker. `0051` dùng cột `journey_version` do `0050` thêm. Kiểm tra sổ migration của đúng D1 trước khi chuyển Worker. `0052` khóa danh tính của lượt mở sổ theo hợp đồng đã lưu. Nó giữ nguyên ID và chuyển sang `cancelled` đối với lượt đặt chỗ sai hợp đồng còn nguyên trạng. Dừng chuyển đổi nếu phát hiện lượt sai hợp đồng đã thuê, đã gọi mô hình, hoặc đã ghi bài. Đọc trạng thái và biên nhận để xác định dữ liệu cần giữ.
 3. Thay bản Worker phục vụ API, lịch đêm, lượt quét hồi phục và Queue bằng cùng một bản tương thích. Chờ hết lượt chạy của lịch và Queue cũ rồi xác nhận bằng số đếm theo hợp đồng và trạng thái, kể cả `prepared_daily_plans`. Nếu lịch cũ chạy trùng thời điểm, hàng rào D1 chặn việc giành lượt mở sổ. Lịch cũ có thể kết thúc lượt quét sớm khi gặp chỗ đã bị chặn. Lịch tương thích sẽ phục hồi những sổ còn chờ.
-4. Xác nhận đường dẫn cũ, trạng thái với client đã lưu đệm, job v1 khi tắt cấu hình, và bản Worker tương thích dùng để quay lại. Sau khi chủ dự án duyệt, đặt `GOAL_ASSIGNMENT_WRITER` với `fromDay` theo Berlin và `learnerIds` rõ ràng. Cấu hình áp dụng cho các sổ đủ điều kiện của mỗi hồ sơ đã chọn. So sánh ID bài thực sau mốc 00:00 Berlin và trạng thái các sổ khác. Hoàn tất QA trên thiết bị thật và trình duyệt trong Zalo hoặc Messenger trước phát hành.
+4. Xác nhận đường dẫn cũ, trạng thái với client đã lưu đệm, job v1 khi tắt cấu hình, và bản Worker tương thích dùng để quay lại. Hoàn tất QA trên thiết bị thật và trình duyệt trong Zalo hoặc Messenger. Điểm kiểm tra này giữ công tắc tạo bài mới tắt.
+
+## Bật giao bài theo mục tiêu
+
+Sau khi qua duyệt độc lập, kiểm tra staging và có phê duyệt phát hành, đặt `GOAL_ASSIGNMENT_WRITER` với `fromDay` theo Berlin và `learnerIds` rõ ràng. Cấu hình áp dụng cho các sổ đủ điều kiện của mỗi hồ sơ đã chọn. So sánh ID bài thực sau mốc 00:00 Berlin và trạng thái các sổ khác. Hoàn tất QA trên thiết bị thật và trình duyệt trong Zalo hoặc Messenger trước phát hành.
 
 Job theo mục tiêu chỉ soạn bằng văn bản. Không bật thêm sổ vào danh sách TTS. Bằng chứng đọc hoặc viết mới yêu cầu mục tiêu luyện ngôn ngữ rõ ràng, tiêu chí chấm khớp kỹ năng và ngữ liệu mở hợp lệ khi đọc. Bài chuyên môn làm bằng tiếng Đức dùng tiêu chí chuyên môn. Dạng chưa từng được giao vẫn được xét theo thứ tự ưu tiên nếu phù hợp mục tiêu và có đủ ngữ liệu.
 
 ## Dừng ghi và phục hồi
 
-Bỏ `GOAL_ASSIGNMENT_WRITER` và giữ bản Worker tương thích cùng cả hai migration. Lịch giữ sổ đã dùng hợp đồng mới ở trạng thái chờ giao bài. Người học vẫn có thể mở, sửa, nộp bài và nhận điểm. Job đã xếp hoặc soạn tiếp tục theo hợp đồng đã lưu. Khi trạng thái ghi chưa rõ, đọc `GET /jobs/{id}` rồi đối chiếu ID bài và biên nhận trước khi thử lại.
+Bỏ `GOAL_ASSIGNMENT_WRITER` và giữ bản Worker tương thích cùng cả ba migration 0050–0052. Lịch giữ sổ đã dùng hợp đồng mới ở trạng thái chờ giao bài. Người học vẫn có thể mở, sửa, nộp bài và nhận điểm. Job đã xếp hoặc soạn tiếp tục theo hợp đồng đã lưu. Khi trạng thái ghi chưa rõ, đọc `GET /jobs/{id}` rồi đối chiếu ID bài và biên nhận trước khi thử lại.
 
 Sau khi đã tạo sổ hoặc ghi job theo mục tiêu, bản Worker trước migration chỉ được dùng để kiểm tra trong môi trường cô lập. Bản dùng để quay lại phải tiếp tục đọc, chấm và xử lý các hợp đồng cùng dữ liệu đã lưu. Với khôi phục toàn bộ D1, cần chủ dự án phê duyệt và tạm dừng tất cả lượt ghi. Lấy bản sao cứu hộ riêng, khôi phục trên D1 cô lập, rồi đối chiếu và nối lại lượt nộp, điểm, yêu cầu và trạng thái hoãn phát sinh từ sau mốc sao lưu. Chuyển binding sau khi dữ liệu và R2 đã được đối chiếu và có đường quay lại bản cứu hộ.

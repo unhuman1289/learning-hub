@@ -62,6 +62,21 @@ const rowFor=(db,target)=>db.sqlite.prepare(
 ).all(target).map(row=>({...row}));
 const create=(db,title,goalOpening=false)=>createSubject(db,learner,learner,parseSubjectInput({title,goal:languageGoal}),now,{goalOpening});
 
+test('reader rollout applies the documented migrations in order to the live schema', async t=>{
+  const live=memoryDb({through:'0049'}); t.after(()=>live.sqlite.close());
+  seedHistorical(live);
+  const old=live.sqlite.prepare('SELECT * FROM learning_lessons').get();
+  const runbook=readFileSync(new URL('../../docs/ops/GOAL-ASSIGNMENT.md',import.meta.url),'utf8');
+  const step=runbook.split('\n').find(line=>line.startsWith('2. Để trống'));
+  const files=[...step.matchAll(/`(005[012]_[^`]+\.sql)`/g)].map(match=>match[1]);
+  assert.deepEqual(files,['0050_language_journeys.sql','0051_goal_assignment.sql','0052_goal_writer_boundaries.sql']);
+  for(const file of files) live.sqlite.exec(readFileSync(new URL('../../drizzle/'+file,import.meta.url),'utf8'));
+  assert.deepEqual(live.sqlite.prepare('SELECT * FROM learning_lessons').get(),old);
+  assert.deepEqual(live.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+  await queueDaily(live,{},now);
+  assert.equal(live.sqlite.prepare('SELECT count(*) n FROM ai_jobs WHERE assignment_protocol=1').get().n,0);
+});
+
 test('with switches empty the live and migrated schedules issue the same v1 job and lease context',async t=>{
   const target='sub_05400000000000000008';
   for(const [schedule,through] of [[baseline.queueDaily,'0049'],[queueDaily,'0052']]) {
