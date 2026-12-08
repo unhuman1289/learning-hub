@@ -1,5 +1,6 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { LanguageSkill } from '../contracts/language-plan.ts';
+import type { SpeakingLocale } from '../speaking/contracts.ts';
 
 const savedListenReceipt = `j.language_plan=1 AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
   AND j.status='succeeded' AND json_extract(lane.value,'$.skill')='listen' AND json_extract(lane.value,'$.status')='saved'`;
@@ -100,7 +101,7 @@ export const languageReceiptsCtes = `language_jobs AS MATERIALIZED (
 )`;
 
 /** Project a single notebook/day receipt. The nightly journal adds the storage proof. */
-export async function readLanguageDayPlan(db: EvidenceDb, learner: string, subject: string, day: string) {
+export async function readLanguageDayPlan(db: EvidenceDb, learner: string, subject: string, day: string, callLocale: SpeakingLocale | null) {
   const row = await db.prepare(`WITH j AS MATERIALIZED (
     SELECT id,learner_id,subject_id,learning_day,status,context_snapshot,outcome FROM ai_jobs
     WHERE learner_id=?1 AND subject_id=?2 AND learning_day=?3 AND language_plan=1
@@ -118,6 +119,8 @@ export async function readLanguageDayPlan(db: EvidenceDb, learner: string, subje
     SELECT json_extract(lane.value,'$.skill') AS skill,json_extract(lane.value,'$.status') AS status,
       json_extract(lane.value,'$.reason') AS reason,json_extract(lane.value,'$.assignmentId') AS assignment_id,
       json_extract(lane.value,'$.readerLessonId') AS reader_id,
+      EXISTS(SELECT 1 FROM language_assignments a WHERE a.id=json_extract(lane.value,'$.assignmentId') AND a.job_id=j.id
+        AND a.skill='speak' AND a.completed_at IS NULL AND json_extract(a.scenario,'$.locale') IS NOT ?4) AS suspended,
       CASE WHEN j.status='succeeded' AND json_extract(lane.value,'$.status')='saved'
         AND NOT EXISTS(SELECT 1 FROM nightly_missing WHERE assignment_id=json_extract(lane.value,'$.assignmentId'))
         THEN (${languageArtifactSavedSql}) ELSE 0 END AS saved
@@ -127,16 +130,16 @@ export async function readLanguageDayPlan(db: EvidenceDb, learner: string, subje
     ORDER BY lane.key
   )
   SELECT j.id,j.status,(SELECT json_group_array(json_object(
-    'skill',skill,'status',status,'reason',reason,'saved',saved,'id',coalesce(reader_id,assignment_id))) FROM lanes) AS lanes FROM j`)
-    .bind(learner,subject,day).first<{id:string;status:string;lanes:string}>();
+    'skill',skill,'status',status,'reason',reason,'saved',saved,'suspended',suspended,'id',coalesce(reader_id,assignment_id))) FROM lanes) AS lanes FROM j`)
+    .bind(learner,subject,day,callLocale).first<{id:string;status:string;lanes:string}>();
   if (!row) return null;
-  const lanes = JSON.parse(row.lanes) as {skill:LanguageSkill;status:string;reason:string|null;saved:number;id:string|null}[];
+  const lanes = JSON.parse(row.lanes) as {skill:LanguageSkill;status:string;reason:string|null;saved:number;suspended:number;id:string|null}[];
   return {
     id:row.id,status:row.status,learningDay:day,
-    skills:lanes.filter(lane=>lane.saved).map(lane=>lane.skill),
+    skills:lanes.filter(lane=>lane.saved && !lane.suspended).map(lane=>lane.skill),
     unavailableIds:lanes.flatMap(lane=>lane.status==='saved' && !lane.saved && lane.id ? [lane.id] : []),
-    blocked:lanes.flatMap(lane=>lane.saved ? [] : [{
-      skill:lane.skill,reason:lane.status==='saved' ? 'artifact_missing' :
+    blocked:lanes.flatMap(lane=>lane.saved && !lane.suspended ? [] : [{
+      skill:lane.skill,reason:lane.saved && lane.suspended ? 'call_unavailable' : lane.status==='saved' ? 'artifact_missing' :
         lane.status==='not_selected' && lane.reason!=='below_minutes' ? 'not_selected' : lane.reason ?? 'not_selected',
     }]),
   };

@@ -5,6 +5,7 @@ import type { readSpeakingAssignment } from "../../lib/lesson-v2/language-assign
 import { apiJson, learnerQuery } from "./api";
 import { buttonClass, RouteLink } from "./ui";
 import type { Route } from "./use-route";
+import { speakingUnavailable } from "../../lib/speaking/contracts";
 
 type Briefing = Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignment>>>, "scenario"> & {
   scenario: Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignment>>>["scenario"], "criteria">;
@@ -54,7 +55,7 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
             <SpeakingPractice subjectId={briefing.subjectId} assignmentId={topic ? null : id}
               assessmentAvailable={!!briefing.assessmentAvailable} role={task.partnerRole} language={language} />
           </Suspense>
-          : <p className="mt-3 text-sm text-muted">{briefing.completedAt ? "Đã hoàn thành." : learner ? "Chỉ xem." : "Chưa thể gọi."}</p>}
+          : <p className="mt-3 text-sm text-muted">{briefing.completedAt ? "Đã hoàn thành." : learner ? "Chỉ xem." : speakingUnavailable + "."}</p>}
       </section>
     </>}
   </div>;

@@ -21,7 +21,7 @@ export async function GET(req: Request) {
     if (learner instanceof Response) return learner;
     const now = new Date();
     const [today, subjects, learners, { results: jobs = [] }] = await Promise.all([
-      todayFor(db, learner, now, user.id, deviceHour(url.searchParams.get('hour'))),
+      todayFor(db, learner, now, user.id, deviceHour(url.searchParams.get('hour')), env),
       listSubjects(db, learner),
       listViewableLearners(db, user),
       db.prepare(`SELECT DISTINCT subject_id, kind, status FROM ai_jobs

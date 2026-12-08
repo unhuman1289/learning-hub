@@ -47,6 +47,11 @@ function lessonPackage(entry) {
     })}))};
 }
 
+const readySpeaking = {
+  OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_ROOM:{},SPEAKING_ENABLED:'true',
+  SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'5',
+};
+
 function setup(t, locale = 'de-DE') {
   const db = memoryDb({through:"0049"});
   t.after(()=>db.sqlite.close());
@@ -67,10 +72,10 @@ function setup(t, locale = 'de-DE') {
   return db;
 }
 
-async function start(db, capability = request) {
+async function start(db, capability = request, speakingBindings = readySpeaking) {
   await queueDaily(db,{},now);
   const job = db.sqlite.prepare('SELECT * FROM ai_jobs WHERE learning_day=? AND subject_id=?').get(day,subject);
-  const [lease] = await leaseJobs(db,client,capability,'test',now);
+  const [lease] = await leaseJobs(db,client,capability,'test',now,speakingBindings);
   assert.equal(lease?.jobId,job?.id);
   const current = await readJob(db,job.id);
   return {job,lease,context:JSON.parse(current.context_snapshot)};
@@ -90,6 +95,61 @@ const speaking = () => ({type:'call',skill:'speak',scenario:{
   goal:'Nêu yêu cầu và xác nhận giờ hẹn',criteria:['Nêu nhu cầu đổi giờ','Xác nhận khung giờ mới'],maxSeconds:300,
 }});
 const listening = () => ({type:'reader',skill:'listen',lesson:{...lessonPackage(listeningLesson),sheet:structuredClone(germanLesson.sheet)}});
+
+for (const [label, speakingBindings] of [
+  ['room absent',{...readySpeaking,SPEAKING_ROOM:undefined}],
+  ['privacy withdrawn',{...readySpeaking,SPEAKING_PRIVACY_VERIFIED:'false'}],
+]) {
+  test(`automation lease requires server call readiness and still saves Read (${label})`,async t=>{
+    const db=setup(t);
+    const {job,lease,context}=await start(db,request,speakingBindings);
+    assert.equal(context.languagePlan.speakingLocale,null);
+    assert.equal(context.languagePlan.lanes.find(lane=>lane.skill==='speak').reason,'call_unavailable');
+    const saved=await applyResult(db,client,job.id,lease.leaseToken,result(context,[reading()]),false,now);
+    assert.equal(saved.status,200);
+    assert.deepEqual(db.sqlite.prepare('SELECT skill FROM language_assignments').all().map(row=>row.skill),['read']);
+  });
+}
+
+for (const prepared of [false,true]) {
+  test(`withdrawn Speak readiness preserves valid readers at ${prepared ? 'prepared' : 'immediate'} apply`,async t=>{
+    const db=setup(t);
+    const previous=await insertLessonV2(db,{learnerId:learner,subjectId:subject,day:yesterday,lesson:lessonPackage(germanLesson)});
+    db.sqlite.prepare("UPDATE learning_lessons SET completed_at='2026-03-28T15:00:00Z' WHERE id=?").run(previous);
+    const old=db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(previous);
+    const withdrawn={...readySpeaking,SPEAKING_PRIVACY_VERIFIED:'false'};
+    let job,lease,context;
+    if (prepared) {
+      const before=new Date('2026-03-28T17:00:00Z');
+      db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+        VALUES('prior-submit',?,?,'whole-lesson','prior-submit','hash','graded','2026-03-28T15:00:00Z')`).run(learner,previous);
+      job=await queuePreparedDaily(db,{},learner,previous,before);
+      [lease]=await leaseJobs(db,client,request,'test',before,readySpeaking);
+      context=JSON.parse((await readJob(db,job.id)).context_snapshot);
+      const draft=await applyResult(db,client,job.id,lease.leaseToken,result(context,[reading(),speaking()]),false,before,undefined,undefined,[],{speaking:readySpeaking});
+      assert.deepEqual(draft.outcome,{prepared:true});
+      assert.deepEqual(await applyPreparedDaily(db,now,undefined,undefined,[],withdrawn),{failed:0});
+    } else ({job,lease,context}=await start(db));
+    assert.equal(context.languagePlan.lanes.find(lane=>lane.skill==='speak').available,true);
+    const body=result(context,[reading(),speaking()]);
+    if (!prepared) {
+      const saved=await applyResult(db,client,job.id,lease.leaseToken,body,false,now,undefined,undefined,[],{speaking:withdrawn});
+      assert.equal(saved.status,200);
+    }
+    const saved=await readJob(db,job.id);
+    assert.equal(saved.status,'succeeded');
+    const outcome=JSON.parse(saved.outcome);
+    const {lanes}=outcome.languagePlan;
+    assert.deepEqual(lanes.find(lane=>lane.skill==='speak'),{skill:'speak',status:'ineligible',reason:'call_unavailable',assignmentId:null,readerLessonId:null});
+    assert.deepEqual(db.sqlite.prepare('SELECT skill FROM language_assignments').all().map(row=>row.skill),['read']);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM prepared_daily_plans').get().n,0);
+    assert.deepEqual(db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(previous),old);
+    assert.deepEqual(await applyResult(db,client,job.id,lease.leaseToken,body,false,now,undefined,undefined,[],{speaking:readySpeaking}),
+      {status:200,outcome,replayed:true});
+    await queueDaily(db,{},now);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM ai_jobs WHERE learning_day=? AND subject_id=?').get(day,subject).n,1);
+  });
+}
 
 test('ordinary Xin bài shares the automatic guard and day identity, including a snoozed primary', async t => {
   const db = setup(t);
@@ -220,8 +280,8 @@ test('one language job saves Read and Speak atomically while yesterday’s Write
     ['read','eligible'],['write','prior_incomplete'],['listen','audio_unavailable'],['speak','eligible'],
   ]);
   const body = result(context,[reading(),speaking()]);
-  const run = () => applyResult(db,client,job.id,lease.leaseToken,body,false,now);
-  const dry = await applyResult(db,client,job.id,lease.leaseToken,body,true,now);
+  const run = (policy=readySpeaking,dry=false) => applyResult(db,client,job.id,lease.leaseToken,body,dry,now,undefined,undefined,[],{speaking:policy});
+  const dry = await run(readySpeaking,true);
   assert.equal(dry.status,200,JSON.stringify(dry));
   const batch = db.batch;
   const dropSpeak = t.mock.method(db,'batch',statements=>{
@@ -251,7 +311,15 @@ test('one language job saves Read and Speak atomically while yesterday’s Write
   const speakId = saved.outcome.languagePlan.lanes.find(lane=>lane.skill==='speak').assignmentId;
   assert.equal((await readSpeakingAssignment(db,learner,speakId,day)).scenario.locale,'de-DE');
   assert.equal(await readSpeakingAssignment(db,'other-learner',speakId,day),null);
-  assert.deepEqual((await run()).outcome,saved.outcome);
+  assert.equal(dashboard.items.find(item=>item.speakingId===speakId).speakingSuspended,true);
+  const suspended=await readRequestedLanguagePlan(db,learner,subject,now);
+  assert.deepEqual(suspended.skills,['read']);
+  assert.deepEqual(suspended.blocked.find(lane=>lane.skill==='speak'),{skill:'speak',reason:'call_unavailable'});
+  assert.deepEqual(suspended.unavailableIds,[]);
+  const resumed=await readRequestedLanguagePlan(db,learner,subject,now,readySpeaking);
+  assert.deepEqual(resumed.skills,['read','speak']);
+  assert.equal((await todayFor(db,learner,now,learner,null,readySpeaking)).items.find(item=>item.speakingId===speakId).speakingSuspended,undefined);
+  assert.deepEqual(await run({}),{...saved,replayed:true});
   await queueDaily(db,{},now);
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM ai_jobs WHERE subject_id=? AND learning_day=?').get(subject,day).n,1);
   await finishDailyCron(db,now,false);
@@ -461,11 +529,15 @@ test('loss of one prepared audio object requeues the same language job without l
   assert.equal(JSON.parse(saved.outcome).languagePlan.lanes.find(lane=>lane.skill==='listen').status,'ineligible');
 });
 
-test('the actual Queue offers Speak without Live and persists the server source for Read',async t=>{
+for (const [label, policy, offered] of [
+  ['room absent',{...readySpeaking,SPEAKING_ROOM:undefined},false],
+  ['ZDR approval withdrawn',{...readySpeaking,SPEAKING_ENDPOINT_ZDR_VERIFIED:'false'},false],
+  ['synthetic ready control',readySpeaking,true],
+]) test(`the actual Queue independently gates Speak and persists Read (${label})`,async t=>{
   const db=setup(t);
   t.mock.timers.enable({apis:['Date'],now});
   db.setSqlClock(now);
-  const env={DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture'};
+  const env={DB:db,...policy};
   await queueDaily(db,env,now);
   const job=db.sqlite.prepare('SELECT id FROM ai_jobs WHERE subject_id=?').get(subject);
   let calls=0,acks=0;
@@ -476,14 +548,16 @@ test('the actual Queue offers Speak without Live and persists the server source 
       const request=JSON.parse(input.body);
       assert.match(request.instructions,/sourceIds/);
       const context=JSON.parse((await readJob(db,job.id)).context_snapshot);
-      const body=result(context,[reading(),speaking()]);
+      const lane=context.languagePlan.lanes.find(lane=>lane.skill==='speak');
+      assert.equal(lane.reason,offered ? 'eligible' : 'call_unavailable');
+      const body=result(context,offered ? [reading(),speaking()] : [reading()]);
       return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(body)}]}],
         usage:{input_tokens:1,output_tokens:1}});
     });
   assert.equal(calls,1);
   assert.equal(acks,1);
   assert.deepEqual(JSON.parse((await readJob(db,job.id)).outcome).languagePlan.lanes
-    .filter(lane=>lane.status==='saved').map(lane=>lane.skill),['read','speak']);
+    .filter(lane=>lane.status==='saved').map(lane=>lane.skill),offered ? ['read','speak'] : ['read']);
 });
 
 test('Queue preflights both audio variants before spending and retries an affordable set on the same job',async t=>{
@@ -675,7 +749,7 @@ test('all four language lanes fit one guarded batch and Listen requires both cac
   const listeningEntry = listening();
   const selected = [reading(),{type:'reader',skill:'write',lesson:writingLesson},listeningEntry,speaking()];
   const bucket = {head:async()=>({size:512})};
-  const apply = (body,dry=true) => applyResult(db,client,job.id,lease.leaseToken,body,dry,now,undefined,bucket);
+  const apply = (body,dry=true) => applyResult(db,client,job.id,lease.leaseToken,body,dry,now,undefined,bucket,[],{speaking:readySpeaking});
   const missing = await apply(result(context,selected));
   assert.equal(missing.status,422);
   assert.ok(missing.errors.some(error=>error.code==='language_audio_missing'),JSON.stringify(missing));
@@ -707,7 +781,7 @@ test('all four language lanes fit one guarded batch and Listen requires both cac
   assert.ok(!concurrentAlerts.some(alert=>alert.code.startsWith('nightly-')));
   assert.equal(saved.status,200,JSON.stringify(saved));
   assert.equal(saved.outcome.languagePlan.lanes.filter(lane=>lane.status==='saved').length,4);
-  const receipt=await readRequestedLanguagePlan(db,learner,subject,now);
+  const receipt=await readRequestedLanguagePlan(db,learner,subject,now,readySpeaking);
   assert.deepEqual(receipt.skills.toSorted(),['listen','read','speak','write']);
   assert.equal(receipt.id,requested.id);
   assert.equal(saved.outcome.subjects[0].lessonIds.length,3);
@@ -811,7 +885,7 @@ test('a Speak-only outcome is successful with no reader and fences prior Worker 
   const db = setup(t);
   await beginDailyCron(db,{},now);
   const {job,lease,context} = await start(db);
-  const saved = await applyResult(db,client,job.id,lease.leaseToken,result(context,[speaking()]),false,now);
+  const saved = await applyResult(db,client,job.id,lease.leaseToken,result(context,[speaking()]),false,now,undefined,undefined,[],{speaking:readySpeaking});
   assert.equal(saved.status,200,JSON.stringify(saved));
   assert.equal((await readJob(db,job.id)).status,'succeeded');
   assert.deepEqual(saved.outcome.subjects[0].lessonIds,[]);
@@ -833,7 +907,7 @@ test('a prior Worker cannot lease a new language job and an empty selection reco
   assert.equal(old.changes,0);
   assert.deepEqual(await leaseJobs(db,client,{...request,capabilities:['lesson-v3','adaptive-plan']},'test',now),[]);
   const {lease,context} = await start(db);
-  const saved = await applyResult(db,client,job.id,lease.leaseToken,result(context,[]),false,now);
+  const saved = await applyResult(db,client,job.id,lease.leaseToken,result(context,[]),false,now,undefined,undefined,[],{speaking:readySpeaking});
   assert.equal(saved.status,200);
   assert.equal((await readJob(db,job.id)).status,'cancelled');
   assert.equal(saved.outcome.languagePlan.lanes.filter(lane=>lane.status==='not_selected').length,3);

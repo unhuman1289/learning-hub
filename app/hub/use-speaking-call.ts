@@ -2,7 +2,7 @@
 
 import { useCallback,useEffect,useRef,useState } from "react";
 import { apiJson } from "./api";
-import { speakingConsentVersion } from "../../lib/speaking/contracts";
+import { speakingConsentVersion, speakingUnavailable } from "../../lib/speaking/contracts";
 import { captionLines, type AudioWindow, type readCaption } from "../../lib/speaking/evidence";
 
 export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string};
@@ -212,6 +212,22 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     intent.current ??= crypto.randomUUID();
     if (operation.current!==turn) return;
     if (document.hidden) {setPhase(reconnect ? "network" : "ready");return;}
+    if (assignmentId && !reconnect) {
+      try {
+        const brief = await apiJson<{callAvailable:boolean}>("/api/speaking/"+assignmentId);
+        if (operation.current!==turn) return;
+        if (!brief.callAvailable || document.hidden) {
+          setPhase("ready");
+          if (!brief.callAvailable) setError(speakingUnavailable + ".");
+          return;
+        }
+      } catch (cause) {
+        if (operation.current!==turn) return;
+        setPhase("ready");
+        setError((cause as Error).message);
+        return;
+      }
+    }
     let media:MediaStream;
     try {
       media=await navigator.mediaDevices.getUserMedia({audio:true,video:false});

@@ -92,7 +92,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
     if (path.join('/') === 'jobs/lease' && req.method === 'POST') {
       const input = leaseBody.safeParse(body);
       if (!input.success) throw new ApiError(400, 'Lease request không hợp lệ.');
-      return Response.json({ jobs: await leaseJobs(db, client, { ...input.data, excludeSubjectIds: await aiSubjects(db, env) }, env.ENVIRONMENT ?? 'unknown') }, { headers });
+      return Response.json({ jobs: await leaseJobs(db, client, { ...input.data, excludeSubjectIds: await aiSubjects(db, env) }, env.ENVIRONMENT ?? 'unknown', new Date(), env) }, { headers });
     }
     // Read-only history for profiles explicitly granted to this client.
     if (path[0] === 'history' && path.length === 2 && req.method === 'GET') {
@@ -140,6 +140,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
         env.AI_PRICE_TABLE,
         env.UPLOADS,
         env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true) : [],
+        { speaking: env },
       );
       // Email only when the third failed check ends the job; the 06:00 digest covers the rest.
       if (result.status === 422 && (await readJob(db, id))?.status === 'failed') await sendAlertDigest(db, env).catch(() => {});

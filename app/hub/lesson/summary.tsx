@@ -31,7 +31,7 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, 
     setNextError("");
     try {
       const { items } = await apiJson<{ items: TodayItem[] }>("/api/today" + learnerQuery(learner));
-      const next = items.find(item => item.subjectId === subjectId && (item.speakingId || item.lessonId && item.lessonId !== lessonId));
+      const next = items.find(item => item.subjectId === subjectId && !item.speakingSuspended && (item.speakingId || item.lessonId && item.lessonId !== lessonId));
       go(next?.speakingId ? {view:"speaking",id:next.speakingId} : next?.lessonId
         ? { view: "lesson", id: next.lessonId, correction: next.category === "correction" ? true : undefined }
         : { view: "book", id: subjectId, page: "hom-nay" });

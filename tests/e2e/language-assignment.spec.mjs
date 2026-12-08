@@ -4,10 +4,17 @@ const subject='sub_88888888888888888888';
 const speaking='la_99999999999999999999';
 const reader='les_88888888888888888888';
 
-test('one notebook page opens both saved artifacts and restores the originating task',async ({page,context,browser,browserName})=>{
+test('one notebook opens saved Read and suspended Speak with no mic, and restores the originating task',async ({page,context,browser,browserName})=>{
   await page.setViewportSize(browserName === 'webkit' ? {width:390,height:844} : {width:1280,height:800});
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.route('/api/ambient', route => route.fulfill({ status: 503, body: '' }));
+  await page.addInitScript(()=>{
+    window.fixtureMicRequests=0;
+    Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{
+      window.fixtureMicRequests++;
+      throw new Error('Unexpected microphone request');
+    }}});
+  });
   const reads=[];
   page.on('request',request=>{if(request.url().includes('/api/subjects/')) reads.push(request.url());});
   await page.goto('/');
@@ -21,6 +28,7 @@ test('one notebook page opens both saved artifacts and restores the originating 
   expect(response.ok()).toBe(true);
   const summary=await response.json();
   expect(summary.items.filter(item=>item.subjectId===subject).map(item=>item.id).sort()).toEqual([speaking,reader]);
+  expect(summary.items.find(item=>item.id===speaking)).toMatchObject({speakingSuspended:true});
 
   await card.first().getByRole('link',{name:'Xem sổ Sổ Đức thử'}).click();
   await expect(page).toHaveURL(new RegExp('sach='+subject));
@@ -33,7 +41,7 @@ test('one notebook page opens both saved artifacts and restores the originating 
   await expect(lanes.getByText('Chưa có âm thanh')).toBeVisible();
   await expect(page.getByText('Tuần này · 0/2 bài đã xong')).toBeVisible();
   expect(reads.filter(url=>url.includes('view=completed')||url.includes('view=overview'))).toEqual([]);
-  await expect(page.getByText('Đã giao: Đọc, Nói.')).toBeVisible();
+  await expect(page.getByText('Đã giao: Đọc.',{exact:true})).toBeVisible();
   await expect(parents.first().locator('details')).toHaveCount(0);
   const footer=await page.getByLabel('Xin bài và tự chọn').boundingBox();
   expect(footer.y+footer.height).toBeLessThanOrEqual(page.viewportSize().height);
@@ -42,7 +50,7 @@ test('one notebook page opens both saved artifacts and restores the originating 
   expect(audioPlan.ok()).toBe(true);
   expect(await audioPlan.text()).not.toContain('PRIVATE_PLAN_FIXTURE');
   expect(reads.filter(url=>url.includes('view=book')).length).toBeLessThanOrEqual(2);
-  const speakingLink=page.getByRole('link',{name:'Mở bài Nói · Đổi giờ hẹn'});
+  const speakingLink=page.getByRole('link',{name:'Cuộc gọi đang tạm tắt · Đổi giờ hẹn'});
   await expect(speakingLink).toBeVisible();
   await expect(page.getByRole('link',{name:'Mở bài · Đọc thông báo thư viện'})).toHaveCount(1);
   await expect(page.getByRole('navigation',{name:'Trang trong sổ'})).toHaveCount(0);
@@ -50,6 +58,9 @@ test('one notebook page opens both saved artifacts and restores the originating 
   await speakingLink.press('Enter');
   await expect(page).toHaveURL(new RegExp('noi='+speaking));
   await expect(page.getByRole('heading',{name:'Đổi giờ hẹn'})).toBeFocused();
+  await expect(page.getByText('Cuộc gọi đang tạm tắt.',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
+  expect(await page.evaluate(()=>window.fixtureMicRequests)).toBe(0);
   await page.getByText('Vai trò và mục tiêu',{exact:true}).click();
   await expect(page.getByText('Nêu yêu cầu và xác nhận giờ hẹn')).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
@@ -57,7 +68,9 @@ test('one notebook page opens both saved artifacts and restores the originating 
   await expect(speakingLink).toBeFocused();
   const artifact=await context.request.get('/api/speaking/'+speaking);
   expect(artifact.ok()).toBe(true);
-  expect((await artifact.json()).scenario).not.toHaveProperty('criteria');
+  const briefing=await artifact.json();
+  expect(briefing).toMatchObject({id:speaking,callAvailable:false,completedAt:null});
+  expect(briefing.scenario).not.toHaveProperty('criteria');
   const readerLink=page.getByRole('link',{name:'Mở bài · Đọc thông báo thư viện'});
   await readerLink.focus();
   await readerLink.press('Enter');

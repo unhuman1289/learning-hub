@@ -5,6 +5,34 @@ const topic='sub_99999999999999999999';
 const callId='sp_11111111111111111111';
 const mandarinAssignment='la_77777777777777777777';
 
+test('withdrawing call readiness after opening an assigned brief stops before mic',async ({page})=>{
+  await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
+  await page.addInitScript(()=>{
+    window.fixtureMicRequests=0;
+    Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{
+      window.fixtureMicRequests++;
+      throw new Error('Unexpected microphone request');
+    }}});
+  });
+  const starts=[];
+  await page.route('/api/speaking/calls',route=>{
+    starts.push(route.request().method());
+    return route.fulfill({status:503,json:{error:'Unexpected call admission'}});
+  });
+  await page.goto('/');
+  await page.getByRole('button',{name:'Người học thử'}).tap();
+  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await page.goto('/?noi='+assigned);
+  await page.getByRole('checkbox').check();
+  const start=page.getByRole('button',{name:'Bắt đầu gọi'});
+  await expect(start).toBeEnabled();
+  await page.route('/api/speaking/'+assigned,route=>route.fulfill({json:{callAvailable:false}}));
+  await start.tap();
+  await expect(page.getByText('Cuộc gọi đang tạm tắt.',{exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>window.fixtureMicRequests)).toBe(0);
+  expect(starts).toEqual([]);
+});
+
 for (const locale of ['de-DE','zh-CN']) {
   test(`speaking ${locale} uses consent, temporary captions and explicitly saved feedback`,async({page,browser,baseURL})=>{
     const mandarin=locale==='zh-CN';

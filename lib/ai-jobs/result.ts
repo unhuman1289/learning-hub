@@ -21,6 +21,7 @@ import { recomputeSkill } from '../learner-model/recompute.ts';
 import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, DailyContextChanged, finishStalePreparedDaily } from './daily-context.ts';
 import { schemaIssueMessage } from '../contracts/schema-issue.ts';
 import { ambiguousRubricMessage, hasAmbiguousRubric } from './apply/rubric.ts';
+import type { SpeakingBindings } from '../speaking/store.ts';
 
 export async function applyResult(
   db: EvidenceDb,
@@ -33,7 +34,7 @@ export async function applyResult(
   priceTable?: string,
   audioBucket?: Pick<R2Bucket, 'head'>,
   ttsSubjectIds: readonly string[] = [],
-  options: { internalPreparedJob?: Job; checkDailyContext?: boolean } = {},
+  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: SpeakingBindings } = {},
 ) {
   const { internalPreparedJob } = options;
   const job = internalPreparedJob ?? await leasedJob(db, client, id, leaseToken, now, true),
@@ -81,7 +82,7 @@ export async function applyResult(
   let prepared = parsed.success
     ? job.kind === 'plan'
       ? job.language_plan === 1
-        ? await prepareLanguagePlan(db, job, JSON.parse(job.context_snapshot!) as PlanContext, parsed.data as typeof planResult._output, token, now, audioBucket)
+        ? await prepareLanguagePlan(db, job, JSON.parse(job.context_snapshot!) as PlanContext, parsed.data as typeof planResult._output, token, now, audioBucket, options.speaking ?? {})
         : await preparePlan(db, job, JSON.parse(job.context_snapshot!) as PlanContext, parsed.data as typeof planResult._output, token, now, false, audioBucket, ttsSubjectIds)
       : job.purpose === 'recheck'
         ? await prepareRecheck(db, job, JSON.parse(job.context_snapshot!) as AssessContext, parsed.data as typeof assessResult._output, token, now)
@@ -324,7 +325,7 @@ export async function applyResult(
 }
 
 /** Apply stored plans once on their learning day; no runner or model call is involved. */
-export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = []) {
+export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], speaking: SpeakingBindings = {}) {
   const day = berlinDay(now), stamp = now.toISOString();
   let failed=0;
   await db.batch([
@@ -336,7 +337,7 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
     try {
       // Internal execution still uses the same validator, eligibility checks and atomic writer.
       const payload = JSON.parse(job.result) as {subjects?: {primaryLesson?: unknown}[]};
-      const applied = await applyResult(db, {} as AutomationClient, job.id, null, payload, false, now, priceTable, audioBucket, ttsSubjectIds, { internalPreparedJob: job });
+      const applied = await applyResult(db, {} as AutomationClient, job.id, null, payload, false, now, priceTable, audioBucket, ttsSubjectIds, { internalPreparedJob: job, speaking });
       if (job.language_plan === 1 && applied.status === 422 && 'errors' in applied && applied.errors?.length &&
         applied.errors.every(issue=>issue.code==='language_audio_missing')) {
         await finishStalePreparedDaily(db,job,job.prepared_hash,now,'prepared_audio_missing');

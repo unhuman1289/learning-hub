@@ -140,7 +140,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, 'vision', ...(tts ? ['tts'] : [])],
         ...(tts ? { ttsVoices: realtime ? openAiRealtimeLanguageVoices : job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
         runner: { name: 'openai-staging', version: '1', model: 'openai' },
-      }, 'staging');
+      }, 'staging', new Date(), env);
       if (!lease) {
         const current = await readJob(db, id);
         if (current?.status === 'queued' || (current?.status === 'leased' && current.lease_client_id === client.id))
@@ -220,7 +220,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         heartbeat: async () => heartbeat(db, client, id, token),
         result: async (_lease: unknown, body: unknown, dry: boolean) => {
           stage = dry ? 'validate_result' : 'save_result';
-          const response = await applyResult(db, client, id, token, body, dry, new Date(), env.AI_PRICE_TABLE, bucket, ttsSubjectIds, { checkDailyContext: true });
+          const response = await applyResult(db, client, id, token, body, dry, new Date(), env.AI_PRICE_TABLE, bucket, ttsSubjectIds, { checkDailyContext: true, speaking: env });
           return { status: response.status, body: response };
         },
         state: async () => {

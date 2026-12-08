@@ -55,9 +55,9 @@ export function rankedActions(items: TodayItem[], owner: string, learner: string
     const route: Route = item.speakingId ? {view:"speaking",id:item.speakingId} : item.lessonId
       ? { view: "lesson", id: item.lessonId, correction: item.category === "correction" ? true : undefined }
       : { view: "book", id: item.subjectId, page: "tien-do" };
-    const label = resume ? "Học tiếp" : item.category === "correction" ? "Sửa bài" : item.speakingId ? "Mở bài Nói" : !item.lessonId ? "Xem kỹ năng cần ôn" :
+    const label = item.speakingSuspended ? item.reason : resume ? "Học tiếp" : item.category === "correction" ? "Sửa bài" : item.speakingId ? "Mở bài Nói" : !item.lessonId ? "Xem kỹ năng cần ôn" :
       item.hasWork ? "Học tiếp" : "Mở bài";
     return { item, route, label, localDraft: !item.hasDraft && !!(pending || localWork),
-      priority: resume ? 0 : !item.lessonId && !item.speakingId ? 6 : rank[item.category] };
+      priority: item.speakingSuspended ? 7 : resume ? 0 : !item.lessonId && !item.speakingId ? 6 : rank[item.category] };
   }).sort((a,b)=>a.priority-b.priority);
 }

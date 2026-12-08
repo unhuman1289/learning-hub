@@ -47,19 +47,22 @@ export async function GET(req: Request, context: Context) {
       const language = subject.learningPurpose === 'language' ||
         legacyGermanWithoutIntent({ learning_purpose: subject.learningPurpose, legacy_track: subject.legacyTrack });
       const active = subject.status === 'active';
-      const [book, requests, today, speaking, counts, scope, languagePlan, archiveRevision] = await Promise.all([
+      const speaking = (user.id === learnerId || active && language)
+        ? resolveSpeakingNotebook(db, learnerId, id, { includePaused: true }).catch(() => null) : Promise.resolve(null);
+      const callLocale = speaking.then(notebook => active && speakingReady(env) ? notebook?.locale ?? null : null);
+      const [book, requests, today, speakingNotebook, speakingLocale, counts, scope, languagePlan, archiveRevision] = await Promise.all([
         readNotebookBook(db, learnerId, id, { status: subject.status, legacy_track: subject.legacyTrack, setup_protocol: subject.setupProtocol }, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
         user.id === learnerId && active ? listRequests(db, learnerId, id) : [],
-        active ? todayForNotebook(db, learnerId, id, now) : [],
-        user.id === learnerId ? resolveSpeakingNotebook(db, learnerId, id, { includePaused: true }).catch(() => null) : null,
+        active ? todayForNotebook(db, learnerId, id, now, callLocale) : [],
+        speaking, callLocale,
         active ? readAssignmentSummaries(db, learnerId, day, id) : [],
         active && user.id===learnerId ? dailyNotebookRequestEligible(db, learnerId, id, day) : null,
-        language && active ? readLanguageDayPlan(db, learnerId, id, day) : null,
+        language && active ? callLocale.then(locale => readLanguageDayPlan(db, learnerId, id, day, locale)) : null,
         readArchiveRevision(db, learnerId, id, user.id===learnerId),
       ]);
       return Response.json({ subject, book: { ...book, week: active ? {
         assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
-      } : null, speakingNotebook: !!speaking, speakingAvailable: active && !!speaking && speakingReady(env) }, languagePlan, requests, today,
+      } : null, speakingNotebook: user.id===learnerId && !!speakingNotebook, speakingAvailable: user.id===learnerId && !!speakingLocale }, languagePlan, requests, today,
         canRequestDaily: scope?.eligible===1, dailyRequestBlocked: scope?.eligible===0,
         archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },
         { headers: { ...headers, "Server-Timing": timing.header() } });

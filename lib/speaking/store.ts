@@ -12,6 +12,7 @@ export type SpeakingBindings = {
   OPENAI_ENABLED?:string; OPENAI_API_KEY?:string; SPEAKING_ENABLED?:string;
   SPEAKING_PRIVACY_VERIFIED?:string; SPEAKING_ENDPOINT_ZDR_VERIFIED?:string;
   SPEAKING_PER_LEARNER?:string; SPEAKING_PER_DAY?:string;
+  SPEAKING_ROOM?:unknown;
 };
 
 type Quota = {owner:number;total:number};
@@ -29,7 +30,7 @@ export function speakingQuota(env:SpeakingBindings):Quota|null {
   return {owner:Math.min(owner,5),total:Math.min(total,20)};
 }
 
-export function speakingReady(env:SpeakingBindings & { SPEAKING_ROOM?:unknown }) {
+export function speakingReady(env:SpeakingBindings) {
   return !!env.SPEAKING_ROOM && !!speakingQuota(env);
 }
 
@@ -43,6 +44,15 @@ export async function resolveSpeakingNotebook(db:EvidenceDb,learner:string,subje
   const locale=targetLanguage && localeForSpeaking(targetLanguage);
   if (!targetLanguage || !locale) throw new ApiError(404,'Sổ này chưa có cuộc gọi.');
   return {locale,targetLanguage};
+}
+
+export async function readySpeakingLocale(db:EvidenceDb,env:SpeakingBindings,learner:string,subjectId:string) {
+  if (!speakingReady(env)) return null;
+  try { return (await resolveSpeakingNotebook(db,learner,subjectId)).locale; }
+  catch (error) {
+    if (error instanceof ApiError && error.status===404) return null;
+    throw error;
+  }
 }
 
 export function readCall(db:EvidenceDb,learner:string,id:string) {

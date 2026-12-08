@@ -14,11 +14,11 @@ import type { EvidenceDb } from '../../evidence/submit.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { planContext, type PlanContext } from '../../contracts/ai-common.ts';
 import { contextHash, learnerContext, skillContext, slots, safeText, type Job } from './common.ts';
-import { findPendingSpeakingCall } from '../../speaking/store.ts';
+import { findPendingSpeakingCall, readySpeakingLocale, type SpeakingBindings } from '../../speaking/store.ts';
 import { learningPreferences } from '../../learners/settings.ts';
 const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
-export async function buildPlanContext(db: EvidenceDb, job: Job, environment: string, roadmapV2=false, tts?: PlanContext['tts'], canPlanSpeaking = false): Promise<PlanContext> {
+export async function buildPlanContext(db: EvidenceDb, job: Job, environment: string, roadmapV2=false, tts?: PlanContext['tts'], authorsSpeaking = false, speaking: SpeakingBindings = {}): Promise<PlanContext> {
   const learner = await learnerContext(db, job.learner_id, environment);
   const { results: subjects = [] } = await db
     .prepare(
@@ -81,23 +81,22 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
   };
   if (languageNotebook && targetSubject) {
     const targetLanguage = String(targetSubject.target_language);
+    const subjectId = String(targetSubject.id);
     const earlierPrimary=skillSplitReference(job);
     context.planningGuidance +=
       " Ưu tiên một bài ngắn cho mỗi kỹ năng đủ điều kiện nếu nằm trong tổng phút; không tạo bài cho kỹ năng thiếu nguồn, âm thanh hoặc đường gọi.";
     if (earlierPrimary) context.planningGuidance += " Bài cũ được giữ riêng, không dùng làm bài theo kỹ năng.";
-    const blockedCall=canPlanSpeaking && await findPendingSpeakingCall(db,job.learner_id);
+    const callLocale = authorsSpeaking ? await readySpeakingLocale(db,speaking,job.learner_id,subjectId) : null;
     const provider = providerLocales[new Intl.Locale(targetLanguage).language as keyof typeof providerLocales];
     const recoveringAudio = job.outcome && JSON.parse(job.outcome).reason === 'prepared_audio_missing';
     const listeningLocale = !recoveringAudio && targetSubject.sensitivity === 'normal' &&
       provider && tts?.languages.includes(provider) && tts.voices[provider] ? provider : null;
-    const speakingLocale = canPlanSpeaking && !blockedCall && targetSubject.sensitivity === 'normal' &&
-      (provider === 'de-DE' || provider === 'zh-CN') ? provider : null;
+    const speakingLocale = callLocale && !await findPendingSpeakingCall(db,job.learner_id) ? callLocale : null;
     const readingSources = knowledge ? await readExcerptSources(db,knowledge) : [];
     const enabled: LanguageSkill[] = ['write'];
     if (readingSources.length) enabled.push('read');
     if (listeningLocale) enabled.push('listen');
     if (speakingLocale) enabled.push('speak');
-    const subjectId = String(targetSubject.id);
     const maxMinutes = Math.max(0, Math.min(DAILY_LESSON_MINUTES, target));
     const lanes = await readLanguageLanes(db,job.learner_id,subjectId,job.learning_day,enabled,earlierPrimary);
     const recallTarget = maxMinutes > 5 ? await dueLanguageRecall(db, job.learner_id, subjectId, job.learning_day,

@@ -6,6 +6,7 @@ import { berlinDay } from '../daily-policy.ts';
 import { ApiError } from '../api-error.ts';
 import { sha256Hex, type AutomationClient } from '../auth/automation.ts';
 import { buildPlanContext } from './context/plan.ts';
+import type { SpeakingBindings } from '../speaking/store.ts';
 import { AssessmentContextTooLarge, buildAssessContext } from './context/assess.ts';
 import type { Job } from './context/common.ts';
 import { classifiedOpeningSql, isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../subjects/intent.ts';
@@ -54,6 +55,7 @@ export async function leaseJobs(
   input: { kinds: string[]; subjectIds?: string[]; excludeSubjectIds?: string[]; jobId?: string; textOnly?: boolean; purposes?: string[]; triggers?: string[]; max: number; runner: { name: string; version: string; model: string }; capabilities?: string[]; ttsVoices?: TtsVoices },
   environment: string,
   now = new Date(),
+  speaking: SpeakingBindings = {},
 ) {
   if(input.subjectIds && !input.subjectIds.length) return [];
   await maintainJobs(db, now);
@@ -121,7 +123,7 @@ export async function leaseJobs(
       .first<Job>();
     if (!job) break;
     try {
-      const context = job.kind === 'plan' ? await buildPlanContext(db, job, environment, roadmapV2, tts, supportsLanguageScenario) : await buildAssessContext(db, job, environment, now);
+      const context = job.kind === 'plan' ? await buildPlanContext(db, job, environment, roadmapV2, tts, supportsLanguageScenario, speaking) : await buildAssessContext(db, job, environment, now);
       if (isClassifiedOpening(job) && (!('subjects' in context) || context.subjects.length !== 1 || !context.subjects[0]?.opening)) {
         await failLeasedJob(db, job, false, now, 'Sổ không còn chờ mở.');
         continue;

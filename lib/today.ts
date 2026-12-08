@@ -8,10 +8,13 @@ import type { LessonItemAny } from './contracts/lesson-package-v3.ts';
 import type { LanguageSkill } from './contracts/language-plan.ts';
 import { openCorrectionSql, readAssignmentSummaries, type AssignmentSummary } from './lesson-v2/assignment-summary.ts';
 import { readOpenSpeakingAssignments } from './lesson-v2/language-assignments.ts';
+import { speakingUnavailable, type SpeakingLocale } from './speaking/contracts.ts';
+import { readySpeakingLocale, type SpeakingBindings } from './speaking/store.ts';
 export type TodayItem = {
   id: string;
   lessonId: string | null;
   speakingId?: string;
+  speakingSuspended?: boolean;
   languageSkill?: LanguageSkill;
   subjectId: string;
   title: string;
@@ -29,6 +32,7 @@ export type TodayItem = {
 const rank = { correction: 0, review: 1, unfinished: 2, new: 3, exploration: 4 };
 type WeightedTodayItem = TodayItem & { weight?: number };
 const compareToday = (a: WeightedTodayItem, b: WeightedTodayItem) =>
+  Number(!!a.speakingSuspended) - Number(!!b.speakingSuspended) ||
   Number(!a.lessonId && !a.speakingId) - Number(!b.lessonId && !b.speakingId) ||
   rank[a.category] - rank[b.category] || (b.weight ?? 0) - (a.weight ?? 0) || a.id.localeCompare(b.id, 'en');
 
@@ -36,7 +40,7 @@ export function sortToday(rows: WeightedTodayItem[], minutes: number, target: nu
   return [...rows].sort(compareToday).map((r) => ({ ...r, optional: minutes >= target }));
 }
 /** Both entry points use the same open, active, unsnoozed lessons and due reviews. */
-async function todayRows(db: EvidenceDb, learner: string, day: string, subject?: string) {
+async function todayRows(db: EvidenceDb, learner: string, day: string, callLocale: (subject: string) => Promise<SpeakingLocale | null>, subject?: string) {
   const [{ results = [] }, { results: due = [] }, speaking] = await Promise.all([
     db
     .prepare(
@@ -113,9 +117,13 @@ async function todayRows(db: EvidenceDb, learner: string, day: string, subject?:
     assignedDay: String(r.assigned_date),
     weight: Number(r.weight),
   }));
-  for (const { id,subjectId,subjectTitle,title,assignedDay,minutes,weight } of speaking) {
+  const callLocales = new Map(await Promise.all([...new Set(speaking.map(row=>row.subjectId))]
+    .map(async id=>[id,await callLocale(id)] as const)));
+  for (const { id,subjectId,subjectTitle,title,assignedDay,minutes,weight,locale } of speaking) {
+    const suspended = callLocales.get(subjectId) !== locale;
     rows.push({ id,subjectId,subjectTitle,title,assignedDay,minutes,weight,lessonId:null,speakingId:id,languageSkill:'speak',
-      category:assignedDay===day ? 'new' : 'unfinished',reason:'Tình huống luyện nói',optional:false });
+      ...(suspended && {speakingSuspended:true}),
+      category:assignedDay===day ? 'new' : 'unfinished',reason:suspended ? speakingUnavailable : 'Tình huống luyện nói',optional:false });
   }
   for (const r of due)
     rows.push({
@@ -134,12 +142,12 @@ async function todayRows(db: EvidenceDb, learner: string, day: string, subject?:
   return rows;
 }
 
-export async function todayForNotebook(db: EvidenceDb, learner: string, subject: string, now: Date) {
-  return (await todayRows(db, learner, berlinDay(now), subject)).sort(compareToday);
+export async function todayForNotebook(db: EvidenceDb, learner: string, subject: string, now: Date, callLocale = Promise.resolve<SpeakingLocale | null>(null)) {
+  return (await todayRows(db, learner, berlinDay(now), () => callLocale, subject)).sort(compareToday);
 }
 
 /** `hour` is the learner's own clock hour (greeting words only); without it the greeting follows Berlin. */
-export async function todayFor(db: EvidenceDb, learner: string, now = new Date(), viewer = learner, hour: number | null = null) {
+export async function todayFor(db: EvidenceDb, learner: string, now = new Date(), viewer = learner, hour: number | null = null, speaking: SpeakingBindings = {}) {
   const day = berlinDay(now);
   const [setting, { results: studyRows = [] }, rows, summaries, facts] = await Promise.all([
     db
@@ -157,7 +165,7 @@ export async function todayFor(db: EvidenceDb, learner: string, now = new Date()
     .prepare(readDaySql)
     .bind(learner, day)
     .all<{ track: string; seconds: number }>(),
-    todayRows(db, learner, day),
+    todayRows(db, learner, day, id=>readySpeakingLocale(db,speaking,learner,id)),
     readAssignmentSummaries(db,learner,day),
     viewer === learner ? readGreetingFacts(db, learner, now) : null,
   ]);

@@ -3,6 +3,7 @@ import { speakingScenario } from '../contracts/language-plan.ts';
 
 export type SpeakingScenario = z.infer<typeof speakingScenario>;
 export type SpeakingLocale = SpeakingScenario['locale'];
+export const speakingUnavailable = 'Cuộc gọi đang tạm tắt';
 export const speakingConsentVersion = 2;
 export const speakingCallId = /^sp_[a-f0-9]{20}$/;
 

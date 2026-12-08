@@ -8,6 +8,7 @@ import { addDays } from '../../learner-model/rules.ts';
 import { promptHash } from '../../lesson-v2/store.ts';
 import { validateLessonPackage } from '../../lesson-v2/validate.ts';
 import { practiceTopic } from '../../speaking/contracts.ts';
+import { findPendingSpeakingCall, readySpeakingLocale, type SpeakingBindings } from '../../speaking/store.ts';
 import { itemPolicy } from '../../subjects/item-kinds.ts';
 import type { Job } from '../context/common.ts';
 import type { ValidationIssue } from './plan.ts';
@@ -38,13 +39,14 @@ function containsUnsafeScenario(entry: Extract<LanguagePlanResult['assignments']
 }
 
 export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult,
-  token: string, now: Date, bucket?: Pick<R2Bucket,'head'>,
+  token: string, now: Date, bucket: Pick<R2Bucket,'head'> | undefined, speaking: SpeakingBindings,
 ) {
   const errors: ValidationIssue[] = [];
   const statements: ReturnType<EvidenceDb['prepare']>[] = [];
   const guards: ReturnType<EvidenceDb['prepare']>[] = [];
   const planned: Assignment[] = [];
   const language = context.languagePlan, plan = result.languagePlan, subject = context.subjects[0];
+  let speakingWithdrawn = false;
   const issue = (path: string, code: string, message: string) => errors.push({path,code,message});
   const remainingMinutes = () => (language?.maxMinutes ?? 0) - planned.reduce((sum, entry) => sum + entry.minutes, 0);
   const ready = () => ({
@@ -54,6 +56,8 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       learningDay: job.learning_day,
       lanes: (language?.lanes ?? []).map(lane => {
         const assignment = planned.find(entry=>entry.skill===lane.skill);
+        if (lane.skill === 'speak' && speakingWithdrawn)
+          return {skill:lane.skill,status:'ineligible',reason:'call_unavailable',assignmentId:null,readerLessonId:null};
         return {
           skill: lane.skill,
           status: assignment ? 'saved' : lane.available ? 'not_selected' : 'ineligible',
@@ -79,6 +83,11 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
     issue('/languagePlan/assignments','language_lane','Mỗi kỹ năng chỉ nhận một bài.');
     return ready();
   }
+  // The snapshot authorizes what the runner could propose. Current readiness controls what we deliver.
+  if (language.speakingLocale && language.lanes.some(lane=>lane.skill==='speak' && lane.available)) {
+    speakingWithdrawn = await readySpeakingLocale(db,speaking,job.learner_id,subject.subjectId) !== language.speakingLocale ||
+      !!await findPendingSpeakingCall(db,job.learner_id);
+  }
   const expertise = new Set(subject.skills.filter(skill=>skill.status!=='retired').map(skill=>skill.skillId));
   const promptHashes = new Set<string>();
   const gate = 'EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)';
@@ -95,6 +104,7 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
         issue(path,'language_scenario','Kịch bản hoặc ngôn ngữ không phù hợp với sổ.');
         continue;
       }
+      if (speakingWithdrawn) continue;
       // A completion rubric is tied to a server-defined activity, while the planner selects when Speak is useful.
       const setting=Number.parseInt(id.at(-1)!,16)%2 ? 'community' : 'library';
       const scenario=practiceTopic(language.speakingLocale,setting);

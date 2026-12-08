@@ -7,7 +7,7 @@ import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { readSpeakingAssignment } from '../../../../lib/lesson-v2/language-assignments';
 import { env } from 'cloudflare:workers';
 import { assessesRescheduling } from '../../../../lib/speaking/contracts';
-import { resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
+import { readySpeakingLocale } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
 const notFound = () => Response.json({ error: 'Không tìm thấy bài Nói.' }, { status: 404, headers: privateHeaders });
@@ -24,8 +24,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     const saved = await readSpeakingAssignment(db,learner,id,berlinDay());
     if (!saved) return notFound();
     const {id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,scenario} = saved;
-    const callAvailable = !completedAt && user.id===learner && speakingReady(env) &&
-      (await resolveSpeakingNotebook(db,learner,subjectId).catch(()=>null))?.locale===scenario.locale;
+    const callAvailable = !completedAt && user.id===learner &&
+      (await readySpeakingLocale(db,env,learner,subjectId))===scenario.locale;
     return Response.json({id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,callAvailable,assessmentAvailable:assessesRescheduling(scenario),scenario:{
       locale:scenario.locale,title:scenario.title,situation:scenario.situation,learnerRole:scenario.learnerRole,
       partnerRole:scenario.partnerRole,goal:scenario.goal,maxSeconds:scenario.maxSeconds,

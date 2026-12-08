@@ -13,10 +13,11 @@ import type { NextAction } from "../next-action";
 import type { BookLessons, Plan, PlanStatus } from "./use-book";
 import { languageSkillLabels } from "../language-labels";
 import type { readLanguageDayPlan } from "../../../lib/ai-jobs/request-language-plan";
+import { speakingUnavailable } from "../../../lib/speaking/contracts";
 
 type LanguagePlan = Awaited<ReturnType<typeof readLanguageDayPlan>>;
 const blockedText: Record<string, string> = {
-  no_source: "Chưa có nguồn phù hợp", audio_unavailable: "Chưa có âm thanh", call_unavailable: "Chưa mở được bài nói",
+  no_source: "Chưa có nguồn phù hợp", audio_unavailable: "Chưa có âm thanh", call_unavailable: speakingUnavailable,
   initial_incomplete: "Còn bài đầu tiên", prior_incomplete: "Còn bài đang học", assigned_today: "Đã giao hôm nay",
   below_minutes: "Không đủ thời gian trong lượt này", not_selected: "Để buổi sau",
   artifact_missing: "Bài chưa dùng được",
@@ -59,7 +60,7 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
         <strong>{item.title}</strong>
         {(item.minutes>0 || localDraft) && <small>{[item.minutes>0 && item.minutes+" phút",localDraft && "Có bản nháp trên máy này"].filter(Boolean).join(" · ")}</small>}
       </span>
-      <span className="lh-task-status" data-primary={item.id===action?.item.id || undefined}>{label}</span>
+      <span className="lh-task-status" data-primary={!item.speakingSuspended && item.id===action?.item.id || undefined}>{label}</span>
     </RouteLink>;
   return <section aria-labelledby="notebook-today" className="lh-folio-work">
       <h2 id="notebook-today" className="sr-only">Bài cần học</h2>
