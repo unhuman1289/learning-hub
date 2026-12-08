@@ -1,8 +1,9 @@
 import { randomId, sha256Hex } from '../hash.ts';
 import { ApiError } from '../api-error.ts';
-import { usesAdaptivePlan } from '../subjects/sql.ts';
+import { DEFAULT_LIMITS, exploreSubjectId, usesAdaptivePlan } from '../subjects/sql.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { enqueue, type QueueBindings } from '../ai-jobs/queue.ts';
+import { goalWriterCohort } from '../ai-jobs/goal-policy.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { containsContactDetails } from '../automation/privacy.ts';
@@ -92,10 +93,17 @@ export async function createRequest(db: EvidenceDb, bindings: QueueBindings, lea
     tonight = (cap?.used ?? 0) >= 2;
   }
   // A full queue leaves the request queued; the admin sees the job cap alert.
+  let jobSubjectId = input.subjectId;
+  if (!jobSubjectId && input.kind==='explore' && goalWriterCohort(bindings,berlinDay(now)).includes(learnerId)) {
+    jobSubjectId = await exploreSubjectId(learnerId);
+    await db.prepare(`INSERT OR IGNORE INTO subjects(id,learner_id,title,template,goal,limits,weight,status,system_kind,created_by,created_at,updated_at)
+      SELECT ?,?,'Khám phá','skill','Trả lời câu hỏi của người học',?,1,'active','explore','system',?,?
+      WHERE EXISTS(SELECT 1 FROM user WHERE id=? AND status='active')`).bind(jobSubjectId,learnerId,JSON.stringify(DEFAULT_LIMITS),stamp,stamp,learnerId).run();
+  }
   const job = await enqueue(
     db,
     bindings,
-    { learnerId, kind: 'plan', purpose: 'request', subjectId: input.subjectId, refId: id, tonight },
+    { learnerId, kind: 'plan', purpose: 'request', subjectId: jobSubjectId, refId: id, tonight },
     now,
   ).catch((error) => {
     console.error('Request job not queued:', error instanceof Error ? error.message : error);

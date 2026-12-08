@@ -91,7 +91,7 @@ export async function enqueue(
   const existing = await findJob();
   if (existing) return { ...existing, created: false };
   if (!goalAssignment && subject && (subject.opening_protocol === 1 || (input.purpose !== 'initial' &&
-    await db.prepare('SELECT 1 FROM goal_assignments WHERE learner_id=? AND subject_id=? LIMIT 1').bind(input.learnerId,subject.id).first())))
+    await db.prepare('SELECT 1 FROM ai_jobs WHERE learner_id=? AND subject_id=? AND assignment_protocol=1 LIMIT 1').bind(input.learnerId,subject.id).first())))
     return { id:null,status:'unchanged',trigger:'scheduled',created:false };
   if (input.explicitLanguageRequest && !languagePlan && !goalDaily)
     throw new ApiError(409,'Sổ không còn đủ điều kiện soạn bài theo kỹ năng.');
@@ -272,7 +272,7 @@ export async function recoverInitialPlans(db: EvidenceDb, bindings: QueueBinding
 export function scheduledSubjectPredicate(bindings: QueueBindings, day: string) {
   const pilot = bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '';
   const cohort = goalWriterCohort(bindings,day);
-  const legacy = `s.opening_protocol=0 AND NOT EXISTS(SELECT 1 FROM goal_assignments a WHERE a.learner_id=s.learner_id AND a.subject_id=s.id)
+  const legacy = `s.opening_protocol=0 AND NOT EXISTS(SELECT 1 FROM ai_jobs a WHERE a.learner_id=s.learner_id AND a.subject_id=s.id AND a.assignment_protocol=1)
     AND (${dailySubjectEligibleSql})`;
   if (!cohort.length) return {sql:legacy,bindings:[pilot,day,cutoffFor(day)]};
   return {sql:`CASE WHEN s.learner_id IN (SELECT value FROM json_each(?)) THEN EXISTS(

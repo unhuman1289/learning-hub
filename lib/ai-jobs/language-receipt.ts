@@ -4,11 +4,13 @@ import type { SpeakingLocale } from '../speaking/contracts.ts';
 
 const savedListenReceipt = `j.language_plan=1 AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
   AND j.status='succeeded' AND json_extract(lane.value,'$.skill')='listen' AND json_extract(lane.value,'$.status')='saved'`;
+const savedGoalAudio = `j.assignment_protocol=1 AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
+  AND j.status='succeeded' AND json_array_length(j.outcome,'$.goalAssignment.delivery.audioRefs')>0`;
 export const languageAudioProofCtes = `verified_audio AS MATERIALIZED (SELECT value FROM json_each(?)),
   checked_audio_receipts AS MATERIALIZED (SELECT value FROM json_each(?))`;
 export const hasUncheckedLanguageAudio = (daySql:string) => `EXISTS(
-  SELECT 1 FROM ai_jobs j JOIN json_each(j.outcome,'$.languagePlan.lanes') lane
-  WHERE j.learning_day=${daySql} AND ${savedListenReceipt}
+  SELECT 1 FROM ai_jobs j WHERE j.learning_day=${daySql} AND
+    ((${savedGoalAudio}) OR EXISTS(SELECT 1 FROM json_each(j.outcome,'$.languagePlan.lanes') lane WHERE ${savedListenReceipt}))
     AND NOT EXISTS(SELECT 1 FROM checked_audio_receipts checked
       WHERE json_extract(checked.value,'$[0]')=j.id AND json_extract(checked.value,'$[1]') IS j.result_hash))`;
 
@@ -18,7 +20,11 @@ export async function readVerifiedLanguageAudio(db:EvidenceDb, day:string, bucke
     FROM ai_jobs j JOIN json_each(j.outcome,'$.languagePlan.lanes') lane
     LEFT JOIN json_each(lane.value,'$.artifact.audioRefs') asset
     LEFT JOIN audio_assets a ON a.hash IN (json_extract(asset.value,'$[1]'),json_extract(asset.value,'$[2]'))
-    WHERE j.learning_day=? AND ${savedListenReceipt}`)
+    WHERE j.learning_day=?1 AND ${savedListenReceipt}
+    UNION SELECT DISTINCT j.id,j.result_hash,a.hash,a.r2_key,a.bytes FROM ai_jobs j
+    JOIN json_each(j.outcome,'$.goalAssignment.delivery.audioRefs') asset
+    LEFT JOIN audio_assets a ON a.hash IN (json_extract(asset.value,'$[1]'),json_extract(asset.value,'$[2]'))
+    WHERE j.learning_day=?1 AND ${savedGoalAudio}`)
     .bind(day).all<{job_id:string;result_hash:string|null;hash:string|null;r2_key:string|null;bytes:number|null}>();
   const checked = [...new Map(results.map(row=>[row.job_id,row.result_hash])).entries()];
   const assets = [...new Map(results.filter(row=>row.hash!==null).map(row=>[row.hash,row])).values()];

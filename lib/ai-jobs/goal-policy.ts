@@ -22,8 +22,13 @@ export function goalPrimaryAvailableSql(learner: string, subject: string, day: s
   return `NOT EXISTS(SELECT 1 FROM learning_lessons l
     WHERE l.user_id=${learner} AND l.subject_id=${subject} AND l.slot='primary' AND l.language_skill IS NULL
       AND (l.assigned_date>=${day} OR CASE WHEN ${useSubmission} AND l.package_version IN ('2','3')
-        AND json_extract(l.payload,'$.gradingMode')='whole-lesson'
+        AND (json_extract(l.payload,'$.gradingMode')='whole-lesson' OR (${wholeLessonSubmissionSql}) IS NOT NULL)
         THEN coalesce((${wholeLessonSubmissionSql}),'9999')>=${cutoff}
+          OR (EXISTS(SELECT 1 FROM goal_assignments g WHERE g.lesson_id=l.id AND g.learner_id=l.user_id
+            AND g.subject_id=l.subject_id AND g.job_id=l.origin_job_id)
+            AND EXISTS(SELECT 1 FROM lesson_items i WHERE i.lesson_id=l.id AND i.origin='plan'
+              AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.lesson_id=l.id AND a.learner_id=l.user_id AND a.item_id=i.item_id
+                AND a.created_at<${cutoff} AND a.status<>'void')))
         ELSE coalesce(l.completed_at,'9999')>=${cutoff} END))
     AND NOT (${journeyUnfinished(learner,subject,day,cutoff)})
     AND NOT EXISTS(SELECT 1 FROM language_assignments a
@@ -37,6 +42,15 @@ export function goalPrimaryAvailableSql(learner: string, subject: string, day: s
 
 export const goalUseSubmissionSql = (subject: string, pilot: string) => `(${subject}.legacy_track IS NULL OR ${subject}.id=${pilot})`;
 export const goalDailyEligibilitySql = (day: string, cutoff: string, pilot: string) => `${activeDailySubjectSql} AND ${goalPrimaryAvailableSql('s.learner_id','s.id',day,cutoff,goalUseSubmissionSql('s',pilot))}`;
+
+export const goalPreparedEvidenceSql = (lesson: string, learner: string, subject: string) => `SELECT json_array(l.updated,l.completed_at,
+    sub.id,sub.status,sub.graded_at,(SELECT json_group_array(json_array(i.item_id,
+      (SELECT json_array(a.id,a.current_grade_id,a.status) FROM attempts a WHERE a.learner_id=l.user_id
+        AND a.lesson_id=l.id AND a.item_id=i.item_id ORDER BY a.attempt_no DESC LIMIT 1)))
+      FROM (SELECT item_id FROM lesson_items WHERE lesson_id=l.id ORDER BY item_id LIMIT 25) i))
+  FROM learning_lessons l LEFT JOIN submissions sub ON sub.id=(SELECT recent.id FROM submissions recent
+    WHERE recent.lesson_id=l.id AND recent.learner_id=l.user_id ORDER BY recent.created_at DESC,recent.id DESC LIMIT 1)
+  WHERE l.id=${lesson} AND l.user_id=${learner} AND l.subject_id=${subject} AND l.slot='primary'`;
 
 export async function goalDailyEligible(db: EvidenceDb, learner: string, subject: string, day: string, pilot = '') {
   return !!await db.prepare(`SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id

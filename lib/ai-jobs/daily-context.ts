@@ -6,7 +6,7 @@ import { primaryBlocksDailySql, primarySnapshotSql } from './daily-eligibility.t
 import { journeyApplyEligibleSql, languageSnapshotMatchesSql } from './language-eligibility.ts';
 import { assessmentActiveSql, assessmentJoins } from './assessment-status.ts';
 import { openAiCallLimitSql } from '../subjects/intent.ts';
-import { goalPrimaryAvailableSql } from './goal-policy.ts';
+import { goalPreparedEvidenceSql, goalPrimaryAvailableSql } from './goal-policy.ts';
 
 export const dailyContextChangedMessage = 'Sổ hoặc bài đang học đã thay đổi; cần soạn lại với ngữ cảnh mới.';
 
@@ -77,6 +77,9 @@ export function dailyContextGuard(job: Job) {
     const snapshot = (usesSubmission: boolean) => primarySnapshotSql(usesSubmission,'s.learner_id','s.id');
     return {sql:`json_extract(ai_jobs.context_snapshot,'$.goalAssignment.protocol')=1
       AND json_extract(ai_jobs.context_snapshot,'$.subjects[0].subjectId')=ai_jobs.subject_id
+      ${job.ref_id ? `AND json_type(ai_jobs.context_snapshot,'$.goalAssignment.priorEvidence')='text'
+        AND (${goalPreparedEvidenceSql('ai_jobs.ref_id','ai_jobs.learner_id','ai_jobs.subject_id')})
+          =json_extract(ai_jobs.context_snapshot,'$.goalAssignment.priorEvidence')` : ''}
       AND NOT (${pendingPrimaryAssessmentSql}) AND EXISTS(
         SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
         CROSS JOIN (SELECT ? AS day,? AS cutoff) cfg

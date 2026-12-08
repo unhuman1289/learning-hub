@@ -1,12 +1,13 @@
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../../automation/privacy.ts';
 import type { PlanContext } from '../../contracts/ai-common.ts';
-import type { GoalAssignmentMetadata } from '../../contracts/goal-assignment.ts';
+import { goalAssignmentAudioLimit, type GoalAssignmentMetadata } from '../../contracts/goal-assignment.ts';
 import type { LessonPackageV3 } from '../../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
 import { sha256Hex } from '../../hash.ts';
 import { readExcerptSources } from '../../knowledge/service.ts';
 import { listeningIssues } from '../../lesson-v2/validate.ts';
 import type { Job } from '../context/common.ts';
+import { dueGoalRecall, guardGoalRecall } from '../language-recall.ts';
 
 type Issue = (path: string, code: string, message: string) => void;
 
@@ -38,12 +39,46 @@ export async function goalLessonInput(db: EvidenceDb, context: PlanContext, job:
       WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
       .bind(token+':goal-source',excerpt!.versionSeq,job.id,token));
   }
+  const mediaGuard = `EXISTS(SELECT 1 FROM subjects s LEFT JOIN ai_subject_controls c ON c.subject_id=s.id
+    LEFT JOIN learner_settings settings ON settings.user_id=s.learner_id
+    WHERE s.id=? AND s.learner_id=? AND coalesce(c.tts_enabled,1)=1
+      AND json_type(settings.preferences,'$.replaceAudioWithText') IS NOT 'true')`;
+  const audioCount = input.items.filter(item=>item.audio).length;
+  if (audioCount > goalAssignmentAudioLimit) {
+    issue(path,'goal_audio','Bài có quá nhiều câu nghe.');
+    return null;
+  }
+  if (audioCount) {
+    if (!await db.prepare(`SELECT 1 WHERE ${mediaGuard}`).bind(job.subject_id,job.learner_id).first()) {
+      issue(path,'goal_audio','Âm thanh chưa sẵn sàng cho bài này.');
+      return null;
+    }
+    guards.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid) SELECT ?,${mediaGuard}
+      WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
+      .bind(token+':goal-audio',job.subject_id,job.learner_id,job.id,token));
+  }
   for (const [index,item] of input.items.entries()) {
     if (!item.audio) continue;
     if (!goal.listeningLanguages.includes(item.audio.lang))
       issue(path+'/items/'+index,'goal_audio','Âm thanh chưa sẵn sàng cho câu này.');
     for (const error of listeningIssues([item],{min:1,max:1},undefined,item.audio.lang))
       issue(path+'/items/'+index,error.code,error.message);
+  }
+  if (meta.recallItemId) {
+    const recall = input.items.at(-1), last = input.stages.filter(stage=>stage.itemIds.length).at(-1);
+    const mapping = meta.steps.at(-1)?.items.at(-1);
+    const target = goal.dueRecall;
+    if (!target || !recall || recall.id!==meta.recallItemId || mapping?.id!==recall.id || mapping.modality!==target.lane ||
+        mapping.skill!==target.skillId || recall.skills.length!==1 || recall.skills[0]!==target.skillId ||
+        recall.activity!=='recall' || recall.input!=='short' || recall.attachment!=='none' || recall.hints.length ||
+        !recall.estMinutes || recall.estMinutes>2 || input.estMinutes-recall.estMinutes<5 ||
+        input.template!=='skill' || !input.sheet || last?.stage!=='independent' || last.itemIds.at(-1)!==recall.id ||
+        !input.stages.slice(0,input.stages.indexOf(last)).some(stage=>stage.stage==='sheet') ||
+        !(await dueGoalRecall(db,job.learner_id,job.subject_id!,job.learning_day,[target.skillId],[target.lane]))) {
+      issue(path,'goal_recall','Chỉ thêm câu tự ôn cuối bài khi kỹ năng đã có bằng chứng đúng hạn.');
+      return null;
+    }
+    guards.push(guardGoalRecall(db,job.learner_id,job.subject_id!,job.learning_day,target,job.id,token));
   }
   return {...input,sources:sources.map(({title,url,readScope,retrievedAt,publishedAt})=>({title,url,readScope,retrievedAt,publishedAt}))};
 }

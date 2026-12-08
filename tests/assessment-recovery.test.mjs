@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { memoryDb } from './d1-adapter.mjs';
 import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
 import { saveDraft } from '../lib/lesson-v2/actions.ts';
@@ -326,6 +326,9 @@ test('backup and schema transition preserve legacy records and pause can drain r
   delete oldSnapshot.tables.submission_skill_work;
   delete oldSnapshot.tables.assessment_rollback_fence;
   db.sqlite.exec(migration);
+  const migrations = new URL('../drizzle/',import.meta.url);
+  for(const name of readdirSync(migrations).filter(name=>name.endsWith('.sql') && name.slice(0,4)>'0044').sort())
+    db.sqlite.exec(readFileSync(new URL(name,migrations),'utf8'));
   assert.deepEqual(db.sqlite.prepare("SELECT * FROM attempts WHERE id='att_legacy'").get(), original);
   assert.equal(n(db, 'assessment_work'), 0);
   const restoredBefore = memoryDb();

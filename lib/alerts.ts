@@ -1,12 +1,13 @@
 import type { EvidenceDb } from './evidence/submit.ts';
-import { berlinDay, cutoffFor } from './daily-policy.ts';
+import { berlinDay } from './daily-policy.ts';
 import { sendAuthEmail, type ResendBindings } from './auth/email.ts';
 import { sha256Hex } from './auth/automation.ts';
-import { dailySubjectEligibleSql } from './ai-jobs/daily-eligibility.ts';
+import { scheduledSubjectPredicate, type QueueBindings } from './ai-jobs/queue.ts';
+import { goalDeliveryAudioVerifiedSql, goalDeliverySavedSql } from './ai-jobs/goal-receipt.ts';
 import { reconcileDailyCron } from './ai-jobs/daily-journal.ts';
 import { languageReceiptsCtes, hasUncheckedLanguageAudio, languageAudioProofBindings,
   languageAudioProofCtes, readVerifiedLanguageAudio } from './ai-jobs/language-receipt.ts';
-export type AlertBindings = ResendBindings & { AI_COST_ALERT_USD?: string; ADAPTIVE_PILOT_SUBJECT_ID?: string; ENVIRONMENT?: string; UPLOADS?:Pick<R2Bucket,'head'> };
+export type AlertBindings = ResendBindings & QueueBindings & { AI_COST_ALERT_USD?: string; UPLOADS?:Pick<R2Bucket,'head'> };
 export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now = new Date()) {
   const day = berlinDay(now),
     conditions: { code: string; message: string }[] = [];
@@ -19,12 +20,13 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
     if(journalTable) await reconcileDailyCron(db,now,bindings.UPLOADS,audio);
     const savedJournal=journalTable ? await db.prepare('SELECT snapshot,status,outcome FROM daily_cron_runs WHERE learning_day=?').bind(day).first<{snapshot:string;status:string;outcome:string|null}>() : null;
     const journal=savedJournal && !(savedJournal.outcome && JSON.parse(savedJournal.outcome).baselineMissing) ? savedJournal : null;
+    const eligibility=scheduledSubjectPredicate(bindings,day);
     const rows = await db
       .prepare(
         `WITH ${languageAudioProofCtes}, ${languageReceiptsCtes}, eligible AS MATERIALIZED (
           SELECT s.id,s.learner_id,s.legacy_track
           FROM ${journal ? "json_each(?) snapshot JOIN subjects s ON s.id=json_extract(snapshot.value,'$.subjectId') JOIN user u ON u.id=s.learner_id" : 'subjects s JOIN user u ON u.id=s.learner_id'}
-          WHERE ${journal ? "json_extract(snapshot.value,'$.eligible')=1 AND s.learner_id=json_extract(snapshot.value,'$.learnerId') AND s.status='active' AND u.status='active' AND s.system_kind IS NOT 'explore' AND (s.legacy_track IS NULL OR s.ai_enabled=1)" : dailySubjectEligibleSql}
+          WHERE ${journal ? "json_extract(snapshot.value,'$.eligible')=1 AND s.learner_id=json_extract(snapshot.value,'$.learnerId') AND s.status='active' AND u.status='active' AND s.system_kind IS NOT 'explore' AND (s.legacy_track IS NULL OR s.ai_enabled=1)" : eligibility.sql}
         ), delivered AS MATERIALIZED (
           SELECT subject_id AS id,learner_id FROM language_receipts WHERE complete=1
           UNION ALL
@@ -36,8 +38,9 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
               WHERE l.origin_job_id=j.id AND l.user_id=s.learner_id AND l.subject_id=s.id AND json_extract(o.value,'$.subjectId')=s.id
                 AND l.assigned_date=j.learning_day AND (l.slot='primary' OR (l.slot='review' AND s.legacy_track IS NOT NULL
                   AND EXISTS(SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=s.id
-                    AND json_extract(c.value,'$.slot.eligibleForPrimary')=0)))))
-              OR (j.status IN ('succeeded','cancelled') AND (json_extract(j.context_snapshot,'$.adaptive.mode')='none' OR EXISTS(
+                    AND json_extract(c.value,'$.slot.eligibleForPrimary')=0)))
+                AND (j.assignment_protocol=0 OR ((${goalDeliverySavedSql}) AND (${goalDeliveryAudioVerifiedSql})))))
+              OR (j.status IN ('succeeded','cancelled') AND (json_extract(j.outcome,'$.goalAssignment.protocol')=1 OR json_extract(j.context_snapshot,'$.adaptive.mode')='none' OR EXISTS(
                 SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=s.id
                   AND json_extract(c.value,'$.slot.eligibleForPrimary')=0))
                 AND EXISTS(SELECT 1 FROM json_each(j.outcome,'$.subjects') o WHERE json_extract(o.value,'$.subjectId')=s.id
@@ -46,7 +49,7 @@ export async function collectAlerts(db: EvidenceDb, bindings: AlertBindings, now
         SELECT count(*) AS n,${hasUncheckedLanguageAudio('?')} AS stale
         FROM eligible s WHERE NOT EXISTS(SELECT 1 FROM delivered d WHERE d.id=s.id AND d.learner_id=s.learner_id)`,
       )
-      .bind(...languageAudioProofBindings(audio),day,...(journal ? [journal.snapshot] : [bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '',day,cutoffFor(day)]),day,day)
+      .bind(...languageAudioProofBindings(audio),day,...(journal ? [journal.snapshot] : eligibility.bindings),day,day)
       .first<{ n: number; stale:number }>();
     audioAlertRetry=rows?.stale===1;
     checkedJournal=!!journalTable;

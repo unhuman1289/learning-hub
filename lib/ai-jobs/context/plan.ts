@@ -7,7 +7,7 @@ import { type LanguageSkill } from '../../contracts/language-plan.ts';
 import { readLanguageLanes, skillSplitReference } from '../language-eligibility.ts';
 import { readLanguageCoverage } from '../language-coverage.ts';
 import { practiceTopic } from '../../speaking/contracts.ts';
-import { dueLanguageRecall } from '../language-recall.ts';
+import { dueGoalRecall, dueLanguageRecall } from '../language-recall.ts';
 import { itemPolicy, listeningLanguage } from "../../subjects/item-kinds.ts";
 import {frameworkFor,frameworks,inferFramework} from '../../roadmap/frameworks.ts';
 import { contextExcerpt, readExcerptSources } from '../../knowledge/service.ts';
@@ -18,7 +18,7 @@ import { planContext, type PlanContext } from '../../contracts/ai-common.ts';
 import { contextHash, learnerContext, skillContext, slots, safeText, type Job } from './common.ts';
 import { findPendingSpeakingCall, readySpeakingLocale, type SpeakingBindings } from '../../speaking/store.ts';
 import { learningPreferences } from '../../learners/settings.ts';
-import { goalDailyEligible } from '../goal-policy.ts';
+import { goalDailyEligible, goalPreparedEvidenceSql } from '../goal-policy.ts';
 const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
 export async function buildPlanContext(db: EvidenceDb, job: Job, environment: string, roadmapV2=false, tts?: PlanContext['tts'], authorsSpeaking = false, speaking: SpeakingBindings = {}, allowRecall = true): Promise<PlanContext> {
@@ -246,10 +246,23 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       const openedSources = excerpt ? await readExcerptSources(db,excerpt,id) : [];
       if (excerpt) context.knowledge = {...excerpt,notes:excerpt.notes.filter(note=>openedSources.some(source=>source.id===note.sourceId))};
       const replaceAudio = JSON.parse(String(learner.settings?.preferences ?? '{}')).replaceAudioWithText === true;
+      const listeningLanguages = replaceAudio ? [] : tts?.languages ?? [];
+      const evidence = job.purpose==='daily' && job.ref_id ? await db.prepare(`SELECT (${goalPreparedEvidenceSql('?','?','?')}) AS value`)
+        .bind(job.ref_id,job.learner_id,id).first<{value:string|null}>() : null;
+      const targets = (context.adaptive as PlanContext['adaptive'])?.targetSkills ?? [];
+      const recall = allowRecall && job.purpose==='daily' ? await dueGoalRecall(db,job.learner_id,id,job.learning_day,targets,
+        listeningLanguages.length ? ['write','listen'] : ['write']) : null;
+      const practicePreference = targets.length ? (await readLanguageCoverage(db,job.learner_id,id,job.learning_day,targets))
+        .flatMap(row => {
+          if (!row.offered || row.skill==='speak' || row.skill==='read' && !openedSources.length ||
+            row.skill==='listen' && !listeningLanguages.length) return [];
+          return [{modality:row.skill,offered:row.offered,independent:row.independent,supported:row.supported,lastOffered:row.lastOffered}];
+        }).sort((a,b)=>a.offered-b.offered || (a.lastOffered ?? '').localeCompare(b.lastOffered ?? '') || a.modality.localeCompare(b.modality)) : [];
       context.goalAssignment = {
         protocol:1, cutoffPolicy:s.legacy_track === null || job.adaptive ? 'submission' : 'completion',
         maxMinutes:Math.max(1,Math.min(target,job.purpose==='initial' ? 20 : job.purpose==='request' ? EXTRA_LESSON_MINUTES : DAILY_LESSON_MINUTES)),
-        listeningLanguages:replaceAudio ? [] : tts?.languages ?? [], openedSources,
+        listeningLanguages, openedSources, practicePreference, ...(recall ? {dueRecall:recall} : {}),
+        ...(evidence?.value ? {priorEvidence:evidence.value} : {}),
       };
     }
     list.push({

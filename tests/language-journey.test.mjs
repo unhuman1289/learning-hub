@@ -189,6 +189,8 @@ test('pending feedback and undo block the next day; optional deferral and withdr
   await setJourneyStepDeferred(db,learner,id,1,0,true,now,day);
   await setJourneyStepDeferred(db,learner,id,1,0,true,now,day);
   assert.equal((await readJourney(db,learner,id,day,noCall)).steps[1].state,'deferred');
+  assert.deepEqual({...((await readLanguageCoverage(db,learner,subject,'2026-03-30')).find(row=>row.skill==='speak'))},
+    {skill:'speak',opportunities:1,offered:1,independent:0,supported:0,pending:0,unavailable:0,deferred:1,lastOffered:day});
   const tomorrow=new Date('2026-03-30T06:00:00Z');
   const nextDay='2026-03-30';
   const reader=detail.steps[0].lessonId;

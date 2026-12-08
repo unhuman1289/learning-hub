@@ -2,7 +2,7 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { hasUncheckedLanguageAudio, languageReceiptsCtes, languageAudioProofBindings,
   languageAudioProofCtes, readVerifiedLanguageAudio, type LanguageAudioProof } from './language-receipt.ts';
-import { goalDeliverySavedSql } from './goal-receipt.ts';
+import { goalDeliveryAudioVerifiedSql, goalDeliverySavedSql } from './goal-receipt.ts';
 import { scheduledSubjectPredicate, type QueueBindings } from './queue.ts';
 
 /** Capture the first midnight eligibility snapshot; repeated invocations keep it unchanged. */
@@ -61,7 +61,8 @@ function reconcileFromProof(db:EvidenceDb,day:string,proof:LanguageAudioProof) {
           AND EXISTS(SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=t.subject_id AND json_extract(c.value,'$.slot.eligibleForPrimary')=0)))
         AND j.learner_id=t.learner_id AND (j.subject_id=t.subject_id OR j.subject_id IS NULL)
         AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled' AND j.learning_day=t.day AND j.status='succeeded' AND j.language_plan=0
-        AND json_extract(o.value,'$.subjectId')=t.subject_id AND (j.assignment_protocol=0 OR (${goalDeliverySavedSql})) LIMIT 1) AS saved_id,
+        AND json_extract(o.value,'$.subjectId')=t.subject_id
+        AND (j.assignment_protocol=0 OR ((${goalDeliverySavedSql}) AND (${goalDeliveryAudioVerifiedSql}))) LIMIT 1) AS saved_id,
       EXISTS(SELECT 1 FROM ai_jobs j JOIN json_each(j.outcome,'$.subjects') o
         WHERE j.learner_id=t.learner_id AND (j.subject_id=t.subject_id OR j.subject_id IS NULL)
         AND j.learning_day=t.day AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'

@@ -7,8 +7,8 @@ import { listeningIssues, validateLessonPackage } from '../../lesson-v2/validate
 import { newLessonId, promptHash } from '../../lesson-v2/store.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { containsContactDetails } from '../../automation/privacy.ts';
-import { skillIdForKey, sha256Hex } from '../../hash.ts';
-import { DEFAULT_LIMITS } from '../../subjects/sql.ts';
+import { skillIdForKey } from '../../hash.ts';
+import { DEFAULT_LIMITS, exploreSubjectId } from '../../subjects/sql.ts';
 import type { Job } from '../context/common.ts';
 import { goalAssignmentWrites, goalLessonInput } from './goal-assignment.ts';
 
@@ -16,9 +16,7 @@ type Issue = (path: string, code: string, message: string) => void;
 type Statement = ReturnType<EvidenceDb['prepare']>;
 
 /** The learner's "Khám phá" notebook: created by the server on first use, never planned daily. */
-export async function exploreSubjectId(learnerId: string) {
-  return 'sub_' + (await sha256Hex('explore:' + learnerId)).slice(0, 20);
-}
+export { exploreSubjectId } from '../../subjects/sql.ts';
 
 /**
  * Exploration and extra-practice lessons (PLAN H6.4): an `extra` slot in the chosen notebook, or in
@@ -72,16 +70,17 @@ export async function prepareExplorations(
       continue;
     }
     // extra_practice stays in its notebook; a question goes to the named notebook or to "Khám phá".
-    const subjectId = request.kind === 'extra_practice' ? request.subjectId : e.subjectId;
+    const goalExplore = context.goalAssignment && request.kind==='explore' && !request.subjectId;
+    const subjectId = request.kind === 'extra_practice' ? request.subjectId : goalExplore ? job.subject_id : e.subjectId;
     const known = subjectId ? context.subjects.find((s) => s.subjectId === subjectId) : null;
     if (subjectId && !known) {
       issue(path + '/subjectId', 'unknown_reference', 'Sổ không thuộc ngữ cảnh.');
       continue;
     }
-    const explore = !subjectId,
+    const explore = !subjectId || Boolean(goalExplore),
       targetId = subjectId ?? (await exploreSubjectId(job.learner_id));
     const scenario = result.goalAssignment?.scenario;
-    if (context.goalAssignment && (!scenario || targetId!==job.subject_id || e.requestId!==job.ref_id)) {
+    if (context.goalAssignment && (!scenario || targetId!==job.subject_id || e.requestId!==job.ref_id || (e.subjectId && e.subjectId!==targetId))) {
       issue(path,'goal_scope','Bài thêm phải thuộc đúng sổ và yêu cầu của lượt soạn.');
       continue;
     }

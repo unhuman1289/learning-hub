@@ -1,4 +1,4 @@
-import { randomId } from '../hash.ts';
+import { randomId, sha256Hex } from '../hash.ts';
 import type { ItemKind } from './item-kinds.ts';
 import type { LearningTrack } from '../daily-policy.ts';
 
@@ -34,6 +34,10 @@ export const legacyTrackDefaults: Record<LearningTrack, { template: SubjectTempl
 
 export function newSubjectId() {
   return randomId('sub_');
+}
+
+export async function exploreSubjectId(learnerId: string) {
+  return 'sub_' + (await sha256Hex('explore:' + learnerId)).slice(0, 20);
 }
 
 export const listSubjectsSql = `SELECT * FROM subjects WHERE learner_id = ? AND status <> 'archived' ORDER BY weight DESC, created_at, title`;

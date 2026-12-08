@@ -5418,6 +5418,10 @@
                     "pattern": "^[a-zA-Z0-9_:-]{1,120}$"
                   }
                 },
+                "recallItemId": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_:-]{1,120}$"
+                },
                 "steps": {
                   "minItems": 1,
                   "maxItems": 8,

@@ -272,9 +272,11 @@ export async function applyResult(
     WHERE a.job_id=ai_jobs.id AND a.learner_id=ai_jobs.learner_id AND a.subject_id=ai_jobs.subject_id
       AND l.assigned_date=ai_jobs.learning_day AND s.status='active'`;
   if (goalAssignment) outcomeSql = `json_set(${outcomeSql},'$.goalAssignment',json_object('protocol',1,'delivery',
-    json((SELECT json_object('lessonId',lesson_id,'metadataHash',metadata_hash,
+    json((SELECT json_object('lessonId',lesson_id,'metadataHash',metadata_hash,'audioRefs',json((
+        SELECT json_group_array(json_array(i.item_id,i.audio_hash_f,i.audio_hash_m)) FROM lesson_items i
+        WHERE i.lesson_id=delivered.lesson_id AND i.stimulus='audio')),
       'itemIds',json((SELECT json_group_array(json_extract(item.value,'$.id'))
-        FROM json_each(metadata,'$.steps') step,json_each(step.value,'$.items') item))) FROM (${goalDelivery})))) )`;
+        FROM json_each(metadata,'$.steps') step,json_each(step.value,'$.items') item))) FROM (${goalDelivery}) delivered))) )`;
   const finalStatus = languageOutcome ? (hasLanguageAssignments ? "'succeeded'" : "'cancelled'") : isDaily ? `CASE WHEN ${goalAssignment ? `EXISTS(${goalDelivery})` : savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END`
     : goalAssignment && job.purpose==='initial' ? `CASE WHEN EXISTS(${goalDelivery}) THEN 'succeeded' ELSE 'failed' END`
     : classifiedOpening ? `CASE WHEN ${savedOpening} THEN 'succeeded' ELSE 'failed' END` : "'succeeded'";

@@ -229,6 +229,8 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
   const [lesson, { results: all = [] }] = await Promise.all([
     db.prepare(`SELECT l.subject_id,json_extract(l.payload,'$.gradingMode') AS grading_mode,l.draft,l.draft_revision,
       l.support,l.listen_log,l.kind,l.completed_at,s.sensitivity,
+      EXISTS(SELECT 1 FROM goal_assignments g WHERE g.lesson_id=l.id AND g.learner_id=l.user_id
+        AND g.subject_id=l.subject_id AND g.job_id=l.origin_job_id) AS goal_assignment,
       (SELECT json_type(preferences,'$.replaceAudioWithText') FROM learner_settings WHERE user_id=l.user_id) AS text_preference,
       (SELECT count(*) FROM submissions WHERE learner_id=l.user_id AND created_at>?) AS recent
       FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id
@@ -236,7 +238,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
       .bind(since, lessonId, learnerId).first<{
         subject_id: string; grading_mode: string | null; draft: string; draft_revision: number; support: string;
         listen_log: string; text_preference: string | null; kind: string; completed_at: string | null;
-        sensitivity: 'normal' | 'clinical' | 'child_dev'; recent: number;
+        sensitivity: 'normal' | 'clinical' | 'child_dev'; recent: number; goal_assignment: number;
       }>(),
     db.prepare('SELECT item_id,stage FROM lesson_items WHERE lesson_id=? AND learner_id=? ORDER BY item_id')
       .bind(lessonId, learnerId).all<ItemKey>(),
@@ -268,6 +270,9 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
   const support = JSON.parse(lesson.support) as Record<string, RevealLevel>;
   const plays = JSON.parse(lesson.listen_log) as Record<string, number>;
   if (wholeLesson) {
+    if (lesson.goal_assignment===1 && selected.some(({item_id})=>!previousByItem.has(item_id) &&
+      support[item_id]!=='solution' && !draft[item_id]?.answer?.trim() && !draft[item_id]?.attachmentIds?.length))
+      throw new ApiError(400,'Hãy làm các câu còn lại trước khi nộp bài.');
     if (latest.some(attempt => attempt.assessment_state === 'grading' || attempt.assessment_state === 'handoff')) {
       const saved = await findSaved(db, learnerId, input.clientSubmissionId);
       if (saved) return respond(saved, true);
@@ -320,7 +325,8 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     // Only a correction actually shown (or a manually revealed solution) counts as solution support.
     const shownCorrection = previous?.has_correction && previous.result !== 'correct' && !hiddenCorrection(previous, support).correctionHidden;
     const itemSupport = shownCorrection ? 'solution' : (support[row.item_id] ?? 'none');
-    const stimulus = item.audio && lesson.text_preference !== 'true' && plays[row.item_id] > 0 ? 'audio' : 'text';
+    const textSupport = lesson.goal_assignment === 1 && (itemSupport === 'hint2' || itemSupport === 'solution');
+    const stimulus = item.audio && !textSupport && lesson.text_preference !== 'true' && plays[row.item_id] > 0 ? 'audio' : 'text';
     const attemptId = makeId('att_'),
       gradeId = makeId('gr_'),
       number = (previous?.attempt_no ?? 0) + 1;

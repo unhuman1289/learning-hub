@@ -3,6 +3,7 @@ import { lessonSource } from './lesson-items.ts';
 import { audioLanguage } from './lesson-package-v3.ts';
 
 export const goalAssignmentCapability = 'goal-assignment-v1';
+export const goalAssignmentAudioLimit = 4;
 const id = z.string().regex(/^[a-zA-Z0-9_:-]{1,120}$/);
 const brief = (max: number) => z.string().trim().min(1).max(max);
 const modality = z.enum(['domain', 'read', 'write', 'listen']);
@@ -13,6 +14,7 @@ export const goalAssignmentMetadata = z.strictObject({
   objective: brief(300),
   output: brief(250),
   sourceIds: z.array(id).max(6),
+  recallItemId: id.optional(),
   steps: z.array(z.strictObject({
     id: z.string().regex(/^[a-z0-9-]{1,32}$/),
     label: brief(100),
@@ -27,6 +29,10 @@ export const goalAssignmentContext = z.strictObject({
   maxMinutes: z.number().int().min(1).max(120),
   listeningLanguages: z.array(audioLanguage).max(4),
   openedSources: z.array(lessonSource.extend({id}).strict()).max(6),
+  practicePreference: z.array(z.strictObject({modality:z.enum(['read','write','listen']),offered:z.number().int().min(0),
+    independent:z.number().int().min(0),supported:z.number().int().min(0),lastOffered:z.string().nullable()})).max(3),
+  dueRecall: z.strictObject({lane:z.enum(['write','listen']),skillId:id}).optional(),
+  priorEvidence: z.string().max(8000).optional(),
 });
 
 export const goalAssignmentResult = z.strictObject({ protocol: z.literal(1), scenario: goalAssignmentMetadata.nullable() });

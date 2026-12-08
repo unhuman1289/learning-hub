@@ -35,7 +35,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
   if (goalAssignment) {
     const packages = result.subjects.filter(s=>s.primaryLesson).length + result.explorations.filter(e=>e.lesson).length;
     if (packages !== Number(Boolean(scenario)) || result.subjects.some(s=>s.reviewSet || s.notebookSetup) ||
-      (job.purpose==='initial' && !packages) || result.explorations.some(e=>job.purpose!=='request'))
+      (job.purpose==='initial' && !packages) || (job.purpose!=='request' && result.explorations.length>0))
       issue('/goalAssignment','goal_protocol','Lượt soạn lưu đúng một bài trong phạm vi yêu cầu.');
   }
   if (result.languagePlan || context.languagePlan) {

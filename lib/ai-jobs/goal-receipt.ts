@@ -10,9 +10,17 @@ export const goalDeliverySavedSql = `EXISTS(SELECT 1 FROM goal_assignments a
     AND (SELECT json_group_array(item_id) FROM (SELECT i.item_id FROM lesson_items i
       WHERE i.lesson_id=l.id AND i.learner_id=l.user_id AND i.subject_id=l.subject_id AND i.origin='plan' ORDER BY i.rowid))
       =json_extract(j.outcome,'$.goalAssignment.delivery.itemIds')
-    AND NOT EXISTS(SELECT 1 FROM lesson_items i WHERE i.lesson_id=l.id AND i.stimulus='audio' AND
-      (NOT EXISTS(SELECT 1 FROM audio_assets f WHERE f.hash=i.audio_hash_f)
-        OR NOT EXISTS(SELECT 1 FROM audio_assets m WHERE m.hash=i.audio_hash_m))))`;
+    AND (SELECT count(*) FROM lesson_items i WHERE i.lesson_id=l.id AND i.stimulus='audio')
+      =coalesce(json_array_length(j.outcome,'$.goalAssignment.delivery.audioRefs'),0)
+    AND NOT EXISTS(SELECT 1 FROM json_each(j.outcome,'$.goalAssignment.delivery.audioRefs') asset WHERE NOT EXISTS(
+      SELECT 1 FROM lesson_items i JOIN audio_assets f ON f.hash=i.audio_hash_f JOIN audio_assets m ON m.hash=i.audio_hash_m
+      WHERE i.lesson_id=l.id AND i.stimulus='audio' AND i.item_id=json_extract(asset.value,'$[0]')
+        AND f.hash=json_extract(asset.value,'$[1]') AND m.hash=json_extract(asset.value,'$[2]'))))`;
+
+export const goalDeliveryAudioVerifiedSql = `NOT EXISTS(
+  SELECT 1 FROM json_each(j.outcome,'$.goalAssignment.delivery.audioRefs') asset
+  WHERE json_extract(asset.value,'$[1]') NOT IN (SELECT value FROM verified_audio)
+     OR json_extract(asset.value,'$[2]') NOT IN (SELECT value FROM verified_audio))`;
 
 export async function readGoalDailyPlan(db: EvidenceDb, learner: string, subject: string, day: string) {
   const row = await db.prepare(`SELECT j.id,CASE WHEN EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=j.id)
