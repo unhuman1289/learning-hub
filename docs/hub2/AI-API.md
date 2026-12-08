@@ -532,19 +532,20 @@ WAV mới giới hạn 120 giây, kể cả khoảng nghỉ giữa các lượt 
 
 Có thể khôi phục code trước thay đổi với cùng schema và dữ liệu. Trên bản sao dữ liệu, nhận diện các job mới bằng `ai_jobs.created_at` kể từ thời điểm triển khai và đối chiếu hai giá trị cũ qua `subject_id`. Giữ các job cùng trạng thái, lease, kết quả và lịch sử bài. Phiên bản trước đọc lại cờ đã lưu. Job có OpenAI theo sổ tắt có thể chờ đến khi hết hạn hoặc cần runner tương thích theo chính sách cũ. Lịch cũ bỏ qua sổ đã tắt cờ lịch.
 
-Trước khi quay lại phiên bản chưa hiểu `recallTarget` hoặc `recallItemId`, đặt `LANGUAGE_RECALL_PAUSED=true` trên phiên bản đang chạy. Cả hai đường cấp lease vẫn soạn bài bình thường và bỏ câu ôn tùy chọn khỏi lease mới. Giữ Worker hiện tại để áp dụng các lease và bản soạn đã có, kể cả bản soạn chờ đến ngày học kế tiếp. Tránh khung 23:00–00:30 giờ Berlin. Kiểm tra chỉ đọc trước khi đổi phiên bản:
+Trước khi quay lại phiên bản chưa hiểu `recallTarget` hoặc `recallItemId`, đặt `LANGUAGE_RECALL_PAUSED=true` trên phiên bản đang chạy. Xác nhận cả Queue và API cấp lease đều nhận cấu hình này, và phiên bản chưa bật cờ đã ngừng nhận lượt mới. Cả hai đường vẫn soạn bài bình thường và bỏ câu ôn tùy chọn khỏi lease mới. Giữ Worker hiện tại để áp dụng các lease và bản soạn đã có, kể cả bản soạn chờ đến ngày học kế tiếp. Tránh khung 23:00–00:30 giờ Berlin. Kiểm tra chỉ đọc trước khi đổi phiên bản:
 
 ```sql
 SELECT j.id, j.status, j.learning_day FROM ai_jobs j
 LEFT JOIN prepared_daily_plans p ON p.job_id=j.id
 WHERE j.language_plan=1 AND (j.status IN ('queued','leased') OR p.job_id IS NOT NULL)
-  AND (json_type(j.context_snapshot,'$.languagePlan.recallTarget')='object' OR EXISTS (
+  AND ((j.status='leased' AND (j.context_snapshot IS NULL OR j.context_hash IS NULL))
+    OR json_type(j.context_snapshot,'$.languagePlan.recallTarget')='object' OR EXISTS (
     SELECT 1 FROM json_each(p.result,'$.languagePlan.assignments') a
     WHERE json_type(a.value,'$.recallItemId')='text'
   ));
 ```
 
-Chỉ tiếp tục khi truy vấn trống và bản khôi phục riêng xác nhận bài, nháp, điểm và kết quả job còn đọc được. Nếu lượt đã hết hạn hoặc cần can thiệp, đối chiếu kết quả đã lưu trước khi quyết định. Giữ phiên bản hiện tại hoặc sử dụng phiên bản quay lại đã qua kiểm tra tương thích. Kiểm tra các mã bài đã lưu sau lịch 00:00 kế tiếp.
+Lease còn thiếu ngữ cảnh được giữ trong danh sách chờ vì Worker có thể đang dựng bản soạn. Chỉ tiếp tục khi truy vấn trống và bản khôi phục riêng xác nhận bài, nháp, điểm và kết quả job còn đọc được. Nếu lượt đã hết hạn hoặc cần can thiệp, đối chiếu kết quả đã lưu trước khi quyết định. Giữ phiên bản hiện tại hoặc sử dụng phiên bản quay lại đã qua kiểm tra tương thích. Kiểm tra các mã bài đã lưu sau lịch 00:00 kế tiếp.
 
 Lượt chấm quá hạn có thể còn bài làm ở trạng thái `deferred`. Hệ thống chỉ nhận lại lượt cũ còn trong cửa sổ xử lý và có câu chưa chấm phù hợp. Hết cửa sổ xử lý, bài làm chưa chấm vẫn được giữ và bài chưa được tính là buổi luyện đã hoàn tất.
 

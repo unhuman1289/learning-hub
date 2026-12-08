@@ -254,6 +254,10 @@ test('a language reader can add one short verified due recall, preserving the or
 });
 test('rollback pauses new recall leases and drains saved preparations on a fresh restore',async t=>{
   const db=setup(t);
+  const runbook=readFileSync(new URL('../docs/hub2/AI-API.md',import.meta.url),'utf8');
+  const drainCheck=runbook.match(/```sql\n(SELECT j\.id, j\.status, j\.learning_day FROM ai_jobs j[\s\S]*?)\n```/)?.[1];
+  assert.ok(drainCheck);
+  const blockedIds=source=>source.sqlite.prepare(drainCheck).all().map(row=>row.id);
   const previous=await seedRecallEvidence(db,yesterday);
   db.sqlite.prepare("UPDATE learning_lessons SET draft=?,draft_revision=2 WHERE id=?")
     .run(JSON.stringify({i1:{answer:'Bản nháp giữ nguyên'}}),previous);
@@ -283,6 +287,7 @@ test('rollback pauses new recall leases and drains saved preparations on a fresh
   assert.deepEqual(ready.outcome,{prepared:true});
   const draining=await restore(db,before);
   assert.equal((await readJob(draining,job.id)).prepared_result_hash,(await readJob(db,job.id)).prepared_result_hash);
+  assert.deepEqual(blockedIds(draining),[job.id]);
   assert.equal(draining.sqlite.prepare('SELECT result FROM prepared_daily_plans WHERE job_id=?').get(job.id).result,JSON.stringify(body));
   await assertDailyContext(db,await readJob(db,job.id));
   await assertDailyContext(draining,await readJob(draining,job.id));
@@ -291,17 +296,28 @@ test('rollback pauses new recall leases and drains saved preparations on a fresh
   assert.equal(saved.status,'succeeded',JSON.stringify(saved.outcome));
   assert.equal(JSON.parse(saved.outcome).languagePlan.lanes.find(lane=>lane.skill==='listen').status,'saved');
   assert.equal(draining.sqlite.prepare('SELECT count(*) n FROM prepared_daily_plans').get().n,0);
-  assert.equal(draining.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE status IN ('queued','leased')").get().n,0);
+  assert.deepEqual(blockedIds(draining),[]);
   assert.deepEqual(draining.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(previous),
     db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(previous));
   assert.deepEqual(draining.sqlite.prepare("SELECT * FROM grades WHERE id='prior-grade'").get(),
     db.sqlite.prepare("SELECT * FROM grades WHERE id='prior-grade'").get());
 
   await queueDaily(clean,{},now);
+  const pendingId=clean.sqlite.prepare('SELECT id FROM ai_jobs WHERE language_plan=1').get().id;
+  assert.deepEqual(blockedIds(clean),[]);
+  const prepare=clean.prepare;
+  const observed=[];
+  const watch=t.mock.method(clean,'prepare',sql=>{
+    if (sql.startsWith('UPDATE ai_jobs SET context_snapshot=')) observed.push(blockedIds(clean));
+    return prepare(sql);
+  });
   const [ordinaryLease]=await leaseJobs(clean,client,capabilities,'test',now,{LANGUAGE_RECALL_PAUSED:'true'});
+  watch.mock.restore();
+  assert.deepEqual(observed,[[pendingId]]);
   const plain=JSON.parse((await readJob(clean,ordinaryLease.jobId)).context_snapshot);
   assert.equal(plain.languagePlan.lanes.find(lane=>lane.skill==='listen').available,true);
   assert.equal(Object.hasOwn(plain.languagePlan,'recallTarget'),false);
+  assert.deepEqual(blockedIds(clean),[]);
   const ordinary=await applyResult(clean,client,ordinaryLease.jobId,ordinaryLease.leaseToken,result(plain,[reading()]),false,now);
   assert.equal(ordinary.status,200);
   assert.equal(ordinary.outcome.languagePlan.lanes.find(lane=>lane.skill==='read').status,'saved');
