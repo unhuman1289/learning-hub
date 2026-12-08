@@ -90,6 +90,14 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   await page.goto('/');
   await expect(link).toBeVisible();
 
+  // A warm desk still switches from Bột's greeting to its idle portrait.
+  // Let that desk request finish before attributing requests to the lesson.
+  await expect.poll(() => page.evaluate(() => {
+    const pet = document.querySelector('.lh-desk-companion [data-pet-state="idle"]');
+    const portrait = pet?.querySelector('img');
+    const fallback = pet?.querySelector('.tutor-pet-fallback');
+    return !!((portrait?.complete && portrait.naturalWidth) || (!portrait && fallback && !fallback.hidden));
+  })).toBe(true);
   const lessonSnapshot = routeMetrics(page);
   const firstMs = await timeFromTap(link, firstQuestion(page));
   checkTime(info, 'first-question', firstMs, 2000);
