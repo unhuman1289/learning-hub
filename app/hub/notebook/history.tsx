@@ -1,29 +1,16 @@
 "use client";
 import { SketchIcon } from "../sketch-icons";
 
-import { notebookChapters } from "../../../lib/lesson-v2/notebook-chapters";
-import type { NotebookLessonRow } from "../../../lib/lesson-v2/notebook-list";
+import type { readCompletedNotebookLessons } from "../../../lib/lesson-v2/notebook-list";
+import { berlinDay } from "../../../lib/daily-policy";
 import type { Route } from "../use-route";
 import { RouteLink } from "../ui";
-import type { useBook } from "./use-book";
-import { useEffect, useState } from "react";
+import type { useFolioPanels } from "./use-folio-panels";
+import { useEffect, useRef, useState } from "react";
 import { shortDay, pencilLink } from "../paper-bits";
 import { SubmissionDate } from "../lesson/submission-date";
 import { apiJson } from "../api";
 
-type Row = {
-  day: string;
-  lesson: string;
-  itemId: string;
-  answer: string;
-  attemptNo: number;
-  result: string | null;
-  feedback: string | null;
-  correction: string | null;
-};
-const mark: Record<string, string> = { correct: "✓", partial: "½", incorrect: "✗", ungradable: "?" };
-
-/** "Lịch sử làm bài" in a notebook (L5.6): the last 30 days of graded answers, with CSV and Markdown downloads. */
 function HistoryDownloads({ subjectId, learner }: { subjectId: string; learner: string | null }) {
   const query = new URLSearchParams({ subject: subjectId, ...(learner ? { learner } : {}), days: "3660" });
   return <p className="mt-2 flex flex-wrap gap-4">
@@ -32,90 +19,78 @@ function HistoryDownloads({ subjectId, learner }: { subjectId: string; learner: 
   </p>;
 }
 
-function HistoryPanel({ subjectId, learner, downloads = true }: { subjectId: string; learner: string | null; downloads?: boolean }) {
-  const [rows, setRows] = useState<Row[] | null>(null),
-    [error, setError] = useState(""),
-    [open, setOpen] = useState(false);
-  const query = `subject=${encodeURIComponent(subjectId)}${learner ? `&learner=${encodeURIComponent(learner)}` : ""}`;
-  useEffect(() => {
-    if (!open) return;
-    let live = true;
-    apiJson<{ history: Row[] }>(`/api/history?${query}`)
-      .then((value) => {
-        if (live) setRows(value.history);
-      })
-      .catch((e: Error) => {
-        if (live) setError(e.message);
-      });
-    return () => {
-      live = false;
-    };
-  }, [open, query]);
-  return (
-    <details className="my-3" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-      <summary className="min-h-11 cursor-pointer content-center font-hand text-lg text-accent-paper">Lịch sử làm bài</summary>
-      {downloads && <HistoryDownloads subjectId={subjectId} learner={learner} />}
-      {error && (
-        <p role="alert" className="text-accent">
-          {error}
-        </p>
-      )}
-      {open && !rows && !error && <p role="status">Đang tải…</p>}
-      {rows && !rows.length && <p className="mt-2 text-muted">Chưa có bài làm trong 30 ngày qua.</p>}
-      {rows && rows.length > 0 && (
-        <ul className="mt-3 grid gap-3">
-          {rows.map((r, i) => (
-            <li key={i} className="border-b border-line pb-2 text-sm leading-6">
-              <span className="text-muted">
-                {shortDay(r.day)} · {r.lesson}{/^i\d+$/.test(r.itemId) ? ` · Câu ${Number(r.itemId.slice(1))}` : ""} · lần {r.attemptNo}
-              </span>{" "}
-              <strong>{r.result ? (mark[r.result] ?? r.result) : "Đang chờ chấm"}</strong>
-              <p className="whitespace-pre-wrap">{r.answer}</p>
-              {r.feedback && <p className="text-brick">{r.feedback}</p>}
-              {r.correction && <p className="whitespace-pre-wrap">Lời giải: {r.correction}</p>}
-            </li>
-          ))}
-        </ul>
-      )}
-    </details>
-  );
-}
+type HistoryPage = Awaited<ReturnType<typeof readCompletedNotebookLessons>>;
 
-export function NotebookHistory({ data, subjectId, learner, go }: {
-  data: ReturnType<typeof useBook>; subjectId: string; learner: string | null; go: (route: Route) => void;
+export function NotebookHistory({ subjectId, learner, go, panels, revision }: {
+  subjectId: string; learner: string | null; go: (route: Route) => void; panels: ReturnType<typeof useFolioPanels>; revision: string;
 }) {
-  const { book, rows, error, refresh, hasMore, loadingOlder, loadMore } = data;
-  return <div className="pb-2">
-    {error && <p role="alert">Chưa tải được lịch sử. <button className={pencilLink} onClick={() => void refresh()}>Thử lại</button></p>}
-    {!book && !error && <p role="status">Đang đọc lịch sử…</p>}
-    {book && !rows.length && <p>Chưa có bài trong sổ.</p>}
-    {notebookChapters(rows).map(({month, entries}) => {
-      const days = new Map<string, NotebookLessonRow[]>();
-      for (const { day, row } of entries) {
-        const dayRows = days.get(day) ?? [];
-        dayRows.push(row);
-        days.set(day, dayRows);
+  const [history, setHistory] = useState<HistoryPage | null>(null);
+  const [error, setError] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [pages, setPages] = useState(() => {
+    let count = 1;
+    while (panels.isOpen("history-page-" + (count + 1))) count++;
+    return count;
+  });
+  const fetched = useRef<{ revision: string; pages: number; history: HistoryPage } | null>(null);
+  const url = `/api/subjects/${subjectId}/lessons?view=completed${learner ? "&learner=" + encodeURIComponent(learner) : ""}`;
+  useEffect(() => {
+    const request = new AbortController();
+    const previous = fetched.current;
+    const base = previous?.revision === revision ? previous : null;
+    async function read() {
+      setLoading(true);
+      setError(false);
+      try {
+        let next = base?.history;
+        let count = base?.pages ?? 0;
+        while (count < pages && (!next || next.nextOffset !== null)) {
+          const slice = await apiJson<HistoryPage>(url + "&offset=" + (next?.nextOffset ?? 0), { signal: request.signal });
+          next = { ...slice, lessons: [...(next?.lessons ?? []), ...slice.lessons] };
+          count++;
+        }
+        if (!request.signal.aborted && next) {
+          fetched.current = { revision, pages: count, history: next };
+          setHistory(next);
+        }
+      } catch {
+        if (!request.signal.aborted) setError(true);
+      } finally {
+        if (!request.signal.aborted) setLoading(false);
       }
-      return <section key={month} className="mt-2">
-        <h3 className="font-hand text-lg">Tháng {month.slice(5)}/{month.slice(0, 4)}</h3>
-        {[...days].map(([day, lessons]) => <details key={day} className="border-b border-rule">
-          <summary className="min-h-11 cursor-pointer content-center font-hand text-lg text-accent-paper">{shortDay(day)} · {lessons.length} bài</summary>
-          <ul className="ml-3 pb-2">{lessons.map(row => <LessonHistoryLink key={row.id} row={row} go={go} />)}</ul>
-        </details>)}
-      </section>;
-    })}
-    {hasMore && <button className={pencilLink} disabled={loadingOlder} onClick={() => void loadMore()}>
-      {loadingOlder ? "Đang đọc…" : "Xem bài cũ hơn"}
-    </button>}
-    <HistoryPanel subjectId={subjectId} learner={learner} />
+    }
+    void read();
+    return () => request.abort();
+  }, [pages, retry, revision, url]);
+  const months = new Map<string, HistoryPage["lessons"]>();
+  for (const row of history?.lessons ?? []) {
+    const month = berlinDay(new Date(row.completedAt)).slice(0, 7);
+    const rows = months.get(month) ?? [];
+    rows.push(row);
+    months.set(month, rows);
+  }
+  return <div className="pb-2">
+    {error && <p role="alert">Chưa tải được bài cũ. <button className={pencilLink} onClick={() => setRetry(n => n + 1)}>Thử lại</button></p>}
+    {!history && !error && <p role="status">Đang đọc bài cũ…</p>}
+    {history && !history.lessons.length && <p>Chưa có bài đã xong.</p>}
+    {[...months].map(([month, rows]) => <details key={month} className="border-b border-rule" open={panels.isOpen("month-" + month)}>
+      <summary className="lh-text-button" onClick={event => {
+        event.preventDefault();
+        panels.setOpen("month-" + month, !panels.isOpen("month-" + month));
+      }}>Tháng {Number(month.slice(5))}/{month.slice(0, 4)} · {rows.length} bài</summary>
+      <ul className="ml-3 pb-2">{rows.map(row => <li key={row.id} className="min-w-0">
+        {row.type === "speaking-feedback" ? <strong>{row.title}</strong> :
+          <RouteLink route={{ view: row.type, id: row.id }} go={go} className={pencilLink + " break-words"}>{row.title}</RouteLink>}
+        {row.feedback && <p className="whitespace-pre-line text-sm">{row.feedback}</p>}
+        <span className="text-sm text-muted-paper"> · {shortDay(berlinDay(new Date(row.completedAt)))}</span>
+        <SubmissionDate firstSubmittedAt={row.firstSubmittedAt} lastResubmittedAt={row.lastResubmittedAt} />
+      </li>)}</ul>
+    </details>)}
+    {history?.nextOffset != null && !error && <button className={pencilLink} disabled={loading} onClick={() => {
+      panels.setOpen("history-page-" + (pages + 1), true);
+      setPages(pages + 1);
+    }}>{loading ? "Đang đọc…" : "Xem bài cũ hơn"}</button>}
+    <HistoryDownloads subjectId={subjectId} learner={learner} />
   </div>;
-}
-
-function LessonHistoryLink({ row, go }: { row: Pick<NotebookLessonRow, "id" | "title" | "completedAt" | "correction" | "hasWork" | "firstSubmittedAt" | "lastResubmittedAt">; go: (route: Route) => void }) {
-  const state = row.completedAt ? "Đã xong" : row.correction ? "Cần sửa lại" : row.hasWork ? "Đang làm" : "Chưa mở";
-  return <li className="min-w-0">
-    <RouteLink route={{ view: "lesson", id: row.id }} go={go} className={pencilLink + " break-words"}>{row.title}</RouteLink>
-    <span className="text-sm text-muted-paper"> · {state}</span>
-    <SubmissionDate firstSubmittedAt={row.firstSubmittedAt} lastResubmittedAt={row.lastResubmittedAt} />
-  </li>;
 }

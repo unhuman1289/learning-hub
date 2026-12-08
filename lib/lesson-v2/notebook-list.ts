@@ -9,8 +9,44 @@ export type NotebookLessonRow = SubmissionDates & {
   languageSkill?: Exclude<LanguageSkill, "speak"> | null;
   hasWork: number; correct: number; graded: number; attempted: number; total: number;
   stepTitle?:string|null; stepRole?:"intro"|"practice"|"challenge"|"placement"|null;
-  solutionsSeen: number; correction: number; firstMonth: string;
+  snoozedUntil?: string | null; solutionsSeen: number; correction: number; firstMonth: string;
 };
+
+const completedNotebookSql = `WITH completed AS (
+      SELECT id,user_id,json_extract(payload,'$.title') AS title,completed_at,'lesson' AS type,NULL AS feedback FROM learning_lessons
+      WHERE user_id=?1 AND subject_id=?2 AND package_version IN ('2','3') AND completed_at IS NOT NULL
+      UNION ALL
+      SELECT a.id,a.learner_id,json_extract(a.scenario,'$.title'),a.completed_at,'speaking',
+        (SELECT h.feedback FROM speaking_history h WHERE ?3=1 AND h.learner_id=a.learner_id
+          AND h.subject_id=a.subject_id AND h.assignment_id=a.id AND h.completed_assignment=1
+          ORDER BY h.finished_at DESC,h.id DESC LIMIT 1)
+      FROM language_assignments a WHERE a.learner_id=?1 AND a.subject_id=?2 AND a.skill='speak' AND a.completed_at IS NOT NULL
+      UNION ALL
+      SELECT h.id,h.learner_id,h.title,h.finished_at,'speaking-feedback',h.feedback
+      FROM speaking_history h WHERE ?3=1 AND h.learner_id=?1 AND h.subject_id=?2 AND h.completed_assignment=0
+    )`;
+
+export async function readArchiveRevision(db: EvidenceDb, learner: string, subject: string, self: boolean) {
+  const row = await db.prepare(`${completedNotebookSql} SELECT count(*) AS total,max(completed_at) AS latest FROM completed`)
+    .bind(learner,subject,Number(self)).first<{total:number;latest:string|null}>();
+  return `${row?.total ?? 0}:${row?.latest ?? ''}`;
+}
+
+export async function readCompletedNotebookLessons(db: EvidenceDb, learner: string, subject: string, offset: number, self = false) {
+  const limit = 50;
+  const { results = [] } = await db.prepare(`
+    ${completedNotebookSql}, page AS (
+      SELECT * FROM completed
+      ORDER BY completed_at DESC,id DESC LIMIT ?4 OFFSET ?5
+    )
+    SELECT l.id,l.title,l.type,l.feedback,l.completed_at AS completedAt,
+      ${submissionDatesColumns}
+    FROM page l LEFT JOIN submissions s ON s.lesson_id=l.id AND s.learner_id=l.user_id
+    GROUP BY l.id ORDER BY l.completed_at DESC,l.id DESC
+  `).bind(learner, subject, Number(self), limit + 1, offset)
+    .all<SubmissionDates & { id: string; title: string; type: "lesson" | "speaking" | "speaking-feedback"; completedAt: string; feedback: string | null }>();
+  return { lessons: results.slice(0, limit), nextOffset: results.length > limit ? offset + limit : null };
+}
 
 export async function readNotebookLessons(db: EvidenceDb, learner: string, subject: string, all: boolean, offset: number, openOnly = false) {
   const limit = all ? 400 : 50;
@@ -43,7 +79,7 @@ export async function readNotebookLessons(db: EvidenceDb, learner: string, subje
       FROM current_attempts GROUP BY lesson_id
     )
     SELECT l.id,json_extract(l.payload,'$.title') title,l.assigned_date assignedDate,l.completed_at completedAt,
-      l.kind,l.slot,l.reason,l.est_minutes minutes,l.firstMonth,l.step_role stepRole,l.language_skill languageSkill,
+      l.kind,l.slot,l.reason,l.est_minutes minutes,l.snoozed_until snoozedUntil,l.firstMonth,l.step_role stepRole,l.language_skill languageSkill,
       sd.firstSubmittedAt,sd.lastResubmittedAt,
       (SELECT title FROM roadmap_steps r WHERE r.id=l.roadmap_step_id AND r.learner_id=l.user_id AND r.subject_id=l.subject_id) stepTitle,
       coalesce(c.attempted,0)>0 hasWork,coalesce(c.attempted,0) attempted,

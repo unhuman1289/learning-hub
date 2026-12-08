@@ -197,7 +197,7 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
   const percent = duration > 0 ? Math.min(100, (elapsed / duration) * 100) : 0;
   const time = `${clock(elapsed)} / ${duration > 0 ? clock(duration) : "–:–"}`;
   const status = playSaving || state === "authorizing" ? "Đang ghi lượt nghe…" :
-    state === "starting" ? "Đang mở âm thanh…" : state === "retry" ? "Âm thanh bị gián đoạn." : "";
+    state === "starting" ? "Đang mở âm thanh…" : state === "retry" ? "Chưa phát được âm thanh. Hãy thử phát lại." : "";
   return <div ref={panel} className="grid gap-1">
     <audio
       ref={media} src={src} preload="none"

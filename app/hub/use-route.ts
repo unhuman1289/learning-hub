@@ -106,6 +106,9 @@ export function useRoute() {
   useEffect(() => {
     const sync = (event?: PopStateEvent) => {
       const next = parseRoute(window.location.search);
+      if (next.view === "book" && window.history.state?.lhBookOrigin) {
+        bookOrigin.current = window.history.state.lhBookOrigin;
+      }
       if (event) {
         markNavigation(next);
         if (next.view !== "book" && !isStudy(next) && bookOrigin.current) {
@@ -117,6 +120,10 @@ export function useRoute() {
         if (routeHref(next)===routeHref(origin.current.route)) restore.current=origin.current;
         origin.current=null;
         setStudyOrigin(undefined);
+      }
+      if (event && isStudy(next)) {
+        origin.current = event.state?.lhStudyOrigin ?? null;
+        setStudyOrigin(origin.current?.route);
       }
       setBookReturnTo(bookOrigin.current?.route);
       setRoute(next);
@@ -130,6 +137,16 @@ export function useRoute() {
     if (next.view === "lesson") performance.mark("f3:go");
     markNavigation(next);
     const href = routeHref(next);
+    if (isStudy(current.current) && !isStudy(next) && origin.current && window.history.state?.lhStudyOrigin &&
+      href === routeHref(origin.current.route)) {
+      window.history.back();
+      return;
+    }
+    if (current.current.view === "book" && !isStudy(next) && bookOrigin.current && window.history.state?.lhBookOrigin &&
+      href === routeHref(bookOrigin.current.route)) {
+      window.history.back();
+      return;
+    }
     if (next.view === "book" && (current.current.view === "shelf" || current.current.view === "desk")) {
       bookOrigin.current = { route: current.current, scroll: window.scrollY, href };
     } else if (next.view !== "book" && !isStudy(next) && bookOrigin.current) {
@@ -142,7 +159,11 @@ export function useRoute() {
       if (href===routeHref(origin.current.route)) restore.current=origin.current;
       origin.current=null;
     }
-    if (href !== `${window.location.pathname}${window.location.search}${window.location.hash}`) window.history.pushState({}, "", href);
+    if (href !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+      const state = isStudy(next) && !isStudy(current.current) ? { lhStudyOrigin: origin.current } :
+        next.view === "book" && (current.current.view === "desk" || current.current.view === "shelf") ? { lhBookOrigin: bookOrigin.current } : {};
+      window.history.pushState(state, "", href);
+    }
     const update = () => {
       flushSync(() => {
         setStudyOrigin(isStudy(next) ? origin.current?.route : undefined);
@@ -171,14 +192,14 @@ export function useRoute() {
     const apply = () => {
       if (restored) return;
       const link = saved.href && document.querySelector<HTMLElement>("main a[href="+CSS.escape(saved.href)+"]");
-      if (!link && saved.href) return;
+      if (saved.href && (!link || link.getClientRects().length === 0)) return;
       restored=true;
       window.scrollTo({top:saved.scroll});
       if (link) link.focus({preventScroll:true});
       observer.disconnect();
     };
     const observer = new MutationObserver(apply);
-    observer.observe(document.querySelector("main") ?? document.body,{childList:true,subtree:true});
+    observer.observe(document.querySelector("main") ?? document.body,{childList:true,subtree:true,attributes:true,attributeFilter:["open"]});
     const frame = requestAnimationFrame(apply);
     const timer = window.setTimeout(()=>{
       if (!restored) window.scrollTo({top:saved.scroll});

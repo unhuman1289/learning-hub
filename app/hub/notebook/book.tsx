@@ -53,8 +53,8 @@ export function Book({ title, go, children, paged = false, focusedLesson = false
         if (down >= 64 && down > Math.abs(event.clientX - start.x) * 1.5) go(close);
       }}
       onPointerCancel={() => { closeDrag.current = null; }}>
-      <RouteLink route={close} go={go} className={flat ? "lh-text-button" : "notebook-button notebook-ghost notebook-wood"}>
-        <SketchIcon name="closeBook" size={24} />{words.action.close}
+      <RouteLink route={close} go={go} className={compactNotebook ? "lh-text-button lh-editorial-back" : flat ? "lh-text-button" : "notebook-button notebook-ghost notebook-wood"}>
+        <SketchIcon name={compactNotebook ? "chevron" : "closeBook"} size={compactNotebook ? 16 : 24} />{compactNotebook ? (close.view === "shelf" ? "Tủ sách" : "Bàn học") : words.action.close}
       </RouteLink>
       {!legacy && !flat && <span aria-hidden="true" style={{ viewTransitionName: `cover-${current.id}` }}><MiniCover className="w-8" /></span>}
       {legacy && <h1 className="truncate rounded-sm bg-oak-dark px-2 font-print text-2xl" style={{ viewTransitionName: coverTransition[current.track] }}>{title}</h1>}

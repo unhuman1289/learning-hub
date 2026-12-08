@@ -95,11 +95,11 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
     { route: { view: "shelf" }, label: "Tủ sách", icon: "learn", on: route.view === "shelf" || route.view === "book" },
   ];
 
-  const dockVisible = routeReady && (room || route.view === "book" || route.view === "admin") && !newNotebook;
+  const dockVisible = routeReady && (room || route.view === "admin") && !newNotebook;
 
   return (
-    <div className="lh-study-room">
-      <header className="lh-mast lh-width" style={{ viewTransitionName: "site-header" }}>
+    <div className={cx("lh-study-room", room && "lh-oak-room", route.view === "book" && "lh-editorial-room")}>
+      {route.view !== "book" && <header className="lh-mast lh-width" style={{ viewTransitionName: "site-header" }}>
         <RouteLink route={{ view: "desk" }} go={go} aria-label={words.place.brand + " · " + words.place.desk} className="lh-brand">
           <SketchIcon name="house" size={16} /><span>{words.place.brand}</span>
         </RouteLink>
@@ -109,7 +109,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
             aria-current={route.view === "admin" ? "page" : undefined} className="lh-text-button"><SketchIcon name="key" size={18} /></RouteLink>}
           {profileMode ? <ProfileControls name={name} manage={isAdmin} initialAvatar={profileAvatar} settingsLearner={userId} /> : <Suspense fallback={null}><AuthControls name={name} email={userEmail} /></Suspense>}
         </div>
-      </header>
+      </header>}
 
       <main className={cx("lh-width lh-main", dockVisible && "lh-main-with-dock")}>
         {routeReady && room && (

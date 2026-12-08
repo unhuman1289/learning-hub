@@ -4,6 +4,7 @@ import { getHubUser } from '../../../../../lib/auth/session';
 import { resolveLearner } from '../../../../../lib/access';
 import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
 import { readNotebookBook } from '../../../../../lib/lesson-v2/notebook-book';
+import { readCompletedNotebookLessons } from '../../../../../lib/lesson-v2/notebook-list';
 export const dynamic = 'force-dynamic';
 export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const timing = measureStorage();
@@ -19,6 +20,10 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
   const query = new URL(req.url).searchParams;
   const offset = Math.max(0, Math.min(10000, Number.parseInt(query.get('offset') ?? '0', 10) || 0));
   const mode = query.get('view');
+  if (mode === 'completed') {
+    const history = await readCompletedNotebookLessons(db, learner, id, offset, user.id===learner);
+    return Response.json(history, { headers: { ...privateHeaders, "Server-Timing": timing.header() } });
+  }
   const view = mode === 'open' || mode === 'status' ? mode : query.get('all') === '1' ? 'history' : 'default';
   const book = await readNotebookBook(db, learner, id, subject, view, offset, env.ADAPTIVE_PILOT_SUBJECT_ID);
   return Response.json(book, { headers: { ...privateHeaders, "Server-Timing": timing.header() } });

@@ -1,5 +1,7 @@
 import { readNotebookBook } from '../../../../lib/lesson-v2/notebook-book';
-import { readNotebookLessons } from '../../../../lib/lesson-v2/notebook-list';
+import { readLanguageDayPlan } from '../../../../lib/ai-jobs/language-receipt';
+import { dailyNotebookRequestScope } from '../../../../lib/ai-jobs/request-daily-plan';
+import { readArchiveRevision } from '../../../../lib/lesson-v2/notebook-list';
 import { listRequests } from '../../../../lib/requests/service';
 import {readRoadmapProgress} from '../../../../lib/roadmap/report';
 import { measureStorage } from '../../../../db/timing';
@@ -9,7 +11,7 @@ import { readNotebookReport } from '../../../../lib/notebook-report';
 import { readAssignmentSummaries } from '../../../../lib/lesson-v2/assignment-summary';
 import { legacyGermanWithoutIntent } from '../../../../lib/subjects/intent';
 import { todayForNotebook } from '../../../../lib/today';
-import { berlinDay } from '../../../../lib/daily-policy';
+import { berlinDay, nextBerlinCutoff } from '../../../../lib/daily-policy';
 import { addDays } from '../../../../lib/learner-model/rules';
 import {readSubjectSkills,readSubjectEffort} from '../../../../lib/learner-model/recompute';
 import { getHubUser } from '../../../../lib/auth/session';
@@ -18,7 +20,7 @@ import { apiFailure } from '../../../../lib/api-error';
 import { resolveLearner } from '../../../../lib/access';
 import { parseSubjectPatch } from '../../../../lib/subjects/policy';
 import { usesAdaptivePlan } from '../../../../lib/subjects/sql';
-import { getSubject, subjectWithRoadmap, updateSubject } from '../../../../lib/subjects/service';
+import { getSubject, subjectWithRoadmap, toView, updateSubject } from '../../../../lib/subjects/service';
 import { resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
@@ -34,36 +36,42 @@ export async function GET(req: Request, context: Context) {
   try {
     const { id } = await context.params;
     if (!SUBJECT_ID.test(id)) return Response.json({ error: 'Not found' }, { status: 404, headers });
-    const view = new URL(req.url).searchParams.get('view');
+    const query = new URL(req.url).searchParams;
+    const view = query.get('view');
     const learnerId = await resolveLearner(db, user, req, view === 'book' ? 'read_work' : 'read_progress');
     if (learnerId instanceof Response) return learnerId;
+    if (view === 'book') {
+      const subject = toView(await getSubject(db, learnerId, id));
+      const now = new Date();
+      const day = berlinDay(now);
+      const language = subject.learningPurpose === 'language' ||
+        legacyGermanWithoutIntent({ learning_purpose: subject.learningPurpose, legacy_track: subject.legacyTrack });
+      const active = subject.status === 'active';
+      const [book, requests, today, speaking, counts, scope, languagePlan, archiveRevision] = await Promise.all([
+        readNotebookBook(db, learnerId, id, { status: subject.status, legacy_track: subject.legacyTrack, setup_protocol: subject.setupProtocol }, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
+        user.id === learnerId && active ? listRequests(db, learnerId, id) : [],
+        active ? todayForNotebook(db, learnerId, id, now) : [],
+        user.id === learnerId ? resolveSpeakingNotebook(db, learnerId, id, { includePaused: true }).catch(() => null) : null,
+        active ? readAssignmentSummaries(db, learnerId, day, id) : [],
+        active && user.id===learnerId ? dailyNotebookRequestScope(db, learnerId, id) : null,
+        language && active ? readLanguageDayPlan(db, learnerId, id, day) : null,
+        readArchiveRevision(db, learnerId, id, user.id===learnerId),
+      ]);
+      return Response.json({ subject, book: { ...book, week: active ? {
+        assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
+      } : null, speakingNotebook: !!speaking, speakingAvailable: active && !!speaking && speakingReady(env) }, languagePlan, requests, today,
+        canRequestDaily: scope?.status==='active', archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },
+        { headers: { ...headers, "Server-Timing": timing.header() } });
+    }
     const {subject,steps}=await subjectWithRoadmap(db,learnerId,id);
     const progress=await readRoadmapProgress(db,learnerId,id,steps);
-    if (view === 'overview' || view === 'book') {
+    if (view === 'overview') {
       const now = new Date();
       const reading = readNotebookOverview(db, learnerId, id, subject.legacyTrack, now);
       const [overview, report] = await Promise.all([
         reading, readNotebookReport(db, learnerId, id, reading, now, subject.roadmap),
       ]);
-      const summary = { ...overview, report: { ...report, progress }, progress };
-      if (view === 'book') {
-        const language = subject.learningPurpose === 'language' ||
-          legacyGermanWithoutIntent({ learning_purpose: subject.learningPurpose, legacy_track: subject.legacyTrack });
-        const [book, history, requests, today, speaking, counts] = await Promise.all([
-          readNotebookBook(db, learnerId, id, { status: subject.status, legacy_track: subject.legacyTrack, setup_protocol: subject.setupProtocol }, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
-          readNotebookLessons(db, learnerId, id, true, 0),
-          user.id === learnerId && subject.status === 'active' ? listRequests(db, learnerId, id) : [],
-          subject.status === 'active' ? todayForNotebook(db, learnerId, id, now) : [],
-          user.id===learnerId
-            ? resolveSpeakingNotebook(db,learnerId,id,{includePaused:true}).catch(()=>null) : null,
-          language && subject.status === 'active' ? readAssignmentSummaries(db,learnerId,berlinDay(now),id) : [],
-        ]);
-        return Response.json({ subject, overview: summary, book:{...book,week:language && subject.status === 'active' ? {
-          assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
-        } : null,speakingNotebook:!!speaking,speakingAvailable:subject.status==='active' && !!speaking && speakingReady(env)}, history, requests, today },
-          { headers: { ...headers, "Server-Timing": timing.header() } });
-      }
-      return Response.json(summary, { headers: { ...headers, "Server-Timing": timing.header() } });
+      return Response.json({ ...overview, report: { ...report, progress }, progress }, { headers: { ...headers, "Server-Timing": timing.header() } });
     }
     const details = await readSubjectSkills(db, learnerId, id);
     const day = berlinDay();

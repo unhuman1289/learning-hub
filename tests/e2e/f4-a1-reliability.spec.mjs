@@ -425,7 +425,7 @@ test('A1 an in-flight reply stays scoped to the original learner', async ({ page
 test('A1 a guardian view skips even locally seeded work for the same lesson', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Quản trị thử/ }).tap();
-  await page.getByLabel('Xem bàn của').selectOption('demo-ech');
+  await page.getByLabel('Chọn sổ của người học').selectOption('demo-ech');
   const link = page.getByRole('region', { name: 'Bài tiếp theo' }).getByRole('link', { name: /Mở bài|Học tiếp/ }).first();
   const id = new URL(await link.getAttribute('href'), page.url()).searchParams.get('bai2');
   const privateAnswer = input('Nháp chỉ có trên máy người học');

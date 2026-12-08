@@ -112,15 +112,16 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   await page.keyboard.press('Escape');
   await expect(create).toBeFocused();
   await page.getByRole('link',{name:'Mở sổ Tim mạch thử'}).click();
-  await expect(page.getByText('Sổ kiến thức',{exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Tim mạch thử',exact:true})).toBeVisible();
+  await expect(page.getByRole('list',{name:'Bốn kỹ năng'})).toHaveCount(0);
   await expect(page.getByRole('link',{name:'Luyện nói với Bột',exact:true})).toHaveCount(0);
   await saveShot('02c-so-kien-thuc');
-  await page.getByRole('link',{name:'Đóng sổ'}).click();
+  await page.locator('.lh-editorial-back').click();
   const shelfBook=page.getByRole('link',{name:'Mở sổ Deutsch'});
   await shelfBook.focus();
   await shelfBook.press('Enter');
   await expect(page.getByRole('heading',{name:'Deutsch'}).filter({visible:true})).toBeVisible();
-  await page.getByRole('link',{name:'Đóng sổ'}).click();
+  await page.locator('.lh-editorial-back').click();
   await expect(page).toHaveURL(/[?]trang=tu-sach/);
   await expect(shelfBook).toBeFocused();
   await navigation.getByRole('link',{name:'Bàn học'}).click();
@@ -195,10 +196,10 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
     await page.getByRole('link',{name:'Về sổ'}).click();
     await expect(call).toBeFocused();
     await expect(page.getByRole('heading',{name:'Đường học',exact:true})).toHaveCount(0);
-    await page.getByText('Lịch sử',{exact:true}).click();
-    await page.getByText('Nhận xét luyện nói',{exact:true}).click();
+    await page.getByText('Bài cũ',{exact:true}).click();
+    await page.locator('.lh-folio-archive summary').first().click();
     await expect(page.getByText(/^Nghe · /).first()).toBeVisible();
-    await page.getByRole('link',{name:'Đóng sổ'}).click();
+    await page.locator('.lh-editorial-back').click();
     await expect(row).toBeVisible();
   }
 
@@ -341,7 +342,7 @@ test('Xin bài uses the skill plan only in the classified language notebook',asy
   expect((await context.request.get(path)).status()).toBe(401);
   await page.getByRole('button',{name:'Người học thử'}).click();
   await page.getByRole('link',{name:'Xem sổ Deutsch'}).click();
-  const cta=page.getByRole('button',{name:'Xin bài theo kỹ năng',exact:true});
+  const cta=page.getByRole('button',{name:'Xin bài',exact:true});
   await expect(cta).toBeVisible();
   expect((await context.request.post(path,{headers:{origin:'https://synthetic.example.test'}})).status()).toBe(403);
   const posted=page.waitForResponse(response=>response.url().endsWith(path) && response.request().method()==='POST');
@@ -351,15 +352,16 @@ test('Xin bài uses the skill plan only in the classified language notebook',asy
   const {plan}=await response.json();
   expect(plan.status).toBe('queued');
   expect(plan.skills).toEqual([]);
-  await expect(page.getByText('Đang soạn bài theo kỹ năng…',{exact:true})).toBeVisible();
+  await expect(page.getByText('Đang soạn bài…',{exact:true})).toBeVisible();
   const replay=await context.request.post(path,{headers:{origin:site}});
   expect((await replay.json()).plan.id).toBe(plan.id);
   expect((await context.request.get('/api/subjects/'+echGerman+'/skill-plan')).status()).toBe(404);
-  await page.getByRole('link',{name:'Đóng sổ'}).click();
+  await page.locator('.lh-editorial-back').click();
   await page.getByRole('navigation',{name:'Điều hướng chính'}).getByRole('link',{name:'Tủ sách'}).click();
   await page.getByRole('link',{name:'Mở sổ Tim mạch thử'}).click();
-  await expect(page.getByText('Sổ kiến thức',{exact:true})).toBeVisible();
-  await expect(page.getByRole('button',{name:'Xin bài theo kỹ năng'})).toHaveCount(0);
-  await expect(page.getByRole('button',{name:/^(Xin bài mới|Bài mới)$/})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Tim mạch thử',exact:true})).toBeVisible();
+  await expect(page.getByRole('list',{name:'Bốn kỹ năng'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Xin bài',exact:true})).toBeVisible();
+  expect((await context.request.get('/api/subjects/'+knowledge+'/daily-plan')).status()).toBe(200);
   expect((await context.request.post('/api/subjects/'+knowledge+'/skill-plan',{headers:{origin:site}})).status()).toBe(404);
 });

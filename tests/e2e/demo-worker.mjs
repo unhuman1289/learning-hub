@@ -54,6 +54,9 @@ if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
       VALUES('sub_88888888888888888888','demo-adult','Sổ Đức thử','reading','active','language','de-DE','demo-adult','t','t');
     INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,language_plan)
       VALUES('job_88888888888888888888','plan','daily','scheduled','demo-adult','sub_88888888888888888888','${day}',40,'succeeded','synthetic-e2e-language','t','t','2099',1);
+    UPDATE ai_jobs SET adaptive=1,
+      outcome='{"languagePlan":{"lanes":[{"skill":"listen","status":"ineligible","reason":"audio_unavailable"},{"skill":"write","status":"not_selected","reason":"PRIVATE_PLAN_FIXTURE"}],"reason":"PRIVATE_PLAN_FIXTURE"}}'
+      WHERE id='job_88888888888888888888';
     INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
       VALUES('job_99999999999999999999','plan','request','on_demand','demo-adult','sub_88888888888888888888','${day}',60,'queued','synthetic-e2e-preparing','t','t','2099');
     INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,origin_job_id,language_skill,est_minutes)
@@ -71,6 +74,28 @@ if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
       VALUES('la_99999999999999999999','demo-adult','sub_88888888888888888888','${day}','speak','job_88888888888888888888',
         '${process.env.E2E_SPEAKING === '1' ? JSON.stringify(practiceTopic('de-DE'))
           : '{"locale":"de-DE","title":"Đổi giờ hẹn","situation":"Cuộc hẹn với thư viện","learnerRole":"Người đặt hẹn","partnerRole":"Nhân viên thư viện","goal":"Nêu yêu cầu và xác nhận giờ hẹn","criteria":["Nêu yêu cầu","Xác nhận giờ"],"maxSeconds":300}'}',5,'t');
+    UPDATE ai_jobs SET context_snapshot='{"languagePlan":{"speakingLocale":"de-DE"}}',
+      outcome=json_object('languagePlan',json_object('subjectId',subject_id,'learningDay',learning_day,'lanes',json_array(
+        json_object('skill','read','status','saved','assignmentId','la_88888888888888888888','readerLessonId','les_88888888888888888888',
+          'artifact',json_object('itemIds',json((SELECT json_group_array(item_id) FROM lesson_items WHERE lesson_id='les_88888888888888888888')))),
+        json_object('skill','write','status','not_selected','reason','below_minutes'),
+        json_object('skill','listen','status','ineligible','reason','audio_unavailable'),
+        json_object('skill','speak','status','saved','assignmentId','la_99999999999999999999','readerLessonId',NULL,
+          'artifact',json_object('scenario',json((SELECT scenario FROM language_assignments WHERE id='la_99999999999999999999'))))
+      ))) WHERE id='job_88888888888888888888';
+    INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,completed_at)
+      SELECT 'les_88888888888888888889',user_id,subject_id,
+        json_set(payload,'$.title','Viết email đã xong','$.secret','PRIVATE_HISTORY_FIXTURE'),
+        '2025-11-29','2025-11-30T23:15:00Z','3',template,'review','extra','2025-11-30T23:15:00Z'
+      FROM learning_lessons WHERE id='les_88888888888888888888';
+    INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at)
+      SELECT 'les_88888888888888888889',item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,
+        difficulty,auto_gradable,prompt_hash,origin,payload,created_at FROM lesson_items WHERE lesson_id='les_88888888888888888888';
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<397)
+    INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,completed_at)
+      SELECT 'les_'||printf('%020x',1000000+i),'demo-adult','sub_88888888888888888888',
+        json_object('title','Bài lưu thử '||i),'2025-09-10','2025-09-11T09:00:00Z','3','skill','review','extra','2025-09-11T09:00:00Z'
+      FROM n;
   `]);
 }
 // The fixture starts with several open lessons. Give the fake runner room for one more.

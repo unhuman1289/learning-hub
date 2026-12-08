@@ -53,6 +53,8 @@ export const languageArtifactSavedSql = `EXISTS(
         SELECT 1 FROM lesson_items i WHERE i.lesson_id=l.id AND i.item_id=item.value
           AND i.learner_id=a.learner_id AND i.subject_id=a.subject_id))
       AND (a.skill<>'listen' OR json_array_length(lane.value,'$.artifact.audioRefs') BETWEEN 1 AND 4)
+      AND (SELECT count(*) FROM lesson_items i WHERE i.lesson_id=l.id
+        AND (i.audio_hash_f IS NOT NULL OR i.audio_hash_m IS NOT NULL))=coalesce(json_array_length(lane.value,'$.artifact.audioRefs'),0)
       AND NOT EXISTS(SELECT 1 FROM json_each(lane.value,'$.artifact.audioRefs') asset WHERE NOT EXISTS(
         SELECT 1 FROM lesson_items i JOIN audio_assets f ON f.hash=i.audio_hash_f JOIN audio_assets m ON m.hash=i.audio_hash_m
         WHERE i.lesson_id=l.id AND i.item_id=json_extract(asset.value,'$[0]')

@@ -2,6 +2,26 @@ import { berlinDay } from '../daily-policy.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { addDays } from './rules.ts';
 
+export async function readNotebookSkillGlance(db: EvidenceDb, learner: string, subject: string, day: string) {
+  const { results = [] } = await db.prepare(
+    `SELECT k.id,k.key,k.name,k.status,st.mastery,st.next_review_day AS reviewDay
+     FROM skills k JOIN skill_states st ON st.skill_id=k.id AND st.learner_id=k.learner_id AND st.subject_id=k.subject_id
+     WHERE k.learner_id=? AND k.subject_id=? AND k.status<>'retired' AND st.mastery<>'not_assessed' AND st.attempts_total>0
+     ORDER BY CASE
+       WHEN k.status='active' AND (st.mastery='needs_review' OR st.next_review_day<=?) THEN 0
+       WHEN st.mastery IN ('introduced','developing') THEN 1
+       ELSE 2 END, k.path_order,k.id
+     LIMIT 3`,
+  ).bind(learner, subject, day).all<{ id: string; key: string; name: string; status: string; mastery: string; reviewDay: string | null }>();
+  return results.map(skill => ({
+    id: skill.id,
+    name: skill.name,
+    facet: /^[gpn]-/.test(skill.key) ? skill.key[0] : null,
+    state: skill.status === 'active' && (skill.mastery === 'needs_review' || (skill.reviewDay && skill.reviewDay <= day))
+      ? 'review' as const : skill.mastery === 'demonstrated' ? 'demonstrated' as const : 'learning' as const,
+  }));
+}
+
 export async function readNotebookOverview(db: EvidenceDb, learner: string, subject: string, legacyTrack: string | null, now = new Date(), includeSuspected = true) {
   const today = berlinDay(now);
   const start = addDays(today, -13);
@@ -17,16 +37,7 @@ export async function readNotebookOverview(db: EvidenceDb, learner: string, subj
          AND g.result IN ('correct','partial','incorrect')
        GROUP BY a.day`,
     ).bind(learner, subject, start, today).all<{ day: string; total: number; correct: number }>(),
-    db.prepare(
-      `SELECT k.id,k.key,k.name,k.status,st.mastery,st.next_review_day AS reviewDay
-       FROM skills k JOIN skill_states st ON st.skill_id=k.id AND st.learner_id=k.learner_id
-       WHERE k.learner_id=? AND k.subject_id=? AND k.status<>'retired' AND st.mastery<>'not_assessed'
-       ORDER BY CASE
-         WHEN k.status='active' AND (st.mastery='needs_review' OR st.next_review_day<=?) THEN 0
-         WHEN st.mastery IN ('introduced','developing') THEN 1
-         ELSE 2 END, k.path_order,k.id
-       LIMIT 3`,
-    ).bind(learner, subject, today).all<{ id: string; key: string; name: string; status: string; mastery: string; reviewDay: string | null }>(),
+    readNotebookSkillGlance(db, learner, subject, today),
     db.prepare(
       `SELECT e.id,e.label,e.occurrences,e.days_seen AS daysSeen,e.confidence,e.status
        FROM error_patterns e JOIN skills k ON k.id=e.skill_id AND k.learner_id=e.learner_id AND k.subject_id=e.subject_id
@@ -50,13 +61,7 @@ export async function readNotebookOverview(db: EvidenceDb, learner: string, subj
   return {
     days,
     errors: errors.results ?? [],
-    skills: (skills.results ?? []).map(skill => ({
-      id: skill.id,
-      name: skill.name,
-      facet: /^[gpn]-/.test(skill.key) ? skill.key[0] : null,
-      state: skill.status === 'active' && (skill.mastery === 'needs_review' || (skill.reviewDay && skill.reviewDay <= today))
-        ? 'review' as const : skill.mastery === 'demonstrated' ? 'demonstrated' as const : 'learning' as const,
-    })),
+    skills,
   };
 }
 

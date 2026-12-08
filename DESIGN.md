@@ -132,7 +132,7 @@ Git stores source. D1 stores state. Docs stores documents. Backups store private
 
 ## Cuốn sổ mở và trang bài
 
-Sổ chủ đề nằm trên bàn gỗ. Ba thẻ Mục lục, Hôm nay, Tiến độ dẫn đến từng trang. Bánh răng mở Cài đặt và nút Đóng sổ đưa về bàn học. Sổ nền giữ đường dẫn cũ và có thẻ riêng cho tài liệu.
+Phòng sồi đặt bên ngoài sổ. Trang Sổ giấy giữ một dòng tiến độ tuần Berlin và hai mục gập. **Bài học** mở sẵn, sổ ngôn ngữ có bốn hàng dẫn thẳng tới bài theo kỹ năng, sổ khác dùng danh sách bài. **Xin bài** và **Tự chọn** ở cuối mục Bài học khi sổ hỗ trợ. **Bài cũ** đóng sẵn và chỉ tải khi mở, nhóm bài theo tháng hoàn thành tại Berlin. **Đường học** mở bảng tiến độ riêng. Bánh răng mở Cài đặt. Sổ nền giữ các đường dẫn cũ.
 
 Giấy kẻ và giấy ô li giữ màu kem ở cả hai chế độ. Chữ trên giấy dùng token riêng, còn gỗ và tường đổi màu theo ánh sáng. Một trang bài trên điện thoại, hai trang cạnh nhau từ 1024px. Khối câu giữ nguyên khi chia trang. Trang khuất nằm ngoài luồng Tab và trình đọc màn hình. Phím mũi tên, nút mép trang và vuốt ngang đều lật được. Khi giảm chuyển động, trang đổi ngay.
 

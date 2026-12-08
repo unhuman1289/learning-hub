@@ -324,3 +324,65 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 .lh-notebook-extras > details + details { border-top: 1px solid var(--lh-edge); }
 .lh-notebook-extras summary { cursor: pointer; display: list-item; align-content: center; }
 .lh-notebook-extras > details[open] { padding-bottom: .7rem; }
+
+.lh-oak-room {
+  background: linear-gradient(180deg, #fcf8ee, #efe5d6 18rem, transparent 32rem),
+    var(--lh-oak-grain) center / 380px, linear-gradient(100deg, #c99f78, #ac805d);
+}
+.lh-editorial-room { background: #e7e1d7; }
+.lh-editorial-room .lh-main { width: min(calc(100% - 18px), 62.25rem); padding-top: .75rem; }
+.lh-editorial-room .lh-book-bar { margin-block: 0 .75rem; }
+.lh-editorial-back {
+  padding-inline: .75rem; border: 1px solid #fff9; border-radius: 999px;
+  color: var(--lh-ink); background: #faf7eee0; box-shadow: 0 2px 6px #40261512;
+}
+.lh-editorial-back svg { rotate: 90deg; }
+.lh-editorial-room .lh-notebook-page {
+  position: relative; display: grid; width: 100%; padding-inline-start: 9px;
+  background: #fcf9f2; border: 1px solid #d5c6b3; border-radius: 5px 11px 11px 5px;
+  box-shadow: 0 2px #d5c6b36b, 0 12px 19px #4c352a21;
+}
+.lh-editorial-room .lh-notebook-page::before {
+  content: ""; position: absolute; inset: -1px auto -1px -1px; width: 10px;
+  border-radius: 4px 0 0 4px; background: var(--lh-oak-grain) center / 200px, #74503b;
+  box-shadow: 3px 0 8px #55362340;
+}
+.lh-editorial-cover { min-width: 0; padding: 1.15rem 1rem .7rem; }
+.lh-editorial-room .lh-notebook-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem; margin: 0 0 .55rem; }
+.lh-editorial-room .lh-notebook-heading .lh-title { font-size: clamp(2.15rem, 8vw, 3.5rem); }
+.lh-book-glance { font-size: .82rem; }
+.lh-folio-dialog {
+  position: fixed; inset: 0; margin: auto; max-height: 85dvh; width: min(94vw, 48rem);
+  border: 1px solid var(--lh-edge); border-radius: .75rem; background: var(--color-paper);
+  color: var(--lh-ink); padding: 1rem; overflow: auto;
+}
+.lh-folio-dialog::backdrop { background: #2e241c77; }
+.lh-folio { min-width: 0; padding: 0 1rem .5rem; }
+.lh-folio-parent { border-top: 1px solid var(--lh-edge); }
+.lh-editorial-section {
+  display: flex; cursor: pointer; min-height: 48px; align-items: center; justify-content: space-between;
+  gap: .5rem; font: 600 1.45rem/1.2 var(--lh-serif); list-style: none;
+}
+.lh-editorial-section::-webkit-details-marker { display: none; }
+.lh-editorial-section svg { color: #825d50; rotate: -90deg; }
+.lh-folio-parent[open] > .lh-editorial-section svg { rotate: 0deg; }
+.lh-editorial-lane { display: grid; grid-template-columns: minmax(4.5rem, 14%) minmax(0, 1fr); align-items: center; gap: .4rem; min-height: 52px; }
+.lh-editorial-lane + .lh-editorial-lane { border-top: 1px solid var(--lh-edge); }
+.lh-editorial-lane h3 { display: flex; align-items: center; gap: .35rem; font-size: .83rem; font-weight: 680; }
+.lh-editorial-lane h3 svg { flex: none; color: #7d5547; }
+.lh-folio .lh-task { min-height: 48px; }
+.lh-folio .lh-task :is(strong, small) { display: block; overflow-wrap: anywhere; }
+.lh-folio .lh-task small { color: var(--lh-muted); font-size: .77rem; }
+.lh-folio .lh-task-status { white-space: normal; text-align: center; padding-inline: .35rem; }
+.lh-folio-requests { display: flex; flex-wrap: wrap; align-items: start; gap: .25rem .6rem; padding: .5rem 0 .7rem; border-top: 1px dashed var(--lh-edge); }
+.lh-folio-requests .notebook-button { min-height: 44px; }
+.lh-folio-requests .lh-cta.notebook-button { padding-inline: 5px; background: transparent; border: 0; text-decoration: underline; }
+
+@media (min-width: 52rem) {
+  .lh-editorial-room .lh-main { padding-top: 1.35rem; }
+  .lh-editorial-room .lh-notebook-page { grid-template-columns: minmax(0, 29%) minmax(0, 1fr); }
+  .lh-editorial-cover { padding: clamp(1.25rem, 3vw, 2.5rem) clamp(1rem, 2.5vw, 2rem); }
+  .lh-editorial-room .lh-notebook-heading .lh-title { font-size: clamp(2rem, 4vw, 3.5rem); }
+  .lh-folio { border-inline-start: 1px solid var(--lh-edge); padding: 1.65rem clamp(1rem, 4vw, 3.35rem) 2rem; box-shadow: inset 12px 0 15px -15px #8e6d515b; }
+  .lh-folio-parent:first-child { border-top: 0; }
+}
