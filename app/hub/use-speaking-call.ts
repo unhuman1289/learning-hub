@@ -41,6 +41,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const [saving,setSaving]=useState(false);
   const [unstable,setUnstable]=useState(false);
   const audio=useRef<HTMLAudioElement>(null);
+  const remoteLevel=useRef(0);
   const peer=useRef<RTCPeerConnection|null>(null);
   const mic=useRef<MediaStream|null>(null);
   const playback=useRef<{context:AudioContext;frame:number}|null>(null);
@@ -61,6 +62,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const intent=useRef<string>(undefined);
 
   const dispose=useCallback(()=>{
+    remoteLevel.current=0;
     clearTimeout(linkTimers.current.connect);
     clearTimeout(linkTimers.current.grace);
     setUnstable(false);
@@ -161,8 +163,15 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
         const watching=playback.current;
         if (watching?.context!==context) return;
         analyser.getByteTimeDomainData(samples);
-        const isSpeaking=context.state==="running" && audio.current?.paused===false &&
-          !audio.current.muted && audio.current.volume>0 && samples.some(sample=>Math.abs(sample-128)>5);
+        const player=audio.current;
+        const isSpeaking=context.state==="running" && player?.paused===false &&
+          !player.muted && player.volume>0 && samples.some(sample=>Math.abs(sample-128)>5);
+        if (isSpeaking && !document.hidden) {
+          let sum=0;
+          for (const sample of samples) sum+=Math.abs(sample-128);
+          const level=Math.min(1,sum/(128*samples.length)) * player.volume;
+          remoteLevel.current+=(level-remoteLevel.current)*0.32;
+        } else remoteLevel.current=0;
         if (isSpeaking!==visiblySpeaking) {
           visiblySpeaking=isSpeaking;
           setTalking(isSpeaking);
@@ -449,5 +458,5 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
 
   const ui={phase,error,session,result,remaining,muted,talking,unstable,allowAudio,cc,captions:captionLines(captions),
     reviewCaptions:captionLines(reviewCaptions),reviewAvailable,saving,connect,close,save,toggleMute,toggleCaptions,showReviewCaptions,startAudio};
-  return {ui,audio};
+  return {ui,audio,remoteLevel};
 }

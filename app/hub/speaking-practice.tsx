@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { MonthlyBotAvatar } from "./monthly-bot-avatar";
 import { SketchIcon } from "./sketch-icons";
 import { buttonClass } from "./ui";
 import { apiJson } from "./api";
@@ -23,7 +24,7 @@ const monthFormat=new Intl.DateTimeFormat("en",{timeZone:"Europe/Berlin",month:"
 export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,role,language}:{
   subjectId:string;assignmentId:string|null;assessmentAvailable:boolean;role:string;language:string;
 }) {
-  const {ui:call,audio}=useSpeakingCall(subjectId,assignmentId);
+  const {ui:call,audio,remoteLevel}=useSpeakingCall(subjectId,assignmentId);
   const [consent,setConsent]=useState(false);
   const [answer,setAnswer]=useState<string|null>(null);
   const [previous,setPrevious]=useState<PreviousCall>();
@@ -48,8 +49,8 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
     } catch {setPreviousError(previousErrorText);}
     finally {setChecking(false);}
   }
-  const [previewTime]=useState(Date.now);
-  const month=monthFormat.format(new Date(call.session?.startedAt ?? previewTime)).padStart(2,"0");
+  const month=call.session && monthFormat.format(new Date(call.session.startedAt)).padStart(2,"0");
+  const portraitUrl=month && `/speaking/months/m${month}.webp`;
   const inCall=["connecting","active","network","ending"].includes(call.phase);
   const glass="lh-glass-control";
   const callScreen=useRef<HTMLDialogElement>(null);
@@ -85,8 +86,11 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
     </div>}
     {inCall && <dialog ref={callScreen} className="speaking-screen" aria-labelledby="speaking-live-heading" onCancel={event=>event.preventDefault()}>
       <div className="speaking-frame">
-        <div className="speaking-stage">
-          <div className="speaking-portrait" style={{backgroundImage:`url(/speaking/months/m${month}.webp)`}} data-speaking={call.talking || undefined} aria-hidden="true" />
+        <div className="speaking-stage" style={portraitUrl ? {"--speaking-portrait":`url(${portraitUrl})`} as CSSProperties : undefined}>
+          {month && portraitUrl && <div className="speaking-monthly-art" aria-hidden="true">
+            <div className="speaking-portrait" />
+            {call.phase==="active" && <MonthlyBotAvatar key={month} month={month} portraitUrl={portraitUrl} level={remoteLevel} />}
+          </div>}
           <div className="speaking-screen-heading">
             <h2 id="speaking-live-heading">Bột</h2><p>{role} · {language}</p>
           </div>
