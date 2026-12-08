@@ -1,21 +1,25 @@
 # Giao bài theo mục tiêu
 
-Migration `0051_goal_assignment.sql` thêm phiên bản vào job, giữ nguyên các bài, bản nháp, điểm và hợp đồng đã lưu. Job mới lưu một gói bài với các bước theo thứ tự. Sổ cũ và tình huống đã giao tiếp tục dùng mã bài và đường dẫn đã lưu. Sổ mới chỉ mở sau khi job đầu tiên lưu bài xếp chỗ và lộ trình.
+Job mới dùng chung gói bài, bản nháp, lượt nộp và điểm hiện có. Đường dẫn và hợp đồng của các bài đã giao tiếp tục hoạt động. Sổ mới chỉ mở sau khi job đầu tiên lưu bài xếp chỗ và lộ trình. Khi để trống `GOAL_ASSIGNMENT_WRITER`, sổ ngôn ngữ cũ vẫn xếp job v1. Các job và bài v2 đã lưu tiếp tục dùng hợp đồng v2.
 
 ## Kiểm tra local
 
 - Chạy `npm run contracts:check`, `npm run test`, `npm run typecheck`, `npm run lint` và `npm run build` tại cùng một SHA.
+- Chạy `node --experimental-strip-types --test tests/local/unified-transition.test.mjs` với Git object `a2cac898e5ecc8ad6be31b46d4eec13a3f9169d4` có sẵn. Test chỉ giải nén mã nguồn ở thư mục tạm, rồi chạy lịch cũ và hiển thị trạng thái bằng thành phần của trình duyệt cũ với phản hồi API mới.
 - Chạy `npm run test:e2e -- --config playwright.goal.config.mjs` trên WebKit iPhone 13 và Chromium Pixel 7. Bộ test dùng hồ sơ demo và gửi kết quả giả lập qua job API v2 trên loopback.
-- `tests/unified-assignment.test.mjs` dùng snapshot từ `0049` và `0050`, kiểm thử khôi phục với D1 local, phát hiện mất biên nhận, kiểm tra bài soạn trước nửa đêm và giữ bản nháp, điểm, ID lịch sử. Các ca thoại dùng dữ liệu giả lập và giữ nguyên trạng thái loa, micro và cuộc gọi theo cấu hình của từng bộ test.
+- `tests/unified-assignment.test.mjs` kiểm tra snapshot từ `0049` và `0050`, khôi phục D1 hỗn hợp với bản nháp, điểm, phản đối và bước nói đã hoãn, rồi tiếp tục nộp bài. Các ca kiểm tra sai lệch bao gồm thiếu job hoặc biên nhận, sai tập câu, sai tham chiếu âm thanh và sửa kết quả đã soạn.
 
-## Bật theo nhóm
+## Trình tự chuyển đổi
 
-Mặc định để trống `GOAL_ASSIGNMENT_WRITER`. Khi được chủ dự án duyệt, giá trị là JSON với `fromDay` theo Berlin và `learnerIds` là nhóm hồ sơ chỉ định. Cả lịch tự động, Xin bài, quản trị và yêu cầu bài thêm đọc cùng cấu hình. Hợp đồng của job được lưu lúc xếp lượt nên thay cấu hình không thay hợp đồng của job đang chờ hoặc đang soạn. Cần áp dụng migration trước khi chạy bản Worker hỗ trợ cả hai thế hệ.
+1. Xác nhận đích, quyền truy cập và D1 từ checkout phát hành. Ghi mốc sao lưu riêng rồi khôi phục thử trên D1 cô lập. Đối chiếu trạng thái job, ID bài, thứ tự câu, băm biên nhận và các tham chiếu âm thanh. R2 cần có bản sao riêng. Đối chiếu khóa và dung lượng thực tế của từng tệp được tham chiếu.
+2. Để trống `GOAL_ASSIGNMENT_WRITER`. Áp dụng `0051_goal_assignment.sql` và `0052_goal_writer_boundaries.sql` trước khi thay Worker. `0052` khóa danh tính của lượt mở sổ theo hợp đồng đã lưu. Nó giữ nguyên ID và chuyển sang `cancelled` đối với lượt đặt chỗ sai hợp đồng còn nguyên trạng. Dừng chuyển đổi nếu phát hiện lượt sai hợp đồng đã thuê, đã gọi mô hình, hoặc đã ghi bài. Đọc trạng thái và biên nhận để xác định dữ liệu cần giữ.
+3. Thay bản Worker phục vụ API, lịch đêm, lượt quét hồi phục và Queue bằng cùng một bản tương thích. Chờ hết lượt chạy của lịch và Queue cũ rồi xác nhận bằng số đếm theo hợp đồng và trạng thái, kể cả `prepared_daily_plans`. Nếu lịch cũ chạy trùng thời điểm, hàng rào D1 chặn việc giành lượt mở sổ. Lịch cũ có thể kết thúc lượt quét sớm khi gặp chỗ đã bị chặn. Lịch tương thích sẽ phục hồi những sổ còn chờ.
+4. Xác nhận đường dẫn cũ, trạng thái với client đã lưu đệm, job v1 khi tắt cấu hình, và bản Worker tương thích dùng để quay lại. Sau khi chủ dự án duyệt, đặt `GOAL_ASSIGNMENT_WRITER` với `fromDay` theo Berlin và `learnerIds` rõ ràng. Cấu hình áp dụng cho các sổ đủ điều kiện của mỗi hồ sơ đã chọn. So sánh ID bài thực sau mốc 00:00 Berlin và trạng thái các sổ khác. Hoàn tất QA trên thiết bị thật và trình duyệt trong Zalo hoặc Messenger trước phát hành.
 
-Trước khi bật, xác nhận môi trường và D1, lấy bản sao riêng cùng mốc khôi phục, rồi thử khôi phục sang D1 cô lập. Đối chiếu trạng thái job, ID bài, thứ tự câu, băm biên nhận và kết quả R2 nếu có âm thanh. Kiểm tra kết quả giữa các sổ sau mốc 00:00 Berlin. Kiểm tra thiết bị thật và trình duyệt trong Zalo hoặc Messenger là bước riêng trước phát hành.
+Job theo mục tiêu chỉ soạn bằng văn bản. Không bật thêm sổ vào danh sách TTS. Bằng chứng đọc hoặc viết mới yêu cầu mục tiêu luyện ngôn ngữ rõ ràng, tiêu chí chấm khớp kỹ năng và ngữ liệu mở hợp lệ khi đọc. Bài chuyên môn làm bằng tiếng Đức dùng tiêu chí chuyên môn. Dạng chưa từng được giao vẫn được xét theo thứ tự ưu tiên nếu phù hợp mục tiêu và có đủ ngữ liệu.
 
-## Dừng và quay lại
+## Dừng ghi và phục hồi
 
-Để dừng ghi mới, bỏ `GOAL_ASSIGNMENT_WRITER` và giữ bản Worker đã kiểm thử đọc và xử lý cả hai hợp đồng. Các lượt đã xếp hoặc soạn trước hoàn tất theo hợp đồng đã lưu. Cấu hình tắt giữ các sổ đã dùng hợp đồng mới ở trạng thái chờ giao bài, đồng thời tiếp tục cho đọc bài, nộp và sửa bài. Trước khi thử lại một lần ghi chưa rõ kết quả, đọc `GET /jobs/{id}` và đối chiếu ID bài với biên nhận.
+Bỏ `GOAL_ASSIGNMENT_WRITER` và giữ bản Worker tương thích cùng cả hai migration. Lịch giữ sổ đã dùng hợp đồng mới ở trạng thái chờ giao bài. Người học vẫn có thể mở, sửa, nộp bài và nhận điểm. Job đã xếp hoặc soạn tiếp tục theo hợp đồng đã lưu. Khi trạng thái ghi chưa rõ, đọc `GET /jobs/{id}` rồi đối chiếu ID bài và biên nhận trước khi thử lại.
 
-Giữ migration `0051` khi quay lại ở tầng ứng dụng. Quay lại Worker trước `0051` sau khi đã ghi dữ liệu mới cần được đánh giá riêng. Khôi phục toàn bộ D1 cần chủ dự án phê duyệt và đối chiếu các lượt nộp, điểm, yêu cầu và trạng thái sau mốc sao lưu. Khôi phục D1 và khôi phục các tệp R2 là hai bước riêng.
+Sau khi đã tạo sổ hoặc ghi job theo mục tiêu, bản Worker trước migration chỉ được dùng để kiểm tra trong môi trường cô lập. Bản dùng để quay lại phải tiếp tục đọc, chấm và xử lý các hợp đồng cùng dữ liệu đã lưu. Với khôi phục toàn bộ D1, cần chủ dự án phê duyệt và tạm dừng tất cả lượt ghi. Lấy bản sao cứu hộ riêng, khôi phục trên D1 cô lập, rồi đối chiếu và nối lại lượt nộp, điểm, yêu cầu và trạng thái hoãn phát sinh từ sau mốc sao lưu. Chuyển binding sau khi dữ liệu và R2 đã được đối chiếu và có đường quay lại bản cứu hộ.

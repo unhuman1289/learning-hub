@@ -21,6 +21,10 @@ export function seedHistorical(db) {
 }
 
 export const languageGoal = 'Luyện hỏi lại lịch hẹn bằng tiếng Đức';
+export const clinicFacts = 'Fiktiver Fall S-07: Seit drei Wochen Atemnot beim Treppensteigen, in Ruhe beschwerdefrei. Das synthetische Belastungsprotokoll fehlt. Die Ruheuntersuchung allein erklärt die Beschwerden nicht. Besprochen werden erneute Befunderhebung und Verlaufskontrolle.';
+export const libraryFacts = 'Die Stadtbibliothek verschiebt den Termin von Mittwoch, 14 Uhr. Freitag um 10 Uhr oder Montag um 16 Uhr ist frei. Um eine Rückmeldung bis Donnerstag wird gebeten.';
+export const writeCriterion = 'Diễn đạt được ý bằng ngôn ngữ đích';
+export const readCriterion = 'Hiểu đúng thông tin trong ngữ liệu đích';
 export const domainGoal = 'Giải thích chỉ định trong ca tim mạch mô phỏng bằng tiếng Đức';
 export const writer = {GOAL_ASSIGNMENT_WRITER:JSON.stringify({fromDay:day,learnerIds:[learner,otherLearner]})};
 
@@ -28,7 +32,7 @@ export function openingResult(context, domain) {
   const s = context.subjects[0];
   const topics = domain ? ['Befund','Belastbarkeit','Risiko','Alternativen','Begründung','Verlauf','Unsicherheit','Rückfrage'] :
     ['Anrede','Datum','Uhrzeit','Bitte','Bestätigung','Ort','Absage','Rückfrage'];
-  const situation = domain ? 'Ein simulierter Befund wird im Herzteam besprochen.' : 'Ein Termin in der Stadtbibliothek wird verlegt.';
+  const situation = domain ? clinicFacts : 'Die Stadtbibliothek bietet Ersatz für einen Termin am Mittwoch um 14 Uhr an. Freitag vormittags passt Ihnen.';
   const output = domain ? 'Eine begründete Empfehlung für die Fallbesprechung' : 'Eine Nachricht an die Stadtbibliothek';
   const topicsRef = index => 'key:step-'+(index+1);
   const prompts = domain ? [
@@ -44,10 +48,23 @@ export function openingResult(context, domain) {
     'Bitten Sie höflich darum, den Termin auf Freitag zu verschieben.',
     'Bestätigen Sie den neuen Termin ausdrücklich in einem Satz.',
   ];
+  const solutions = domain ? [
+    'Die seit drei Wochen wiederkehrende Belastungsatemnot ist dokumentiert.',
+    'Die Atemnot tritt beim Treppensteigen auf. In Ruhe besteht Beschwerdefreiheit.',
+    'Das Belastungsprotokoll fehlt. Die Ruheuntersuchung erklärt die Beschwerden allein nicht.',
+    'Vergleichen Sie erneute Befunderhebung und Verlaufskontrolle anhand der offenen Befunde.',
+    'Zuerst das Belastungsprotokoll ergänzen. Ohne den Befund bleibt die Empfehlung vorläufig.',
+  ] : [
+    'Guten Tag, liebes Team der Stadtbibliothek,',
+    'Mein ursprünglicher Termin ist am Mittwoch um 14 Uhr.',
+    'Um wie viel Uhr wäre am Freitagvormittag ein Termin frei?',
+    'Könnten Sie meinen Termin bitte auf Freitagvormittag verschieben?',
+    'Ich bestätige hiermit den vereinbarten Termin am Freitag.',
+  ];
   const items = prompts.map((prompt,index)=>({id:'i'+(index+1),activity:'apply',input:'short',skills:[topicsRef(index)],
-    difficulty:1,prompt,rubric:[{criterion:domain ? 'Fachlich schlüssige Abwägung zum simulierten Fall' : 'Verständliche Formulierung für den konkreten Termin',points:2,skill:topicsRef(index)},
+    difficulty:1,prompt,rubric:[{criterion:domain ? 'Fachlich schlüssige Abwägung zum simulierten Fall' : writeCriterion,points:2,skill:topicsRef(index)},
       {criterion:domain ? 'Unsicherheit sachlich benannt' : 'Aufgabe des jeweiligen Satzes erfüllt',points:1,skill:topicsRef(index)}],
-    hints:[],solution:domain ? 'Die Empfehlung benennt die vorhandene Evidenz und die fehlende Information.' : 'Könnten Sie meinen Termin auf Freitag verschieben?',
+    hints:[],solution:solutions[index],
     attachment:'none',estMinutes:2}));
   const lesson = {contract:'lesson-package/3',kind:'diagnostic',template:'skill',title:domain?'Ein simulierter Fall im Herzteam':'Ein Termin in der Stadtbibliothek',
     objective:s.goal,why:'Erster Versuch zum Lernziel.',reasonRefs:[],estMinutes:10,level:'',targetSkills:topics.slice(0,5).map((_,index)=>topicsRef(index)),
@@ -61,8 +78,8 @@ export function openingResult(context, domain) {
       openingSteps:topics.slice(0,5).map((title,index)=>({title,objective:prompts[index],situation,skills:[topicsRef(index)],requires:[],band:1,kind:'new'}))}],
     explorations:[],goalAssignment:{protocol:1,scenario:{protocol:1,situation,objective:s.goal,output,
       sourceIds:domain ? context.goalAssignment.openedSources.map(source=>source.id) : [],steps:[
-        {id:'prepare',label:'Chuẩn bị',reason:'Xác định thông tin cần dùng.',items:items.slice(0,2).map(item=>({id:item.id,skill:item.skills[0],modality:domain?'domain':'write'}))},
-        {id:'deliver',label:'Thực hành',reason:'Hoàn thành đầu ra trong tình huống.',items:items.slice(2).map(item=>({id:item.id,skill:item.skills[0],modality:domain?'domain':'write'}))},
+        {id:'prepare',label:'Chuẩn bị',reason:'Xác định thông tin cần dùng.',items:items.slice(0,2).map(item=>({id:item.id,skill:item.skills[0],modality:domain?'domain':'write',...(domain?{}:{competency:'write'})}))},
+        {id:'deliver',label:'Thực hành',reason:'Hoàn thành đầu ra trong tình huống.',items:items.slice(2).map(item=>({id:item.id,skill:item.skills[0],modality:domain?'domain':'write',...(domain?{}:{competency:'write'})}))},
       ]}},usage:{model:'synthetic-fixture',inputTokens:0,outputTokens:0,ms:0}};
 }
 
@@ -72,7 +89,34 @@ export function seedDomainSource(db, subjectId) {
     INSERT INTO knowledge_sources(id,url,title,publisher,source_type,read_scope,retrieved_at,published_at,language,added_seq,created_by)
     VALUES('fixture-domain-source','https://fixture.example.test/simulated-case','Simulierte Fallbesprechung','Fixture','official_doc','abstract','2026-03-20T08:00:00Z','2026-01-02','de',1,'fixture');
     INSERT INTO knowledge_notes(id,source_id,heading,body,added_seq)
-    VALUES('fixture-domain-note','fixture-domain-source','Fallbesprechung','Fiktiver Fall: Beschwerden, Belastbarkeit und offene Befunde diskutieren.',1);
+    VALUES('fixture-domain-note','fixture-domain-source','Fallbesprechung','${clinicFacts}',1);
     INSERT INTO knowledge_terms(note_id,term,weight) VALUES('fixture-domain-note','chi',4),('fixture-domain-note','tim',4),('fixture-domain-note','mach',4);`);
   db.sqlite.prepare("INSERT INTO knowledge_links(note_id,subject_id,added_seq) VALUES('fixture-domain-note',?,1)").run(subjectId);
+}
+
+export function seedUnpublishedSourceNotes(db, subjectId) {
+  db.sqlite.exec(`INSERT INTO knowledge_versions(seq,id,status,parent_seq,created_by,reason,created_at)
+    VALUES(2,'fixture-stage','staged',1,'fixture','Ghi chú chưa công bố','2026-03-21T08:00:00Z');
+    INSERT INTO knowledge_notes(id,source_id,heading,body,added_seq,removed_seq) VALUES
+      ('fixture-staged-note','fixture-domain-source','Canary','UNPUBLISHED_NOTE',2,NULL),
+      ('fixture-staged-link','fixture-domain-source','Canary','UNPUBLISHED_LINK',1,NULL),
+      ('fixture-removed-note','fixture-domain-source','Canary','REMOVED_NOTE',1,1),
+      ('fixture-removed-link','fixture-domain-source','Canary','REMOVED_LINK',1,NULL);
+    INSERT INTO knowledge_terms(note_id,term,weight) SELECT id,'tim',99 FROM knowledge_notes WHERE heading='Canary';`);
+  const link=db.sqlite.prepare('INSERT INTO knowledge_links(note_id,subject_id,added_seq,removed_seq) VALUES(?,?,?,?)');
+  link.run('fixture-staged-note',subjectId,1,null);
+  link.run('fixture-staged-link',subjectId,2,null);
+  link.run('fixture-removed-note',subjectId,1,null);
+  link.run('fixture-removed-link',subjectId,1,1);
+}
+
+export function seedLibrarySource(db, subjectId) {
+  db.sqlite.exec(`INSERT INTO knowledge_versions(seq,id,status,created_by,reason,created_at)
+    VALUES(1,'fixture-library-version','active','fixture','Thông báo thử','2026-03-20T08:00:00Z');
+    INSERT INTO knowledge_sources(id,url,title,publisher,source_type,read_scope,retrieved_at,published_at,language,added_seq,created_by)
+    VALUES('fixture-library-source','https://fixture.example.test/library','Termine in der Stadtbibliothek','Fixture','official_doc','full','2026-03-20T08:00:00Z','2026-03-20','de',1,'fixture');
+    INSERT INTO knowledge_notes(id,source_id,heading,body,added_seq)
+    VALUES('fixture-library-note','fixture-library-source','Termine','${libraryFacts}',1);
+    INSERT INTO knowledge_terms(note_id,term,weight) VALUES('fixture-library-note','lich',4);`);
+  db.sqlite.prepare("INSERT INTO knowledge_links(note_id,subject_id,added_seq) VALUES('fixture-library-note',?,1)").run(subjectId);
 }

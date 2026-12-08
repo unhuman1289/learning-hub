@@ -150,6 +150,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
     if (action === 'heartbeat' && req.method === 'POST') return Response.json(await heartbeat(db, client, id, token), { headers });
     const job = await leasedJob(db, client, id, token);
     if (action === 'audio' && path.length === 4 && req.method === 'PUT') {
+      if (job.assignment_protocol === 1) throw new ApiError(403, 'Lượt soạn này chỉ dùng ngữ liệu văn bản.');
       if (!env.UPLOADS) throw new ApiError(503, 'Kho âm thanh chưa được cấu hình.');
       return Response.json(await uploadAudio(db, env.UPLOADS, req, job, path[3],
         () => leasedJob(db, client, id, token)), { headers });

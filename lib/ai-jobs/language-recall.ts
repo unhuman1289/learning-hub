@@ -45,6 +45,7 @@ const goalRecallEvidence = `WITH candidates AS (
   LEFT JOIN json_each(assignment.metadata,'$.steps') step
   LEFT JOIN json_each(step.value,'$.items') mapping ON json_extract(mapping.value,'$.id')=item.item_id
     AND json_extract(mapping.value,'$.skill')=st.skill_id
+    AND json_extract(mapping.value,'$.competency')=json_extract(mapping.value,'$.modality')
   WHERE st.learner_id=? AND st.subject_id=? AND k.status='active' AND st.next_review_day<=?
     AND st.skill_id IN (SELECT value FROM json_each(?))
     AND a.day<? AND l.completed_at IS NOT NULL AND sub.status='graded' AND item.stage NOT IN ('guided','retrieval')

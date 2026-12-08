@@ -1,11 +1,11 @@
+import { goalLanguageModalities, hasGoalLanguageCriterion } from '../goal-language-evidence.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../../automation/privacy.ts';
 import type { PlanContext } from '../../contracts/ai-common.ts';
-import { goalAssignmentAudioLimit, type GoalAssignmentMetadata } from '../../contracts/goal-assignment.ts';
+import { type GoalAssignmentMetadata } from '../../contracts/goal-assignment.ts';
 import type { LessonPackageV3 } from '../../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
 import { sha256Hex } from '../../hash.ts';
 import { readExcerptSources } from '../../knowledge/service.ts';
-import { listeningIssues } from '../../lesson-v2/validate.ts';
 import type { Job } from '../context/common.ts';
 import { dueGoalRecall, guardGoalRecall } from '../language-recall.ts';
 
@@ -39,30 +39,25 @@ export async function goalLessonInput(db: EvidenceDb, context: PlanContext, job:
       WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
       .bind(token+':goal-source',excerpt!.versionSeq,job.id,token));
   }
-  const mediaGuard = `EXISTS(SELECT 1 FROM subjects s LEFT JOIN ai_subject_controls c ON c.subject_id=s.id
-    LEFT JOIN learner_settings settings ON settings.user_id=s.learner_id
-    WHERE s.id=? AND s.learner_id=? AND coalesce(c.tts_enabled,1)=1
-      AND json_type(settings.preferences,'$.replaceAudioWithText') IS NOT 'true')`;
-  const audioCount = input.items.filter(item=>item.audio).length;
-  if (audioCount > goalAssignmentAudioLimit) {
-    issue(path,'goal_audio','Bài có quá nhiều câu nghe.');
+  if (input.items.some(item=>item.audio) || meta.steps.some(step=>step.items.some(item=>item.modality==='listen'))) {
+    issue(path,'goal_audio','Lượt soạn này chỉ dùng ngữ liệu văn bản.');
     return null;
   }
-  if (audioCount) {
-    if (!await db.prepare(`SELECT 1 WHERE ${mediaGuard}`).bind(job.subject_id,job.learner_id).first()) {
-      issue(path,'goal_audio','Âm thanh chưa sẵn sàng cho bài này.');
+  const eligible = goalLanguageModalities(context.subjects[0].goal,goal.openedSources.length>0);
+  const entries = meta.steps.flatMap(step=>step.items);
+  for (const entry of entries) {
+    if (entry.modality==='domain' && !entry.competency) continue;
+    const item = input.items.find(item=>item.id===entry.id);
+    if (!entry.competency || entry.modality!==entry.competency || !eligible.includes(entry.competency) ||
+        !hasGoalLanguageCriterion(entry.competency,entry.skill,item && 'rubric' in item ? item.rubric : undefined)) {
+      issue(path,'goal_competency','Bằng chứng ngôn ngữ cần mục tiêu luyện rõ và tiêu chí chấm đúng kỹ năng.');
       return null;
     }
-    guards.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid) SELECT ?,${mediaGuard}
-      WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
-      .bind(token+':goal-audio',job.subject_id,job.learner_id,job.id,token));
   }
-  for (const [index,item] of input.items.entries()) {
-    if (!item.audio) continue;
-    if (!goal.listeningLanguages.includes(item.audio.lang))
-      issue(path+'/items/'+index,'goal_audio','Âm thanh chưa sẵn sàng cho câu này.');
-    for (const error of listeningIssues([item],{min:1,max:1},undefined,item.audio.lang))
-      issue(path+'/items/'+index,error.code,error.message);
+  const priority = goal.practicePreference[0]?.modality;
+  if (priority && !entries.some(entry=>entry.competency===priority)) {
+    issue(path,'goal_rotation','Ưu tiên dạng luyện phù hợp ít được giao gần đây.');
+    return null;
   }
   if (meta.recallItemId) {
     const recall = input.items.at(-1), last = input.stages.filter(stage=>stage.itemIds.length).at(-1);

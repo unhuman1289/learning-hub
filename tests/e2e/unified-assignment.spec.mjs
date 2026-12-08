@@ -39,16 +39,27 @@ for (const domain of [false,true]) test(`one notebook and saved reader for the $
   const old = await call('/jobs/lease',{method:'POST',data:{...leaseInput,capabilities:capabilities.slice(0,-1)}});
   expect(old.ok()).toBe(true);
   expect((await old.json()).jobs).toEqual([]);
-  const leased = await call('/jobs/lease',{method:'POST',data:{...leaseInput,capabilities}});
+  const leased = await call('/jobs/lease',{method:'POST',data:{...leaseInput,capabilities:[...capabilities,'tts'],
+    ttsVoices:{'de-DE':{f:'synthetic-f',m:'synthetic-m'}}}});
   expect(leased.ok()).toBe(true);
   const [job] = (await leased.json()).jobs;
   expect(job).toBeTruthy();
   const headers={'X-Lease-Token':job.leaseToken};
   const context = await (await call('/jobs/'+job.jobId+'/context',{headers})).json();
   expect(context.goalAssignment).toMatchObject({protocol:1,listeningLanguages:[]});
+  expect(context).not.toHaveProperty('tts');
+  const audio = await call('/jobs/'+job.jobId+'/audio/'+'a'.repeat(64),{method:'PUT',headers,data:'fixture'});
+  expect(audio.status()).toBe(403);
+  expect((await audio.json()).error).toMatch(/ngữ liệu văn bản/);
   expect(context.subjects[0]).toMatchObject({goal,framework:{key:'milestones'}});
   expect(context.subjects[0]).not.toHaveProperty('opening');
   const data=openingResult(context,domain);
+  const withAudio=structuredClone(data);
+  withAudio.subjects[0].primaryLesson.items[0].audio={lang:'de-DE',rate:0.8,maxPlays:2,transcript:'after_answer',
+    lines:[{speaker:'a',text:'Fiktiver Hinweis für den Browsertest.'}]};
+  const mediaRejected=await call('/jobs/'+job.jobId+'/result?dryRun=1',{method:'POST',headers,data:withAudio});
+  expect(mediaRejected.status()).toBe(422);
+  expect((await mediaRejected.json()).errors.some(issue=>issue.code==='goal_audio')).toBe(true);
   const dry = await call('/jobs/'+job.jobId+'/result?dryRun=1',{method:'POST',headers,data});
   expect(dry.ok(),await dry.text()).toBe(true);
   const applied = await call('/jobs/'+job.jobId+'/result',{method:'POST',headers,data});
@@ -56,6 +67,7 @@ for (const domain of [false,true]) test(`one notebook and saved reader for the $
   const state = await (await call('/jobs/'+job.jobId)).json();
   const id = state.outcome.goalAssignment.delivery.lessonId;
   expect(state.status).toBe('succeeded');
+  expect(state.outcome.goalAssignment.delivery.audioRefs).toEqual([]);
   expect(state.outcome.subjects[0].lessonIds).toEqual([id]);
   await page.goto('/');
   const card = page.getByRole('region',{name:'Bài tiếp theo'}).getByRole('listitem').filter({hasText:title});

@@ -133,9 +133,9 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
     let stage = 'lease';
     let assessDiagnostic: string | null = null;
     try {
-      const realtime = (job.language_plan === 1 || job.assignment_protocol === 1) && (env.OPENAI_REALTIME_TTS_SUBJECT_IDS ?? '')
+      const realtime = job.language_plan === 1 && (env.OPENAI_REALTIME_TTS_SUBJECT_IDS ?? '')
         .split(',').some(subject=>subject.trim()===job.subject_id);
-      const tts = planSubject?.tts === 1 && (realtime || !legacySpeechRetired());
+      const tts = job.assignment_protocol !== 1 && planSubject?.tts === 1 && (realtime || !legacySpeechRetired());
       const [lease] = await leaseJobs(db, client, {
         kinds: [job.kind], subjectIds: [job.subject_id], jobId: id, max: 1,
         capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, 'vision', ...(tts ? ['tts'] : [])],

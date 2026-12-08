@@ -1024,6 +1024,17 @@
             "additionalProperties": false
           }
         },
+        "languageOpportunities": {
+          "maxItems": 2,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write"
+            ]
+          }
+        },
         "practicePreference": {
           "maxItems": 3,
           "type": "array",

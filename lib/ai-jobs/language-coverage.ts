@@ -54,7 +54,9 @@ export async function readLanguageCoverage(db: EvidenceDb, learner: string, subj
     FROM window w JOIN goal_assignments a ON a.job_id=w.id AND a.learner_id=?1 AND a.subject_id=?2
     JOIN learning_lessons l ON l.id=a.lesson_id AND l.user_id=a.learner_id AND l.subject_id=a.subject_id
     CROSS JOIN json_each(a.metadata,'$.steps') step CROSS JOIN json_each(step.value,'$.items') link
-    WHERE w.assignment_protocol=1 AND json_extract(link.value,'$.modality') IN ('read','write','listen')
+    WHERE w.assignment_protocol=1 AND (json_extract(link.value,'$.modality')='listen'
+      OR (json_extract(link.value,'$.modality') IN ('read','write')
+        AND json_extract(link.value,'$.competency')=json_extract(link.value,'$.modality')))
       AND (?4 IS NULL OR json_extract(link.value,'$.skill') IN (SELECT value FROM json_each(?4)))
   ), tracked AS (
     SELECT job_id,learning_day,skill,1 AS eligible,1 AS offered,

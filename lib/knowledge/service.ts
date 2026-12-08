@@ -14,6 +14,10 @@ const lineage = `WITH RECURSIVE lineage(seq) AS (
 const visibleSource = `s.added_seq IN (SELECT seq FROM lineage)
   AND NOT EXISTS (SELECT 1 FROM knowledge_changes c JOIN lineage v ON v.seq=c.version_seq
     WHERE c.action IN ('deprecate','update_source') AND c.target_id=s.id)`;
+const visibleNote = `n.added_seq IN (SELECT seq FROM lineage)
+  AND (n.removed_seq IS NULL OR n.removed_seq NOT IN (SELECT seq FROM lineage))`;
+const visibleLink = `l.added_seq IN (SELECT seq FROM lineage)
+  AND (l.removed_seq IS NULL OR l.removed_seq NOT IN (SELECT seq FROM lineage))`;
 const version = (db: Db, id: string) => db.prepare('SELECT * FROM knowledge_versions WHERE id=?').bind(id).first<Version>();
 const active = (db: Db) => db.prepare("SELECT * FROM knowledge_versions WHERE status='active'").bind().first<Version>();
 const conflict = (message: string) => new ApiError(409, message);
@@ -59,8 +63,8 @@ export async function scoreNotes(db: Db, query: string, subjectId: string|null, 
     SELECT n.id,n.heading,n.body,s.id AS sourceId,s.url,s.title,s.publisher,s.published_at,s.read_scope,
       sum(t.weight) AS score
     FROM knowledge_terms t JOIN knowledge_notes n ON n.id=t.note_id JOIN knowledge_sources s ON s.id=n.source_id
-    WHERE ${visibleSource} AND t.term IN (SELECT value FROM json_each(?))
-      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND (l.subject_id=? OR l.topic_key=coalesce(?,(SELECT topic_key FROM subjects WHERE id=?))))
+    WHERE ${visibleSource} AND ${visibleNote} AND t.term IN (SELECT value FROM json_each(?))
+      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink} AND (l.subject_id=? OR l.topic_key=coalesce(?,(SELECT topic_key FROM subjects WHERE id=?))))
     GROUP BY n.id ORDER BY score DESC,s.retrieved_at DESC,n.id LIMIT ?`)
     .bind(seq, JSON.stringify(keys), subjectId,topicKey??null,subjectId, Math.max(1,Math.min(20,k))).all<{
       id: string; heading: string; body: string; sourceId: string; url: string; title: string;
@@ -90,9 +94,7 @@ export async function readExcerptSources(db:Db, excerpt:{versionSeq:number|null;
       AND EXISTS(SELECT 1 FROM knowledge_notes n JOIN knowledge_links l ON l.note_id=n.id
         JOIN subjects subject ON subject.id=? WHERE n.source_id=s.id AND n.id IN (SELECT value FROM json_each(?))
         AND (l.subject_id=subject.id OR l.topic_key=subject.topic_key)
-        AND n.added_seq IN (SELECT seq FROM lineage) AND l.added_seq IN (SELECT seq FROM lineage)
-        AND (n.removed_seq IS NULL OR n.removed_seq NOT IN (SELECT seq FROM lineage))
-        AND (l.removed_seq IS NULL OR l.removed_seq NOT IN (SELECT seq FROM lineage)))` : ''}
+        AND ${visibleNote} AND ${visibleLink})` : ''}
     AND s.id IN (SELECT value FROM json_each(?)) ORDER BY s.id`)
     .bind(excerpt.versionSeq,...(currentGoalSubject ? [excerpt.versionSeq,currentGoalSubject,JSON.stringify(excerpt.notes.map(note=>note.id))] : []),
       JSON.stringify([...new Set(excerpt.notes.map(note=>note.sourceId))])).all<{
