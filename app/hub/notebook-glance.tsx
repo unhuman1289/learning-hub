@@ -1,4 +1,4 @@
-import { legacyGermanWithoutIntent } from "../../lib/subjects/intent";
+import { legacyGermanWithoutIntent } from "../../lib/subjects/language";
 import type { ShelfSubject } from "./use-shelf";
 
 export function notebookLanguage(subject: ShelfSubject) {

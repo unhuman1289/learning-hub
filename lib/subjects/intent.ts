@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+export { legacyGermanWithoutIntent } from './language.ts';
 
 export const notebookIntentCapability = 'notebook-intent-v2';
 
@@ -19,10 +20,6 @@ export const notebookLanguageSql = (subject: string) => `CASE
   WHEN ${subject}.learning_purpose='language' THEN ${subject}.target_language
   WHEN ${subject}.learning_purpose IS NULL AND ${subject}.legacy_track='Deutsch' THEN 'de-DE'
   ELSE NULL END`;
-
-export function legacyGermanWithoutIntent(subject: {learning_purpose?: unknown; legacy_track?: unknown}) {
-  return subject.learning_purpose == null && subject.legacy_track === 'Deutsch';
-}
 
 function canonicalLanguage(tag: string) {
   try {
