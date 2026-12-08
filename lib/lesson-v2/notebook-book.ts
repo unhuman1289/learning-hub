@@ -6,7 +6,7 @@ import { readDailyNotebookPlan } from '../ai-jobs/request-daily-plan.ts';
 
 export async function readNotebookBook(
   db: EvidenceDb, learner: string, id: string,
-  subject: { status: string; legacy_track: string | null; setup_protocol?: number },
+  subject: { status: string; legacy_track: string | null; setup_protocol?: number; opening_protocol?: number },
   view: 'status' | 'history' | 'open' | 'default', offset: number, pilot?: string,
 ) {
   const statusOnly = view === 'status';
@@ -22,7 +22,7 @@ export async function readNotebookBook(
   ]);
   const setup = subject.status === 'setup';
   // The caller can hold the pre-commit subject while the job query sees the saved result.
-  const setupState = setup && subject.setup_protocol === 2 && offset === 0
+  const setupState = setup && (subject.setup_protocol === 2 || subject.opening_protocol === 1) && offset === 0
     ? initial && !['queued','leased','succeeded'].includes(initial.status) ? 'error' as const : 'pending' as const
     : null;
   return { ...rows, adaptive, day, nightly, initial, setup, setupState };

@@ -11,7 +11,7 @@ export function NotebookPlanRequest({ subjectId, plan, language, slow, blocked, 
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const pending = plan?.status === "queued" || plan?.status === "leased";
+  const pending = plan?.status === "queued" || plan?.status === "leased" || plan?.status === "prepared";
   const suspended = plan?.status === "succeeded" && "skills" in plan && !plan.skills.length &&
     plan.blocked.some(lane => lane.skill === "speak" && lane.reason === "call_unavailable");
   async function send() {

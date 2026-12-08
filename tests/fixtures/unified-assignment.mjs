@@ -60,7 +60,7 @@ export function openingResult(context, domain) {
       skillChanges:topics.map((name,index)=>({op:'add',key:'step-'+(index+1),name,description:'Grundfertigkeit: '+name,pathOrder:index+1,prerequisites:[]})),
       openingSteps:topics.slice(0,5).map((title,index)=>({title,objective:prompts[index],situation,skills:[topicsRef(index)],requires:[],band:1,kind:'new'}))}],
     explorations:[],goalAssignment:{protocol:1,scenario:{protocol:1,situation,objective:s.goal,output,
-      sourceIds:domain ? ['fixture-domain-source'] : [],steps:[
+      sourceIds:domain ? context.goalAssignment.openedSources.map(source=>source.id) : [],steps:[
         {id:'prepare',label:'Chuẩn bị',reason:'Xác định thông tin cần dùng.',items:items.slice(0,2).map(item=>({id:item.id,skill:item.skills[0],modality:domain?'domain':'write'}))},
         {id:'deliver',label:'Thực hành',reason:'Hoàn thành đầu ra trong tình huống.',items:items.slice(2).map(item=>({id:item.id,skill:item.skills[0],modality:domain?'domain':'write'}))},
       ]}},usage:{model:'synthetic-fixture',inputTokens:0,outputTokens:0,ms:0}};

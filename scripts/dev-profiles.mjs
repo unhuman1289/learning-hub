@@ -3,14 +3,16 @@ import { spawn } from 'node:child_process';
 import { readFileSync, createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import './wrangler-env.mjs';
+import { berlinDay } from '../lib/daily-policy.ts';
 
 const config = JSON.parse(readFileSync('.wrangler/demo-runner.json', 'utf8'));
+const testGoal = process.env.E2E_GOAL_ASSIGNMENT === '1';
 const client = {
   id: 'local-runner',
   accessClientId: 'local-demo-only',
   keySha256: config.keySha256 ?? config.client.keySha256,
   scopes: ['jobs:plan', 'jobs:assess'],
-  learnerIds: ['demo-ech'],
+  learnerIds: [testGoal ? 'demo-adult' : 'demo-ech'],
   purposes: ['initial', 'request', 'submission', 'recheck'],
   triggers: ['on_demand', 'deferred'],
 };
@@ -157,6 +159,10 @@ const args = [
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
 if (process.env.E2E_AI_CONTROLS === '1' && !testAssessment) args.push('--var', 'OPENAI_ENABLED:true');
+if (testGoal) {
+  if (!state.startsWith('.wrangler/e2e-')) throw new Error('Goal fixtures require isolated local state.');
+  args.push('--var','GOAL_ASSIGNMENT_WRITER:'+JSON.stringify({fromDay:berlinDay(),learnerIds:client.learnerIds}));
+}
 if (testSpeaking) args.push(
   '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture',
   '--var','SPEAKING_ENABLED:true','--var','SPEAKING_PRIVACY_VERIFIED:true','--var','SPEAKING_ENDPOINT_ZDR_VERIFIED:true',

@@ -6,7 +6,7 @@ import { TutorPet } from "./lesson/tutor-pet";
 import { nextActions } from "./next-action";
 import { TodayBoard } from "./today-board";
 import { rumAfterPaint, rumNavigationStart } from "./rum";
-import { NotebookBadge, notebookLanguage } from "./notebook-glance";
+import { NotebookBadge } from "./notebook-glance";
 import type { LearnerSummary } from "../../lib/learners/list";
 import type { ShelfApi } from "./use-shelf";
 import { buttonClass, RouteLink } from "./ui";
@@ -107,8 +107,7 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, drafts, viewing, can
           subjects.length === 0 ? <p>Chưa có sổ.</p> :
           <ul className="lh-panel lh-list lh-oak-shelf">
             {subjects.map(subject => {
-              const type = notebookLanguage(subject) ? "Ngôn ngữ" : subject.learningPurpose === "knowledge" ? "Kiến thức" : "";
-              const detail = [type, subject.level, subject.status === "paused" ? "Tạm dừng" : subject.status === "setup" ? "Đang chuẩn bị" : ""].filter(Boolean).join(" · ");
+              const detail = [subject.level, subject.status === "paused" ? "Tạm dừng" : subject.status === "setup" ? "Đang chuẩn bị" : ""].filter(Boolean).join(" · ");
               return <li key={subject.id} className="lh-row">
                 <RouteLink route={{view:"book",id:subject.id}} go={go} aria-label={`Mở sổ ${subject.title}`} aria-describedby={detail ? `shelf-detail-${subject.id}` : undefined} className="lh-row-main">
                   <NotebookBadge title={subject.title} subject={subject} />

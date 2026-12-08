@@ -3,6 +3,7 @@ import type {EvidenceDb} from '../evidence/submit.ts';
 import {berlinDay} from '../daily-policy.ts';
 import {readSkillSplitTarget,skillSplitKeySuffix} from './language-eligibility.ts';
 import {enqueue,type QueueBindings} from './queue.ts';
+import {goalWriterCohort} from './goal-policy.ts';
 export const manualRequestId=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function readManualPlan(db:EvidenceDb,learnerId:string,requestId:string){
  if(!manualRequestId.test(requestId))throw new ApiError(400,'Mã lượt không hợp lệ.');
@@ -22,7 +23,8 @@ export async function createManualPlan(db:EvidenceDb,bindings:QueueBindings,lear
   selected=results[0].id;
  }
  let skillSplitPrimary:string|undefined;
- if(splitSkills) {
+ const newWriter=goalWriterCohort(bindings,berlinDay(now)).includes(learnerId);
+ if(splitSkills && !newWriter) {
   if(!subjectId) throw new ApiError(400,'Cần chọn sổ ngôn ngữ để giao bài theo kỹ năng.');
   const target=await readSkillSplitTarget(db,learnerId,subjectId,berlinDay(now));
   if(!target) throw new ApiError(409,'Lượt tách kỹ năng chỉ dành cho sổ chưa có bài theo kỹ năng và còn bài chính từ ngày trước.');
@@ -30,7 +32,7 @@ export async function createManualPlan(db:EvidenceDb,bindings:QueueBindings,lear
  }
  const job = await enqueue(db,bindings,{learnerId,subjectId:selected,kind:'plan',purpose:'daily',manualRunId:requestId,skillSplitPrimary},now);
  if (!job.id) return job;
- if(splitSkills && !job.created) {
+ if(splitSkills && !newWriter && !job.created) {
   const existing=await db.prepare('SELECT dedupe_key FROM ai_jobs WHERE id=? AND learner_id=?').bind(job.id,learnerId).first<{dedupe_key:string}>();
   if(!existing?.dedupe_key.endsWith(skillSplitKeySuffix)) throw new ApiError(409,'Sổ đã có lượt soạn hôm nay. Không tạo lượt trùng.');
  }

@@ -4,6 +4,10 @@ import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { dailySubjectEligibleSql } from './daily-eligibility.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { enqueue, type QueueBindings } from './queue.ts';
+import { goalDailyEligible, goalWriterCohort } from './goal-policy.ts';
+import { readGoalDailyPlan } from './goal-receipt.ts';
+import { readLanguageDayPlan } from './language-receipt.ts';
+import { readySpeakingLocale, type SpeakingBindings } from '../speaking/store.ts';
 
 export const ordinaryDailyRequestSql = `s.legacy_track IS NULL AND s.system_kind IS NOT 'explore'
   AND s.learning_purpose IS NOT 'language'`;
@@ -49,4 +53,43 @@ export async function requestDailyNotebookPlan(db: EvidenceDb, env: QueueBinding
   const plan = await readDailyNotebookPlan(db, learner, subject, day);
   if (!plan) throw new ApiError(409, 'Hãy học tiếp bài đang có. Sổ chưa đủ điều kiện nhận bài mới hôm nay.');
   return plan;
+}
+
+export async function usesGoalDailyRequest(db: EvidenceDb, env: QueueBindings, learner: string, subject: string, day: string) {
+  if (goalWriterCohort(env,day).includes(learner)) return true;
+  return !!await db.prepare(`SELECT 1 FROM subjects s WHERE s.id=? AND s.learner_id=? AND (s.opening_protocol=1
+    OR EXISTS(SELECT 1 FROM ai_jobs j WHERE j.subject_id=s.id AND j.learner_id=s.learner_id AND j.assignment_protocol=1))`)
+    .bind(subject,learner).first();
+}
+
+export async function readAssignmentDayPlan(db: EvidenceDb, env: SpeakingBindings, learner: string, subject: string, day: string, historicalLanguage: boolean) {
+  const goal = await readGoalDailyPlan(db,learner,subject,day);
+  if (goal) return goal;
+  return historicalLanguage
+    ? readLanguageDayPlan(db,learner,subject,day,await readySpeakingLocale(db,env,learner,subject))
+    : readDailyNotebookPlan(db,learner,subject,day);
+}
+
+export async function requestGoalDailyPlan(db: EvidenceDb, env: QueueBindings & SpeakingBindings, learner: string, subject: string, now = new Date(), write=true) {
+  const owned = await db.prepare(`SELECT s.status,s.learning_purpose FROM subjects s JOIN user u ON u.id=s.learner_id
+    WHERE s.id=? AND s.learner_id=? AND u.status='active' AND s.system_kind IS NOT 'explore'`)
+    .bind(subject,learner).first<{status:string;learning_purpose:string|null}>();
+  if (!owned) throw new ApiError(404,'Không tìm thấy sổ.');
+  const day = berlinDay(now);
+  const read = () => readAssignmentDayPlan(db,env,learner,subject,day,owned.learning_purpose==='language');
+  const existing = await read();
+  if (existing || !write) return existing;
+  if (owned.status!=='active') throw new ApiError(409,'Sổ chưa sẵn sàng để xin bài.');
+  if (!goalWriterCohort(env,day).includes(learner) || !await aiSubjectEnabled(db,env,subject))
+    throw new ApiError(503,'Tạm thời chưa mở soạn bài.');
+  await enqueue(db,env,{kind:'plan',purpose:'daily',learnerId:learner,subjectId:subject,scheduledDaily:null},now);
+  const saved = await read();
+  if (!saved) throw new ApiError(409,'Hãy học tiếp bài đang có. Sổ chưa đủ điều kiện nhận bài mới hôm nay.');
+  return saved;
+}
+
+export function goalRequestEligible(db:EvidenceDb, env:QueueBindings, learner:string, subject:string, day:string) {
+  return goalWriterCohort(env,day).includes(learner)
+    ? goalDailyEligible(db,learner,subject,day,env.ADAPTIVE_PILOT_SUBJECT_ID)
+    : Promise.resolve(false);
 }

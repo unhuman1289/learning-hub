@@ -1,6 +1,6 @@
 import { readNotebookBook } from '../../../../lib/lesson-v2/notebook-book';
 import { readLanguageDayPlan } from '../../../../lib/ai-jobs/language-receipt';
-import { dailyNotebookRequestEligible } from '../../../../lib/ai-jobs/request-daily-plan';
+import { dailyNotebookRequestEligible, goalRequestEligible, readAssignmentDayPlan, usesGoalDailyRequest } from '../../../../lib/ai-jobs/request-daily-plan';
 import { readArchiveRevision } from '../../../../lib/lesson-v2/notebook-list';
 import { listRequests } from '../../../../lib/requests/service';
 import {readRoadmapProgress} from '../../../../lib/roadmap/report';
@@ -41,28 +41,34 @@ export async function GET(req: Request, context: Context) {
     const learnerId = await resolveLearner(db, user, req, view === 'book' ? 'read_work' : 'read_progress');
     if (learnerId instanceof Response) return learnerId;
     if (view === 'book') {
-      const subject = toView(await getSubject(db, learnerId, id));
+      const row = await getSubject(db, learnerId, id);
+      const subject = toView(row);
       const now = new Date();
       const day = berlinDay(now);
       const language = subject.learningPurpose === 'language' ||
         legacyGermanWithoutIntent({ learning_purpose: subject.learningPurpose, legacy_track: subject.legacyTrack });
       const active = subject.status === 'active';
+      const goalWriter = await usesGoalDailyRequest(db,env,learnerId,id,day);
       const speaking = (user.id === learnerId || active && language)
         ? resolveSpeakingNotebook(db, learnerId, id, { includePaused: true }).catch(() => null) : Promise.resolve(null);
       const callLocale = speaking.then(notebook => active && speakingReady(env) ? notebook?.locale ?? null : null);
-      const [book, requests, today, speakingNotebook, speakingLocale, counts, scope, languagePlan, archiveRevision] = await Promise.all([
-        readNotebookBook(db, learnerId, id, { status: subject.status, legacy_track: subject.legacyTrack, setup_protocol: subject.setupProtocol }, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
+      const [book, requests, today, speakingNotebook, speakingLocale, counts, scope, languagePlan, archiveRevision, assignmentPlan] = await Promise.all([
+        readNotebookBook(db, learnerId, id, row, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
         user.id === learnerId && active ? listRequests(db, learnerId, id) : [],
         active ? todayForNotebook(db, learnerId, id, now, callLocale) : [],
         speaking, callLocale,
         active ? readAssignmentSummaries(db, learnerId, day, id) : [],
-        active && user.id===learnerId ? dailyNotebookRequestEligible(db, learnerId, id, day) : null,
+        active && user.id===learnerId ? goalWriter
+          ? goalRequestEligible(db,env,learnerId,id,day).then(eligible=>({eligible:Number(eligible)}))
+          : dailyNotebookRequestEligible(db, learnerId, id, day) : null,
         language && active ? callLocale.then(locale => readLanguageDayPlan(db, learnerId, id, day, locale)) : null,
         readArchiveRevision(db, learnerId, id, user.id===learnerId),
+        active && goalWriter ? readAssignmentDayPlan(db,env,learnerId,id,day,language) : null,
       ]);
       return Response.json({ subject, book: { ...book, week: active ? {
         assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
       } : null, speakingNotebook: user.id===learnerId && !!speakingNotebook, speakingAvailable: user.id===learnerId && !!speakingLocale }, languagePlan, requests, today,
+        ...(goalWriter ? {assignmentPlan,goalWriter} : {}),
         canRequestDaily: scope?.eligible===1, dailyRequestBlocked: scope?.eligible===0,
         archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },
         { headers: { ...headers, "Server-Timing": timing.header() } });

@@ -23,7 +23,7 @@ export async function GET(req: Request, context: Context) {
     if (new URL(req.url).searchParams.get('view') === 'reader') {
       const own = user.id === learnerId;
       const [lesson, submissions, study, settings] = await Promise.all([
-        readLessonV2(db, learnerId, id),
+        readLessonV2(db, learnerId, id, undefined, true),
         readLessonSubmissions(db, learnerId, id),
         readStudyDay(db, user.id),
         own ? readSettings(db, learnerId) : null,
@@ -31,7 +31,7 @@ export async function GET(req: Request, context: Context) {
       return Response.json({ lesson, submissions, study,
         displayName: settings?.displayName ?? "", pageEdgeHint: !!settings && showsHint(settings, 'pageEdge') }, { headers: { ...privateHeaders, "Server-Timing": timing.header() } });
     }
-    const lesson=await readLessonV2(db,learnerId,id);
+    const lesson=await readLessonV2(db,learnerId,id,undefined,true);
     const latest=await db.prepare('SELECT id FROM submissions WHERE lesson_id=? AND learner_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1').bind(id,learnerId).first<{id:string}>();
     return Response.json({lesson:{...lesson,lastSubmission:latest?await readSubmission(db,learnerId,latest.id):null}},{headers:{...privateHeaders, "Server-Timing": timing.header()}});
   } catch (error) {

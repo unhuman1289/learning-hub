@@ -137,6 +137,11 @@ export function LessonReader({
   const initialItem = () => {
     if (lesson.completedAt || pending) return summaryIndex;
     const correctionOnly = correctionIndex >= 0 && !hasUnsubmittedWork;
+    if (lesson.assignment && !correctionOnly && !history.length && Object.keys(lesson.draft).length) {
+      const next = lesson.items.findIndex(item =>
+        !lesson.draft[item.id]?.answer?.trim() && !lesson.draft[item.id]?.attachmentIds?.length && !item.revealed.solutionSeen);
+      return next>=0 ? next+1 : summaryIndex;
+    }
     const restored = readLessonPosition(ownerId, learner, id, positions, correctionOnly);
     if (restored !== undefined) return restored;
     if (correctionOnly) return correctionIndex + 1;
@@ -194,9 +199,10 @@ export function LessonReader({
       tutor={!frozen && lesson.items.length ? current => <Suspense fallback={null}><Tutor lessonId={id} items={lesson.items.map(item=>item.id)} number={current} /></Suspense> : undefined} page={(index, jump, active) => {
         if (index === 0) return <>
           <h1 tabIndex={-1} data-lesson-heading className="font-print text-4xl leading-tight">{lesson.title}</h1>
-          <p className="mt-3">{lesson.objective}</p>
+          {lesson.assignment && <p className="mt-3">{lesson.assignment.situation}</p>}
+          <p className="mt-3">{lesson.assignment?.objective ?? lesson.objective}</p>
           <p className={pencil}>{lesson.estMinutes ? `${lesson.estMinutes} phút · ` : ""}{lesson.why}</p>
-          {lesson.template === "reading" || fromJourney ? <LessonNotes lesson={lesson} formatText={formatText} /> : materials}
+          {lesson.template === "reading" || fromJourney || lesson.assignment ? <LessonNotes lesson={lesson} formatText={formatText} /> : materials}
         </>;
         if (index === summaryIndex && session.verification) return <h1 className="font-print text-4xl">Tổng kết bài</h1>;
         if (index === summaryIndex) return <>
@@ -218,7 +224,7 @@ export function LessonReader({
                 disabled={busy || !!session.verification} onClick={() => void session.complete().then(done => { if (done === false) jump(0); })}>
                 {lesson.completedAt ? words.action.reopen : words.action.finish}
               </button>}>
-            {lesson.output && <p>{words.place.product} · {lesson.output}</p>}
+            {(lesson.assignment?.output || lesson.output) && <p>{words.place.product} · {lesson.assignment?.output ?? lesson.output}</p>}
           </LessonSummary>
           <PaperConfirm open={confirmFinish}
             message={blankCount ? `Còn ${blankCount} câu chưa làm. Bạn vẫn muốn đánh dấu xong bài này?` : `Còn ${session.unanswered} câu chưa nộp. Bạn vẫn muốn đánh dấu xong bài này?`} confirmLabel={words.action.finish}
@@ -227,6 +233,7 @@ export function LessonReader({
         </>;
 
         const item = lesson.items[index - 1];
+        const step = lesson.assignment?.steps.find(step=>step.itemIds.includes(item.id));
         const [current, ...previous] = feedbackForItems(history, [item.id]);
         const latest = current?.attempts[0];
         const awaiting = waitingForFeedback(current);
@@ -251,7 +258,9 @@ export function LessonReader({
           },
           nextSrc: nextAudio?.src?.[settings.voice],
         } : undefined;
-        return <div key={item.id}><LessonItem active={active} listening={listening} item={item} number={index} value={value} formatText={formatText}
+        return <div key={item.id}>
+          {step && <p className={pencil}>{step.label}</p>}
+          <LessonItem active={active} listening={listening} item={item} number={index} value={value} formatText={formatText}
           germanInput={/\b(?:deutsch|german)\b|tiếng đức/iu.test(subject)}
           disabled={playSaving || busy || !!session.verification || pending} readOnly={frozen}
           onChange={answer => { remember?.(positions[index]); session.change(item.id, answer); }} onReveal={level => void session.reveal(item.id, level)}

@@ -1,3 +1,4 @@
+import { goalAssignmentMetadata } from '../contracts/goal-assignment.ts';
 import { randomId, sha256Hex } from '../hash.ts';
 import type { LessonAudio } from '../audio/lesson.ts';
 import {cutoffFor} from '../daily-policy.ts';
@@ -88,24 +89,30 @@ export function itemView(item: LessonItemAny & { audio?: AudioSpec & Partial<Les
 type LessonRow = {
   id: string; subject_id: string; subject_title:string; payload: string; assigned_date: string; completed_at: string | null; updated: string; template: string;
   kind: string; slot: string; reason: string; est_minutes: number | null; draft: string; draft_revision: number; support: string; listen_log?: string; snoozed_until: string | null;
+  assignment_metadata?: string | null;
 };
 type ItemRow = { item_id: string; stage: string; payload: string; flag: string | null };
 
 /** The learner-facing lesson strips answer keys and unrevealed help. */
-export async function readLessonV2(db: Db, learnerId: string, lessonId: string, gradedItemIds: ReadonlySet<string> = new Set()) {
-  const row = await db.prepare(`SELECT l.*,s.title AS subject_title FROM learning_lessons l
+export async function readLessonV2(db: Db, learnerId: string, lessonId: string, gradedItemIds: ReadonlySet<string> = new Set(), includeAssignment = false) {
+  const row = await db.prepare(`SELECT l.*,s.title AS subject_title ${includeAssignment ? `,
+      (SELECT a.metadata FROM goal_assignments a WHERE a.lesson_id=l.id AND a.learner_id=l.user_id
+        AND a.subject_id=l.subject_id AND a.job_id=l.origin_job_id) AS assignment_metadata` : ''} FROM learning_lessons l
       JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id WHERE l.id=? AND l.user_id=? AND l.package_version IN ('2','3')`)
     .bind(lessonId, learnerId).first<LessonRow>();
   if (!row) throw new ApiError(404, 'Không tìm thấy bài.');
   const { results: items = [] } = await db.prepare('SELECT item_id, stage, payload, flag FROM lesson_items WHERE lesson_id = ? ORDER BY rowid').bind(lessonId).all<ItemRow>();
   const lesson = JSON.parse(row.payload) as LessonPackage;
   const support = JSON.parse(row.support) as Support;
+  const scenario = row.assignment_metadata ? goalAssignmentMetadata.safeParse(JSON.parse(row.assignment_metadata)).data : undefined;
   return {
     id: row.id, subjectId: row.subject_id, subjectTitle:row.subject_title, assignedDate: row.assigned_date, completedAt: row.completed_at, updated: row.updated,
     kind: row.kind, slot: row.slot, template: row.template, reason: row.reason, estMinutes: row.est_minutes, snoozedUntil: row.snoozed_until,
     title: lesson.title, objective: lesson.objective, why: lesson.why, level: lesson.level, sheet: lesson.sheet, sections: lesson.sections,
     diagram: lesson.diagram, output: lesson.output, sources: lesson.sources, nextTopic: lesson.nextTopic,
     ...(lesson.contract === 'lesson-package/3' ? { knowledge: lesson.knowledge } : {}),
+    ...(scenario ? {assignment:{situation:scenario.situation,objective:scenario.objective,output:scenario.output,
+      steps:scenario.steps.map(step=>({id:step.id,label:step.label,itemIds:step.items.map(item=>item.id)}))}} : {}),
     stages: lesson.stages.map((stage) => ({ stage: stage.stage, title: stage.title, itemIds: stage.itemIds })),
     items: items.map((item) => itemView(JSON.parse(item.payload) as LessonItemAny, item.stage, support[item.item_id], gradedItemIds.has(item.item_id), item.flag)),
     draft: JSON.parse(row.draft) as Record<string, { answer: string; attachmentIds?: string[] }>,

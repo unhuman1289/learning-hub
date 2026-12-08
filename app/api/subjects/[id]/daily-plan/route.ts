@@ -3,7 +3,7 @@ import { storage } from '../../../../../db/storage';
 import { getHubUser } from '../../../../../lib/auth/session';
 import { apiFailure, ApiError } from '../../../../../lib/api-error';
 import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
-import { dailyNotebookRequestScope, readDailyNotebookPlan, requestDailyNotebookPlan } from '../../../../../lib/ai-jobs/request-daily-plan';
+import { dailyNotebookRequestScope, readDailyNotebookPlan, requestDailyNotebookPlan, requestGoalDailyPlan, usesGoalDailyRequest } from '../../../../../lib/ai-jobs/request-daily-plan';
 import { berlinDay, nextBerlinCutoff } from '../../../../../lib/daily-policy';
 
 export const dynamic = 'force-dynamic';
@@ -18,6 +18,10 @@ async function respond(req: Request, context: Context, write: boolean) {
     if (!/^sub_[0-9a-f]{20}$/.test(id)) throw new ApiError(404, 'Không tìm thấy sổ.');
     const now = new Date();
     const learningDay = berlinDay(now);
+    if (await usesGoalDailyRequest(db,env,user.id,id,learningDay)) {
+      const plan = await requestGoalDailyPlan(db,env,user.id,id,now,write);
+      return Response.json({plan,learningDay,nextCutoff:nextBerlinCutoff(learningDay)}, { headers: privateHeaders });
+    }
     if (!write && !await dailyNotebookRequestScope(db, user.id, id)) throw new ApiError(404, 'Không tìm thấy sổ.');
     const plan = write ? await requestDailyNotebookPlan(db, env, user.id, id, now)
       : await readDailyNotebookPlan(db, user.id, id, learningDay);

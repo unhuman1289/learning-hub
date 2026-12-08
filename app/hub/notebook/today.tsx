@@ -38,7 +38,7 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
   const open = book.lessons.filter(row => !row.completedAt);
   const [action] = actions;
   const tasks = actions.filter(({item})=>item.lessonId || item.speakingId || item.journey || !showingReview);
-  const journey = language ? tasks.find(({item})=>item.journey) : undefined;
+  const journey = tasks.find(({item})=>item.journey);
   const ordinary = tasks.filter(task=>task!==journey).map(task=>
     journey && task.label==="Học tiếp" ? {...task,label:"Mở bài đang dở"} : task);
   const selected = open.find(row => row.id === action?.item.lessonId);
@@ -74,7 +74,7 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
       </div>}
       {!!ordinary.length && <ul aria-label="Bài học hiện có">
         {ordinary.map((task, index) => <li key={task.item.id} className="lh-row">
-          {!language && index === 0 ? <>
+          {!language && !journey && index === 0 ? <>
             <div className="min-w-0 flex-1">
               <strong>{task.item.title}</strong>
               {(task.item.minutes > 0 || task.item.reason) && <small>{[task.item.minutes > 0 && task.item.minutes + " phút", task.item.reason].filter(Boolean).join(" · ")}</small>}
@@ -94,17 +94,17 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
     </section>;
 }
 
-export function NotebookRequests({ subject, book, plan, slow, canRequestDaily, dailyRequestBlocked, onPlan, requests, go, refresh }: {
+export function NotebookRequests({ subject, book, plan, slow, canRequestDaily, dailyRequestBlocked, goalWriter, onPlan, requests, go, refresh }: {
   subject: ShelfSubject; book: BookLessons; plan: Plan | null; slow: boolean; canRequestDaily: boolean;
-  dailyRequestBlocked: boolean; onPlan: (status: PlanStatus) => void; requests: Awaited<ReturnType<typeof listRequests>>;
+  dailyRequestBlocked: boolean; goalWriter?: boolean; onPlan: (status: PlanStatus) => void; requests: Awaited<ReturnType<typeof listRequests>>;
   go: (route: Route) => void; refresh: () => Promise<void>;
 }) {
   if (subject.status !== "active" || book.setup) return null;
-  const bySkill = subject.learningPurpose === "language";
+  const bySkill = !goalWriter && subject.learningPurpose === "language";
   const sharedRequest = bySkill || canRequestDaily || dailyRequestBlocked;
   return <>
     {sharedRequest && <NotebookPlanRequest subjectId={subject.id} plan={plan} language={bySkill} slow={slow} blocked={dailyRequestBlocked} onSaved={onPlan} />}
-    {book.adaptive ? <AdaptiveRequests initial={requests} subjectId={subject.id} learner={null} go={go} onSaved={refresh} personalOnly={sharedRequest} />
+    {book.adaptive ? <AdaptiveRequests initial={requests} subjectId={subject.id} learner={null} go={go} onSaved={refresh} personalOnly={sharedRequest && !goalWriter} />
       : !sharedRequest && !book.lessons.length &&
         <NewLessonRequest initial={requests} subjectId={subject.id} onOpen={id => { void refresh(); go({ view: "lesson", id }); }} />}
   </>;

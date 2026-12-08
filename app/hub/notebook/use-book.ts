@@ -20,12 +20,14 @@ export type BookLessons = {
 type BookData = {
   today: TodayItem[]; subject: SubjectView; book: BookLessons; requests: Awaited<ReturnType<typeof listRequests>>;
   languagePlan: Awaited<ReturnType<typeof readLanguageDayPlan>>;
+  assignmentPlan?: Plan | null;
+  goalWriter?: boolean;
   canRequestDaily: boolean; dailyRequestBlocked: boolean; archiveRevision: string; learningDay: string; nextCutoff: string;
 };
 
 export type Plan = NonNullable<BookLessons["nightly"] | BookData["languagePlan"]>;
 export type PlanStatus = { plan: Plan | null; learningDay: string; nextCutoff: string };
-const isPending = (status?: string) => status === "queued" || status === "leased";
+const isPending = (status?: string) => status === "queued" || status === "leased" || status === "prepared";
 
 export function useBook(subjectId: string, learner: string | null) {
   const [data, setData] = useState<BookData | null>(null);
@@ -36,8 +38,8 @@ export function useBook(subjectId: string, learner: string | null) {
   const learningDay = data?.learningDay;
   const nextCutoff = data?.nextCutoff;
   const plan = learningDay && learningDay !== expiredDay
-    ? (submitted?.learningDay === learningDay ? submitted.plan : data?.languagePlan ?? book?.nightly) ?? null : null;
-  const isLanguage = data?.subject.learningPurpose === "language";
+    ? (submitted?.learningDay === learningDay ? submitted.plan : data?.assignmentPlan ?? data?.languagePlan ?? book?.nightly) ?? null : null;
+  const isLanguage = !data?.goalWriter && data?.subject.learningPurpose === "language";
   const canPoll = !learner && (isLanguage || !!data?.canRequestDaily || !!data?.dailyRequestBlocked);
   const [error, setError] = useState(false);
   const inFlight = useRef<AbortController | null>(null);
@@ -54,7 +56,7 @@ export function useBook(subjectId: string, learner: string | null) {
       // Receipts fetched with the notebook supersede a prior POST or poll, including
       // any nightly storage failure recorded after a lesson initially appeared ready.
       setSubmitted(previous => previous?.learningDay === next.learningDay &&
-        !next.languagePlan && !next.book.nightly ? previous : null);
+        !next.assignmentPlan && !next.languagePlan && !next.book.nightly ? previous : null);
       setError(false);
     } catch {
       if (!request.signal.aborted) setError(true);
