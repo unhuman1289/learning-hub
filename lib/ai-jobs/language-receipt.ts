@@ -1,4 +1,5 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
+import type { LanguageSkill } from '../contracts/language-plan.ts';
 
 const savedListenReceipt = `j.language_plan=1 AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
   AND j.status='succeeded' AND json_extract(lane.value,'$.skill')='listen' AND json_extract(lane.value,'$.status')='saved'`;
@@ -95,3 +96,46 @@ export const languageReceiptsCtes = `language_jobs AS MATERIALIZED (
     )) AS lanes
   FROM language_jobs j
 )`;
+
+/** Project a single notebook/day receipt. The nightly journal adds the storage proof. */
+export async function readLanguageDayPlan(db: EvidenceDb, learner: string, subject: string, day: string) {
+  const row = await db.prepare(`WITH j AS MATERIALIZED (
+    SELECT id,learner_id,subject_id,learning_day,status,context_snapshot,outcome FROM ai_jobs
+    WHERE learner_id=?1 AND subject_id=?2 AND learning_day=?3 AND language_plan=1
+      AND kind='plan' AND purpose='daily' AND trigger='scheduled' ORDER BY created_at,id LIMIT 1
+  ), verified_audio AS MATERIALIZED (
+    SELECT DISTINCT a.hash AS value FROM j
+    JOIN json_each(j.outcome,'$.languagePlan.lanes') lane
+    JOIN json_each(lane.value,'$.artifact.audioRefs') asset
+    JOIN audio_assets a ON a.hash IN (json_extract(asset.value,'$[1]'),json_extract(asset.value,'$[2]'))
+  ), nightly_missing AS MATERIALIZED (
+    SELECT json_extract(lane.value,'$.assignmentId') AS assignment_id FROM daily_cron_runs r
+    JOIN json_each(r.outcome,'$.subjects') target JOIN json_each(target.value,'$.languageLanes') lane
+    WHERE r.learning_day=?3 AND json_extract(target.value,'$.subjectId')=?2 AND json_extract(lane.value,'$.status')='missing'
+  ), lanes AS MATERIALIZED (
+    SELECT json_extract(lane.value,'$.skill') AS skill,json_extract(lane.value,'$.status') AS status,
+      json_extract(lane.value,'$.reason') AS reason,json_extract(lane.value,'$.assignmentId') AS assignment_id,
+      json_extract(lane.value,'$.readerLessonId') AS reader_id,
+      CASE WHEN j.status='succeeded' AND json_extract(lane.value,'$.status')='saved'
+        AND NOT EXISTS(SELECT 1 FROM nightly_missing WHERE assignment_id=json_extract(lane.value,'$.assignmentId'))
+        THEN (${languageArtifactSavedSql}) ELSE 0 END AS saved
+    FROM j JOIN json_each(j.outcome,'$.languagePlan.lanes') lane
+    WHERE json_extract(j.outcome,'$.languagePlan.subjectId')=j.subject_id
+      AND json_extract(j.outcome,'$.languagePlan.learningDay')=j.learning_day
+    ORDER BY lane.key
+  )
+  SELECT j.id,j.status,(SELECT json_group_array(json_object(
+    'skill',skill,'status',status,'reason',reason,'saved',saved,'id',coalesce(reader_id,assignment_id))) FROM lanes) AS lanes FROM j`)
+    .bind(learner,subject,day).first<{id:string;status:string;lanes:string}>();
+  if (!row) return null;
+  const lanes = JSON.parse(row.lanes) as {skill:LanguageSkill;status:string;reason:string|null;saved:number;id:string|null}[];
+  return {
+    id:row.id,status:row.status,learningDay:day,
+    skills:lanes.filter(lane=>lane.saved).map(lane=>lane.skill),
+    unavailableIds:lanes.flatMap(lane=>lane.status==='saved' && !lane.saved && lane.id ? [lane.id] : []),
+    blocked:lanes.flatMap(lane=>lane.saved ? [] : [{
+      skill:lane.skill,reason:lane.status==='saved' ? 'artifact_missing' :
+        lane.status==='not_selected' && lane.reason!=='below_minutes' ? 'not_selected' : lane.reason ?? 'not_selected',
+    }]),
+  };
+}

@@ -4,6 +4,7 @@ import { getHubUser } from '../../../../../lib/auth/session';
 import { apiFailure, ApiError } from '../../../../../lib/api-error';
 import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
 import { readRequestedLanguagePlan, requestLanguagePlan } from '../../../../../lib/ai-jobs/request-language-plan';
+import { berlinDay, nextBerlinCutoff } from '../../../../../lib/daily-policy';
 
 export const dynamic = 'force-dynamic';
 type Context = { params: Promise<{id:string}> };
@@ -17,8 +18,10 @@ async function respond(req:Request, context:Context, write:boolean) {
     const {id}=await context.params;
     if (!/^sub_[0-9a-f]{20}$/.test(id)) throw new ApiError(404,'Không tìm thấy sổ.');
     // Deliberately self only: viewing a child's or another learner's notebook does not grant writes.
-    const plan=write ? await requestLanguagePlan(db,env,user.id,id) : await readRequestedLanguagePlan(db,user.id,id);
-    return Response.json({plan},{headers:privateHeaders});
+    const now=new Date();
+    const learningDay=berlinDay(now);
+    const plan=write ? await requestLanguagePlan(db,env,user.id,id,now) : await readRequestedLanguagePlan(db,user.id,id,now);
+    return Response.json({plan,learningDay,nextCutoff:nextBerlinCutoff(learningDay)},{headers:privateHeaders});
   } catch (error) {
     return apiFailure(error,'Chưa kiểm tra được lượt soạn bài theo kỹ năng.',privateHeaders);
   }

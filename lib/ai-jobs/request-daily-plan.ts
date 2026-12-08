@@ -4,16 +4,31 @@ import { berlinDay } from '../daily-policy.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { enqueue, type QueueBindings } from './queue.ts';
 
-export function readDailyNotebookPlan(db: EvidenceDb, learner: string, subject: string, day: string) {
-  return db.prepare(`SELECT id,status FROM ai_jobs WHERE learner_id=? AND subject_id=? AND learning_day=?
-    AND kind='plan' AND purpose='daily' AND trigger='scheduled' ORDER BY created_at DESC,id DESC LIMIT 1`)
-    .bind(learner, subject, day).first<{ id: string; status: string }>();
+export const ordinaryDailyRequestSql = `s.legacy_track IS NULL AND s.system_kind IS NOT 'explore'
+  AND s.learning_purpose IS NOT 'language'`;
+
+export async function readDailyNotebookPlan(db: EvidenceDb, learner: string, subject: string, day: string) {
+  const row = await db.prepare(`SELECT j.id,j.status,(
+    SELECT json_group_array(l.id) FROM json_each(j.outcome,'$.subjects') target
+    JOIN json_each(target.value,'$.lessonIds') saved
+    JOIN learning_lessons l ON l.id=saved.value AND l.origin_job_id=j.id AND l.user_id=j.learner_id
+      AND l.subject_id=j.subject_id AND l.assigned_date=j.learning_day AND l.slot='primary'
+    WHERE json_extract(target.value,'$.subjectId')=j.subject_id
+  ) AS lessons FROM ai_jobs j WHERE j.learner_id=? AND j.subject_id=? AND j.learning_day=?
+    AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled' AND j.language_plan=0
+    ORDER BY j.created_at DESC,j.id DESC LIMIT 1`)
+    .bind(learner, subject, day).first<{ id: string; status: string; lessons: string }>();
+  return row ? { id: row.id, status: row.status, learningDay: day, lessonIds: JSON.parse(row.lessons) as string[] } : null;
+}
+
+export function dailyNotebookRequestScope(db: EvidenceDb, learner: string, subject: string) {
+  return db.prepare(`SELECT s.status FROM subjects s JOIN user u ON u.id=s.learner_id
+    WHERE s.id=? AND s.learner_id=? AND u.status='active' AND ${ordinaryDailyRequestSql}`)
+    .bind(subject, learner).first<{status: string}>();
 }
 
 export async function requestDailyNotebookPlan(db: EvidenceDb, env: QueueBindings, learner: string, subject: string, now = new Date()) {
-  const owned = await db.prepare(`SELECT s.status FROM subjects s JOIN user u ON u.id=s.learner_id
-    WHERE s.id=? AND s.learner_id=? AND u.status='active' AND s.system_kind IS NOT 'explore'
-      AND s.learning_purpose IS NOT 'language'`).bind(subject, learner).first<{ status: string }>();
+  const owned = await dailyNotebookRequestScope(db, learner, subject);
   if (!owned) throw new ApiError(404, 'Không tìm thấy sổ.');
   if (owned.status !== 'active') throw new ApiError(409, 'Sổ chưa sẵn sàng để xin bài.');
   const day = berlinDay(now);

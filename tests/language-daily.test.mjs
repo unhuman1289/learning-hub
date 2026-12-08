@@ -96,13 +96,21 @@ test('ordinary Xin bài shares the automatic guard and day identity, including a
   const previous = await insertLessonV2(db, { learnerId: learner, subjectId: subject, day: yesterday, lesson: lessonPackage(germanLesson) });
   db.sqlite.prepare("UPDATE learning_lessons SET snoozed_until=? WHERE id=?").run('2026-03-30',previous);
   const bindings = { OPENAI_ENABLED:'true' };
+  db.sqlite.prepare("UPDATE subjects SET legacy_track='AI',ai_enabled=1 WHERE id=?").run(subject);
+  await assert.rejects(requestDailyNotebookPlan(db,bindings,learner,subject,now),error=>error.status===404);
+  db.sqlite.prepare('UPDATE subjects SET legacy_track=NULL WHERE id=?').run(subject);
   await assert.rejects(requestDailyNotebookPlan(db,bindings,'someone-else',subject,now),error=>error.status===404);
   await assert.rejects(requestDailyNotebookPlan(db,bindings,learner,subject,now),error=>error.status===409);
   assert.equal((await queueDaily(db,bindings,now)).subjects,0);
   const stamp = '2026-03-28T15:00:00Z';
   db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
     VALUES('prior-sub',?,?,'whole-lesson','prior','h','graded',?)`).run(learner,previous,stamp);
-  const [manual] = await Promise.all([requestDailyNotebookPlan(db,bindings,learner,subject,now),queueDaily(db,bindings,now)]);
+  const [manual, repeated] = await Promise.all([
+    requestDailyNotebookPlan(db,bindings,learner,subject,now),
+    requestDailyNotebookPlan(db,bindings,learner,subject,new Date(now.getTime()+1)),
+    queueDaily(db,bindings,now),
+  ]);
+  assert.deepEqual(repeated,manual);
   assert.deepEqual(await requestDailyNotebookPlan(db,bindings,learner,subject,now),manual);
   assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM ai_jobs WHERE purpose='daily' AND subject_id=?").get(subject).n,1);
   assert.equal(db.sqlite.prepare("SELECT snoozed_until FROM learning_lessons WHERE id=?").get(previous).snoozed_until,'2026-03-30');
@@ -614,6 +622,9 @@ test('all four language lanes fit one guarded batch and Listen requires both cac
   const storageAlerts=await collectAlerts(db,{UPLOADS:bucket},now);
   assert.ok(storageAlerts.some(alert=>alert.code==='nightly-plan-missing'));
   assert.equal(lanes().find(lane=>lane.skill==='listen').status,'missing');
+  const missingAudio = await readRequestedLanguagePlan(db,learner,subject,now);
+  assert.ok(!missingAudio.skills.includes('listen'));
+  assert.ok(missingAudio.unavailableIds.includes(listeningId));
   bucket.head=async()=>({size:512});
   db.sqlite.prepare("UPDATE lesson_items SET audio_hash_m=audio_hash_f WHERE lesson_id=? AND audio_hash_m IS NOT NULL").run(listeningId);
   await reconcileDailyCron(db,now,bucket);
@@ -622,6 +633,7 @@ test('all four language lanes fit one guarded batch and Listen requires both cac
   db.sqlite.prepare("DELETE FROM lesson_items WHERE lesson_id=? AND item_id='i1'").run(readingId);
   await reconcileDailyCron(db,now,bucket);
   assert.equal(lanes().find(lane=>lane.skill==='read').status,'missing');
+  assert.ok(!(await readRequestedLanguagePlan(db,learner,subject,now)).skills.includes('read'));
 });
 
 test('a later Berlin maintenance tick reports the missing notebook after two competing audio receipts',async t=>{

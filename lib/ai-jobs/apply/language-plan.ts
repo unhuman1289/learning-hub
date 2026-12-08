@@ -136,6 +136,10 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       for (const error of checked.issues) issue(path+'/lesson'+error.path,error.code,error.message);
       continue;
     }
+    if (checked.lesson.contract !== 'lesson-package/3') {
+      issue(path+'/lesson','language_protocol','Bài theo kỹ năng cần đúng phiên bản.');
+      continue;
+    }
     let validated = checked.lesson;
     if (entry.recallItemId) {
       const recall = validated.items.find(item => item.id === entry.recallItemId);

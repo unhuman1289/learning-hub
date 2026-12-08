@@ -11,6 +11,11 @@ export function cutoffFor(day:string) {
   const hours = Number(zone.replace('GMT',''));
   return new Date(guess.getTime()-hours*3600000).toISOString();
 }
+export function nextBerlinCutoff(day: string) {
+  const following = new Date(day + 'T00:00:00Z');
+  following.setUTCDate(following.getUTCDate() + 1);
+  return cutoffFor(following.toISOString().slice(0, 10));
+}
 export function canAdvance(current:{assignedDate:string,completedAt:string|null}|undefined,day:string) {
   return !current || (current.assignedDate!==day && !!current.completedAt && current.completedAt<cutoffFor(day));
 }
