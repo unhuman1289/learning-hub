@@ -51,6 +51,10 @@ export function useBook(subjectId: string, learner: string | null) {
       const next = await apiJson<BookData>(subjectUrl + "?view=book" + params, { signal: request.signal });
       if (request.signal.aborted) return;
       setData(next);
+      // Receipts fetched with the notebook supersede a prior POST or poll, including
+      // any nightly storage failure recorded after a lesson initially appeared ready.
+      setSubmitted(previous => previous?.learningDay === next.learningDay &&
+        !next.languagePlan && !next.book.nightly ? previous : null);
       setError(false);
     } catch {
       if (!request.signal.aborted) setError(true);

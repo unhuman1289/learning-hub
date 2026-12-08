@@ -117,25 +117,34 @@ test('one notebook page opens both saved artifacts and restores the originating 
   } finally { await other.close(); }
 });
 
-test('pending plans poll the scoped receipt and refresh the book once on transition',async ({page})=>{
+for (const [initialDay,initialCutoff,followingDay,followingCutoff] of [
+  ['2026-10-25','2026-10-25T23:00:00Z','2026-10-26','2026-10-26T23:00:00Z'],
+  ['2027-03-28','2027-03-28T22:00:00Z','2027-03-29','2027-03-29T22:00:00Z'],
+]) test('pending plans poll the scoped receipt and refresh once around '+initialDay,async ({page})=>{
   await page.route('/api/ambient', route=>route.fulfill({status:503,body:''}));
-  let books=0, polls=0;
-  let day='2026-10-25', cutoff='2026-10-25T23:00:00Z';
-  let plan={id:'fixture-pending',status:'queued',learningDay:day,skills:[],blocked:[],unavailableIds:[]};
   const bookUrl='/api/subjects/'+subject+'?view=book';
+  await page.goto('/');
+  await page.getByRole('button',{name:'Người học thử'}).tap();
+  const link=page.getByRole('link',{name:'Xem sổ Sổ Đức thử'});
+  await expect(link).toBeVisible();
+  const response=await page.request.get(bookUrl);
+  expect(response.ok()).toBe(true);
+  const book=await response.json();
+
+  let books=0, polls=0;
+  let day=initialDay, cutoff=initialCutoff;
+  let plan={id:'fixture-pending',status:'queued',learningDay:day,skills:[],blocked:[],unavailableIds:[]};
   await page.route(bookUrl, async route=>{
     books++;
-    const response=await route.fetch();
-    const json=await response.json();
-    await route.fulfill({response,json:{...json,languagePlan:plan,learningDay:day,nextCutoff:cutoff}});
+    await route.fulfill({json:{...book,languagePlan:plan,learningDay:day,nextCutoff:cutoff}});
   });
   await page.route('/api/subjects/'+subject+'/skill-plan', async route=>{
     polls++;
     await route.fulfill({json:{plan,learningDay:day,nextCutoff:cutoff}});
   });
-  await page.clock.install({time:new Date('2026-10-25T22:59:30Z')});
-  await page.goto('/?sach='+subject);
-  await page.getByRole('button',{name:'Người học thử'}).tap();
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.clock.install({time:new Date(Date.parse(cutoff)-30_000)});
+  await link.click();
   await expect(page.getByText('Đang soạn bài…',{exact:true})).toBeVisible();
   expect(books).toBe(1);
   await page.clock.runFor(5250);
@@ -146,15 +155,12 @@ test('pending plans poll the scoped receipt and refresh the book once on transit
   await expect(page.getByText('Đã giao: Đọc.',{exact:true})).toBeVisible();
   await expect.poll(()=>books).toBe(2);
 
-  day='2026-10-26';
-  cutoff='2026-10-26T23:00:00Z';
+  day=followingDay;
+  cutoff=followingCutoff;
   plan=null;
   await page.clock.runFor(19_000);
   await expect(page.getByRole('button',{name:'Xin bài',exact:true})).toBeVisible();
   expect(polls).toBe(2);
-
-  const request = await page.request.get(bookUrl);
-  expect(request.ok()).toBe(true);
 });
 
 test('the folio fits six viewport sizes with a quiet, keyboard-accessible progress dialog',async ({page,browserName},info)=>{
