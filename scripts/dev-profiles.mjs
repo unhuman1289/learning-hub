@@ -148,6 +148,24 @@ export class SpeakingCallRoom extends RealRoom {
   workerConfig = join(buildDir, 'speaking-worker-' + port + '.json');
   writeFileSync(workerConfig, JSON.stringify(built));
 }
+if (process.env.E2E_OFFLINE_AMBIENT === '1') {
+  const built = JSON.parse(readFileSync(workerConfig, 'utf8'));
+  if (!state.startsWith('.wrangler/e2e-') || built.vars?.ENVIRONMENT !== 'local')
+    throw new Error('Offline ambient fixtures require an isolated local Worker.');
+  const buildDir = dirname(workerConfig);
+  const upstream = JSON.stringify('./' + built.main);
+  const entry = 'offline-ambient-entry-' + port + '.mjs';
+  writeFileSync(join(buildDir,entry), `import app from ${upstream};
+export * from ${upstream};
+export default {...app, fetch(request, env, ctx) {
+  if (new URL(request.url).pathname === '/api/ambient')
+    return Response.json({weather:null,moon:null});
+  return app.fetch(request,env,ctx);
+}};`);
+  built.main = entry;
+  workerConfig = join(buildDir,'offline-ambient-worker-'+port+'.json');
+  writeFileSync(workerConfig,JSON.stringify(built));
+}
 const args = [
   'node_modules/wrangler/bin/wrangler.js', 'dev',
   '--config', workerConfig,
