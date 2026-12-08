@@ -11,6 +11,7 @@ import {decideNext,passesChallenge,placeSteps,stepStatus,roadmapProgressWrite,ro
 import {listSteps,applyRoadmapChanges} from '../lib/roadmap/store.ts';
 import {checkCoverage} from '../lib/roadmap/coverage.ts';
 import {readRoadmapProgress} from '../lib/roadmap/report.ts';
+import {adoptUnqueuedAssessments} from '../lib/ai-jobs/assessment-recovery.ts';
 import {stage,upsertSource,addProbe,activate,contextExcerpt,listGaps} from '../lib/knowledge/service.ts';
 
 const stamp='2026-11-12T09:00:00Z';
@@ -76,6 +77,11 @@ test('only completed reviews with committed unaided work count toward the roadma
   db.sqlite.exec("UPDATE lesson_items SET stage='independent' WHERE lesson_id='second'");
   db.sqlite.exec(`INSERT INTO submissions(id,learner_id,lesson_id,client_submission_id,request_hash,status,created_at)
     VALUES('newer','adult','second','newer','h','deferred','2026-11-12T10:00:00Z')`);
+  assert.equal((await signals()).recentPractice, 1);
+  db.setSqlClock(new Date('2026-11-15T10:00:00Z'));
+  await adoptUnqueuedAssessments(db);
+  assert.equal(db.sqlite.prepare("SELECT phase FROM assessment_work WHERE submission_id='newer'").get(),undefined);
+  assert.equal(db.sqlite.prepare("SELECT status FROM submissions WHERE id='newer'").get().status,'deferred');
   assert.equal((await signals()).recentPractice, 1);
   db.sqlite.exec("UPDATE submissions SET status='grading' WHERE id='newer'");
   assert.equal((await signals()).recentPractice, 1);

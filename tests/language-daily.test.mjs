@@ -12,7 +12,7 @@ import { collectAlerts, sendPendingNightlyAlertDigest } from '../lib/alerts.ts';
 import { requestLanguagePlan, readRequestedLanguagePlan } from '../lib/ai-jobs/request-language-plan.ts';
 import { requestDailyNotebookPlan } from '../lib/ai-jobs/request-daily-plan.ts';
 import { createManualPlan, readManualPlan } from '../lib/ai-jobs/manual-plan.ts';
-import { DailyContextChanged, finishStaleDailyLease } from '../lib/ai-jobs/daily-context.ts';
+import { assertDailyContext, DailyContextChanged, finishStaleDailyLease } from '../lib/ai-jobs/daily-context.ts';
 import { todayFor } from '../lib/today.ts';
 import { readSpeakingAssignment } from '../lib/lesson-v2/language-assignments.ts';
 import { processJob } from '../lib/ai/job.mjs';
@@ -177,17 +177,13 @@ test('ordinary Xin bài shares the automatic guard and day identity, including a
   assert.equal(db.sqlite.prepare("SELECT snoozed_until FROM learning_lessons WHERE id=?").get(previous).snoozed_until,'2026-03-30');
 });
 
-test('a language reader can add one short verified due recall, preserving the original grade', async t => {
-  const prompt = readFileSync(new URL('../integrations/runner-prompts/plan-request.md',import.meta.url),'utf8');
-  assert.match(prompt,/recallTarget.*independent.*Bỏ qua `recallItemId` khi thiếu đích ôn/);
-  const db = setup(t);
-  const priorDay = '2026-03-26';
+async function seedRecallEvidence(db,priorDay) {
   const previous = await insertLessonV2(db, { learnerId: learner, subjectId: subject, day: priorDay, lesson: lessonPackage(germanLesson) });
   const stamp = priorDay + 'T15:00:00Z';
   db.sqlite.prepare("UPDATE learning_lessons SET language_skill='listen',completed_at=? WHERE id=?").run(stamp, previous);
   db.sqlite.prepare("UPDATE lesson_items SET stage='independent' WHERE lesson_id=? AND item_id='i1'").run(previous);
-  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,client_submission_id,request_hash,status,created_at)
-    VALUES('prior-sub',?,?,'prior','h','graded',?)`).run(learner, previous, stamp);
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES('prior-sub',?,?,'whole-lesson','prior','h','graded',?)`).run(learner, previous, stamp);
   db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,answer,support,context,status,current_grade_id,day,created_at,stimulus)
     VALUES('prior-try','prior-sub',?,?,'i1',?,json_array(?),'recall',1,'x','none','lesson','graded','prior-grade',?,?,'audio')`)
     .run(learner, previous, subject, skill, priorDay, stamp);
@@ -196,14 +192,10 @@ test('a language reader can add one short verified due recall, preserving the or
   db.sqlite.prepare(`INSERT INTO skill_states(skill_id,learner_id,subject_id,mastery,mastery_ceiling,dim_knowledge,dim_recognition,
     dim_application,dim_retention,attempts_total,evidence_hash,recompute_token,updated_at,next_review_day)
     VALUES(?,?,?,'demonstrated','demonstrated',3,3,3,3,1,'h','x',?,?)`).run(skill, learner, subject, stamp, day);
-  const grade = () => db.sqlite.prepare("SELECT * FROM grades WHERE id='prior-grade'").get();
-  const original = grade();
-  const {job,lease,context} = await start(db,{...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices});
-  assert.deepEqual(context.languagePlan.recallTarget,{lane:'listen',skillId:skill});
-  const read = reading();
-  read.recallItemId = read.lesson.items.at(-1).id;
-  assert.ok((await applyResult(db,client,job.id,lease.leaseToken,result(context,[read]),true,now)).errors
-    .some(error=>error.code==='language_recall'));
+  return previous;
+}
+
+function listeningWithRecall() {
   const entry = listening();
   const items = entry.lesson.items;
   items.push(items.shift());
@@ -215,6 +207,24 @@ test('a language reader can add one short verified due recall, preserving the or
   for (const item of items.slice(0,-1)) item.estMinutes = 3;
   entry.lesson.estMinutes = items.reduce((total,item)=>total+item.estMinutes,0);
   entry.recallItemId = recall.id;
+  return {entry,items,recall};
+}
+
+test('a language reader can add one short verified due recall, preserving the original grade', async t => {
+  const prompt = readFileSync(new URL('../integrations/runner-prompts/plan-request.md',import.meta.url),'utf8');
+  assert.match(prompt,/recallTarget.*independent.*Bỏ qua `recallItemId` khi thiếu đích ôn/);
+  const db = setup(t);
+  const priorDay = '2026-03-26';
+  await seedRecallEvidence(db,priorDay);
+  const grade = () => db.sqlite.prepare("SELECT * FROM grades WHERE id='prior-grade'").get();
+  const original = grade();
+  const {job,lease,context} = await start(db,{...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices});
+  assert.deepEqual(context.languagePlan.recallTarget,{lane:'listen',skillId:skill});
+  const read = reading();
+  read.recallItemId = read.lesson.items.at(-1).id;
+  assert.ok((await applyResult(db,client,job.id,lease.leaseToken,result(context,[read]),true,now)).errors
+    .some(error=>error.code==='language_recall'));
+  const {entry,items,recall}=listeningWithRecall();
   await seedCachedVoices(db,job,context,entry);
   const bucket = {head:async()=>({size:512})};
   const apply = dry => applyResult(db,client,job.id,lease.leaseToken,result(context,[entry]),dry,now,undefined,bucket);
@@ -242,6 +252,61 @@ test('a language reader can add one short verified due recall, preserving the or
   assert.ok(db.sqlite.prepare('SELECT next_review_day FROM skill_states WHERE skill_id=?').get(skill).next_review_day > day);
   assert.deepEqual(grade(),original);
 });
+test('rollback pauses new recall leases and drains saved preparations on a fresh restore',async t=>{
+  const db=setup(t);
+  const previous=await seedRecallEvidence(db,yesterday);
+  db.sqlite.prepare("UPDATE learning_lessons SET draft=?,draft_revision=2 WHERE id=?")
+    .run(JSON.stringify({i1:{answer:'Bản nháp giữ nguyên'}}),previous);
+  const before = new Date('2026-03-28T17:00:00Z');
+  const capabilities={...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices};
+  const restore=async (source,at)=>{
+    const snapshot=await createBackup(source,learner,at,'synthetic-rollback');
+    const fresh=memoryDb({through:'0049'});
+    t.after(()=>fresh.sqlite.close());
+    // Account identities live outside the learning-data backup.
+    fresh.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").run(learner);
+    fresh.sqlite.exec(buildRestoreSql(snapshot));
+    assert.equal(fresh.sqlite.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+    return fresh;
+  };
+  const clean=await restore(db,before);
+  const job=await queuePreparedDaily(db,{},learner,previous,before);
+  assert.ok(job?.id);
+  const [lease]=await leaseJobs(db,client,capabilities,'test',before);
+  const context=JSON.parse((await readJob(db,job.id)).context_snapshot);
+  assert.deepEqual(context.languagePlan.recallTarget,{lane:'listen',skillId:skill});
+  const {entry}=listeningWithRecall();
+  await seedCachedVoices(db,job,context,entry);
+  const bucket={head:async()=>({size:512})};
+  const body=result(context,[entry]);
+  const ready=await applyResult(db,client,job.id,lease.leaseToken,body,false,before,undefined,bucket);
+  assert.deepEqual(ready.outcome,{prepared:true});
+  const draining=await restore(db,before);
+  assert.equal((await readJob(draining,job.id)).prepared_result_hash,(await readJob(db,job.id)).prepared_result_hash);
+  assert.equal(draining.sqlite.prepare('SELECT result FROM prepared_daily_plans WHERE job_id=?').get(job.id).result,JSON.stringify(body));
+  await assertDailyContext(db,await readJob(db,job.id));
+  await assertDailyContext(draining,await readJob(draining,job.id));
+  assert.deepEqual(await applyPreparedDaily(draining,now,undefined,bucket),{failed:0});
+  const saved=await readJob(draining,job.id);
+  assert.equal(saved.status,'succeeded',JSON.stringify(saved.outcome));
+  assert.equal(JSON.parse(saved.outcome).languagePlan.lanes.find(lane=>lane.skill==='listen').status,'saved');
+  assert.equal(draining.sqlite.prepare('SELECT count(*) n FROM prepared_daily_plans').get().n,0);
+  assert.equal(draining.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE status IN ('queued','leased')").get().n,0);
+  assert.deepEqual(draining.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(previous),
+    db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(previous));
+  assert.deepEqual(draining.sqlite.prepare("SELECT * FROM grades WHERE id='prior-grade'").get(),
+    db.sqlite.prepare("SELECT * FROM grades WHERE id='prior-grade'").get());
+
+  await queueDaily(clean,{},now);
+  const [ordinaryLease]=await leaseJobs(clean,client,capabilities,'test',now,{LANGUAGE_RECALL_PAUSED:'true'});
+  const plain=JSON.parse((await readJob(clean,ordinaryLease.jobId)).context_snapshot);
+  assert.equal(plain.languagePlan.lanes.find(lane=>lane.skill==='listen').available,true);
+  assert.equal(Object.hasOwn(plain.languagePlan,'recallTarget'),false);
+  const ordinary=await applyResult(clean,client,ordinaryLease.jobId,ordinaryLease.leaseToken,result(plain,[reading()]),false,now);
+  assert.equal(ordinary.status,200);
+  assert.equal(ordinary.outcome.languagePlan.lanes.find(lane=>lane.skill==='read').status,'saved');
+});
+
 async function seedCachedVoices(db,job,context,entry) {
   const voice=context.tts.voices['de-DE'];
   for (const {audio} of entry.lesson.items) if (audio) for (const variant of ['f','m']) {

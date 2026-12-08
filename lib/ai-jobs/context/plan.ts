@@ -18,7 +18,7 @@ import { findPendingSpeakingCall, readySpeakingLocale, type SpeakingBindings } f
 import { learningPreferences } from '../../learners/settings.ts';
 const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
-export async function buildPlanContext(db: EvidenceDb, job: Job, environment: string, roadmapV2=false, tts?: PlanContext['tts'], authorsSpeaking = false, speaking: SpeakingBindings = {}): Promise<PlanContext> {
+export async function buildPlanContext(db: EvidenceDb, job: Job, environment: string, roadmapV2=false, tts?: PlanContext['tts'], authorsSpeaking = false, speaking: SpeakingBindings = {}, allowRecall = true): Promise<PlanContext> {
   const learner = await learnerContext(db, job.learner_id, environment);
   const { results: subjects = [] } = await db
     .prepare(
@@ -99,7 +99,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     if (speakingLocale) enabled.push('speak');
     const maxMinutes = Math.max(0, Math.min(DAILY_LESSON_MINUTES, target));
     const lanes = await readLanguageLanes(db,job.learner_id,subjectId,job.learning_day,enabled,earlierPrimary);
-    const recallTarget = maxMinutes > 5 ? await dueLanguageRecall(db, job.learner_id, subjectId, job.learning_day,
+    const recallTarget = allowRecall && maxMinutes > 5 ? await dueLanguageRecall(db, job.learner_id, subjectId, job.learning_day,
       lanes.flatMap(lane => lane.available && (lane.skill === 'write' || lane.skill === 'listen') ? [lane.skill] : [])) : null;
     context.languagePlan = {
       protocol:1,subjectId,targetLanguage,cutoff:cutoffFor(job.learning_day),
