@@ -9,7 +9,7 @@ import { AUDIO_HASH, audioVariant } from './hash.mjs';
 import { m4aDurationMs } from './mp4.ts';
 import { aacDurationMs } from './aac.ts';
 
-import { MAX_AUDIO_BYTES, pcmWavDurationMs } from './wav.ts';
+import { MAX_AUDIO_BYTES, MAX_PCM_WAV_BYTES, pcmWavDurationMs } from './wav.ts';
 import { OPENAI_REALTIME_VOICE_PREFIX, OPENAI_VOICE_PREFIX } from './openai-voices.ts';
 export { MAX_AUDIO_BYTES } from './wav.ts';
 export class AudioStorageError extends ApiError {
@@ -33,19 +33,21 @@ function readMetadata(req: Request) {
   }
 }
 
-async function readAudio(req: Request) {
-  if (Number(req.headers.get('Content-Length')) > MAX_AUDIO_BYTES) throw new ApiError(413, 'Âm thanh vượt 1 MB.');
+async function readAudio(req: Request, wav: boolean) {
+  const maxBytes = wav ? MAX_PCM_WAV_BYTES : MAX_AUDIO_BYTES;
+  const exceeded = wav ? 'Âm thanh WAV vượt 120 giây.' : 'Âm thanh vượt 1 MB.';
+  if (Number(req.headers.get('Content-Length')) > maxBytes) throw new ApiError(413, exceeded);
   if (!req.body) throw new ApiError(400, 'Thiếu tệp âm thanh.');
   const reader = req.body.getReader();
-  const buffer = new Uint8Array(MAX_AUDIO_BYTES);
+  const buffer = new Uint8Array(maxBytes);
   let size = 0;
   try {
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) break;
-      if (size + chunk.value.byteLength > MAX_AUDIO_BYTES) {
+      if (size + chunk.value.byteLength > maxBytes) {
         await reader.cancel();
-        throw new ApiError(413, 'Âm thanh vượt 1 MB.');
+        throw new ApiError(413, exceeded);
       }
       buffer.set(chunk.value, size);
       size += chunk.value.byteLength;
@@ -77,7 +79,7 @@ export async function uploadAudio(
     throw new ApiError(400, 'Lời thoại có thể chứa định danh.');
   const expected = await audioVariant(audio, pair, variant);
   if (expected.hash !== hash) throw new ApiError(400, 'Mã âm thanh không khớp lời thoại và giọng.');
-  const bytes = await readAudio(req);
+  const bytes = await readAudio(req, realtime);
   const durationMs = realtime ? pcmWavDurationMs(bytes) : openai ? aacDurationMs(bytes) : m4aDurationMs(bytes);
   if (!durationMs) throw new ApiError(415, 'Tệp âm thanh không hợp lệ.');
   await recheckLease();

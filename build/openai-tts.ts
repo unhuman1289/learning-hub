@@ -2,7 +2,7 @@ import type { EvidenceDb } from '../lib/evidence/submit.ts';
 import { audioVariant } from '../lib/audio/hash.mjs';
 import { ApiError } from '../lib/api-error.ts';
 import { AudioStorageError, type uploadAudio } from '../lib/audio/upload.ts';
-import { MAX_AUDIO_BYTES, PCM_WAV_HEADER_BYTES, pcmWav } from '../lib/audio/wav.ts';
+import { MAX_AUDIO_BYTES, MAX_PCM_WAV_BYTES, PCM_WAV_HEADER_BYTES, pcmWav, pcmWavBytes } from '../lib/audio/wav.ts';
 import { aacDurationMs } from '../lib/audio/aac.ts';
 import { legacySpeechRetired, OPENAI_REALTIME_SPEECH_MODEL, OPENAI_REALTIME_VOICE_PREFIX, OPENAI_SPEECH_MODEL, OPENAI_VOICE_PREFIX } from '../lib/audio/openai-voices.ts';
 import { dialRealtimeTts, realtimeTts } from './realtime-tts.ts';
@@ -67,17 +67,18 @@ export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number],
     if (!count.meta.changes) throw speechError('speech_call_limit');
   }
   if (realtime && (audio.lang==='de-DE' || audio.lang==='zh-CN')) {
+    const turnSignal = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
     try {
-      const socket = await dialRealtimeTts(apiKey,fetcher,signal);
-      if (signal.aborted) { socket.close(); throw speechError('speech_timeout'); }
+      const socket = await dialRealtimeTts(apiKey,fetcher,turnSignal);
+      if (turnSignal.aborted) { socket.close(); throw speechError('speech_timeout'); }
       const wav = await realtimeTts({
         text:line.text,voice:voice.slice(OPENAI_REALTIME_VOICE_PREFIX.length),locale:audio.lang,rate:audio.rate,
-        signal,dial:()=>socket,
+        signal:turnSignal,timeoutMs:45_000,dial:()=>socket,
       });
       return new Uint8Array(wav,PCM_WAV_HEADER_BYTES);
     } catch (error) {
       if (error instanceof QueueAudioError) throw error;
-      throw speechError(signal.aborted ? 'speech_timeout' : 'realtime_speech_failed');
+      throw speechError(turnSignal.aborted ? 'speech_timeout' : 'realtime_speech_failed');
     }
   }
   let response;
@@ -207,16 +208,20 @@ export async function uploadOpenAiPlanAudio(
   for (const {variant,pending,turns} of variants) {
     if (!pending.size) continue;
     const start = Date.now();
-    const signal = AbortSignal.timeout(18_000);
+    const legacySignal = AbortSignal.timeout(18_000);
+    const realtimeSignal = AbortSignal.timeout(90_000);
     const clips = new Map<string, Uint8Array[]>();
     for (let offset = 0; offset < turns.length; offset += 4) {
       await checkPlan?.();
       const group = turns.slice(offset, offset + 4);
       const bytes = await Promise.all(group.map(({ audio, line, voice, path }) =>
-        speech(audio, line, voice, apiKey, fetcher, signal, { path, variant }, db, jobId, maxPerJob)));
-      group.forEach(({ hash }, index) => {
+        speech(audio, line, voice, apiKey, fetcher, voice.startsWith(OPENAI_REALTIME_VOICE_PREFIX) ? realtimeSignal : legacySignal,
+          { path, variant }, db, jobId, maxPerJob)));
+      group.forEach(({ hash, voice, path }, index) => {
         const pieces = clips.get(hash) ?? [];
         pieces.push(bytes[index]);
+        if (voice.startsWith(OPENAI_REALTIME_VOICE_PREFIX) && pcmWavBytes(pieces) > MAX_PCM_WAV_BYTES)
+          throw new QueueAudioError({stage:'audio_format',code:'wav_invalid',path,variant});
         clips.set(hash, pieces);
       });
     }

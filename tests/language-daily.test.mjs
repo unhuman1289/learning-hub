@@ -623,7 +623,7 @@ test('built-in Queue classifies non-plan envelopes before reading TTS scope',asy
   assert.match(reads[0],/WHERE s.id=\?/);
 });
 
-test('flagged Queue saves both Realtime WAV variants and acknowledgement replay adds no provider turns',async t=>{
+test('flagged Queue saves normal and slow multi-turn WAV variants above 1 MiB without extra replay spend',async t=>{
   const db=setup(t);
   t.mock.timers.enable({apis:['Date'],now});
   db.setSqlClock(now);
@@ -632,7 +632,7 @@ test('flagged Queue saves both Realtime WAV variants and acknowledgement replay 
     head:async key=>objects.get(key)??null,
     put:async (key,bytes,options)=>{
       assert.equal(options.httpMetadata.contentType,'audio/wav');
-      assert.ok(pcmWavDurationMs(bytes)>0);
+      assert.ok(pcmWavDurationMs(bytes)>21_800);
       if(objects.has(key)) return null;
       const object={size:bytes.byteLength,customMetadata:options.customMetadata};
       objects.set(key,object);
@@ -641,10 +641,23 @@ test('flagged Queue saves both Realtime WAV variants and acknowledgement replay 
   };
   const env={DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',
     OPENAI_REALTIME_TTS_SUBJECT_IDS:subject,UPLOADS:bucket};
+  db.sqlite.prepare("UPDATE subjects SET limits=json_set(limits,'$.maxDifficulty',4) WHERE id=?").run(subject);
   await queueDaily(db,env,now);
   const job=db.sqlite.prepare('SELECT id FROM ai_jobs WHERE subject_id=?').get(subject);
   let acks=0,turns=0;
   const entry=listening();
+  entry.lesson.items[0].difficulty=4;
+  entry.lesson.items[0].audio.rate=1;
+  entry.lesson.items[1].difficulty=3;
+  entry.lesson.items[1].audio.rate=.9;
+  const turnsText=[
+    'Können wir uns morgen nach dem Unterricht vor der Bibliothek am Eingang treffen?',
+    'Lieber um drei, dann können wir in Ruhe das Paket und die Bücher abholen.',
+    'Ja, das passt. Ich warte dort am Eingang und bringe die Liste mit.',
+  ];
+  for (const item of entry.lesson.items.filter(item=>item.audio)) {
+    item.audio.lines.forEach((line,index)=>{line.text=turnsText[index];});
+  }
   const messages=[{body:{jobId:job.id},ack:()=>acks++,retry:()=>assert.fail('queue retry')}];
   const fetcher=async url=>{
     if(url.endsWith('/responses')) {
@@ -656,6 +669,7 @@ test('flagged Queue saves both Realtime WAV variants and acknowledgement replay 
     assert.equal(url,'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
     turns++;
     const listeners=new Map();
+    let speed;
     const emit=value=>queueMicrotask(()=>listeners.get('message')?.({data:JSON.stringify(value)}));
     return {status:101,webSocket:{
       addEventListener:(type,fn)=>listeners.set(type,fn),
@@ -664,11 +678,15 @@ test('flagged Queue saves both Realtime WAV variants and acknowledgement replay 
       close:()=>{},
       send(data){
         const event=JSON.parse(data);
-        if(event.type==='session.update') return emit({type:'session.updated',session:event.session});
+        if(event.type==='session.update') {
+          speed=event.session.audio.output.speed;
+          return emit({type:'session.updated',session:event.session});
+        }
         assert.equal(event.type,'response.create');
         const stream={response_id:'fixture-response',item_id:'fixture-item',output_index:0,content_index:0};
         emit({type:'response.created',response:{id:stream.response_id}});
-        emit({type:'response.output_audio.delta',delta:Buffer.alloc(24_000,1).toString('base64'),...stream});
+        const second=Buffer.alloc(48_000,1).toString('base64');
+        for (let i=0;i<(speed===1 ? 12 : 15);i++) emit({type:'response.output_audio.delta',delta:second,...stream});
         emit({type:'response.output_audio.done',...stream});
         emit({type:'response.output_audio_transcript.done',transcript:event.response.input[0].content[0].text,...stream});
         emit({type:'response.done',response:{id:stream.response_id,status:'completed'}});
@@ -681,10 +699,13 @@ test('flagged Queue saves both Realtime WAV variants and acknowledgement replay 
   assert.equal(saved.status,'succeeded',saved.error);
   assert.equal(JSON.parse(saved.outcome).languagePlan.lanes.find(lane=>lane.skill==='listen').status,'saved');
   assert.equal(objects.size,4);
+  assert.deepEqual([...objects.values()].map(object=>Number(object.customMetadata.durationMs)).sort((a,b)=>a-b), [36_800,36_800,45_800,45_800]);
   assert.equal(turns,12);
+  assert.equal(saved.speech_calls,12);
   await run();
   assert.equal(acks,2);
   assert.equal(turns,12);
+  assert.equal((await readJob(db,job.id)).speech_calls,12);
   assert.equal((await readJob(db,job.id)).outcome,saved.outcome);
 });
 

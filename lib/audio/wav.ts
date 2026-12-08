@@ -3,27 +3,33 @@ const bytesPerSecond = rate * 2;
 const headerSize = 44;
 export const MAX_AUDIO_BYTES = 1024 * 1024;
 export const PCM_WAV_HEADER_BYTES = headerSize;
+export const MAX_PCM_WAV_DURATION_MS = 120_000;
+export const MAX_PCM_WAV_BYTES = headerSize + bytesPerSecond * MAX_PCM_WAV_DURATION_MS / 1_000;
+const turnPause = bytesPerSecond * 0.4;
 
 export function pcmWavDurationMs(bytes: ArrayBuffer) {
   const length = bytes.byteLength - headerSize;
-  if (length <= 0 || length % 2 || bytes.byteLength > MAX_AUDIO_BYTES) return null;
+  if (length <= 0 || length % 2 || bytes.byteLength > MAX_PCM_WAV_BYTES) return null;
   const view = new Uint8Array(bytes);
   if (!wavHeader(length).every((byte,index)=>byte===view[index])) return null;
   return Math.max(1,Math.round(length / bytesPerSecond * 1_000));
 }
 
 /** The Queue uses mono signed 16-bit little-endian PCM at 24 kHz. */
+export function pcmWavBytes(turns: readonly Uint8Array[]) {
+  return headerSize + turns.reduce((total, turn) => total + turn.length, 0) + turnPause * Math.max(0, turns.length - 1);
+}
+
 export function pcmWav(turns: Uint8Array[]): ArrayBuffer {
-  const pause = bytesPerSecond * 0.4;
-  const length = turns.reduce((total, turn) => total + turn.length, 0) + pause * (turns.length - 1);
-  if (!turns.length || turns.some(turn => !turn.length || turn.length % 2) || length + headerSize > MAX_AUDIO_BYTES)
+  const size = pcmWavBytes(turns);
+  if (!turns.length || turns.some(turn => !turn.length || turn.length % 2) || size > MAX_PCM_WAV_BYTES)
     throw Error('OpenAI speech returned invalid or oversized PCM.');
-  const bytes = new Uint8Array(length + headerSize);
-  bytes.set(wavHeader(length));
+  const bytes = new Uint8Array(size);
+  bytes.set(wavHeader(size - headerSize));
   let offset = headerSize;
   for (const turn of turns) {
     bytes.set(turn, offset);
-    offset += turn.length + pause;
+    offset += turn.length + turnPause;
   }
   return bytes.buffer;
 }

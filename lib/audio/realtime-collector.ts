@@ -1,4 +1,4 @@
-import { MAX_AUDIO_BYTES, pcmWav } from './wav.ts';
+import { MAX_PCM_WAV_BYTES, PCM_WAV_HEADER_BYTES, pcmWav } from './wav.ts';
 
 type Failure = 'invalid_event' | 'invalid_audio' | 'size_limit' | 'response_failed' | 'incomplete' | 'timeout' | 'transport_error';
 
@@ -39,7 +39,7 @@ export class RealtimeAudioCollector {
       this.stream = key;
       // Include the eventual WAV header before allocating decoded bytes.
       const length = event.delta.length / 4 * 3 - (event.delta.endsWith('==') ? 2 : event.delta.endsWith('=') ? 1 : 0);
-      if (this.size + length + 44 > MAX_AUDIO_BYTES) this.fail('size_limit');
+      if (this.size + length + PCM_WAV_HEADER_BYTES > MAX_PCM_WAV_BYTES) this.fail('size_limit');
       let raw: string;
       try { raw = atob(event.delta); } catch { return this.fail('invalid_audio'); }
       if (btoa(raw) !== event.delta) this.fail('invalid_audio');

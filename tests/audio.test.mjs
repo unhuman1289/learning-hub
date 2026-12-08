@@ -8,7 +8,7 @@ import { leaseJobs, leasedJob } from '../lib/ai-jobs/lease.ts';
 import { audioVariant } from '../lib/audio/hash.mjs';
 import { resolveLessonAudio } from '../lib/audio/lesson.ts';
 import { playAudio } from '../lib/audio/playback.ts';
-import { pcmWav } from '../lib/audio/wav.ts';
+import { MAX_PCM_WAV_BYTES, pcmWav } from '../lib/audio/wav.ts';
 import { openAiLanguageVoices, openAiRealtimeLanguageVoices } from '../lib/audio/openai-voices.ts';
 import { uploadAudio, MAX_AUDIO_BYTES } from '../lib/audio/upload.ts';
 import { readLessonV2 } from '../lib/lesson-v2/store.ts';
@@ -73,12 +73,13 @@ async function setup(t, voices = pair) {
 test('PCM WAV requires internal authority, preserves old hashes and supports private range playback',async t=>{
   const voices=openAiRealtimeLanguageVoices[lang];
   const {db,put,context,objects,bucket,lease}=await setup(t,voices);
-  const bytes=pcmWav([new Uint8Array(48_000)]);
+  const bytes=pcmWav([new Uint8Array(48_000*42)]);
   const wav={bytes,mime:'audio/wav'};
   await assert.rejects(put('f',wav),{status:415});
+  await assert.rejects(put('f',{...wav,bytes:new Uint8Array(MAX_PCM_WAV_BYTES+2),internal:true}),{status:413});
   await assert.rejects(put('f',{...wav,bytes:fixture('f'),internal:true}),{status:415});
   const first=await put('f',{...wav,internal:true});
-  assert.equal(first.durationMs,1000);
+  assert.equal(first.durationMs,42000);
   assert.deepEqual(await put('f',{...wav,internal:true}),first);
   assert.notEqual(first.hash,(await audioVariant(audio,openAiLanguageVoices[lang],'f')).hash);
   await put('m',{...wav,internal:true});

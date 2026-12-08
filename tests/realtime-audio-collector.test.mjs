@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RealtimeAudioCollector } from '../lib/audio/realtime-collector.ts';
-import { MAX_AUDIO_BYTES } from '../lib/audio/wav.ts';
+import { MAX_PCM_WAV_BYTES, MAX_PCM_WAV_DURATION_MS, PCM_WAV_HEADER_BYTES, pcmWavDurationMs } from '../lib/audio/wav.ts';
 
 const delta = (data, extra = {}) => ({type:'response.output_audio.delta', response_id:'r1', item_id:'i1', output_index:0, content_index:0, delta:data, ...extra});
 const done = (status = 'completed', id = 'r1') => ({type:'response.done', response:{id,status}});
@@ -48,9 +48,15 @@ test('failed, incomplete, empty, odd and malformed audio fail closed', () => {
 });
 
 test('WAV byte cap includes header and rejects overflow before completion', () => {
-  const max = Buffer.alloc(MAX_AUDIO_BYTES - 44).toString('base64');
-  const c = collector(); c.event(delta(max)); c.event(done()); assert.equal(c.wav().byteLength, MAX_AUDIO_BYTES);
-  const d = collector(); d.event(delta(max)); assert.throws(() => d.event(delta('AQI=')), /size_limit/);
+  const c = collector(), d = collector();
+  const second = delta(Buffer.alloc(48_000).toString('base64'));
+  for (let i=0;i<MAX_PCM_WAV_DURATION_MS/1000;i++) { c.event(second); d.event(second); }
+  c.event(done());
+  const wav = c.wav();
+  assert.equal(wav.byteLength, MAX_PCM_WAV_BYTES);
+  assert.equal(pcmWavDurationMs(wav), MAX_PCM_WAV_DURATION_MS);
+  assert.equal(MAX_PCM_WAV_BYTES-PCM_WAV_HEADER_BYTES, 48_000*120);
+  assert.throws(() => d.event(delta('AQI=')), /size_limit/);
   assert.throws(() => d.wav(), /size_limit/);
 });
 

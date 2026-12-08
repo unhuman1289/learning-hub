@@ -65,8 +65,9 @@ export function realtimeTts(options: {
           input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }],
         } }));
     const events = new Set<string>();
+    let frames = 0;
     const onMessage = (message: { data?: unknown }) => {
-      if (typeof message.data !== 'string' || message.data.length>1_450_000) return fail('invalid_event');
+      if (++frames > 4096 || typeof message.data !== 'string' || message.data.length>1_450_000) return fail('invalid_event');
       let event: Record<string, unknown>;
       try {
         const parsed: unknown = JSON.parse(message.data);
@@ -74,7 +75,7 @@ export function realtimeTts(options: {
         event = parsed as Record<string, unknown>;
       } catch { return fail('invalid_event'); }
       if (typeof event.event_id==='string') {
-        if (events.has(event.event_id) || events.size>=4096) return fail('invalid_event');
+        if (events.has(event.event_id)) return fail('invalid_event');
         events.add(event.event_id);
       }
       if (event.type === 'error') return fail('transport_error');
