@@ -7,7 +7,7 @@ import {memoryDb} from './d1-adapter.mjs';
 import {createSubject,updateSubject} from '../lib/subjects/service.ts';
 import {parseSubjectInput,parseSubjectPatch} from '../lib/subjects/policy.ts';
 import {frameworkFor} from '../lib/roadmap/frameworks.ts';
-import {decideNext,passesChallenge,placeSteps,stepStatus,roadmapProgressWrite} from '../lib/roadmap/progress.ts';
+import {decideNext,passesChallenge,placeSteps,stepStatus,roadmapProgressWrite,roadmapSignals} from '../lib/roadmap/progress.ts';
 import {listSteps,applyRoadmapChanges} from '../lib/roadmap/store.ts';
 import {checkCoverage} from '../lib/roadmap/coverage.ts';
 import {readRoadmapProgress} from '../lib/roadmap/report.ts';
@@ -24,6 +24,52 @@ const row=(skill,correct=true,options={})=>({skills:[skill],correct,attemptNo:1,
 const skill=skillId=>({skillId,mastery:'developing',status:'active',nextReviewDay:null});
 const state=steps=>({steps,skills:steps.flatMap(step=>step.skills.map(skill)),errors:[],independentSkills:new Set(),challenged:new Set(),
   day:'2026-11-12',daily:true,requestMode:'learn',maxDifficulty:5,recentPractice:0});
+
+test('only completed reviews with committed unaided work count toward the roadmap practice streak', async t => {
+  const db = memoryDb();
+  t.after(() => db.sqlite.close());
+  const { id } = await newSubject(db, 'adult', 'Rust');
+  const signals = () => roadmapSignals(db, 'adult', id, '2026-11-12');
+  const lesson = db.sqlite.prepare(`INSERT INTO learning_lessons
+    (id,user_id,subject_id,payload,assigned_date,updated,package_version,kind,slot,snoozed_until)
+    VALUES(?,'adult',?,'{}',?,?,'3','review','extra',?)`);
+  lesson.run('first', id, '2026-11-10', stamp, null);
+  lesson.run('second', id, '2026-11-11', stamp, '2026-11-13');
+  assert.equal((await signals()).recentPractice, 0);
+
+  const complete = db.sqlite.prepare('UPDATE learning_lessons SET completed_at=?,snoozed_until=NULL WHERE id=?');
+  for (const lessonId of ['first', 'second']) {
+    db.sqlite.prepare(`INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,
+      difficulty,auto_gradable,prompt_hash,payload,created_at)
+      VALUES(?,'i1','adult',?,'independent','recall','short','["rust"]',1,1,'h','{}',?)`).run(lessonId, id, stamp);
+    db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,client_submission_id,request_hash,status,created_at)
+      VALUES(?,'adult',?,?,'h','graded',?)`).run(lessonId, lessonId, lessonId, stamp);
+    db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,
+      answer,support,context,status,current_grade_id,day,created_at)
+      VALUES(?,?,'adult',?,'i1',?,'["rust"]','recall',1,'','hint1','review','graded',?,'2026-11-12',?)`)
+      .run(lessonId, lessonId, lessonId, id, lessonId, stamp);
+    db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+      VALUES(?,?,'auto','incorrect',0,'',?)`).run(lessonId, lessonId, stamp);
+  }
+  assert.equal((await signals()).recentPractice, 0);
+  db.sqlite.exec("UPDATE attempts SET support='none' WHERE id='first'");
+  assert.equal((await signals()).recentPractice, 0);
+  complete.run(stamp, 'first');
+  assert.equal((await signals()).recentPractice, 1);
+  complete.run(stamp, 'second');
+  db.sqlite.exec("UPDATE attempts SET support='none' WHERE id='second'");
+  lesson.run('later', id, '2026-11-12', stamp, '2026-11-13');
+  db.sqlite.exec("UPDATE learning_lessons SET kind='new' WHERE id='later'");
+  const committed = await signals();
+  assert.equal(committed.recentPractice, 2);
+  assert.equal(committed.independentSkills.size, 0);
+  db.sqlite.exec("UPDATE lesson_items SET flag='item_void' WHERE lesson_id='second'");
+  assert.equal((await signals()).recentPractice, 1);
+  db.sqlite.exec("UPDATE lesson_items SET flag=NULL,stage='guided' WHERE lesson_id='second'");
+  assert.equal((await signals()).recentPractice, 1);
+  complete.run(stamp, 'later');
+  assert.equal((await signals()).recentPractice, 0);
+});
 
 test('Deutsch places two steps, targets a confirmed error, passes a challenge and extends',async t=>{
   const db=memoryDb();t.after(()=>db.sqlite.close());

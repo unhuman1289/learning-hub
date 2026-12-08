@@ -102,17 +102,30 @@ export async function roadmapSignals(db:Db,learnerId:string,subjectId:string,day
   db.prepare(`SELECT DISTINCT x.value AS skill FROM attempts a JOIN grades g ON g.id=a.current_grade_id
    CROSS JOIN json_each(a.skill_ids) x WHERE a.learner_id=? AND a.subject_id=? AND a.status='graded'
    AND a.attempt_no=1 AND a.support='none' AND g.result='correct'`).bind(learnerId,subjectId).all<{skill:string}>(),
-  db.prepare(`SELECT id,step_role,kind,roadmap_step_id,assigned_date FROM learning_lessons
-   WHERE user_id=? AND subject_id=? AND (assigned_date>? OR id IN
-    (SELECT id FROM learning_lessons WHERE user_id=? AND subject_id=? ORDER BY assigned_date DESC,updated DESC,id DESC LIMIT 2))
-   ORDER BY assigned_date DESC,updated DESC,id DESC`).bind(learnerId,subjectId,addDays(day,-3),learnerId,subjectId)
-   .all<{step_role:string|null;kind:string;roadmap_step_id:string|null;assigned_date:string}>(),
+  db.prepare(`WITH completed AS (
+    SELECT id,user_id,subject_id,kind FROM learning_lessons
+    WHERE user_id=?1 AND subject_id=?2 AND completed_at IS NOT NULL
+    ORDER BY assigned_date DESC,updated DESC,id DESC LIMIT 2
+   )
+   SELECT NULL AS challenge,CASE WHEN l.kind IN ('review','remediation') THEN EXISTS (
+    SELECT 1 FROM attempts a JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id
+    JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id
+    WHERE a.lesson_id=l.id AND a.learner_id=l.user_id AND a.subject_id=l.subject_id
+      AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND g.result<>'ungradable'
+      AND i.stage<>'guided' AND i.flag IS NOT 'item_void'
+   ) ELSE -1 END AS practised
+   FROM completed l
+   UNION ALL
+   SELECT roadmap_step_id AS challenge,NULL AS practised FROM learning_lessons
+   WHERE user_id=?1 AND subject_id=?2 AND assigned_date>?3 AND step_role='challenge' AND roadmap_step_id IS NOT NULL
+   `).bind(learnerId,subjectId,addDays(day,-3))
+   .all<{challenge:string|null;practised:number|null}>(),
  ]);
+ const signals=recent.results??[];
  return {
   independentSkills:new Set(independent.results?.map(row=>row.skill)),
-  challenged:new Set((recent.results??[]).filter(row=>row.step_role==='challenge'&&row.roadmap_step_id&&row.assigned_date>addDays(day,-3)).map(row=>row.roadmap_step_id!)),
-  recentPractice:(recent.results??[]).slice(0,2).findIndex(row=>!['review','remediation'].includes(row.kind))===-1
-   ?Math.min(2,recent.results?.length??0):0,
+  challenged:new Set(signals.flatMap(row=>row.challenge ? [row.challenge] : [])),
+  recentPractice:signals.some(row=>row.practised===-1) ? 0 : signals.filter(row=>row.practised===1).length,
  };
 }
 
