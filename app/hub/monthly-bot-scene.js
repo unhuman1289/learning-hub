@@ -53,6 +53,7 @@ export function attachSprite({ portrait, face, month }) {
     g.deleteProgram(p);
     g.deleteShader(v);
     g.deleteShader(f);
+    if (!g.isContextLost()) g.getExtension("WEBGL_lose_context")?.loseContext();
   }
 
   function compile(shader, source) {
@@ -115,4 +116,18 @@ export function attachSprite({ portrait, face, month }) {
     dispose();
     throw error;
   }
+}
+
+const smooth = (a, b, t) => {
+  const u = clamp((t - a) / (b - a), 0, 1);
+  return u * u * (3 - 2 * u);
+};
+const swell = (t, a, b, c, d) => smooth(a, b, t) * (1 - smooth(c, d, t));
+
+export function pose(t, wall, jaw, quiet = false) {
+  if (quiet) return { jaw: 0, blink: 0 };
+  const blinkAt = t > .001 ? [.7, 2.82, 5.46, 7.51, 9.23] : [Math.floor(wall / 4.2) * 4.2 + 1.9];
+  const blink = Math.max(0, ...blinkAt.map(v => 1 - Math.abs((t > .001 ? t : wall) - v) / .110));
+  const nod = .8 * Math.sin(wall * 1.1) + (jaw * 2.7) + 3.6 * swell(t, 4.0, 4.28, 4.51, 4.88);
+  return { jaw, blink, tilt: Math.sin(wall * .89) * .48, x: Math.sin(wall * .93) * 4.1, y: nod };
 }

@@ -44,7 +44,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const remoteLevel=useRef(0);
   const peer=useRef<RTCPeerConnection|null>(null);
   const mic=useRef<MediaStream|null>(null);
-  const playback=useRef<{context:AudioContext;frame:number}|null>(null);
+  const playback=useRef<{
+    context:AudioContext; frame:number; stream:MediaStream; source:MediaStreamAudioSourceNode;
+    analyser:AnalyserNode; resume:()=>void;
+  }|null>(null);
   const currentCaptions=useRef<Captions>([]);
   const reviewBuffer=useRef<Captions>([]);
   const captionEpoch=useRef(0);
@@ -73,10 +76,13 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     before?.close();
     const player=audio.current;
     if (player) {player.pause();player.srcObject=null;}
-    if (playback.current) {
-      cancelAnimationFrame(playback.current.frame);
-      void playback.current.context.close().catch(()=>{});
-      playback.current=null;
+    const sound=playback.current;
+    playback.current=null;
+    if (sound) {
+      cancelAnimationFrame(sound.frame);
+      sound.context.onstatechange=null;
+      sound.source.disconnect?.();
+      void sound.context.close().catch(()=>{});
     }
   },[]);
 
@@ -150,12 +156,31 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   }
 
   function monitorSpeech(stream:MediaStream) {
+    const existing=playback.current;
+    let created:AudioContext|undefined;
     try {
-      const context=new AudioContext();
+      if (existing) {
+        if (existing.stream===stream) return;
+        const source=existing.context.createMediaStreamSource(stream);
+        source.connect(existing.analyser);
+        existing.source.disconnect?.();
+        existing.source=source;
+        existing.stream=stream;
+        return;
+      }
+      const context=created=new AudioContext();
       const analyser=context.createAnalyser();
       analyser.fftSize=512;
-      context.createMediaStreamSource(stream).connect(analyser);
-      void context.resume().catch(()=>{});
+      const source=context.createMediaStreamSource(stream);
+      source.connect(analyser);
+      let resuming=false;
+      const resume=()=>{
+        if (document.hidden || resuming || playback.current?.context!==context || context.state==='running' || context.state==='closed') return;
+        resuming=true;
+        void context.resume().catch(()=>{
+          if (playback.current?.context===context && !document.hidden) setAllowAudio(true);
+        }).finally(()=>{resuming=false;});
+      };
       const samples=new Uint8Array(analyser.fftSize);
       let visiblySpeaking=false;
       let lastPlayhead=-1;
@@ -195,8 +220,16 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
         lastPlayhead=playhead;
         watching.frame=requestAnimationFrame(watch);
       };
-      playback.current={context,frame:requestAnimationFrame(watch)};
-    } catch { /* Playback is available without an analyser. */ }
+      playback.current={context,source,stream,analyser,resume,frame:requestAnimationFrame(watch)};
+      context.onstatechange=()=>{
+        if (context.state!=='running') remoteLevel.current=0;
+        resume();
+      };
+      resume();
+    } catch {
+      // Playback remains available if the browser cannot create an analyser.
+      if (created) void created.close().catch(()=>{});
+    }
   }
 
   async function connect(reconnect=false) {
@@ -383,7 +416,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
 
   useEffect(()=>{
     const hide=()=>{
-      if (!document.hidden) return;
+      if (!document.hidden) {
+        playback.current?.resume();
+        return;
+      }
       if (peer.current) void close(false);
       else clearCaptions();
     };
@@ -427,7 +463,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
 
   function startAudio() {
     void audio.current?.play().then(()=>setAllowAudio(false)).catch(()=>setAllowAudio(true));
-    void playback.current?.context.resume().catch(()=>{});
+    playback.current?.resume();
   }
 
   const updateCaptions=useCallback(async (epoch:number)=>{

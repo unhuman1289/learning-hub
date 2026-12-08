@@ -104,14 +104,21 @@ for (const locale of ['de-DE','zh-CN']) {
       Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{configurable:true,get:audioClock});
       HTMLMediaElement.prototype.play=async()=>{};
       HTMLMediaElement.prototype.pause=()=>{};
+      window.__audioContexts=[];
+      window.__audioAnalysers=0;
       window.AudioContext=class {
+        constructor(){window.__audioContexts.push(this);}
         state='running';
-        createAnalyser(){return {fftSize:512,getByteTimeDomainData(samples){
+        createAnalyser(){window.__audioAnalysers++;return {fftSize:512,getByteTimeDomainData(samples){
           const burst=performance.now()-(window.__fakeAudioBurst ?? -Infinity)<360;
           samples.fill(audioClock()<0.42 || burst ? 156 : 128);
         }};}
         createMediaStreamSource(){return {connect(){}};}
-        async resume(){}
+        async resume(){
+          if (window.__holdResume) await new Promise(resolve=>{window.__releaseResume=resolve;});
+          this.state='running';
+          this.onstatechange?.();
+        }
         async close(){}
       };
       window.RTCPeerConnection=class {
@@ -201,6 +208,22 @@ for (const locale of ['de-DE','zh-CN']) {
       const playback=()=>requests.filter(command=>command.action==='playback');
       await expect.poll(()=>playback().length).toBeGreaterThanOrEqual(2);
       expect(playback().at(-1).toMs).toBeGreaterThan(playback()[0].toMs+90);
+      expect(await page.evaluate(()=>[window.__audioContexts.length,window.__audioAnalysers])).toEqual([1,1]);
+      await page.evaluate(()=>{
+        window.__holdResume=true;
+        const context=window.__audioContexts[0];
+        context.state='interrupted';
+        context.onstatechange();
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await expect(page.locator('.speaking-state')).toHaveText('Đang nghe');
+      await page.evaluate(()=>{
+        window.__holdResume=false;
+        window.__fakeAudioBurst=performance.now();
+        window.__releaseResume();
+      });
+      await expect(page.locator('.speaking-state')).toHaveText('Bột đang nói');
+      expect(await page.evaluate(()=>[window.__audioContexts.length,window.__audioAnalysers])).toEqual([1,1]);
     }
     await cc.click();
     await expect(cc).toHaveAttribute('aria-pressed','true');

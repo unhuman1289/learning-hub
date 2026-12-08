@@ -17,22 +17,25 @@ export function MonthlyBotAvatar({
     if (!faceRef.current || !window.IntersectionObserver) return;
     const face = faceRef.current;
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    type AttachSprite = typeof import("./monthly-bot-scene").attachSprite;
+    type Scene = typeof import("./monthly-bot-scene");
     let assets:
-      { attachSprite: AttachSprite; portrait: HTMLImageElement } | undefined;
-    let rig: ReturnType<AttachSprite> | undefined;
+      { scene: Scene; portrait: HTMLImageElement } | undefined;
+    let rig: ReturnType<Scene["attachSprite"]> | undefined;
     let loading = false;
     let visible = false;
     let disposed = false;
     let failed = false;
     let frame = 0;
     let last = 0;
-    let time = 0;
+    const origin = performance.now();
+    let speechStarted: number | null = null;
+    let lastVoice = 0;
 
     function stop() {
       cancelAnimationFrame(frame);
       frame = 0;
       last = 0;
+      speechStarted = null;
     }
 
     function fallback() {
@@ -45,33 +48,19 @@ export function MonthlyBotAvatar({
 
     function render(now: number) {
       frame = 0;
-      if (!rig) return;
+      if (!rig || !assets) return;
       const elapsed = last ? now - last : 0;
       if (!last || elapsed >= 32) {
-        time += Math.min(elapsed, 50) / 1000;
         last = now;
         const amplitude = level.current;
         const jaw = Math.min(1, (amplitude * 5.2) ** 0.72);
+        if (amplitude > 0) {
+          speechStarted ??= now;
+          lastVoice = now;
+        } else if (now - lastVoice >= 350) speechStarted = null;
+        const speechTime = speechStarted === null ? 0 : (now - speechStarted) / 1000;
         try {
-          // Alternate blink intervals to keep the motion from repeating in lockstep.
-          const blinkTime = time % 12.6;
-          const blink = Math.max(
-            0,
-            1 -
-              Math.min(
-                Math.abs(blinkTime - 2.4),
-                Math.abs(blinkTime - 7.1),
-                Math.abs(blinkTime - 10.3),
-              ) /
-                0.12,
-          );
-          const drawn = rig.draw({
-            jaw,
-            blink,
-            tilt: Math.sin(time * 0.72) * 0.55,
-            x: Math.sin(time * 0.68) * 3.2,
-            y: 0.8 * Math.sin(time * 0.81) + jaw * 1.5,
-          });
+          const drawn = rig.draw(assets.scene.pose(speechTime, Math.max(0, now - origin) / 1000, jaw));
           if (!drawn) {
             fallback();
             return;
@@ -103,7 +92,7 @@ export function MonthlyBotAvatar({
         ]).then(
           ([module]) => {
             if (disposed) return;
-            assets = { attachSprite: module.attachSprite, portrait };
+            assets = { scene: module, portrait };
             sync();
           },
           () => {
@@ -113,7 +102,7 @@ export function MonthlyBotAvatar({
         return;
       }
       try {
-        rig ??= assets.attachSprite({ portrait: assets.portrait, face, month });
+        rig ??= assets.scene.attachSprite({ portrait: assets.portrait, face, month });
         if (!frame) frame = requestAnimationFrame(render);
       } catch {
         fallback();
