@@ -55,20 +55,40 @@ test('only completed reviews with committed unaided work count toward the roadma
   db.sqlite.exec("UPDATE attempts SET support='none' WHERE id='first'");
   assert.equal((await signals()).recentPractice, 0);
   complete.run(stamp, 'first');
-  assert.equal((await signals()).recentPractice, 1);
   complete.run(stamp, 'second');
   db.sqlite.exec("UPDATE attempts SET support='none' WHERE id='second'");
+  assert.equal((await signals()).recentPractice, 0);
+  db.sqlite.exec("UPDATE learning_lessons SET slot='review' WHERE id='first'; UPDATE learning_lessons SET slot='primary' WHERE id='second'");
   lesson.run('later', id, '2026-11-12', stamp, '2026-11-13');
   db.sqlite.exec("UPDATE learning_lessons SET kind='new' WHERE id='later'");
   const committed = await signals();
   assert.equal(committed.recentPractice, 2);
   assert.equal(committed.independentSkills.size, 0);
+  const next = { id: 'next', title: 'Đi tiếp', skills: ['rust'], status: 'planned', requires: [], band: 2 };
+  const overdue = { ...state([next]), skills: [{ ...skill('rust'), nextReviewDay: '2026-11-01' }] };
+  assert.equal(decideNext({ ...overdue, ...committed }).mode, 'learn');
   db.sqlite.exec("UPDATE lesson_items SET flag='item_void' WHERE lesson_id='second'");
   assert.equal((await signals()).recentPractice, 1);
   db.sqlite.exec("UPDATE lesson_items SET flag=NULL,stage='guided' WHERE lesson_id='second'");
   assert.equal((await signals()).recentPractice, 1);
+  db.sqlite.exec("UPDATE lesson_items SET stage='retrieval' WHERE lesson_id='second'");
+  assert.equal((await signals()).recentPractice, 1);
+  db.sqlite.exec("UPDATE lesson_items SET stage='independent' WHERE lesson_id='second'");
+  db.sqlite.exec(`INSERT INTO submissions(id,learner_id,lesson_id,client_submission_id,request_hash,status,created_at)
+    VALUES('newer','adult','second','newer','h','deferred','2026-11-12T10:00:00Z')`);
+  assert.equal((await signals()).recentPractice, 1);
+  db.sqlite.exec("UPDATE submissions SET status='grading' WHERE id='newer'");
+  assert.equal((await signals()).recentPractice, 1);
+  db.sqlite.exec("UPDATE submissions SET status='graded' WHERE id='newer'; UPDATE attempts SET status='disputed' WHERE id='second'");
+  assert.equal((await signals()).recentPractice, 1);
+  db.sqlite.exec("UPDATE attempts SET status='graded' WHERE id='second'");
   complete.run(stamp, 'later');
+  assert.equal((await signals()).recentPractice, 2);
+  db.sqlite.exec("UPDATE learning_lessons SET slot='primary' WHERE id='later'");
   assert.equal((await signals()).recentPractice, 0);
+  assert.equal(decideNext({ ...overdue, ...await signals() }).mode, 'review');
+  assert.equal(decideNext({ ...overdue, daily: false }).mode, 'learn');
+  assert.equal(decideNext({ ...overdue, daily: false, steps: [{ ...next, requires: ['missing'] }] }).mode, 'review');
 });
 
 test('Deutsch places two steps, targets a confirmed error, passes a challenge and extends',async t=>{

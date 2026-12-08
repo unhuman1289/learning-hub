@@ -1,6 +1,7 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { Db } from '../subjects/service.ts';
 import { DAILY_LESSON_MINUTES, EXTRA_LESSON_MINUTES } from '../ai-jobs/adaptive.ts';
+import { assessmentActiveSql, assessmentJoins } from '../ai-jobs/assessment-status.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { nextSteps } from './store.ts';
 import { reasons, type ReasonCode } from './reasons.ts';
@@ -87,6 +88,10 @@ export function decideNext(state:NextInput) {
   const target=steps.find(step=>step.status!=='planned'&&step.skills.includes(errors[0]));
   return decision('practice',target,errors,'confirmed_error');
  }
+ if(!state.daily&&state.requestMode==='learn'&&next){
+  const requestedLearn=learn();
+  if(!requestedLearn.needsScaffold)return requestedLearn;
+ }
  if(next&&state.recentPractice>=2)return learn();
  if(urgent)return decision('review',current,due.map(s=>s.skillId),'reviews_due');
  if(challenge)return decision('challenge',current,current.skills,'challenge_ready');
@@ -104,21 +109,37 @@ export async function roadmapSignals(db:Db,learnerId:string,subjectId:string,day
    AND a.attempt_no=1 AND a.support='none' AND g.result='correct'`).bind(learnerId,subjectId).all<{skill:string}>(),
   db.prepare(`WITH completed AS (
     SELECT id,user_id,subject_id,kind FROM learning_lessons
-    WHERE user_id=?1 AND subject_id=?2 AND completed_at IS NOT NULL
+    WHERE user_id=?1 AND subject_id=?2 AND slot IN ('primary','review')
+      AND assigned_date<=?4 AND completed_at IS NOT NULL
     ORDER BY assigned_date DESC,updated DESC,id DESC LIMIT 2
    )
-   SELECT NULL AS challenge,CASE WHEN l.kind IN ('review','remediation') THEN EXISTS (
+   SELECT NULL AS challenge,CASE WHEN l.kind IN ('review','remediation') THEN
+   NOT EXISTS (
+    SELECT 1 FROM submissions s
+    ${assessmentJoins('s','l.subject_id')}
+    WHERE s.id=(SELECT newest.id FROM submissions newest
+      WHERE newest.lesson_id=l.id AND newest.learner_id=l.user_id
+      ORDER BY newest.created_at DESC,newest.id DESC LIMIT 1)
+      AND (s.status IN ('grading','deferred') OR ${assessmentActiveSql('s')})
+   ) AND NOT EXISTS (
+    SELECT 1 FROM attempts unsettled
+    WHERE unsettled.lesson_id=l.id AND unsettled.learner_id=l.user_id AND unsettled.subject_id=l.subject_id
+      AND unsettled.status IN ('pending','disputed')
+      AND NOT EXISTS (SELECT 1 FROM attempts newer WHERE newer.lesson_id=l.id
+        AND newer.learner_id=l.user_id AND newer.item_id=unsettled.item_id AND newer.attempt_no>unsettled.attempt_no)
+   ) AND EXISTS (
     SELECT 1 FROM attempts a JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id
     JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id
+      AND i.learner_id=l.user_id AND i.subject_id=l.subject_id
     WHERE a.lesson_id=l.id AND a.learner_id=l.user_id AND a.subject_id=l.subject_id
       AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND g.result<>'ungradable'
-      AND i.stage<>'guided' AND i.flag IS NOT 'item_void'
+      AND i.stage IN ('independent','analyze','output','check') AND i.flag IS NOT 'item_void'
    ) ELSE -1 END AS practised
    FROM completed l
    UNION ALL
    SELECT roadmap_step_id AS challenge,NULL AS practised FROM learning_lessons
    WHERE user_id=?1 AND subject_id=?2 AND assigned_date>?3 AND step_role='challenge' AND roadmap_step_id IS NOT NULL
-   `).bind(learnerId,subjectId,addDays(day,-3))
+   `).bind(learnerId,subjectId,addDays(day,-3),day)
    .all<{challenge:string|null;practised:number|null}>(),
  ]);
  const signals=recent.results??[];
