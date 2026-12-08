@@ -374,7 +374,8 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 .lh-folio .lh-task :is(strong, small) { display: block; overflow-wrap: anywhere; }
 .lh-folio .lh-task small { color: var(--lh-muted); font-size: .77rem; }
 .lh-folio .lh-task-status { white-space: normal; text-align: center; padding-inline: .35rem; }
-.lh-folio-requests { display: flex; flex-wrap: wrap; align-items: start; gap: .25rem .6rem; padding: .5rem 0 .7rem; border-top: 1px dashed var(--lh-edge); }
+.lh-folio .lh-task-status[data-primary] { color: #fff; background: var(--lh-wine); padding-inline: .65rem; }
+.lh-folio-requests { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .6rem; padding: .35rem 0; border-top: 1px dashed var(--lh-edge); }
 .lh-folio-requests .notebook-button { min-height: 44px; }
 .lh-folio-requests .lh-cta.notebook-button { padding-inline: 5px; background: transparent; border: 0; text-decoration: underline; }
 

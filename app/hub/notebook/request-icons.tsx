@@ -99,7 +99,7 @@ export function AdaptiveRequests({ initial, subjectId, learner, go, onSaved, cur
   }
 
   return <div>
-    <div className={personalOnly ? "mt-2 text-left" : "grid grid-cols-2 gap-x-3 text-center"}>
+    <div className={personalOnly ? "text-left" : "grid grid-cols-2 gap-x-3 text-center"}>
       {(personalOnly ? actions.filter(mode=>mode==="personal") : actions).map(mode => {
         const row = rows.find(item => actionFor(item.mode) === mode);
         const ready = row?.resultLessonId;
@@ -107,11 +107,11 @@ export function AdaptiveRequests({ initial, subjectId, learner, go, onSaved, cur
         return <div key={mode} className="min-w-0 font-hand">
           <button type="button" ref={mode === "personal" ? personalButton : undefined}
             aria-expanded={mode === "personal" ? personal : undefined}
-            className="notebook-button notebook-ghost w-full flex-col" disabled={busy || pending}
+            className={personalOnly ? "lh-text-button underline" : "notebook-button notebook-ghost w-full flex-col"} disabled={busy || pending}
             onClick={() => mode === "personal" ? setPersonal(!personal) : void send(mode)}>
-            <span className="mx-auto grid size-14 place-items-center rounded border border-rule bg-paper text-ink-paper">
+            {!personalOnly && <span className="mx-auto grid size-14 place-items-center rounded border border-rule bg-paper text-ink-paper">
               <SketchIcon name={mode} size={32} />
-            </span>
+            </span>}
             <span>{labels[mode]}</span>
           </button>
           {row && <p role="status" className="text-sm leading-snug text-muted">

@@ -1,6 +1,7 @@
 import { aiSubjectEnabled } from '../ai-controls.ts';
 import { ApiError } from '../api-error.ts';
-import { berlinDay } from '../daily-policy.ts';
+import { berlinDay, cutoffFor } from '../daily-policy.ts';
+import { dailySubjectEligibleSql } from './daily-eligibility.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { enqueue, type QueueBindings } from './queue.ts';
 
@@ -25,6 +26,13 @@ export function dailyNotebookRequestScope(db: EvidenceDb, learner: string, subje
   return db.prepare(`SELECT s.status FROM subjects s JOIN user u ON u.id=s.learner_id
     WHERE s.id=? AND s.learner_id=? AND u.status='active' AND ${ordinaryDailyRequestSql}`)
     .bind(subject, learner).first<{status: string}>();
+}
+
+export function dailyNotebookRequestEligible(db: EvidenceDb, learner: string, subject: string, day: string) {
+  return db.prepare(`SELECT (${dailySubjectEligibleSql}) AS eligible
+    FROM subjects s JOIN user u ON u.id=s.learner_id
+    WHERE s.id=? AND s.learner_id=? AND ${ordinaryDailyRequestSql}`)
+    .bind('',day,cutoffFor(day),subject,learner).first<{eligible:number}>();
 }
 
 export async function requestDailyNotebookPlan(db: EvidenceDb, env: QueueBindings, learner: string, subject: string, now = new Date()) {

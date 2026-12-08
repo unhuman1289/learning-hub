@@ -1,6 +1,6 @@
 import { readNotebookBook } from '../../../../lib/lesson-v2/notebook-book';
 import { readLanguageDayPlan } from '../../../../lib/ai-jobs/language-receipt';
-import { dailyNotebookRequestScope } from '../../../../lib/ai-jobs/request-daily-plan';
+import { dailyNotebookRequestEligible } from '../../../../lib/ai-jobs/request-daily-plan';
 import { readArchiveRevision } from '../../../../lib/lesson-v2/notebook-list';
 import { listRequests } from '../../../../lib/requests/service';
 import {readRoadmapProgress} from '../../../../lib/roadmap/report';
@@ -53,14 +53,15 @@ export async function GET(req: Request, context: Context) {
         active ? todayForNotebook(db, learnerId, id, now) : [],
         user.id === learnerId ? resolveSpeakingNotebook(db, learnerId, id, { includePaused: true }).catch(() => null) : null,
         active ? readAssignmentSummaries(db, learnerId, day, id) : [],
-        active && user.id===learnerId ? dailyNotebookRequestScope(db, learnerId, id) : null,
+        active && user.id===learnerId ? dailyNotebookRequestEligible(db, learnerId, id, day) : null,
         language && active ? readLanguageDayPlan(db, learnerId, id, day) : null,
         readArchiveRevision(db, learnerId, id, user.id===learnerId),
       ]);
       return Response.json({ subject, book: { ...book, week: active ? {
         assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
       } : null, speakingNotebook: !!speaking, speakingAvailable: active && !!speaking && speakingReady(env) }, languagePlan, requests, today,
-        canRequestDaily: scope?.status==='active', archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },
+        canRequestDaily: scope?.eligible===1, dailyRequestBlocked: scope?.eligible===0,
+        archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },
         { headers: { ...headers, "Server-Timing": timing.header() } });
     }
     const {subject,steps}=await subjectWithRoadmap(db,learnerId,id);

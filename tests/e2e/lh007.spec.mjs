@@ -213,7 +213,7 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   await taskBookLink.click();
   const reading=page.locator('a[href="/?bai2='+reader+'"]');
   await expect(page.locator('a[href="/?noi='+assignment+'"]')).toBeVisible();
-  await expect(page.getByText('0/2 đã xong',{exact:true})).toBeVisible();
+  await expect(page.getByText('Tuần này · 0/2 bài đã xong',{exact:true})).toBeVisible();
   await saveShot('02f-bai-doc-noi-doc-lap');
   await reading.click();
   await expect(page.getByRole('heading',{name:'Đọc thông báo thư viện'})).toBeVisible();

@@ -20,7 +20,7 @@ export type BookLessons = {
 type BookData = {
   today: TodayItem[]; subject: SubjectView; book: BookLessons; requests: Awaited<ReturnType<typeof listRequests>>;
   languagePlan: Awaited<ReturnType<typeof readLanguageDayPlan>>;
-  canRequestDaily: boolean; archiveRevision: string; learningDay: string; nextCutoff: string;
+  canRequestDaily: boolean; dailyRequestBlocked: boolean; archiveRevision: string; learningDay: string; nextCutoff: string;
 };
 
 export type Plan = NonNullable<BookLessons["nightly"] | BookData["languagePlan"]>;
@@ -38,7 +38,7 @@ export function useBook(subjectId: string, learner: string | null) {
   const plan = learningDay && learningDay !== expiredDay
     ? (submitted?.learningDay === learningDay ? submitted.plan : data?.languagePlan ?? book?.nightly) ?? null : null;
   const isLanguage = data?.subject.learningPurpose === "language";
-  const canPoll = !learner && (isLanguage || !!data?.canRequestDaily);
+  const canPoll = !learner && (isLanguage || !!data?.canRequestDaily || !!data?.dailyRequestBlocked);
   const [error, setError] = useState(false);
   const inFlight = useRef<AbortController | null>(null);
   const subjectUrl = "/api/subjects/" + subjectId;
@@ -63,34 +63,46 @@ export function useBook(subjectId: string, learner: string | null) {
       if ((event as CustomEvent<{ subjectId: string }>).detail?.subjectId === subjectId) void refresh();
     };
     const initial = requestAnimationFrame(() => void refresh());
-    document.addEventListener("visibilitychange", visible);
     window.addEventListener("online", visible);
     window.addEventListener("lh:lesson-changed", lessonChanged);
     return () => {
       cancelAnimationFrame(initial);
       inFlight.current?.abort();
-      document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("online", visible);
       window.removeEventListener("lh:lesson-changed", lessonChanged);
     };
   }, [refresh, subjectId]);
 
+  const pending = isPending(plan?.status);
   useEffect(() => {
     if (!learningDay || !nextCutoff) return;
     const cutoff = Date.parse(nextCutoff);
+    let checking = false;
     const check = () => {
       if (Date.now() < cutoff) return;
       setExpiredDay(learningDay);
       setSubmitted(null);
       setSlow(false);
-      if (!document.hidden) void refresh();
+      if (!document.hidden && !checking) {
+        checking = true;
+        void refresh().finally(()=>{ checking = false; });
+      }
+    };
+    const visible = () => {
+      if (document.hidden) return;
+      if (Date.now() >= cutoff) check();
+      else if (!pending) void refresh();
     };
     const timer = window.setTimeout(check, Math.max(0,cutoff-Date.now()));
     window.addEventListener("focus",check);
-    return () => { window.clearTimeout(timer); window.removeEventListener("focus",check); };
-  },[learningDay,nextCutoff,refresh]);
+    document.addEventListener("visibilitychange",visible);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus",check);
+      document.removeEventListener("visibilitychange",visible);
+    };
+  },[learningDay,nextCutoff,pending,refresh]);
 
-  const pending = isPending(plan?.status);
   useEffect(() => {
     if (!canPoll || !pending) return;
     const abort = new AbortController();

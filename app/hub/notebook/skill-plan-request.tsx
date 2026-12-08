@@ -6,8 +6,8 @@ import { languageSkillLabels } from "../language-labels";
 import { buttonClass } from "../ui";
 import type { Plan, PlanStatus } from "./use-book";
 
-export function NotebookPlanRequest({ subjectId, plan, language, slow, onSaved }: {
-  subjectId: string; plan: Plan | null; language: boolean; slow: boolean; onSaved: (status: PlanStatus) => void;
+export function NotebookPlanRequest({ subjectId, plan, language, slow, blocked, onSaved }: {
+  subjectId: string; plan: Plan | null; language: boolean; slow: boolean; blocked: boolean; onSaved: (status: PlanStatus) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -25,7 +25,7 @@ export function NotebookPlanRequest({ subjectId, plan, language, slow, onSaved }
     : plan && "skills" in plan && plan.skills.length
       ? "Đã giao: " + plan.skills.map(skill => languageSkillLabels[skill]).join(", ") + "."
       : plan && "lessonIds" in plan && plan.lessonIds.length ? "Hôm nay đã có bài."
-        : plan ? "Lượt hôm nay chưa lưu được bài." : "";
+        : plan ? "Lượt hôm nay chưa lưu được bài." : blocked ? "Hãy học tiếp bài đang có." : "";
   return <div>
     {status ? <p role="status">{status}</p> :
       <button type="button" className={buttonClass("secondary", "lh-cta")} disabled={busy}

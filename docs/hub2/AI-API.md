@@ -524,9 +524,13 @@ Lượt mở sổ theo chủ đề tạo tối đa một job `initial` theo ID s
 
 `openaiEnabled` không còn là công tắc quản trị theo sổ. Các giá trị cũ được giữ trong dữ liệu và backup để tương thích. `OPENAI_ENABLED` điều khiển các lượt gọi OpenAI của Hub; `ttsEnabled` theo sổ vẫn điều khiển việc tạo giọng đọc. Sổ legacy vẫn giữ chính sách lịch riêng theo `aiEnabled`.
 
+Voice của bài Nghe dùng `gpt-realtime-2.1-mini` qua Realtime cho sổ ngôn ngữ có ID trong `OPENAI_REALTIME_TTS_SUBJECT_IDS`. Chỉ đưa ID sổ thử được duyệt vào cấu hình sau khi xác nhận tiếng Đức và tiếng Trung ở tốc độ thường và chậm, rồi kiểm tra phát trên iPhone. Hub lưu WAV mono 24 kHz bằng mã tài sản riêng và tiếp tục phát các tệp AAC hoặc M4A đã lưu. Các sổ ngoài danh sách ngừng tạo tệp mới bằng Speech API vào ngày 06/01/2027. [Thông báo ngừng hỗ trợ của OpenAI](https://developers.openai.com/api/docs/deprecations)
+
 ### Khôi phục phiên bản trước khi bỏ hai công tắc
 
 Có thể khôi phục code trước thay đổi với cùng schema và dữ liệu. Trên bản sao dữ liệu, nhận diện các job mới bằng `ai_jobs.created_at` kể từ thời điểm triển khai và đối chiếu hai giá trị cũ qua `subject_id`. Giữ các job cùng trạng thái, lease, kết quả và lịch sử bài. Phiên bản trước đọc lại cờ đã lưu. Job có OpenAI theo sổ tắt có thể chờ đến khi hết hạn hoặc cần runner tương thích theo chính sách cũ. Lịch cũ bỏ qua sổ đã tắt cờ lịch.
+
+Trước khi quay lại phiên bản chưa hiểu `recallTarget` hoặc `recallItemId`, dừng tạo lượt mới mang các trường này. Xác nhận các lượt đang chờ, đã cấp lease và bản soạn trước đã xử lý xong, cùng với bài và nháp vẫn đọc được trên bản khôi phục riêng. Nếu vẫn còn lượt không tương thích, giữ phiên bản hiện tại để xử lý lượt hoặc dùng bản quay lại đã kiểm tra đọc được các trường đó.
 
 ## Quyết định thay luồng model ngày 14/10/2026
 

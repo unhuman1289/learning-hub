@@ -377,8 +377,8 @@ test.describe('A1 service worker navigation fallback', () => {
     await expect(anotherTab.getByRole('heading', { name: 'Bàn học' })).toBeVisible();
     await expect(anotherTab.getByText(saved.answers[item.id].answer, { exact: true })).toHaveCount(0);
     expect(writes).toEqual([]);
-    await context.setOffline(false);
     await page.bringToFront();
+    await context.setOffline(false);
     await expect.poll(async () => {
       const result = await page.request.get(lessonApi + '/submissions?clientSubmissionId=' + saved.clientSubmissionId);
       return result.ok() ? (await result.json()).submission?.attempts?.find(attempt => attempt.item_id === item.id)?.answer : null;

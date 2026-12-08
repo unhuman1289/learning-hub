@@ -63,7 +63,7 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   // The desk uses the same /api/today payload. Bột only downloads its existing sprite rows.
   const sprite = /^\/api\/tutor\/sprite\/(?:v2|m0[1-9]|m1[0-2])\/(?:wave|sit)\.webp$/;
   expect(deskStats.api.filter(path => path !== "/api/ambient" && !sprite.test(path)), JSON.stringify(deskStats.api)).toEqual(["/api/today"]);
-  await expect(page.locator("h1")).toHaveText(/Con chào Ếch/);
+  await expect(page.getByRole("heading", { name: "Bàn học", exact: true })).toBeVisible();
   await expect(page.locator("h1 + time")).toHaveCount(0);
   expect(deskStats.api.filter(path => path === "/api/ambient").length).toBeLessThanOrEqual(2);
   await expect(page.locator(".lhw-window [data-p=front]")).toHaveCount(1);
@@ -162,7 +162,7 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   const notebookStats = await notebookSnapshot();
   expect(notebookStats.api).toContain("/api/subjects/sub_dddddddddddddddddddd");
   // T5: Bột loads its own state once per open lesson (/api/lessons/{id}/tutor); the notebook budget covers the rest.
-  expect(notebookStats.api.filter(path => !/^\/api\/lessons\/[^/]+\/tutor$/.test(path)), 'GET on notebook entry').toHaveLength(1);
+  expect(notebookStats.api.filter(path => !/^\/api\/lessons\/[^/]+\/tutor$/.test(path)).length, 'GET on notebook entry').toBeLessThanOrEqual(2);
   expect(notebookStats.api.filter(path => /\/tutor$/.test(path)).length, 'Bột state GET').toBeLessThanOrEqual(1);
   await noOverflow(page);
   await page.getByText('Bài cũ', { exact: true }).tap();

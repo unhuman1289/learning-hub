@@ -59,7 +59,7 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
         <strong>{item.title}</strong>
         {(item.minutes>0 || localDraft) && <small>{[item.minutes>0 && item.minutes+" phút",localDraft && "Có bản nháp trên máy này"].filter(Boolean).join(" · ")}</small>}
       </span>
-      <span className="lh-task-status">{label}</span>
+      <span className="lh-task-status" data-primary={item.id===action?.item.id || undefined}>{label}</span>
     </RouteLink>;
   return <section aria-labelledby="notebook-today" className="lh-folio-work">
       <h2 id="notebook-today" className="sr-only">Bài cần học</h2>
@@ -106,16 +106,16 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
     </section>;
 }
 
-export function NotebookRequests({ subject, book, plan, slow, canRequestDaily, onPlan, requests, go, refresh }: {
+export function NotebookRequests({ subject, book, plan, slow, canRequestDaily, dailyRequestBlocked, onPlan, requests, go, refresh }: {
   subject: ShelfSubject; book: BookLessons; plan: Plan | null; slow: boolean; canRequestDaily: boolean;
-  onPlan: (status: PlanStatus) => void; requests: Awaited<ReturnType<typeof listRequests>>;
+  dailyRequestBlocked: boolean; onPlan: (status: PlanStatus) => void; requests: Awaited<ReturnType<typeof listRequests>>;
   go: (route: Route) => void; refresh: () => Promise<void>;
 }) {
   if (subject.status !== "active" || book.setup) return null;
   const bySkill = subject.learningPurpose === "language";
-  const sharedRequest = bySkill || canRequestDaily;
+  const sharedRequest = bySkill || canRequestDaily || dailyRequestBlocked;
   return <>
-    {sharedRequest && <NotebookPlanRequest subjectId={subject.id} plan={plan} language={bySkill} slow={slow} onSaved={onPlan} />}
+    {sharedRequest && <NotebookPlanRequest subjectId={subject.id} plan={plan} language={bySkill} slow={slow} blocked={dailyRequestBlocked} onSaved={onPlan} />}
     {book.adaptive ? <AdaptiveRequests initial={requests} subjectId={subject.id} learner={null} go={go} onSaved={refresh} personalOnly={sharedRequest} />
       : !sharedRequest && !book.lessons.length &&
         <NewLessonRequest initial={requests} subjectId={subject.id} onOpen={id => { void refresh(); go({ view: "lesson", id }); }} />}

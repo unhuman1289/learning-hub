@@ -71,7 +71,8 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
             <NotebookToday subject={subject} book={book} actions={actions} language={language} showingReview={page === "tien-do"}
               learner={shelf.learner} go={go} refresh={refresh} onSnoozed={shelf.hideLesson} languagePlan={languagePlan} offline={!data || shelf.offline} />
             {canRequest && <div className="lh-folio-requests" aria-label="Xin bài và tự chọn">
-              <NotebookRequests subject={subject} book={book} plan={plan} slow={slow} canRequestDaily={!!data?.canRequestDaily} onPlan={acceptPlan} requests={requests} go={go} refresh={refresh} />
+              <NotebookRequests subject={subject} book={book} plan={plan} slow={slow} canRequestDaily={!!data?.canRequestDaily}
+                dailyRequestBlocked={!!data?.dailyRequestBlocked} onPlan={acceptPlan} requests={requests} go={go} refresh={refresh} />
             </div>}
           </>}
         </details>
