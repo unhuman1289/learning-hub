@@ -28,7 +28,7 @@ export async function readGoalDailyPlan(db: EvidenceDb, learner: string, subject
       WHERE l.origin_job_id=j.id AND l.user_id=j.learner_id AND l.subject_id=j.subject_id AND l.assigned_date=j.learning_day
         AND l.slot='primary' AND j.status='succeeded' AND ${goalDeliverySavedSql}) AS lesson_id
     FROM ai_jobs j WHERE j.learner_id=? AND j.subject_id=? AND j.learning_day=? AND j.assignment_protocol=1
-      AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled' ORDER BY j.created_at DESC,j.id DESC LIMIT 1`)
+      AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled' ORDER BY (j.dedupe_key LIKE '%:r1') DESC,j.created_at DESC,j.id DESC LIMIT 1`)
     .bind(learner,subject,day).first<{id:string;status:string;lesson_id:string|null}>();
   if (!row) return null;
   return {id:row.id,status:row.status==='succeeded' && !row.lesson_id ? 'failed' : row.status,learningDay:day,

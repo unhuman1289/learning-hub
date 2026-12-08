@@ -25,7 +25,7 @@ async function respond(req:Request, context:Context, write:boolean) {
     if (await usesGoalDailyRequest(db,env,user.id,id,learningDay) && await db.prepare(`SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
       WHERE s.learner_id=? AND s.id=? AND ${languageRequestSubjectSql}`).bind(user.id,id).first()) {
       const receipt=await requestGoalDailyPlan(db,env,user.id,id,now,write);
-      const plan=receipt && ('skills' in receipt ? receipt : {id:receipt.id,status:receipt.status,learningDay,
+      const plan=receipt && ('skills' in receipt ? receipt : {id:receipt.id,status:receipt.status==='prepared' ? 'leased' : receipt.status,learningDay,lessonIds:receipt.lessonIds,
         journeyVersion:0,journeyId:null,skills:[],blocked:[],unavailableIds:[]});
       return Response.json({plan,learningDay,nextCutoff:nextBerlinCutoff(learningDay)},{headers:privateHeaders});
     }

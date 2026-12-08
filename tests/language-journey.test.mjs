@@ -1,3 +1,4 @@
+import { berlinDay } from '../lib/daily-policy.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -39,7 +40,7 @@ const calls = {
 const noCall = async()=>null;
 const migration = readFileSync(new URL('../drizzle/0050_language_journeys.sql',import.meta.url),'utf8');
 
-function seed(t,{source=true,through='0051'}={}) {
+function seed(t,{source=true,through='0052'}={}) {
   const db = memoryDb({through});
   t.after(()=>db.sqlite.close());
   for (const id of [learner,other]) {
@@ -66,8 +67,16 @@ function seed(t,{source=true,through='0051'}={}) {
   return db;
 }
 
+// These queued jobs represent records issued by the previous v2 writer before the contract switch.
+async function historicalV2(db, jobId) {
+  await db.prepare("UPDATE ai_jobs SET journey_version=1 WHERE id=? AND status='queued' AND language_plan=1").bind(jobId).run();
+}
+
 async function start(db,date=now,capability=request,env={}) {
   await queueDaily(db,env,date);
+  const queued=await db.prepare("SELECT id FROM ai_jobs WHERE subject_id=? AND learning_day=? AND language_plan=1 AND status='queued'")
+    .bind(subject,berlinDay(date)).first();
+  if (queued) await historicalV2(db,queued.id);
   const [lease] = await leaseJobs(db,client,capability,'test',date,env);
   assert.ok(lease?.jobId);
   const job = await readJob(db,lease.jobId);
@@ -101,6 +110,7 @@ test('one v2 scenario is written atomically, read once, replayed and restored by
   await beginDailyCron(db,env,now);
   const [manual] = await Promise.all([requestLanguagePlan(db,env,learner,subject,now),queueDaily(db,env,now)]);
   assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE language_plan=1").get().n,1);
+  await historicalV2(db,manual.id);
   assert.deepEqual(await leaseJobs(db,client,{...request,capabilities:request.capabilities.slice(0,-1)},'test',now),[]);
   assert.equal(db.sqlite.prepare(`UPDATE ai_jobs SET status='leased',runner='{"languagePlanProtocol":1}' WHERE id=?`).run(manual.id).changes,0);
   const {context,job,apply}=await start(db,now);
@@ -337,6 +347,7 @@ test('workerd D1 accepts the prepared v2 batch and reconciles the parent from ex
   const before = new Date('2026-03-28T15:00:00Z');
   assert.equal((await queueDaily(db,{},before)).subjects,1);
   const queued = await enqueue(db,{}, {kind:'plan',purpose:'daily',learnerId:learner,subjectId:subject,learningDay:day},before);
+  await historicalV2(db,queued.id);
   const [lease] = await leaseJobs(db,client,{...request,jobId:queued.id},'test',before);
   assert.equal(lease.jobId,queued.id);
   const context = JSON.parse((await readJob(db,queued.id)).context_snapshot);

@@ -23,10 +23,14 @@ export async function createManualPlan(db:EvidenceDb,bindings:QueueBindings,lear
   selected=results[0].id;
  }
  let skillSplitPrimary:string|undefined;
- const newWriter=goalWriterCohort(bindings,berlinDay(now)).includes(learnerId);
+ const day=berlinDay(now);
+ const goalWriter=goalWriterCohort(bindings,day).includes(learnerId);
+ const goalSlot=splitSkills && !goalWriter && await db.prepare(`SELECT 1 FROM ai_jobs WHERE learner_id=? AND subject_id=?
+   AND learning_day=? AND kind='plan' AND purpose='daily' AND trigger='scheduled' AND assignment_protocol=1`).bind(learnerId,selected,day).first();
+ const newWriter=goalWriter || goalSlot;
  if(splitSkills && !newWriter) {
   if(!subjectId) throw new ApiError(400,'Cần chọn sổ ngôn ngữ để giao bài theo kỹ năng.');
-  const target=await readSkillSplitTarget(db,learnerId,subjectId,berlinDay(now));
+  const target=await readSkillSplitTarget(db,learnerId,subjectId,day);
   if(!target) throw new ApiError(409,'Lượt tách kỹ năng chỉ dành cho sổ chưa có bài theo kỹ năng và còn bài chính từ ngày trước.');
   skillSplitPrimary=target.id;
  }

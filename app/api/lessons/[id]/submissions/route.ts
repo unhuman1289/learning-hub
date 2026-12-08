@@ -1,5 +1,6 @@
 import { measureStorage } from '../../../../../db/timing';
 import { env } from 'cloudflare:workers';
+import { berlinDay } from '../../../../../lib/daily-policy';
 import { queuePreparedDaily } from '../../../../../lib/ai-jobs/queue';
 import { getHubUser } from '../../../../../lib/auth/session';
 import { apiFailure, ApiError } from '../../../../../lib/api-error';
@@ -29,10 +30,11 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     // Reserve ten statements for middleware and auth outside this timed route.
     const afterSave = postCommitBudget(db, 16, () => 40 - timing.statementCount());
     const { draft, completedAt, ...submission } = await submitLesson(db, learner, id, input, now, afterSave);
-    if (input.stage === null && input.itemIds === null)
+    if (input.stage === null && input.itemIds === null && berlinDay(new Date(submission.created_at)) === berlinDay(now))
       await queuePreparedDaily(afterSave, {
         ADAPTIVE_PILOT_SUBJECT_ID: env.ADAPTIVE_PILOT_SUBJECT_ID,
         AI_JOBS_DAILY_CAP: env.AI_JOBS_DAILY_CAP,
+        GOAL_ASSIGNMENT_WRITER: env.GOAL_ASSIGNMENT_WRITER,
       }, learner, id, now).catch(() => console.error('Next daily plan not queued.'));
     const { draftRevision, aiPending, assessmentState, eta } = submission;
     return Response.json({ submission, draft, completedAt, draftRevision, aiPending, assessmentState, eta }, { headers: { ...privateHeaders, "Server-Timing": timing.header() } });

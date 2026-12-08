@@ -4,7 +4,7 @@ import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { ApiError } from '../api-error.ts';
 import { activeDailySubjectSql, dailyGeneralSubjectEligibleSql, dailySubjectEligibleSql, primaryBlocksDailySql, wholeLessonSubmissionSql } from './daily-eligibility.ts';
-import { journeySubjectEligibleSql, languageRequestSubjectSql, skillSplitKeySuffix } from './language-eligibility.ts';
+import { languageLaneEligibleSql, languageRequestSubjectSql, skillSplitKeySuffix } from './language-eligibility.ts';
 import { usesAdaptivePlan } from '../subjects/sql.ts';
 import { goalDailyEligibilitySql, goalWriterCohort, type GoalWriterBindings } from './goal-policy.ts';
 
@@ -66,6 +66,7 @@ export async function enqueue(
   const goalAssignment = !!subject && (input.purpose === 'initial' ? subject.opening_protocol === 1 :
     goalWriterCohort(bindings,day).includes(input.learnerId));
   const goalDaily = goalAssignment && input.purpose === 'daily';
+  const goalOpening = goalAssignment && input.purpose === 'initial';
   const adaptive = input.kind === 'assess'
     ? !!input.subjectId && input.subjectId === bindings.ADAPTIVE_PILOT_SUBJECT_ID
     : !!subject && (input.purpose === 'daily' || input.adaptiveRequest === true) && usesAdaptivePlan(subject.id, subject.legacy_track, bindings.ADAPTIVE_PILOT_SUBJECT_ID);
@@ -78,15 +79,19 @@ export async function enqueue(
       ':' +
       input.learnerId +
       ':' +
-      (input.purpose === 'daily' ? (input.subjectId ? input.subjectId + ':' : '') + dailyKey : (input.refId ?? input.subjectId ?? day));
+      (input.purpose === 'daily' ? (input.subjectId ? input.subjectId + ':' : '') + dailyKey : (input.refId ?? input.subjectId ?? day)) + (goalOpening ? ':goal-v1' : '');
   const sameDaily = `j.learner_id=? AND j.subject_id=? AND j.learning_day=? AND ${scheduledPlanSql}`;
   const sameDailyBindings = [input.learnerId,input.subjectId,day];
-  const useDailyIdentity = languagePlan || goalDaily;
+  const existingGoalSlot = !goalDaily && input.purpose==='daily' && subject && await db.prepare(
+    `SELECT 1 FROM ai_jobs j WHERE ${sameDaily} AND j.assignment_protocol=1 LIMIT 1`).bind(...sameDailyBindings).first();
+  const useDailyIdentity = languagePlan || goalDaily || existingGoalSlot;
   const excludeReplacement = goalDaily && input.scheduledDaily?.id;
   const findJob = () => db
     .prepare(`SELECT id,status,trigger,kind,purpose,priority FROM ai_jobs j WHERE j.dedupe_key=?
-      ${useDailyIdentity ? 'OR ('+sameDaily+(excludeReplacement ? ' AND j.id<>?' : '')+') ORDER BY j.dedupe_key=? DESC,j.created_at DESC,j.id DESC LIMIT 1' : ''}`)
-    .bind(dedupe,...(useDailyIdentity ? [...sameDailyBindings,...(excludeReplacement ? [excludeReplacement] : []),dedupe] : []))
+      ${goalOpening ? "OR (j.learner_id=? AND j.subject_id=? AND j.kind='plan' AND j.purpose='initial' AND j.assignment_protocol=1) LIMIT 1" : ''}
+      ${useDailyIdentity ? 'OR ('+sameDaily+(excludeReplacement ? ' AND j.id<>?' : '')+') ORDER BY '+
+        (goalDaily || existingGoalSlot ? "(j.dedupe_key LIKE '%:r1') DESC," : '')+'j.dedupe_key=? DESC,j.created_at DESC,j.id DESC LIMIT 1' : ''}`)
+    .bind(dedupe,...(goalOpening ? [input.learnerId,input.subjectId] : []),...(useDailyIdentity ? [...sameDailyBindings,...(excludeReplacement ? [excludeReplacement] : []),dedupe] : []))
     .first<{id:string;status:string;trigger:string;kind:string;purpose:string;priority:number}>();
   const existing = await findJob();
   if (existing) return { ...existing, created: false };
@@ -160,10 +165,10 @@ export async function enqueue(
   const explicitGuard = !goalDaily && input.explicitLanguageRequest ? ` AND EXISTS(
     SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
     WHERE s.id=? AND s.learner_id=? AND s.status='active' AND ${languageRequestSubjectSql})` : '';
-  const journeyGuard = languagePlan ? ` AND EXISTS(
+  const laneGuard = languagePlan ? ` AND EXISTS(
     SELECT 1 FROM (SELECT ? AS learner,? AS subject,? AS day,? AS cutoff,? AS earlier) cfg
-    WHERE ${journeySubjectEligibleSql('cfg.learner','cfg.subject','cfg.day','cfg.cutoff','cfg.earlier')})` : '';
-  const journeyBindings = languagePlan ? [input.learnerId,input.subjectId,day,cutoffFor(day),input.skillSplitPrimary ?? null] : [];
+    WHERE ${languageLaneEligibleSql('cfg.learner','cfg.subject','cfg.day','cfg.cutoff','cfg.earlier')})` : '';
+  const laneBindings = languagePlan ? [input.learnerId,input.subjectId,day,cutoffFor(day),input.skillSplitPrimary ?? null] : [];
   const preparedGuard = !goalDaily && input.submittedPrimaryId ? ` AND EXISTS(
     SELECT 1 FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id
     JOIN user u ON u.id=l.user_id WHERE l.id=? AND l.user_id=? AND l.subject_id=?
@@ -188,7 +193,7 @@ export async function enqueue(
       `INSERT OR IGNORE INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,needs_vision,adaptive,language_plan,journey_version,assignment_protocol)
  SELECT ?,?,?,CASE WHEN ?='on_demand' AND (SELECT count(*) FROM ai_jobs WHERE learner_id=? AND learning_day=? AND purpose=? AND trigger='on_demand')>=? THEN 'deferred' ELSE ? END,?,?,?,?,?, 'queued',?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM ai_jobs WHERE learning_day=?)<? ${preparedGuard}${scheduledGuard}
        ${languagePlan ? 'AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE '+sameDaily+')' : ''}
-       ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}${explicitGuard}${journeyGuard}${goalGuard}`,
+       ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}${explicitGuard}${laneGuard}${goalGuard}`,
     )
     .bind(
       id,
@@ -212,7 +217,7 @@ export async function enqueue(
       vision,
       Number(adaptive),
       Number(languagePlan),
-      Number(languagePlan),
+      0,
       Number(goalAssignment),
       day,
       cap,
@@ -221,7 +226,7 @@ export async function enqueue(
       ...(languagePlan ? sameDailyBindings : []),
       ...openingBindings,
       ...explicitBindings,
-      ...journeyBindings,
+      ...laneBindings,
       ...goalBindings,
     )
     .run();
@@ -237,7 +242,7 @@ export async function enqueue(
   if (!saved && input.explicitLanguageRequest && !await db.prepare(
     `SELECT 1 WHERE 1=1${explicitGuard}`).bind(...explicitBindings).first())
     throw new ApiError(409,'Sổ không còn đủ điều kiện soạn bài theo kỹ năng.');
-  if (!saved && languagePlan && !await db.prepare(`SELECT 1 WHERE 1=1${journeyGuard}`).bind(...journeyBindings).first())
+  if (!saved && languagePlan && !await db.prepare(`SELECT 1 WHERE 1=1${laneGuard}`).bind(...laneBindings).first())
     throw new ApiError(409,'Sổ đang có bài cần học tiếp. Chưa cần xin bài mới.');
   if (!saved) throw new ApiError(429, 'Hết ngân sách công việc trong ngày; không thay bài đang học.');
   const created = !!result.meta.changes;
@@ -257,7 +262,8 @@ export function queueInitialPlan(db: EvidenceDb, bindings: QueueBindings, learne
 export async function recoverInitialPlans(db: EvidenceDb, bindings: QueueBindings, now: Date) {
   const { results = [] } = await db.prepare(`SELECT s.id,s.learner_id FROM subjects s JOIN user u ON u.id=s.learner_id
     WHERE ${initialSubjectEligibleSql} AND NOT EXISTS(SELECT 1 FROM ai_jobs j
-      WHERE j.dedupe_key='plan:initial:' || s.learner_id || ':' || s.id)
+      WHERE j.learner_id=s.learner_id AND j.subject_id=s.id AND j.kind='plan' AND j.purpose='initial'
+        AND j.assignment_protocol=s.opening_protocol)
     ORDER BY s.created_at,s.id LIMIT 5`).all<{ id: string; learner_id: string }>();
   for (const subject of results) {
     try {
@@ -282,6 +288,7 @@ export function scheduledSubjectPredicate(bindings: QueueBindings, day: string) 
 
 export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: Date, onlySubjects?: readonly string[], onlyMissing=false) {
   const day = berlinDay(now);
+  const cohort = goalWriterCohort(bindings,day);
   const eligible = scheduledSubjectPredicate(bindings,day);
   // One plan job per notebook keeps each lease, context and apply within the Free CPU and D1 query budget.
   const { results = [] } = await db
@@ -289,13 +296,13 @@ export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: D
       `SELECT s.id,s.learner_id,j.id AS prior_id,j.dedupe_key AS prior_key
        FROM subjects s JOIN user u ON u.id=s.learner_id
        LEFT JOIN ai_jobs j ON j.learner_id=s.learner_id AND j.subject_id=s.id AND j.learning_day=? AND ${scheduledPlanSql}
-       WHERE ${eligible.sql} AND (j.id IS NULL OR ((s.learning_purpose IS NOT 'language' OR j.assignment_protocol=1) AND ${replaceableDailySql}
+       WHERE ${eligible.sql} AND (j.id IS NULL OR ((s.learning_purpose IS NOT 'language' OR s.learner_id IN (SELECT value FROM json_each(?))) AND ${replaceableDailySql}
          AND NOT EXISTS(SELECT 1 FROM ai_jobs other WHERE other.learner_id=j.learner_id
            AND other.subject_id=j.subject_id AND other.learning_day=j.learning_day
            AND other.kind='plan' AND other.purpose='daily' AND other.trigger='scheduled' AND other.id<>j.id)))
        ORDER BY s.learner_id,s.weight DESC,s.id`,
     )
-    .bind(day, ...eligible.bindings)
+    .bind(day, ...eligible.bindings, JSON.stringify(cohort))
     .all<{ id: string; learner_id: string; prior_id: string | null; prior_key: string | null }>();
   // One notebook's failure (daily cap, D1 hiccup) must not stop the others.
   let failed = 0;

@@ -35,7 +35,7 @@ export async function requestLanguagePlan(db: EvidenceDb, env: QueueBindings & S
   const earlier = await readSkillSplitTarget(db,learner,subject,day);
   // Only test completion/calendar policy here. Source, audio, call readiness and minutes
   // are determined by the existing planner at lease/apply, not by the browser.
-  const lanes = await readLanguageLanes(db,learner,subject,day,languageSkill.options,earlier?.id,1);
+  const lanes = await readLanguageLanes(db,learner,subject,day,languageSkill.options,earlier?.id);
   if (!lanes.some(lane=>lane.available)) {
     const concurrent = await readLanguageDayPlan(db,learner,subject,day,callLocale);
     if (concurrent) return concurrent;

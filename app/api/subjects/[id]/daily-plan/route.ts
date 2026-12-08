@@ -20,7 +20,7 @@ async function respond(req: Request, context: Context, write: boolean) {
     const learningDay = berlinDay(now);
     if (await usesGoalDailyRequest(db,env,user.id,id,learningDay)) {
       const plan = await requestGoalDailyPlan(db,env,user.id,id,now,write);
-      return Response.json({plan,learningDay,nextCutoff:nextBerlinCutoff(learningDay)}, { headers: privateHeaders });
+      return Response.json({plan:plan?.status==='prepared' ? {...plan,status:'leased'} : plan,learningDay,nextCutoff:nextBerlinCutoff(learningDay)}, { headers: privateHeaders });
     }
     if (!write && !await dailyNotebookRequestScope(db, user.id, id)) throw new ApiError(404, 'Không tìm thấy sổ.');
     const plan = write ? await requestDailyNotebookPlan(db, env, user.id, id, now)

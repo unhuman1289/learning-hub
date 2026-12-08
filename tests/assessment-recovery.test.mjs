@@ -106,6 +106,34 @@ const jobCount = db => db.sqlite.prepare("SELECT count(*) AS n FROM ai_jobs WHER
 const work = (db, id) => db.sqlite.prepare('SELECT * FROM assessment_work WHERE submission_id=?').get(id);
 const plus = (date, seconds) => new Date(+date + seconds * 1000);
 
+for (const cohort of [false,true]) test(`authenticated whole-lesson POST reserves the correct Berlin writer (${cohort?'selected':'unselected'})`, async t=>{
+  const {db,tick,lesson,submit,reconcile}=await setup(t);
+  const choice=pack(db,lesson,{whole:true,count:1});
+  platform.env.GOAL_ASSIGNMENT_WRITER=JSON.stringify({fromDay:'2026-03-30',learnerIds:cohort?[learner]:['other-profile']});
+  t.after(()=>delete platform.env.GOAL_ASSIGNMENT_WRITER);
+  const before=tick(new Date('2026-03-29T21:59:59Z'));
+  const body=input({i1:{answer:choice.key.correct[0]}});
+  const first=await submit(body);
+  assert.equal(first.status,200,await first.clone().text());
+  const saved=(await first.json()).submission;
+  assert.equal(db.sqlite.prepare('SELECT created_at FROM submissions WHERE id=?').get(saved.id).created_at,before.toISOString());
+  const select=db.sqlite.prepare(`SELECT id,learner_id,ref_id,learning_day,assignment_protocol FROM ai_jobs
+    WHERE kind='plan' AND purpose='daily' AND subject_id=?`);
+  if (cohort) {
+    const [reserved]=select.all(subject);
+    assert.deepEqual({...reserved},{id:reserved.id,learner_id:learner,ref_id:lesson,learning_day:'2026-03-30',assignment_protocol:1});
+  } else {
+    assert.equal(select.get(subject)?.assignment_protocol,0);
+    assert.equal(select.get(subject)?.learning_day,'2026-03-30');
+  }
+  tick(new Date('2026-03-29T22:00:00Z'));
+  const replay=await submit(body);
+  assert.equal(replay.status,200);
+  assert.equal((await replay.json()).submission.id,saved.id);
+  assert.equal((await reconcile(body.clientSubmissionId)).status,200);
+  assert.equal(select.all(subject).length,1);
+});
+
 test('70-item legacy whole-lesson route loads only selected payload and keeps blank solution retries', async t => {
   const { db, lesson, submit, reconcile, sent } = await setup(t);
   const choice = pack(db, lesson, { whole: true, largeSelected: true });

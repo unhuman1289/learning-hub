@@ -66,9 +66,22 @@ export function journeySubjectEligibleSql(learner: string, subject: string, day:
       WHERE a.learner_id=${learner} AND a.subject_id=${subject} AND a.learning_day>=${day})`;
 }
 
+const laneUnfinished = (learner: string, subject: string, skill: string, day: string, cutoff: string) => `EXISTS(
+  SELECT 1 FROM language_assignments a LEFT JOIN learning_lessons l ON l.id=a.reader_lesson_id
+  WHERE a.id=(${laneLastAssignment(learner, subject, skill)})
+    AND (a.learning_day>=${day} OR (${hasCompletionGate} AND coalesce(l.completed_at,a.completed_at,'9999')>=${cutoff}))
+)`;
+
+/** Scheduled jobs can be queued when any lane is open. Transport readiness is checked in its lease. */
 export function languageSubjectEligibleSql(subject: string, day: string, cutoff: string) {
-  return `${subject}.sensitivity='normal' AND ${subject}.target_language IS NOT NULL
-    AND (${journeySubjectEligibleSql(subject+'.learner_id',subject+'.id',day,cutoff)})`;
+  const learner = subject+'.learner_id', id = subject+'.id';
+  return languageLaneEligibleSql(learner,id,day,cutoff);
+}
+
+export function languageLaneEligibleSql(learner: string,id: string,day: string,cutoff: string,earlier = 'NULL') {
+  return `NOT (${primaryBeforeLanguages(learner,id,day,cutoff,earlier)})
+    AND NOT (${journeyUnfinished(learner,id,day,cutoff)})
+    AND EXISTS(SELECT 1 FROM json_each('${skills}') k WHERE NOT (${laneUnfinished(learner,id,'k.value',day,cutoff)}))`;
 }
 
 /** Shared by lease read and the assertion in the eventual write batch. */

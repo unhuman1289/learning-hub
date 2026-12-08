@@ -67,7 +67,7 @@ export async function GET(req: Request, context: Context) {
       ]);
       return Response.json({ subject, book: { ...book, week: active ? {
         assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
-      } : null, speakingNotebook: user.id===learnerId && !!speakingNotebook, speakingAvailable: user.id===learnerId && !!speakingLocale }, languagePlan, requests, today,
+      } : null, speakingNotebook: user.id===learnerId && !!speakingNotebook, speakingAvailable: user.id===learnerId && !!speakingLocale }, languagePlan: assignmentPlan && !("skills" in assignmentPlan) ? null : languagePlan, requests, today,
         ...(goalWriter ? {assignmentPlan,goalWriter} : {}),
         canRequestDaily: scope?.eligible===1, dailyRequestBlocked: scope?.eligible===0,
         archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },

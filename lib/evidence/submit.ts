@@ -100,6 +100,7 @@ async function readSubmittedLesson(db: Db, learnerId: string, id: string) {
     submission: {
       ...submission,
       id: String(row.id),
+      created_at: String(row.created_at),
       draftRevision: Number(draft_revision),
       aiPending,
       assessmentState: submissionAssessmentState(results),
