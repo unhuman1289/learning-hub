@@ -57,11 +57,22 @@ for (const domain of [false,true]) test(`one notebook and saved reader for the $
   const withAudio=structuredClone(data);
   withAudio.subjects[0].primaryLesson.items[0].audio={lang:'de-DE',rate:0.8,maxPlays:2,transcript:'after_answer',
     lines:[{speaker:'a',text:'Fiktiver Hinweis für den Browsertest.'}]};
-  const mediaRejected=await call('/jobs/'+job.jobId+'/result?dryRun=1',{method:'POST',headers,data:withAudio});
+  const dryRun=async data=>{
+    const path='/jobs/'+job.jobId+'/result?dryRun=1';
+    const options={method:'POST',headers,data};
+    const response=await call(path,options);
+    if(response.status()!==503 || !(await response.text()).startsWith('Your worker restarted mid-request.')) return response;
+    const state=await call('/jobs/'+job.jobId);
+    expect(state.ok(),await state.text()).toBe(true);
+    expect(await state.json()).toMatchObject({status:'leased',resultHash:null,outcome:null});
+    console.log(`[${info.project.name}] Wrangler restarted during the dry run; verified the lease before replay.`);
+    return call(path,options);
+  };
+  const mediaRejected=await dryRun(withAudio);
   const mediaResponse=await mediaRejected.text();
   expect(mediaRejected.status(),mediaResponse).toBe(422);
   expect(JSON.parse(mediaResponse).errors.some(issue=>issue.code==='goal_audio')).toBe(true);
-  const dry = await call('/jobs/'+job.jobId+'/result?dryRun=1',{method:'POST',headers,data});
+  const dry=await dryRun(data);
   expect(dry.ok(),await dry.text()).toBe(true);
   const applied = await call('/jobs/'+job.jobId+'/result',{method:'POST',headers,data});
   expect(applied.ok(),await applied.text()).toBe(true);
