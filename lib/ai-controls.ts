@@ -18,6 +18,11 @@ export async function aiSubjectEnabled(db: EvidenceDb, env: AiControlBindings, s
   return !!row;
 }
 
+export function queuePlanSubject(db: EvidenceDb, subjectId: string) {
+  return db.prepare(`SELECT coalesce(c.tts_enabled,1) AS tts FROM subjects s
+    LEFT JOIN ai_subject_controls c ON c.subject_id=s.id WHERE s.id=?`).bind(subjectId).first<{tts:number}>();
+}
+
 export async function setAiControls(db: EvidenceDb, env: AiControlBindings, subjectId: string, values: {ttsEnabled: boolean}, actor: string) {
   void env;
   const now = new Date().toISOString(), value = Number(values.ttsEnabled);

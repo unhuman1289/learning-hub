@@ -12,7 +12,7 @@ import { ApiError } from '../lib/api-error.ts';
 import { failLeasedJob, heartbeat, leasedJob, leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { languageScenarioCapability, languagePlanCapability } from '../lib/contracts/language-plan.ts';
 import { isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
-import { aiSubjectEnabled, aiSubjects } from '../lib/ai-controls.ts';
+import { aiSubjectEnabled, aiSubjects, queuePlanSubject } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
 import { dispatchLinkedAssessment, openAiLeaseClientId } from '../lib/ai-jobs/assessment-recovery.ts';
 
@@ -88,7 +88,6 @@ export async function failExpiredOpenAiJobs(db: NonNullable<Cloudflare.Env['DB']
 
 export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorTurnId?: string; calibrationJobId?: string }>, env: Cloudflare.Env, getPrompt: (kind: string, purpose: string) => string, fetcher = fetch, tutorPrompt = '') {
   const { DB: db, OPENAI_API_KEY: apiKey, UPLOADS: bucket } = env;
-  const ttsSubjectIds = db && apiKey && bucket ? await aiSubjects(db, env, true) : [];
   for (const message of batch.messages) {
     const calibrationId = message.body?.calibrationJobId;
     if (calibrationId && /^cal_[0-9a-f-]{36}$/.test(calibrationId)) {
@@ -116,8 +115,12 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       continue;
     }
     const job = await readJob(db, id);
-    if (!job?.subject_id ||
-      !['queued', 'leased'].includes(job.status) || !await aiSubjectEnabled(db, env, job.subject_id)) {
+    if (!job?.subject_id || !['queued', 'leased'].includes(job.status)) {
+      message.ack();
+      continue;
+    }
+    const planSubject = job.kind === 'plan' && bucket && apiKey ? await queuePlanSubject(db,job.subject_id) : null;
+    if (!(job.kind === 'plan' && bucket && apiKey ? planSubject : await aiSubjectEnabled(db,env,job.subject_id))) {
       message.ack();
       continue;
     }
@@ -129,7 +132,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
     let stage = 'lease';
     let assessDiagnostic: string | null = null;
     try {
-      const tts = job.kind === 'plan' && ttsSubjectIds.includes(job.subject_id);
+      const tts = planSubject?.tts === 1;
       const [lease] = await leaseJobs(db, client, {
         kinds: [job.kind], subjectIds: [job.subject_id], jobId: id, max: 1,
         capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, 'vision', ...(tts ? ['tts'] : [])],
@@ -171,6 +174,11 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         }
       } });
       const snapshot = JSON.parse(active.context_snapshot!);
+      const ttsSubjectIds = job.kind === 'plan' && bucket
+        ? snapshot.subjects?.length === 1 && snapshot.subjects[0].subjectId === job.subject_id
+          ? tts ? [job.subject_id] : []
+          : await aiSubjects(db,env,true)
+        : [];
       const identity = await db.prepare('SELECT name FROM user WHERE id=?').bind(job.learner_id).first<{name:string}>();
       engine.privateNames = [job.learner_id, identity?.name].filter((name): name is string => !!name);
       const photos = (snapshot.attempts ?? []).flatMap((a: {attachments: {attachmentId: string; expired: boolean}[]}) => a.attachments);
