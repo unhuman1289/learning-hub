@@ -32,7 +32,7 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
   const task = briefing?.scenario;
   const language = task?.locale==="de-DE" ? "Tiếng Đức" : "Tiếng Trung";
   return <div className="lh-speaking-shell">
-    <RouteLink route={back} go={go} className="lh-text-button lh-back">{back.view==="book" ? "Về sổ" : "Về Bàn học"}</RouteLink>
+    <RouteLink route={back} go={go} className="lh-text-button lh-back">{back.view==="journey" ? "Về tình huống" : back.view==="book" ? "Về sổ" : "Về Bàn học"}</RouteLink>
     {!task ? error ? <p role="alert">{error} <button type="button" className={buttonClass("secondary")} onClick={()=>{setError("");setReload(value=>value+1);}}>Thử lại</button></p>
       : <p role="status">Đang mở bài Nói…</p> : <>
       <section className="lh-panel lh-sheet lh-call-brief">

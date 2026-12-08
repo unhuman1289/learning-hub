@@ -26,6 +26,7 @@ const AuthControls = lazy(() => import("../components/auth-controls"));
 const NotebookView = lazy(() => import("./hub/notebook-view").then(module => ({ default: module.NotebookView })));
 const LessonReader = lazy(() => import("./hub/lesson-v2/reader").then(module => ({ default: module.LessonReader })));
 const SubjectView = lazy(() => import("./hub/subject-view").then(module => ({ default: module.SubjectView })));
+const JourneyPage = lazy(() => import("./hub/journey").then(module => ({ default: module.JourneyPage })));
 const SpeakingBriefing = lazy(() => import("./hub/speaking").then(module => ({ default: module.SpeakingBriefing })));
 const AdminView = lazy(() => import("./hub/pages").then(module => ({ default: module.AdminView })));
 
@@ -126,9 +127,10 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
           />
         )}
         <Suspense fallback={<p role="status">Đang mở sổ…</p>}>
-          {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, viewingId, route.id, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} returnTo={studyOrigin} onLoaded={onLessonLoaded} onClosed={onLessonClosed}/>}
+          {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, viewingId, route.id, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} returnTo={route.journey ? {view:"journey",id:route.journey} : studyOrigin} onLoaded={onLessonLoaded} onClosed={onLessonClosed}/>}
+          {route.view === "journey" && <JourneyPage key={JSON.stringify([viewingId,route.id])} id={route.id} learner={viewingId} go={go} />}
           {route.view === "book" && <SubjectView ownerId={userId} drafts={draftValues} id={route.id} page={route.page} shelf={shelf} canEdit={canEditNotebook} canDelete={canOpenNotebook} canManage={isAdmin} go={go} returnTo={bookReturnTo} />}
-          {route.view === "speaking" && <SpeakingBriefing key={JSON.stringify([viewingId,route.id])} id={route.id} learner={viewingId} go={go} returnTo={studyOrigin} />}
+          {route.view === "speaking" && <SpeakingBriefing key={JSON.stringify([viewingId,route.id])} id={route.id} learner={viewingId} go={go} returnTo={route.journey ? {view:"journey",id:route.journey} : studyOrigin} />}
           {route.view === "practice-speaking" && <SpeakingBriefing key={JSON.stringify([viewingId,"topic",route.id])} id={route.id} learner={viewingId} topic go={go} returnTo={studyOrigin} />}
           {route.view === "notebook" && <NotebookView track={route.track} tab={route.tab} pageId={route.page} go={go} />}
         </Suspense>

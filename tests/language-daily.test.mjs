@@ -53,8 +53,10 @@ const readySpeaking = {
 };
 
 function setup(t, locale = 'de-DE') {
-  const db = memoryDb({through:"0049"});
+  const db = memoryDb({through:"0050"});
   t.after(()=>db.sqlite.close());
+  db.sqlite.exec(`CREATE TRIGGER fixture_baseline_language_queue AFTER INSERT ON ai_jobs
+    WHEN NEW.journey_version=1 BEGIN UPDATE ai_jobs SET journey_version=0 WHERE id=NEW.id; END;`);
   db.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").run(learner);
   db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')").run(learner);
   db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
@@ -265,7 +267,7 @@ test('rollback pauses new recall leases and drains saved preparations on a fresh
   const capabilities={...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices};
   const restore=async (source,at)=>{
     const snapshot=await createBackup(source,learner,at,'synthetic-rollback');
-    const fresh=memoryDb({through:'0049'});
+    const fresh=memoryDb({through:'0050'});
     t.after(()=>fresh.sqlite.close());
     // Account identities live outside the learning-data backup.
     fresh.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").run(learner);
@@ -303,7 +305,7 @@ test('rollback pauses new recall leases and drains saved preparations on a fresh
     db.sqlite.prepare("SELECT * FROM grades WHERE id='prior-grade'").get());
 
   await queueDaily(clean,{},now);
-  const pendingId=clean.sqlite.prepare('SELECT id FROM ai_jobs WHERE language_plan=1').get().id;
+  const pendingId=clean.sqlite.prepare('UPDATE ai_jobs SET journey_version=0 WHERE language_plan=1 RETURNING id').get().id;
   assert.deepEqual(blockedIds(clean),[]);
   const prepare=clean.prepare;
   const observed=[];

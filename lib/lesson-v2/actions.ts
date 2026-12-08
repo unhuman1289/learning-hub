@@ -155,7 +155,12 @@ export async function snooze(db: Db, learnerId: string, lessonId: string, now = 
 /** Completion is a learner action, independent of grades; uses the current server timestamp. */
 export async function completeLesson(db:EvidenceDb,learnerId:string,id:string,completed:boolean,expectedUpdated:string,now=new Date()){
  const stamp=now.toISOString();
- const write=db.prepare("UPDATE learning_lessons SET completed_at=CASE WHEN ?=1 THEN COALESCE(completed_at,?) ELSE NULL END,updated=? WHERE id=? AND user_id=? AND package_version IN ('2','3') AND updated=?").bind(completed?1:0,stamp,stamp,id,learnerId,expectedUpdated);
+ const write=db.prepare(`UPDATE learning_lessons AS l SET completed_at=CASE WHEN ?1=1 THEN COALESCE(completed_at,?2) ELSE NULL END,
+   updated=?2 WHERE l.id=?3 AND l.user_id=?4 AND l.package_version IN ('2','3') AND l.updated=?5
+   AND (?1=0 OR NOT EXISTS(SELECT 1 FROM language_assignments a JOIN language_journey_steps st ON st.assignment_id=a.id
+     WHERE a.reader_lesson_id=l.id) OR EXISTS(SELECT 1 FROM attempts att
+       WHERE att.lesson_id=l.id AND att.learner_id=l.user_id AND att.status<>'void'))`)
+   .bind(completed?1:0,stamp,id,learnerId,expectedUpdated);
  const [result]=await db.batch(completed?[write,roadmapProgressWrite(db,learnerId,id,now,'updated=?',[stamp])]:[write]) as {meta:{changes:number}}[];
  if(!result.meta.changes)throw new ApiError(409,'Bài đã đổi. Tải lại trước khi đánh dấu.');
  const row=await db.prepare('SELECT completed_at,updated,subject_id FROM learning_lessons WHERE id=? AND user_id=?').bind(id,learnerId).first<{completed_at:string|null;updated:string;subject_id:string|null}>();

@@ -7,7 +7,8 @@ import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { readSpeakingAssignment } from '../../../../lib/lesson-v2/language-assignments';
 import { env } from 'cloudflare:workers';
 import { assessesRescheduling } from '../../../../lib/speaking/contracts';
-import { readySpeakingLocale } from '../../../../lib/speaking/store';
+import { journeyCallDeferred } from '../../../../lib/lesson-v2/journey';
+import { canStartSpeaking,readySpeakingLocale } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
 const notFound = () => Response.json({ error: 'Không tìm thấy bài Nói.' }, { status: 404, headers: privateHeaders });
@@ -21,11 +22,14 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     if (!user) return Response.json({ error: 'Cần đăng nhập.' }, { status: 401, headers: privateHeaders });
     const learner = await resolveLearner(db,user,req,'read_work');
     if (learner instanceof Response) return learner;
-    const saved = await readSpeakingAssignment(db,learner,id,berlinDay());
+    const day = berlinDay();
+    const saved = await readSpeakingAssignment(db,learner,id,day);
     if (!saved) return notFound();
     const {id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,scenario} = saved;
     const callAvailable = !completedAt && user.id===learner &&
-      (await readySpeakingLocale(db,env,learner,subjectId))===scenario.locale;
+      (await readySpeakingLocale(db,env,learner,subjectId))===scenario.locale &&
+      !await journeyCallDeferred(db,learner,assignmentId) &&
+      (new URL(req.url).searchParams.get('preflight')!=='1' || await canStartSpeaking(db,env,learner,day));
     return Response.json({id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,callAvailable,assessmentAvailable:assessesRescheduling(scenario),scenario:{
       locale:scenario.locale,title:scenario.title,situation:scenario.situation,learnerRole:scenario.learnerRole,
       partnerRole:scenario.partnerRole,goal:scenario.goal,maxSeconds:scenario.maxSeconds,

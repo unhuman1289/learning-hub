@@ -84,7 +84,7 @@ export async function GET(req: Request, context: Context) {
     ).bind(learnerId,addDays(day,-13),day,id,id,learnerId).all<{ day: string; minutes: number }>();
     const adaptive = usesAdaptivePlan(id, subject.legacyTrack, env.ADAPTIVE_PILOT_SUBJECT_ID);
     const activity = adaptive ? (await db.prepare(
-      "SELECT DISTINCT a.day,a.lesson_id AS id,json_extract(l.payload,'$.title') AS title FROM attempts a JOIN learning_lessons l ON l.id=a.lesson_id WHERE a.learner_id=? AND a.subject_id=? AND a.day BETWEEN ? AND ? ORDER BY a.day,a.lesson_id LIMIT 150",
+      "SELECT DISTINCT a.day,coalesce(j.id,a.lesson_id) AS id,coalesce(j.title,json_extract(l.payload,'$.title')) AS title FROM attempts a JOIN learning_lessons l ON l.id=a.lesson_id LEFT JOIN language_assignments la ON la.reader_lesson_id=l.id LEFT JOIN language_journey_steps st ON st.assignment_id=la.id LEFT JOIN language_journeys j ON j.id=st.journey_id WHERE a.learner_id=? AND a.subject_id=? AND a.day BETWEEN ? AND ? ORDER BY a.day,id LIMIT 150",
     ).bind(learnerId,id,addDays(day,-13),day).all<{ day: string; id: string; title: string }>()).results ?? [] : [];
     const timeline = Array.from({length:14},(_,index) => {
       const date = addDays(day,index-13);

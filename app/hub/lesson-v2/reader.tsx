@@ -133,6 +133,7 @@ export function LessonReader({
   const positions = lessonPositions(lesson.items);
   const remember = session.verification ? undefined : (position: string) => saveLessonPosition(ownerId, learner, id, position, correction);
   const summaryIndex = lesson.items.length + 1;
+  const fromJourney = returnTo?.view==="journey";
   const initialItem = () => {
     if (lesson.completedAt || pending) return summaryIndex;
     const correctionOnly = correctionIndex >= 0 && !hasUnsubmittedWork;
@@ -149,7 +150,7 @@ export function LessonReader({
       const firstUnanswered = lesson.items.findIndex(item => !item.revealed.solutionSeen && !answered.has(item.id));
       return firstUnanswered >= 0 ? firstUnanswered + 1 : summaryIndex;
     }
-    return session.hadPrefetch && lesson.items.length ? 1 : 0;
+    return !fromJourney && session.hadPrefetch && lesson.items.length ? 1 : 0;
   };
   const canFinish = !readonly && (lesson.completedAt || (history.length > 0 && !hasUnsubmittedWork && !session.waitingForGrade));
   const reflection = !session.verification && !learner && lesson.completedAt
@@ -195,11 +196,11 @@ export function LessonReader({
           <h1 tabIndex={-1} data-lesson-heading className="font-print text-4xl leading-tight">{lesson.title}</h1>
           <p className="mt-3">{lesson.objective}</p>
           <p className={pencil}>{lesson.estMinutes ? `${lesson.estMinutes} phút · ` : ""}{lesson.why}</p>
-          {lesson.template === "reading" ? <LessonNotes lesson={lesson} formatText={formatText} /> : materials}
+          {lesson.template === "reading" || fromJourney ? <LessonNotes lesson={lesson} formatText={formatText} /> : materials}
         </>;
         if (index === summaryIndex && session.verification) return <h1 className="font-print text-4xl">Tổng kết bài</h1>;
         if (index === summaryIndex) return <>
-          <LessonSummary offlinePending={session.offline && pending} workError={comparison ? "" : workError} items={lesson.items} answers={answers} history={history} lessonId={id} subjectId={lesson.subjectId} learner={learner} waiting={session.waitingForGrade} pending={pending} readOnly={readonly} go={go}
+          <LessonSummary offlinePending={session.offline && pending} workError={comparison ? "" : workError} items={lesson.items} answers={answers} history={history} lessonId={id} subjectId={lesson.subjectId} learner={learner} waiting={session.waitingForGrade} pending={pending} readOnly={readonly} go={go} journeyRoute={returnTo?.view==="journey" ? returnTo : undefined}
             onQuestion={itemId => {
               const itemIndex = lesson.items.findIndex(item => item.id === itemId);
               if (itemIndex >= 0) jump(itemIndex + 1);

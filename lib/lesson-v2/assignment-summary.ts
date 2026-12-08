@@ -1,5 +1,6 @@
 import { notebookLanguageSql } from '../subjects/intent.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
+import { journeyStatesCtes,unlinkedReaderSql,unlinkedSpeakingSql } from './journey.ts';
 import { addDays } from '../learner-model/rules.ts';
 
 export const openCorrectionSql = `EXISTS(SELECT 1 FROM attempts a JOIN grades g ON g.id=a.current_grade_id
@@ -17,7 +18,14 @@ export async function readAssignmentSummaries(db: EvidenceDb, learner: string, d
   const weekStart = addDays(day,-weekOffset);
   const {results=[]} = await db.prepare(`WITH scope AS (
     SELECT ? AS learner,? AS day,? AS week_start,? AS subject
-  ), allocations AS (
+  ), journey_scope AS (
+    SELECT j.* FROM language_journeys j JOIN subjects s ON s.id=j.subject_id AND s.learner_id=j.learner_id
+    JOIN scope ON j.learner_id=scope.learner AND j.learning_day<=scope.day AND (scope.subject IS NULL OR j.subject_id=scope.subject)
+    WHERE s.status='active' AND (j.learning_day>=scope.week_start OR EXISTS(
+      SELECT 1 FROM language_journey_steps st JOIN language_assignments a ON a.id=st.assignment_id
+      JOIN learning_lessons l ON l.id=a.reader_lesson_id WHERE st.journey_id=j.id AND st.optional=0 AND l.completed_at IS NULL
+    ))
+  ), ${journeyStatesCtes}, allocations AS (
     SELECT l.subject_id,l.assigned_date,l.completed_at,CASE WHEN l.draft<>'{}' THEN l.id END AS draft_id,
       CASE
         WHEN l.completed_at IS NOT NULL THEN 'completed'
@@ -31,14 +39,17 @@ export async function readAssignmentSummaries(db: EvidenceDb, learner: string, d
       END AS state
     FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id
     JOIN scope ON l.user_id=scope.learner AND l.assigned_date<=scope.day AND (scope.subject IS NULL OR l.subject_id=scope.subject)
-    WHERE s.status='active' AND l.package_version IN ('2','3') AND (l.completed_at IS NULL OR l.assigned_date>=scope.week_start)
+    WHERE s.status='active' AND ${unlinkedReaderSql} AND l.package_version IN ('2','3') AND (l.completed_at IS NULL OR l.assigned_date>=scope.week_start)
     UNION ALL
     SELECT a.subject_id,a.learning_day,a.completed_at,NULL,CASE WHEN a.completed_at IS NULL THEN 'not_started' ELSE 'completed' END
     FROM language_assignments a JOIN subjects s ON s.id=a.subject_id AND s.learner_id=a.learner_id
     JOIN scope ON a.learner_id=scope.learner AND a.learning_day<=scope.day AND (scope.subject IS NULL OR a.subject_id=scope.subject)
-    WHERE a.skill='speak' AND s.status='active' AND (${notebookLanguageSql('s')}) IS NOT NULL
+    WHERE a.skill='speak' AND ${unlinkedSpeakingSql} AND s.status='active' AND (${notebookLanguageSql('s')}) IS NOT NULL
       AND (a.completed_at IS NOT NULL OR a.learning_day=scope.day OR json_extract(a.scenario,'$.assessmentVersion')=1)
       AND (a.completed_at IS NULL OR a.learning_day>=scope.week_start)
+    UNION ALL
+    SELECT j.subject_id,j.learning_day,summary.completed_at,NULL,summary.state
+    FROM journey_scope j JOIN journey_states summary ON summary.journey_id=j.id
   )
   SELECT subject_id AS subjectId,count(*) FILTER(WHERE state='not_started') AS notStarted,
     count(*) FILTER(WHERE state='in_progress') AS inProgress,count(*) FILTER(WHERE state='grading') AS grading,

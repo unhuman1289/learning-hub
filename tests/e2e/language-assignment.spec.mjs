@@ -39,10 +39,11 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   await expect(parents.nth(1)).not.toHaveAttribute('open','');
   await expect(page.locator('.lh-glass-dock')).toHaveCount(0);
   const lanes=page.getByRole('list',{name:'Bốn kỹ năng'});
-  await expect(lanes.getByText('Chưa có âm thanh')).toBeVisible();
+  await expect(lanes).toHaveCount(0);
+  await expect(page.getByText('Chưa có âm thanh')).toHaveCount(0);
   await expect(page.getByText('Tuần này · 0/2 bài đã xong')).toBeVisible();
   expect(reads.filter(url=>url.includes('view=completed')||url.includes('view=overview'))).toEqual([]);
-  await expect(page.getByText('Đã giao: Đọc.',{exact:true})).toBeVisible();
+  await expect(page.getByText('Hôm nay đã có bài.',{exact:true})).toBeVisible();
   await expect(parents.first().locator('details')).toHaveCount(0);
   const footer=await page.getByLabel('Xin bài và tự chọn').boundingBox();
   expect(footer.y+footer.height).toBeLessThanOrEqual(page.viewportSize().height);
@@ -173,7 +174,7 @@ for (const [initialDay,initialCutoff,followingDay,followingCutoff] of [
   expect(books).toBe(1);
   plan={...plan,status:'succeeded',skills:['read']};
   await page.clock.runFor(8_000);
-  await expect(page.getByText('Đã giao: Đọc.',{exact:true})).toBeVisible();
+  await expect(page.getByText('Hôm nay đã có bài.',{exact:true})).toBeVisible();
   await expect.poll(()=>books).toBe(2);
 
   day=followingDay;
@@ -240,7 +241,7 @@ test('slow pending plans recheck on return or online and refresh the book once w
   expect([books,polls]).toEqual([1,1]);
   plan={...plan,status:'succeeded',skills:['read']};
   await page.evaluate(()=>dispatchEvent(new Event('online')));
-  await expect(page.getByText('Đã giao: Đọc.',{exact:true})).toBeVisible();
+  await expect(page.getByText('Hôm nay đã có bài.',{exact:true})).toBeVisible();
   await expect.poll(()=>[books,polls]).toEqual([2,2]);
   await page.clock.fastForward(30_000);
   expect([books,polls]).toEqual([2,2]);

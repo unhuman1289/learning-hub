@@ -2,6 +2,8 @@ import type { z } from 'zod/v4';
 import type { speakingScenario } from '../contracts/language-plan.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 
+import { unlinkedSpeakingSql } from './journey.ts';
+
 type Scenario = z.infer<typeof speakingScenario>;
 
 const speakingAssignmentSql = `FROM language_assignments a
@@ -22,7 +24,7 @@ export async function readOpenSpeakingAssignments(db: EvidenceDb, learner: strin
     a.learning_day AS assignedDay,a.est_minutes AS minutes,json_extract(a.scenario,'$.title') AS title,
     json_extract(a.scenario,'$.locale') AS locale
     ${speakingAssignmentSql} AND s.status='active' AND a.completed_at IS NULL AND a.learning_day<=?
-    AND (a.learning_day=? OR json_extract(a.scenario,'$.assessmentVersion')=1)
+    AND ${unlinkedSpeakingSql} AND (a.learning_day=? OR json_extract(a.scenario,'$.assessmentVersion')=1)
     ${subject ? 'AND s.id=?' : ''}
     ORDER BY a.learning_day,a.id`).bind(learner,day,day,...(subject ? [subject] : [])).all<{
       id:string; subjectId:string; subjectTitle:string; assignedDay:string; minutes:number; title:string; weight:number; locale:string;

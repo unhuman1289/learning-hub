@@ -6,6 +6,8 @@ import { runLocalD1 } from '../../scripts/local-db.mjs';
 import { practiceTopic } from '../../lib/speaking/contracts.ts';
 import { berlinDay } from '../../lib/daily-policy.ts';
 
+import { appointmentStep,journeyBook,journeyId,readId,scenario,skillId,writeId } from '../fixtures/language-journey.mjs';
+
 const state = process.env.LEARNING_HUB_DEMO_STATE;
 if (!state?.startsWith('.wrangler/e2e-')) throw new Error('Expected an isolated local E2E database.');
 accessSync('dist/server/wrangler.json');
@@ -106,6 +108,84 @@ if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
       SELECT 'les_'||printf('%020x',1000000+i),'demo-adult','sub_88888888888888888888',
         json_object('title','Bài lưu thử '||i),'2025-09-10','2025-09-11T09:00:00Z','3','skill','review','extra','2025-09-11T09:00:00Z'
       FROM n;
+  `]);
+}
+if (process.env.E2E_JOURNEY === '1') {
+  const day = berlinDay();
+  const stamp = new Date().toISOString();
+  const learner = 'demo-adult';
+  const job = 'job_67676767676767676767';
+  const q = value => "'" + String(typeof value==='string' ? value : JSON.stringify(value)).replaceAll("'", "''") + "'";
+  const steps = [['read',readId,'la_67676767676767676761'],['write',writeId,'la_67676767676767676762']];
+  const receipt = {
+    subjectId:journeyBook,learningDay:day,reason:'Luyện đổi lịch hẹn.',
+    lanes:steps.map(([skill,readerLessonId,assignmentId])=>({
+      skill,status:'saved',reason:null,readerLessonId,assignmentId,
+      artifact:{scenario:null,itemIds:['i1'],audioRefs:[]},
+    })).concat([
+      {skill:'listen',status:'ineligible',reason:'audio_unavailable',readerLessonId:null,assignmentId:null},
+      {skill:'speak',status:'ineligible',reason:'call_unavailable',readerLessonId:null,assignmentId:null},
+    ]),
+    journey:{
+      id:journeyId,...scenario,locale:'de-DE',createdAt:stamp,
+      steps:steps.map(([skill,,assignmentId])=>({assignmentId,label:appointmentStep(skill).label,optional:false})),
+    },
+  };
+  const children = steps.map(([mode,id,assignment], ordinal)=>{
+    const step = appointmentStep(mode);
+    const item = step.lesson.items[0];
+    const lesson = mode==='read' ? {...step.lesson,sources:[{
+      title:'Thông báo giờ hẹn (dữ liệu thử)',url:'https://library.example.test/appointments',readScope:'full',
+      retrievedAt:stamp,publishedAt:null,
+    }]} : step.lesson;
+    return `
+      INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,origin_job_id,language_skill,est_minutes)
+        VALUES('${id}','${learner}','${journeyBook}',${q(lesson)},'${day}','${stamp}','3','${lesson.template}','new','primary','${job}','${mode}',5);
+      INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at)
+        VALUES('${id}','i1','${learner}','${journeyBook}','${lesson.stages[1].stage}','${item.activity}','${item.input}',${q([skillId])},1,
+          ${Number(!!item.key)},'${id}','plan',${q(item)},'${stamp}');
+      INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,reader_lesson_id,est_minutes,created_at)
+        VALUES('${assignment}','${learner}','${journeyBook}','${day}','${mode}','${job}','${id}',5,'${stamp}');
+      INSERT INTO language_journey_steps(journey_id,ordinal,assignment_id,label,optional)
+        VALUES('${journeyId}',${ordinal},'${assignment}',${q(step.label)},0);
+    `;
+  });
+  runLocalD1(['execute','learning-hub','--command',`
+    INSERT OR IGNORE INTO guardians(guardian_id,learner_id,created_by,created_at)
+      VALUES('demo-admin','demo-adult','synthetic-fixture','${stamp}');
+    INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
+      VALUES('${journeyBook}','${learner}','Tiếng Đức mỗi ngày','skill','active','language','de-DE','${learner}','${stamp}','${stamp}');
+    INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+      VALUES('${skillId}','${journeyBook}','${learner}','appointment','Đổi lịch hẹn','active','user','${stamp}','${stamp}');
+    INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,language_plan,journey_version,context_snapshot)
+      VALUES('${job}','plan','daily','scheduled','${learner}','${journeyBook}','${day}',40,'succeeded','synthetic-e2e-journey','${stamp}','${stamp}','2099',1,1,
+        ${q({languagePlan:{protocol:2,targetLanguage:'de-DE'}})});
+    INSERT INTO language_journeys(id,learner_id,subject_id,learning_day,job_id,title,situation,goal,locale,created_at)
+      VALUES('${journeyId}','${learner}','${journeyBook}','${day}','${job}',${q(scenario.title)},${q(scenario.situation)},${q(scenario.goal)},'de-DE','${stamp}');
+    ${children.join('')}
+    UPDATE ai_jobs SET outcome=${q({languagePlan:receipt})} WHERE id='${job}';
+    INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,language_plan,journey_version,context_snapshot)
+      SELECT 'job_68686868686868686868',kind,purpose,trigger,learner_id,subject_id,'2026-03-01',priority,status,
+        'synthetic-e2e-journey-archive',created_at,updated_at,expires_at,language_plan,journey_version,context_snapshot
+      FROM ai_jobs WHERE id='${job}';
+    INSERT INTO language_journeys(id,learner_id,subject_id,learning_day,job_id,title,situation,goal,locale,created_at)
+      VALUES('jour_68686868686868686868','${learner}','${journeyBook}','2026-03-01','job_68686868686868686868',
+        'Đổi giờ hẹn ở thư viện','Bạn cần đổi giờ hẹn ở thư viện.','Xác nhận lại giờ hẹn.','de-DE','2026-03-01T10:00:00Z');
+    INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,origin_job_id,language_skill,est_minutes,completed_at)
+      SELECT 'les_68686868686868686868',user_id,subject_id,payload,'2026-03-01','2026-03-01T10:00:00Z',
+        '3',template,'new','primary','job_68686868686868686868','read',5,'2026-03-01T10:00:00Z' FROM learning_lessons WHERE id='${readId}';
+    INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at)
+      SELECT 'les_68686868686868686868',item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,
+        difficulty,auto_gradable,prompt_hash,origin,payload,'2026-03-01T10:00:00Z' FROM lesson_items WHERE lesson_id='${readId}';
+    INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,reader_lesson_id,scenario,est_minutes,created_at)
+      VALUES
+        ('la_68686868686868686861','${learner}','${journeyBook}','2026-03-01','read','job_68686868686868686868',
+          'les_68686868686868686868',NULL,5,'2026-03-01T10:00:00Z'),
+        ('la_68686868686868686862','${learner}','${journeyBook}','2026-03-01','speak','job_68686868686868686868',
+          NULL,${q(practiceTopic('de-DE'))},5,'2026-03-01T10:00:00Z');
+    INSERT INTO language_journey_steps(journey_id,ordinal,assignment_id,label,optional)
+      VALUES ('jour_68686868686868686868',0,'la_68686868686868686861','Xác nhận ngày hẹn',0),
+        ('jour_68686868686868686868',1,'la_68686868686868686862','Xác nhận giờ qua cuộc gọi',1);
   `]);
 }
 // The fixture starts with several open lessons. Give the fake runner room for one more.

@@ -13,18 +13,24 @@ export type Route =
   | { view: "admin" }
   | { view: "notebook"; track: TrackId; tab: NotebookTab; page?: string }
   | { view: "book"; id: string; page?: BookPage }
-  | { view: "speaking"; id: string }
+  | { view: "journey"; id: string }
+  | { view: "speaking"; id: string; journey?: string }
   | { view: "practice-speaking"; id: string }
-  | { view: "lesson"; id: string; correction?: true };
+  | { view: "lesson"; id: string; correction?: true; journey?: string };
 
 const tabs: NotebookTab[] = ["bai", "muc-luc", "muc-tieu"];
 
 export function parseRoute(search: string): Route {
   const params = new URLSearchParams(search);
+  const scenario = params.get("tinhHuong");
+  const journey = scenario && /^jour_[a-f0-9]{20}$/.test(scenario) ? scenario : undefined;
   const v2=params.get("bai2");
-  if(v2&&/^les_[0-9a-f]{20}$/.test(v2))return params.get("xem") === "sua" ? { view: "lesson", id: v2, correction: true } : { view: "lesson", id: v2 };
+  if (v2 && /^les_[0-9a-f]{20}$/.test(v2)) return {
+    view:"lesson",id:v2,...(params.get("xem")==="sua" && {correction:true}),...(journey && {journey}),
+  };
   const speaking = params.get("noi");
-  if (speaking && /^la_[0-9a-f]{20}$/.test(speaking)) return { view: "speaking", id: speaking };
+  if (speaking && /^la_[0-9a-f]{20}$/.test(speaking)) return { view:"speaking",id:speaking,...(journey && {journey}) };
+  if (journey) return {view:"journey",id:journey};
   const practice = params.get("luyenNoi");
   if (practice && /^sub_[0-9a-f]{20}$/.test(practice)) return { view: "practice-speaking", id: practice };
   const legacyLesson = params.get("lesson");
@@ -54,6 +60,8 @@ export function routeHref(route: Route) {
     params.set("bai2", route.id);
     if (route.correction) params.set("xem", "sua");
   }
+  if (route.view === "journey") params.set("tinhHuong",route.id);
+  if ((route.view === "lesson" || route.view === "speaking") && route.journey) params.set("tinhHuong",route.journey);
   if (route.view === "shelf") params.set("trang", "tu-sach");
   if (route.view === "admin") params.set("trang", "quan-tri");
   if (route.view === "speaking") params.set("noi", route.id);

@@ -18,21 +18,22 @@ import { words } from "../words";
 import { SubmissionDate } from "./submission-date";
 import type { TodayItem } from "../../../lib/today";
 
-export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, readOnly, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, history, offlinePending, workError }: {
+export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, readOnly, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, history, offlinePending, workError, journeyRoute }: {
   lessonId: string; learner: string | null; waiting: boolean; pending: boolean; readOnly: boolean; progressKey?: string; onQuestion?: (id: string) => void;
-  items: ItemView[]; answers: DraftAnswers; history: SubmissionView[]; offlinePending: boolean; workError?: string;
+  items: ItemView[]; answers: DraftAnswers; history: SubmissionView[]; offlinePending: boolean; workError?: string; journeyRoute?: Extract<Route,{view:"journey"}>;
   completed?: boolean; justCompleted?: boolean; subjectId: string; go: (route: Route) => void; submission: ReactNode; finish: (primary: boolean) => ReactNode; children: ReactNode;
 }) {
   const [data, setData] = useState<LessonSummaryData | null>(null), [error, setError] = useState("");
   const [opening, setOpening] = useState(false);
   const [nextError, setNextError] = useState("");
   async function openNext() {
+    if (journeyRoute) { go(journeyRoute); return; }
     setOpening(true);
     setNextError("");
     try {
       const { items } = await apiJson<{ items: TodayItem[] }>("/api/today" + learnerQuery(learner));
-      const next = items.find(item => item.subjectId === subjectId && !item.speakingSuspended && (item.speakingId || item.lessonId && item.lessonId !== lessonId));
-      go(next?.speakingId ? {view:"speaking",id:next.speakingId} : next?.lessonId
+      const next = items.find(item => item.subjectId === subjectId && !item.speakingSuspended && ((item.journey && item.lessonId!==lessonId) || item.speakingId || item.lessonId && item.lessonId !== lessonId));
+      go(next?.journey ? {view:"journey",id:next.id} : next?.speakingId ? {view:"speaking",id:next.speakingId} : next?.lessonId
         ? { view: "lesson", id: next.lessonId, correction: next.category === "correction" ? true : undefined }
         : { view: "book", id: subjectId, page: "hom-nay" });
     } catch (cause) {
@@ -107,8 +108,8 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, 
         {correctNext && <button type="button" className={buttonClass("primary","lh-glass-control")} onClick={() => onQuestion?.(correctNext)}>
           Sửa bài<span className="sr-only"> · Làm lại {corrections.length} câu cần sửa</span>
         </button>}
-        {completed && <button type="button" disabled={opening} className={buttonClass(submission ? "secondary" : "primary","lh-glass-control")} onClick={() => void openNext()}>
-          {opening ? "Đang tìm bài…" : "Bài tiếp theo"}
+        {(completed || !!journeyRoute && !!history.length && !pending) && <button type="button" disabled={opening} className={buttonClass(submission || !completed ? "secondary" : "primary","lh-glass-control")} onClick={() => void openNext()}>
+          {journeyRoute ? "Tiếp tục tình huống" : opening ? "Đang tìm bài…" : "Bài tiếp theo"}
         </button>}
         {finish(!submission && !correctNext)}
       </div>

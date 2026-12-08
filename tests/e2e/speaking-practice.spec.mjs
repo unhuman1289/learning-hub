@@ -26,7 +26,8 @@ test('withdrawing call readiness after opening an assigned brief stops before mi
   await page.getByRole('checkbox').check();
   const start=page.getByRole('button',{name:'Bắt đầu gọi'});
   await expect(start).toBeEnabled();
-  await page.route('/api/speaking/'+assigned,route=>route.fulfill({json:{callAvailable:false}}));
+  await page.route(url=>url.pathname==='/api/speaking/'+assigned && url.searchParams.get('preflight')==='1',
+    route=>route.fulfill({json:{callAvailable:false}}));
   await start.tap();
   await expect(page.getByText('Cuộc gọi đang tạm tắt.',{exact:true})).toBeVisible();
   expect(await page.evaluate(()=>window.fixtureMicRequests)).toBe(0);

@@ -7,10 +7,10 @@ import { sha256Hex } from '../../hash.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { promptHash } from '../../lesson-v2/store.ts';
 import { validateLessonPackage } from '../../lesson-v2/validate.ts';
-import { practiceTopic } from '../../speaking/contracts.ts';
+import { assessesRescheduling, practiceTopic } from '../../speaking/contracts.ts';
 import { findPendingSpeakingCall, readySpeakingLocale, type SpeakingBindings } from '../../speaking/store.ts';
 import { itemPolicy } from '../../subjects/item-kinds.ts';
-import type { Job } from '../context/common.ts';
+import { canonical, type Job } from '../context/common.ts';
 import type { ValidationIssue } from './plan.ts';
 import { dueLanguageRecall, guardLanguageRecall } from '../language-recall.ts';
 import { DailyContextChanged } from '../daily-context.ts';
@@ -23,6 +23,7 @@ type Assignment = {
   minutes: number;
   itemIds: string[];
   audioRefs: [string, string, string][];
+  label?: string;
 };
 const speakingMinutes = 5;
 
@@ -46,6 +47,11 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
   const guards: ReturnType<EvidenceDb['prepare']>[] = [];
   const planned: Assignment[] = [];
   const language = context.languagePlan, plan = result.languagePlan, subject = context.subjects[0];
+  const journey = language?.protocol===2 && plan?.protocol===2 ? {context:language,plan} : null;
+  let journeyReceipt: {
+    id: string; title: string; situation: string; goal: string; locale: string; createdAt: string;
+    steps: { assignmentId: string; label: string; optional: boolean }[];
+  } | null = null;
   let speakingWithdrawn = false;
   const issue = (path: string, code: string, message: string) => errors.push({path,code,message});
   const remainingMinutes = () => (language?.maxMinutes ?? 0) - planned.reduce((sum, entry) => sum + entry.minutes, 0);
@@ -71,9 +77,11 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
         };
       }),
       reason: plan?.reason ?? '',
+      ...(job.journey_version===1 && {journey:journeyReceipt}),
     },
   });
   if (!language || !plan || !subject || job.purpose !== 'daily' || job.language_plan !== 1 ||
+      language.protocol !== (job.journey_version===1 ? 2 : 1) || plan.protocol !== language.protocol ||
       context.subjects.length !== 1 || subject.subjectId !== job.subject_id || plan.subjectId !== language.subjectId ||
       subject.revision !== plan.expectedRevision || result.subjects.length || result.explorations.length) {
     issue('/languagePlan','language_protocol','Lượt này chỉ giao bài theo kỹ năng cho đúng sổ trong ngữ cảnh.');
@@ -82,6 +90,40 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
   if (new Set(plan.assignments.map(entry=>entry.skill)).size !== plan.assignments.length) {
     issue('/languagePlan/assignments','language_lane','Mỗi kỹ năng chỉ nhận một bài.');
     return ready();
+  }
+  if (journey) {
+    const {priority,speakingTopic} = journey.context;
+    const {scenario,assignments} = journey.plan;
+    const readers = assignments.filter(entry=>entry.type==='reader');
+    const call = assignments.find(entry=>entry.type==='call');
+    const anchor = readers[0]?.anchor;
+    const normalize = (text:string) => text.normalize('NFKC').toLocaleLowerCase().replace(/\s+/g,' ');
+    const mentions = (text:string, phrase:string) => normalize(text).includes(normalize(phrase));
+    const validScenario = priority && scenario && anchor &&
+      assignments[0]?.skill===priority && mentions(scenario.situation,anchor) &&
+      !containsContactDetails(Object.values(scenario).join(' ')) &&
+      !containsPossibleClinicalIdentifier(Object.values(scenario).join(' '),'clinical');
+    if (priority ? !validScenario : !!scenario || assignments.length>0 || !journey.plan.reason) {
+      issue('/languagePlan','journey_core','Bài cần một tình huống chung và bước chính do sổ chọn.');
+      return ready();
+    }
+    if (speakingTopic && priority && (!call || !scenario ||
+        (scenario.title!==speakingTopic.title || scenario.goal!==speakingTopic.goal || !scenario.situation.startsWith(speakingTopic.situation)) || canonical(call.scenario)!==canonical(speakingTopic) ||
+        !assessesRescheduling(speakingTopic) || assignments.at(-1)!==call) || !speakingTopic && !!call) {
+      issue('/languagePlan','language_scenario','Bước nói tùy chọn phải nối tiếp đúng tình huống đã được cấp.');
+      return ready();
+    }
+    for (const [index,entry] of readers.entries()) {
+      const firstActivity = entry.lesson.stages.findIndex(stage=>stage.itemIds.length);
+      const materialStage = entry.lesson.template==='reading' ? 'read' : 'sheet';
+      const hasMaterial = entry.lesson.stages.slice(0,firstActivity).some(stage=>stage.stage===materialStage);
+      const material = entry.lesson.sections.map(section=>section.text).join(' ') + ' ' +
+        (entry.lesson.sheet?.examples.filter(example=>example.correct).map(example=>example.text).join(' ') ?? '');
+      if (!anchor || normalize(entry.anchor)!==normalize(anchor) || !hasMaterial || !mentions(material,anchor) ||
+        !entry.lesson.items.some(item=>item.id!==entry.recallItemId && mentions(item.prompt+' '+(item.instructions ?? ''),anchor))) {
+        issue('/languagePlan/assignments/'+index,'journey_continuity','Cho xem ví dụ hoặc ngữ liệu trước khi làm và dùng lại cùng chi tiết tình huống.');
+      }
+    }
   }
   // The snapshot authorizes what the runner could propose. Current readiness controls what we deliver.
   if (language.speakingLocale && language.lanes.some(lane=>lane.skill==='speak' && lane.available)) {
@@ -107,14 +149,15 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       if (speakingWithdrawn) continue;
       // A completion rubric is tied to a server-defined activity, while the planner selects when Speak is useful.
       const setting=Number.parseInt(id.at(-1)!,16)%2 ? 'community' : 'library';
-      const scenario=practiceTopic(language.speakingLocale,setting);
-      planned.push({id,skill:entry.skill,readerId:null,scenario:JSON.stringify(scenario),minutes:speakingMinutes,itemIds:[],audioRefs:[]});
+      const scenario=journey?.context.speakingTopic ?? practiceTopic(language.speakingLocale,setting);
+      planned.push({id,skill:entry.skill,readerId:null,scenario:JSON.stringify(scenario),minutes:speakingMinutes,itemIds:[],audioRefs:[],label:journey?.plan.assignments[index]?.label});
       continue;
     }
     let lesson = entry.lesson;
     if (lesson.kind !== 'new') issue(path+'/lesson/kind','language_lane','Bài chính mới cần đúng loại bài.');
-    if (lesson.items.length<3 || lesson.items.length>10)
-      issue(path+'/lesson/items','size_limit','Mỗi bài theo kỹ năng có từ 3 đến 10 câu.');
+    const [minItems,maxItems] = journey ? [1,3] : [3,10];
+    if (lesson.items.length<minItems || lesson.items.length>maxItems)
+      issue(path+'/lesson/items','size_limit',`Mỗi bước có từ ${minItems} đến ${maxItems} câu.`);
     if (entry.skill === 'read') {
       const ids = new Set(entry.sourceIds ?? []);
       const sources = language.readingSources.filter(source=>ids.has(source.id));
@@ -189,7 +232,7 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
     }
     const itemIds = validated.items.map(item=>item.id);
     const audioRefs: Assignment['audioRefs'] = [...audio.assets].map(([itemId,asset])=>[itemId,asset.hashF,asset.hashM]);
-    planned.push({id,skill:entry.skill,readerId,scenario:null,minutes:validated.estMinutes,itemIds,audioRefs});
+    planned.push({id,skill:entry.skill,readerId,scenario:null,minutes:validated.estMinutes,itemIds,audioRefs,label:journey?.plan.assignments[index]?.label});
     statements.push(db.prepare(`INSERT INTO learning_lessons
       (id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,reason,reason_refs,est_minutes,origin_job_id,language_skill)
       SELECT ?,?,?,?,?,?,'3',?,?, 'primary',?,?,?,?,? WHERE ${gate}`)
@@ -254,5 +297,29 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
     WHERE ${gate}`)
     .bind(token+':language-assignment',job.id,job.learner_id,subject.subjectId,job.learning_day,planned.length,job.id,planned.filter(entry=>entry.readerId).length,payload,
       job.id,job.learner_id,subject.subjectId,job.learning_day,job.id,token));
+  if (journey?.plan.scenario && planned.length && errors.length===0) {
+    const id = 'jour_' + (await sha256Hex(job.id)).slice(0,20);
+    const {title,situation,goal} = journey.plan.scenario;
+    const steps = planned.map(entry=>({assignmentId:entry.id,label:entry.label!,optional:entry.skill==='speak'}));
+    journeyReceipt = {id,title,situation,goal,locale:language.targetLanguage,createdAt:stamp,steps};
+    statements.push(
+      db.prepare(`INSERT INTO language_journeys(id,learner_id,subject_id,learning_day,job_id,title,situation,goal,locale,created_at)
+        SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${gate}`)
+        .bind(id,job.learner_id,subject.subjectId,job.learning_day,job.id,title,situation,goal,language.targetLanguage,stamp,job.id,token),
+      db.prepare(`INSERT INTO language_journey_steps(journey_id,ordinal,assignment_id,label,optional)
+        SELECT ?,key,json_extract(value,'$.assignmentId'),json_extract(value,'$.label'),json_extract(value,'$.optional')
+        FROM json_each(?) WHERE ${gate}`).bind(id,JSON.stringify(steps),job.id,token),
+      db.prepare(`INSERT INTO ai_apply_guards(token,valid) SELECT ?,
+        EXISTS(SELECT 1 FROM language_journeys WHERE id=? AND job_id=? AND title=? AND situation=? AND goal=? AND locale=? AND created_at=?)
+        AND (SELECT count(*) FROM language_journey_steps WHERE journey_id=?)=?
+        AND EXISTS(SELECT 1 FROM language_journey_steps WHERE journey_id=? AND ordinal=0 AND optional=0)
+        AND NOT EXISTS(SELECT 1 FROM json_each(?) expected WHERE NOT EXISTS(
+          SELECT 1 FROM language_journey_steps st WHERE st.journey_id=? AND st.ordinal=expected.key
+            AND st.assignment_id=json_extract(expected.value,'$.assignmentId') AND st.label=json_extract(expected.value,'$.label')
+            AND st.optional=json_extract(expected.value,'$.optional') AND st.revision=0 AND st.deferred_at IS NULL
+        )) WHERE ${gate}`).bind(token+':journey',id,job.id,title,situation,goal,language.targetLanguage,stamp,
+          id,steps.length,id,JSON.stringify(steps),id,job.id,token),
+    );
+  }
   return ready();
 }

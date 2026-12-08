@@ -9,6 +9,7 @@ export type Job = {
   adaptive?: number;
   dedupe_key?:string;
   language_plan?: number;
+  journey_version?: number;
   runner?: string | null;
   id: string;
   kind: 'plan' | 'assess';

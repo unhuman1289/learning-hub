@@ -1,3 +1,4 @@
+import { journeyStatesCtes,unlinkedReaderSql } from './lesson-v2/journey.ts';
 import type { EvidenceDb } from "./evidence/submit.ts";
 import { berlinDay } from "./daily-policy.ts";
 import { capitalize, tutorAddress, tutorGreeting, type TutorAddress } from "./tutor/address.ts";
@@ -23,11 +24,18 @@ export async function readGreetingFacts(db: EvidenceDb, learner: string, now: Da
       AND a.attempt_no=1 AND a.support='none' AND a.status='graded'
       AND g.result IN ('correct','partial','incorrect') GROUP BY recent`)
       .bind(week, learner, fortnight, day, subject, subject).all<{ recent: number; total: number; correct: number }>(),
-    db.prepare(`SELECT l.completed_at, l.snoozed_until, s.title FROM learning_lessons l
+    db.prepare(`WITH journey_scope AS (
+      SELECT j.* FROM language_journeys j JOIN subjects s ON s.id=j.subject_id AND s.learner_id=j.learner_id
+      WHERE j.learner_id=?1 AND s.status='active' AND (?2 IS NULL OR s.id=?2)
+    ), ${journeyStatesCtes}
+      SELECT l.completed_at, l.snoozed_until, s.title,0 AS core_done FROM learning_lessons l
       JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id
-      WHERE l.user_id=? AND s.status='active' AND l.package_version IN ('2','3') AND (? IS NULL OR s.id=?)
-      AND (l.completed_at IS NULL OR l.completed_at>=?) ORDER BY s.title, l.id`)
-      .bind(learner, subject, subject, dayAt(week, -1)).all<{ completed_at: string | null; snoozed_until: string | null; title: string }>(),
+      WHERE l.user_id=?1 AND s.status='active' AND l.package_version IN ('2','3') AND (?2 IS NULL OR s.id=?2)
+      AND ${unlinkedReaderSql} AND (l.completed_at IS NULL OR l.completed_at>=?3)
+      UNION ALL SELECT summary.completed_at,NULL,s.title,summary.core_completed_at IS NOT NULL
+      FROM journey_scope j JOIN subjects s ON s.id=j.subject_id JOIN journey_states summary ON summary.journey_id=j.id
+      WHERE summary.core_completed_at IS NULL OR summary.core_completed_at>=?3`)
+      .bind(learner, subject, dayAt(week, -1)).all<{ completed_at: string | null; snoozed_until: string | null; title: string; core_done:number }>(),
     db.prepare(`SELECT st.mastery, st.next_review_day, st.last_independent_at, sk.name
       FROM skill_states st JOIN subjects s ON s.id=st.subject_id AND s.learner_id=st.learner_id
       JOIN skills sk ON sk.id=st.skill_id
@@ -44,7 +52,7 @@ export async function readGreetingFacts(db: EvidenceDb, learner: string, now: Da
   }
   const lastDay = study.results?.[0]?.day;
   const done = (lessons.results ?? []).filter((row) => row.completed_at && berlinDay(new Date(row.completed_at)) >= week);
-  const open = (lessons.results ?? []).filter(row => !row.completed_at && (!row.snoozed_until || row.snoozed_until <= day));
+  const open = (lessons.results ?? []).filter(row => !row.core_done && !row.completed_at && (!row.snoozed_until || row.snoozed_until <= day));
   const titles = new Set(done.map((row) => row.title));
   const firstTry = (recent: number) => grades.results?.find((row) => row.recent === recent) ?? { correct: 0, total: 0 };
   return {

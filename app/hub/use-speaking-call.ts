@@ -245,21 +245,22 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     intent.current ??= crypto.randomUUID();
     if (operation.current!==turn) return;
     if (document.hidden) {setPhase(reconnect ? "network" : "ready");return;}
-    if (assignmentId && !reconnect) {
-      try {
-        const brief = await apiJson<{callAvailable:boolean}>("/api/speaking/"+assignmentId);
-        if (operation.current!==turn) return;
-        if (!brief.callAvailable || document.hidden) {
-          setPhase("ready");
-          if (!brief.callAvailable) setError(speakingUnavailable + ".");
-          return;
-        }
-      } catch (cause) {
-        if (operation.current!==turn) return;
-        setPhase("ready");
-        setError((cause as Error).message);
+    const preflightUrl = reconnect ? last && callUrl+"/"+last.id+"?preflight=1"
+      : assignmentId ? "/api/speaking/"+assignmentId+"?preflight=1"
+      : "/api/speaking/topic?subject="+subjectId+"&preflight=1";
+    try {
+      const brief = preflightUrl ? await apiJson<{callAvailable:boolean}>(preflightUrl) : null;
+      if (operation.current!==turn) return;
+      if (!brief?.callAvailable || document.hidden) {
+        setPhase(reconnect ? "network" : "ready");
+        if (!brief?.callAvailable) setError(speakingUnavailable + ".");
         return;
       }
+    } catch (cause) {
+      if (operation.current!==turn) return;
+      setPhase(reconnect ? "network" : "ready");
+      setError((cause as Error).message);
+      return;
     }
     let media:MediaStream;
     try {

@@ -1,9 +1,10 @@
+import { env } from 'cloudflare:workers';
 import { storage } from '../../../../../db/storage';
 import { getHubUser } from '../../../../../lib/auth/session';
 import { ApiError, apiFailure } from '../../../../../lib/api-error';
 import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
 import { speakingAction, speakingCallId } from '../../../../../lib/speaking/contracts';
-import { readCall } from '../../../../../lib/speaking/store';
+import { canReconnectSpeaking,readCall } from '../../../../../lib/speaking/store';
 import { readSpeakingResult, saveSpeakingResult } from '../../../../../lib/speaking/results';
 import { parseSpeakingRequest, speakRoom } from '../../../../../lib/speaking/http';
 import { type SpeakingEvidence } from '../../../../../lib/speaking/evidence';
@@ -26,10 +27,14 @@ async function ownedCall({db,user,id}:Awaited<ReturnType<typeof callOwner>>) {
   return {db,user,call};
 }
 
-export async function GET(_request:Request,context:Context) {
+export async function GET(request:Request,context:Context) {
   try {
     const owner=await callOwner(context);
     const {id,db,user}=owner;
+    if (new URL(request.url).searchParams.get('preflight')==='1') {
+      const {call}=await ownedCall(owner);
+      return Response.json({callAvailable:await canReconnectSpeaking(db,env,call,Date.now())},{headers:privateHeaders});
+    }
     const saved=await readSpeakingResult(db,user.id,id);
     if (saved) return Response.json({id,phase:'closed',result:saved},{headers:privateHeaders});
     const {call}=await ownedCall(owner);
@@ -43,7 +48,10 @@ export async function POST(request:Request,context:Context) {
   try {
     const command=await parseSpeakingRequest(request,speakingAction);
     const {db,user,call}=await ownedCall(await callOwner(context));
-    if (command.action==='reconnect') return await speakRoom(user.id,call.id,'reconnect',{generation:command.generation,offer:command.offer});
+    if (command.action==='reconnect') {
+      if (!await canReconnectSpeaking(db,env,call,Date.now())) throw new ApiError(409,'Cuộc gọi không còn mở để kết nối lại.');
+      return await speakRoom(user.id,call.id,'reconnect',{generation:command.generation,offer:command.offer});
+    }
     if (command.action==='playback') return await speakRoom(user.id,call.id,'playback',{generation:command.generation,fromMs:command.fromMs,toMs:command.toMs});
     if (command.action==='captions') return await speakRoom(user.id,call.id,'captions',{generation:command.generation});
     if (command.action==='end') return await speakRoom(user.id,call.id,'end',{playback:command.playback});

@@ -122,3 +122,18 @@ export const disputes = sqliteTable('disputes', {
  recheckRequested:integer('recheck_requested').notNull().default(0),status:text('status').notNull().default('open'),resolutionGradeId:text('resolution_grade_id').references(()=>grades.id),
  resolvedBy:text('resolved_by'),resolutionNote:text('resolution_note'),createdAt:text('created_at').notNull(),resolvedAt:text('resolved_at'),
 });
+
+export const languageJourneys = sqliteTable('language_journeys', {
+  id:text('id').primaryKey().notNull(),learnerId:text('learner_id').notNull(),
+  subjectId:text('subject_id').notNull().references(()=>subjects.id),
+  learningDay:text('learning_day').notNull(),jobId:text('job_id').notNull().unique(),
+  title:text('title').notNull(),situation:text('situation').notNull(),goal:text('goal').notNull(),
+  locale:text('locale').notNull(),createdAt:text('created_at').notNull(),
+},table=>[uniqueIndex('language_journeys_day').on(table.learnerId,table.subjectId,table.learningDay)]);
+
+export const languageJourneySteps = sqliteTable('language_journey_steps', {
+  journeyId:text('journey_id').notNull().references(()=>languageJourneys.id,{onDelete:'cascade'}),
+  ordinal:integer('ordinal').notNull(),assignmentId:text('assignment_id').notNull().unique(),
+  label:text('label').notNull(),optional:integer('optional',{mode:'boolean'}).notNull(),
+  deferredAt:text('deferred_at'),revision:integer('revision').notNull().default(0),
+},table=>[primaryKey({columns:[table.journeyId,table.ordinal]})]);

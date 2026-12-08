@@ -47,8 +47,9 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
   const languagePlan = plan && "skills" in plan ? plan : null;
   const actions = rankedActions(items.filter(item=>!languagePlan?.unavailableIds.includes(item.id)), ownerId, shelf.learner, drafts);
   const practice = () => document.getElementById("notebook-today")?.scrollIntoView({ block: "start" });
-  const skillLanes = subject.learningPurpose === "language";
+  const language = subject.learningPurpose === "language";
   const canRequest = !!data && !shelf.offline && !shelf.learner && subject.status === "active" && !book.setup;
+  const waitingForJourney = language && items.some(item=>item.journey?.status != null);
   const showPath = page === "tien-do";
   return <Book id={id} title={subject.title} page={page} go={go} returnTo={returnTo} paged compactNotebook>
     <article className="lh-notebook-page">
@@ -67,11 +68,11 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
           <summary className="lh-editorial-section" onClick={event => {event.preventDefault();panels.setOpen("work",!workOpen);}}>
             Bài học<SketchIcon name="chevron" size={17} /></summary>
           {workOpen && <>
-            <NotebookToday subject={subject} book={book} actions={actions} language={skillLanes} showingReview={page === "tien-do"}
+            <NotebookToday subject={subject} book={book} actions={actions} language={language} showingReview={page === "tien-do"}
               learner={shelf.learner} go={go} refresh={refresh} onSnoozed={shelf.hideLesson} languagePlan={languagePlan} offline={!data || shelf.offline} />
             {canRequest && <div className="lh-folio-requests" aria-label="Xin bài và tự chọn">
               <NotebookRequests subject={subject} book={book} plan={plan} slow={slow} canRequestDaily={!!data?.canRequestDaily}
-                dailyRequestBlocked={!!data?.dailyRequestBlocked} onPlan={acceptPlan} requests={requests} go={go} refresh={refresh} />
+                dailyRequestBlocked={waitingForJourney || !!data?.dailyRequestBlocked} onPlan={acceptPlan} requests={requests} go={go} refresh={refresh} />
             </div>}
           </>}
         </details>

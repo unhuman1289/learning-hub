@@ -44,7 +44,7 @@ export function TodayBoard({ go, actions, loading, preparing, summaries, subject
                 <strong>{title}</strong>
                 <span id={`desk-detail-${id}`}>
                 {state && <small role={job ? "status" : undefined}>{state}</small>}
-                {summary && <AssignmentCounts summary={summary} />}
+                {action?.item.journey ? <small>{action.item.title} · {action.item.reason}</small> : summary && <AssignmentCounts summary={summary} />}
                 </span>
               </span>
               {!action && <span className="lh-row-next ml-auto" aria-hidden="true">›</span>}

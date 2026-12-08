@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { apiJson } from "../api";
-import { languageSkillLabels } from "../language-labels";
 import { buttonClass } from "../ui";
 import type { Plan, PlanStatus } from "./use-book";
 import { speakingUnavailable } from "../../../lib/speaking/contracts";
@@ -25,8 +24,8 @@ export function NotebookPlanRequest({ subjectId, plan, language, slow, blocked, 
     } finally { setBusy(false); }
   }
   const status = pending ? (slow ? "Đang soạn lâu hơn thường lệ." : "Đang soạn bài…")
-    : plan && "skills" in plan && plan.skills.length
-      ? "Đã giao: " + plan.skills.map(skill => languageSkillLabels[skill]).join(", ") + "."
+    : plan && "skills" in plan && (plan.journeyId || plan.skills.length)
+      ? "Hôm nay đã có bài."
       : plan && "lessonIds" in plan && plan.lessonIds.length ? "Hôm nay đã có bài."
         : suspended ? speakingUnavailable + "." : plan ? "Lượt hôm nay chưa lưu được bài." : blocked ? "Chưa đến lượt giao bài chính mới." : "";
   return <div>

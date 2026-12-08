@@ -3,8 +3,8 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { ApiError } from '../api-error.ts';
-import { dailySubjectEligibleSql, primaryBlocksDailySql, wholeLessonSubmissionSql } from './daily-eligibility.ts';
-import { languageRequestSubjectSql, languageSubjectEligibleSql, skillSplitKeySuffix } from './language-eligibility.ts';
+import { activeDailySubjectSql, dailyGeneralSubjectEligibleSql, dailySubjectEligibleSql, primaryBlocksDailySql, wholeLessonSubmissionSql } from './daily-eligibility.ts';
+import { journeySubjectEligibleSql, languageRequestSubjectSql, skillSplitKeySuffix } from './language-eligibility.ts';
 import { usesAdaptivePlan } from '../subjects/sql.ts';
 
 const initialSubjectEligibleSql = `s.status='setup' AND s.legacy_track IS NULL AND s.system_kind IS NULL AND u.status='active'
@@ -136,12 +136,15 @@ export async function enqueue(
     expires = input.purpose === 'daily' ? cutoffFor(addDays(day, 1)) : new Date(now.getTime() + 36 * 3600000).toISOString();
   const scheduledGuard = input.scheduledDaily === undefined ? '' : `
     AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
-      WHERE s.id=? AND s.learner_id=? AND ${dailySubjectEligibleSql})
-    AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=? AND j.subject_id=?
-      AND j.learning_day=? AND ${scheduledPlanSql} AND (j.id IS NOT ? OR NOT (${replaceableDailySql})))`;
+      WHERE s.id=? AND s.learner_id=? AND ${languagePlan
+        ? `${activeDailySubjectSql} AND ${languageRequestSubjectSql}` : dailyGeneralSubjectEligibleSql})
+    ${languagePlan ? '' : `AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=? AND j.subject_id=?
+      AND j.learning_day=? AND ${scheduledPlanSql} AND (j.id IS NOT ? OR NOT (${replaceableDailySql})))`}`;
   const scheduledBindings = input.scheduledDaily === undefined ? [] : [
-    input.subjectId, input.learnerId, bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '', day, cutoffFor(day),
-    input.learnerId, input.subjectId, day, input.scheduledDaily?.id ?? null,
+    input.subjectId, input.learnerId,
+    ...(languagePlan ? [] : [
+      bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '',day,cutoffFor(day),input.learnerId,input.subjectId,day,input.scheduledDaily?.id ?? null,
+    ]),
   ];
   const openingEligible = input.openingNotebook ? `SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
     WHERE s.id=? AND s.learner_id=? AND ${initialSubjectEligibleSql}` : '';
@@ -149,18 +152,29 @@ export async function enqueue(
   const explicitGuard = input.explicitLanguageRequest ? ` AND EXISTS(
     SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
     WHERE s.id=? AND s.learner_id=? AND s.status='active' AND ${languageRequestSubjectSql})` : '';
+  const journeyGuard = languagePlan ? ` AND EXISTS(
+    SELECT 1 FROM (SELECT ? AS learner,? AS subject,? AS day,? AS cutoff,? AS earlier) cfg
+    WHERE ${journeySubjectEligibleSql('cfg.learner','cfg.subject','cfg.day','cfg.cutoff','cfg.earlier')})` : '';
+  const journeyBindings = languagePlan ? [input.learnerId,input.subjectId,day,cutoffFor(day),input.skillSplitPrimary ?? null] : [];
+  const preparedGuard = input.submittedPrimaryId ? ` AND EXISTS(
+    SELECT 1 FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id
+    JOIN user u ON u.id=l.user_id WHERE l.id=? AND l.user_id=? AND l.subject_id=?
+      AND l.slot='primary' AND (${wholeLessonSubmissionSql})<?
+      AND s.legacy_track IS NULL AND s.status='active' AND s.system_kind IS NOT 'explore' AND u.status='active'
+      AND ${languagePlan ? "s.learning_purpose='language' AND s.sensitivity='normal'" : `s.learning_purpose IS NOT 'language'
+        AND NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.user_id=s.learner_id AND l.subject_id=s.id
+          AND l.slot='primary' AND (${primaryBlocksDailySql(true)}))`})` : '';
+  const preparedBindings = input.submittedPrimaryId ? [
+    input.submittedPrimaryId,input.learnerId,input.subjectId,cutoffFor(day),...(languagePlan ? [] : [day,cutoffFor(day)]),
+  ] : [];
   const explicitBindings = input.explicitLanguageRequest ? [input.subjectId,input.learnerId] : [];
   // Bound both system and per-learner budgets in SQL to prevent concurrent requests exceeding caps.
   const result = await db
     .prepare(
-      `INSERT OR IGNORE INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,needs_vision,adaptive,language_plan)
- SELECT ?,?,?,CASE WHEN ?='on_demand' AND (SELECT count(*) FROM ai_jobs WHERE learner_id=? AND learning_day=? AND purpose=? AND trigger='on_demand')>=? THEN 'deferred' ELSE ? END,?,?,?,?,?, 'queued',?,?,?,?,?,?,? WHERE (SELECT count(*) FROM ai_jobs WHERE learning_day=?)<? AND (? IS NULL OR EXISTS(SELECT 1 FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id JOIN user u ON u.id=l.user_id WHERE l.id=? AND l.user_id=? AND l.subject_id=? AND l.slot='primary' AND (${wholeLessonSubmissionSql})<?
-   AND s.legacy_track IS NULL AND s.status='active' AND s.system_kind IS NOT 'explore' AND u.status='active'
-   AND (CASE WHEN s.learning_purpose='language' THEN EXISTS(SELECT 1 FROM (SELECT ? AS day,? AS cutoff) cfg WHERE ${languageSubjectEligibleSql('s','cfg.day','cfg.cutoff')})
-     ELSE NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.user_id=s.learner_id AND l.subject_id=s.id AND l.slot='primary'
-       AND (${primaryBlocksDailySql(true)})) END)))${scheduledGuard}
+      `INSERT OR IGNORE INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,needs_vision,adaptive,language_plan,journey_version)
+ SELECT ?,?,?,CASE WHEN ?='on_demand' AND (SELECT count(*) FROM ai_jobs WHERE learner_id=? AND learning_day=? AND purpose=? AND trigger='on_demand')>=? THEN 'deferred' ELSE ? END,?,?,?,?,?, 'queued',?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM ai_jobs WHERE learning_day=?)<? ${preparedGuard}${scheduledGuard}
        ${languagePlan ? 'AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE '+sameDaily+')' : ''}
-       ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}${explicitGuard}`,
+       ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}${explicitGuard}${journeyGuard}`,
     )
     .bind(
       id,
@@ -184,13 +198,15 @@ export async function enqueue(
       vision,
       Number(adaptive),
       Number(languagePlan),
+      Number(languagePlan),
       day,
       cap,
-      input.submittedPrimaryId ?? null, input.submittedPrimaryId ?? null, input.learnerId, input.subjectId ?? null, cutoffFor(day), day, cutoffFor(day), day, cutoffFor(day),
+      ...preparedBindings,
       ...scheduledBindings,
       ...(languagePlan ? sameDailyBindings : []),
       ...openingBindings,
       ...explicitBindings,
+      ...journeyBindings,
     )
     .run();
   const saved = await findJob();
@@ -205,6 +221,8 @@ export async function enqueue(
   if (!saved && input.explicitLanguageRequest && !await db.prepare(
     `SELECT 1 WHERE 1=1${explicitGuard}`).bind(...explicitBindings).first())
     throw new ApiError(409,'Sổ không còn đủ điều kiện soạn bài theo kỹ năng.');
+  if (!saved && languagePlan && !await db.prepare(`SELECT 1 WHERE 1=1${journeyGuard}`).bind(...journeyBindings).first())
+    throw new ApiError(409,'Sổ đang có bài cần học tiếp. Chưa cần xin bài mới.');
   if (!saved) throw new ApiError(429, 'Hết ngân sách công việc trong ngày; không thay bài đang học.');
   const created = !!result.meta.changes;
   if (input.subjectId && await aiSubjectEnabled(db, bindings, input.subjectId) && saved.status === 'queued' &&

@@ -35,13 +35,13 @@ export async function requestLanguagePlan(db: EvidenceDb, env: QueueBindings & S
   const earlier = await readSkillSplitTarget(db,learner,subject,day);
   // Only test completion/calendar policy here. Source, audio, call readiness and minutes
   // are determined by the existing planner at lease/apply, not by the browser.
-  const lanes = await readLanguageLanes(db,learner,subject,day,languageSkill.options,earlier?.id);
+  const lanes = await readLanguageLanes(db,learner,subject,day,languageSkill.options,earlier?.id,1);
   if (!lanes.some(lane=>lane.available)) {
     const concurrent = await readLanguageDayPlan(db,learner,subject,day,callLocale);
     if (concurrent) return concurrent;
     throw new ApiError(409,lanes.some(lane=>lane.reason==='initial_incomplete')
-      ? 'Sổ đang có bài chính. Bài theo kỹ năng có thể được soạn vào ngày học sau.'
-      : 'Các bài theo kỹ năng đang chờ bạn học tiếp. Chưa cần xin bài mới.');
+      ? 'Sổ đang có bài chính. Bài mới có thể được soạn vào ngày học sau.'
+      : 'Sổ đang có bài cần học tiếp. Chưa cần xin bài mới.');
   }
   await enqueue(db,env,{learnerId:learner,subjectId:subject,kind:'plan',purpose:'daily',explicitLanguageRequest:true,
     skillSplitPrimary:earlier?.id},now);

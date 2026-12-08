@@ -390,195 +390,553 @@
       "const": 2
     },
     "languagePlan": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "type": "number",
-          "const": 1
-        },
-        "subjectId": {
-          "type": "string"
-        },
-        "targetLanguage": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 35
-        },
-        "cutoff": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-        },
-        "maxMinutes": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 45
-        },
-        "listeningLocale": {
-          "anyOf": [
-            {
-              "type": "string",
-              "enum": [
-                "de-DE",
-                "zh-CN",
-                "en-US",
-                "vi-VN"
-              ]
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "speakingLocale": {
-          "anyOf": [
-            {
-              "type": "string",
-              "enum": [
-                "de-DE",
-                "zh-CN"
-              ]
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "recallTarget": {
+      "oneOf": [
+        {
           "type": "object",
           "properties": {
-            "lane": {
+            "protocol": {
+              "type": "number",
+              "const": 1
+            },
+            "subjectId": {
+              "type": "string"
+            },
+            "targetLanguage": {
               "type": "string",
-              "enum": [
-                "read",
-                "write",
-                "listen"
+              "minLength": 2,
+              "maxLength": 35
+            },
+            "cutoff": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "maxMinutes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 45
+            },
+            "listeningLocale": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "de-DE",
+                    "zh-CN",
+                    "en-US",
+                    "vi-VN"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
-            "skillId": {
-              "type": "string",
-              "minLength": 1
+            "speakingLocale": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "de-DE",
+                    "zh-CN"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "recallTarget": {
+              "type": "object",
+              "properties": {
+                "lane": {
+                  "type": "string",
+                  "enum": [
+                    "read",
+                    "write",
+                    "listen"
+                  ]
+                },
+                "skillId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "lane",
+                "skillId"
+              ],
+              "additionalProperties": false
+            },
+            "readingSources": {
+              "maxItems": 6,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "format": "starts_with",
+                    "pattern": "^https:\\/\\/.*"
+                  },
+                  "readScope": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "retrievedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                  },
+                  "publishedAt": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 100
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title",
+                  "url",
+                  "readScope",
+                  "retrievedAt",
+                  "publishedAt",
+                  "id"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "lanes": {
+              "minItems": 4,
+              "maxItems": 4,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "skill": {
+                    "type": "string",
+                    "enum": [
+                      "read",
+                      "write",
+                      "listen",
+                      "speak"
+                    ]
+                  },
+                  "latestAssignmentId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "eligible",
+                      "prior_incomplete",
+                      "assigned_today",
+                      "initial_incomplete",
+                      "no_source",
+                      "audio_unavailable",
+                      "call_unavailable"
+                    ]
+                  }
+                },
+                "required": [
+                  "skill",
+                  "latestAssignmentId",
+                  "available",
+                  "reason"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
-            "lane",
-            "skillId"
+            "protocol",
+            "subjectId",
+            "targetLanguage",
+            "cutoff",
+            "maxMinutes",
+            "listeningLocale",
+            "speakingLocale",
+            "readingSources",
+            "lanes"
           ],
           "additionalProperties": false
         },
-        "readingSources": {
-          "maxItems": 6,
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "title": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 300
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "type": "number",
+              "const": 2
+            },
+            "subjectId": {
+              "type": "string"
+            },
+            "targetLanguage": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 35
+            },
+            "cutoff": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "maxMinutes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 45
+            },
+            "listeningLocale": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "de-DE",
+                    "zh-CN",
+                    "en-US",
+                    "vi-VN"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "speakingLocale": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "de-DE",
+                    "zh-CN"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "recallTarget": {
+              "type": "object",
+              "properties": {
+                "lane": {
+                  "type": "string",
+                  "enum": [
+                    "read",
+                    "write",
+                    "listen"
+                  ]
+                },
+                "skillId": {
+                  "type": "string",
+                  "minLength": 1
+                }
               },
-              "url": {
-                "type": "string",
-                "maxLength": 2000,
-                "format": "starts_with",
-                "pattern": "^https:\\/\\/.*"
-              },
-              "readScope": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 500
-              },
-              "retrievedAt": {
-                "type": "string",
-                "format": "date-time",
-                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
-              },
-              "publishedAt": {
-                "anyOf": [
-                  {
+              "required": [
+                "lane",
+                "skillId"
+              ],
+              "additionalProperties": false
+            },
+            "readingSources": {
+              "maxItems": 6,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": {
                     "type": "string",
-                    "maxLength": 100
+                    "minLength": 1,
+                    "maxLength": 300
                   },
-                  {
-                    "type": "null"
+                  "url": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "format": "starts_with",
+                    "pattern": "^https:\\/\\/.*"
+                  },
+                  "readScope": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "retrievedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                  },
+                  "publishedAt": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 100
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "id": {
+                    "type": "string"
                   }
-                ]
-              },
-              "id": {
-                "type": "string"
+                },
+                "required": [
+                  "title",
+                  "url",
+                  "readScope",
+                  "retrievedAt",
+                  "publishedAt",
+                  "id"
+                ],
+                "additionalProperties": false
               }
             },
-            "required": [
-              "title",
-              "url",
-              "readScope",
-              "retrievedAt",
-              "publishedAt",
-              "id"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "lanes": {
-          "minItems": 4,
-          "maxItems": 4,
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "skill": {
-                "type": "string",
-                "enum": [
-                  "read",
-                  "write",
-                  "listen",
-                  "speak"
-                ]
-              },
-              "latestAssignmentId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "available": {
-                "type": "boolean"
-              },
-              "reason": {
-                "type": "string",
-                "enum": [
-                  "eligible",
-                  "prior_incomplete",
-                  "assigned_today",
-                  "initial_incomplete",
-                  "no_source",
-                  "audio_unavailable",
-                  "call_unavailable"
-                ]
+            "lanes": {
+              "minItems": 4,
+              "maxItems": 4,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "skill": {
+                    "type": "string",
+                    "enum": [
+                      "read",
+                      "write",
+                      "listen",
+                      "speak"
+                    ]
+                  },
+                  "latestAssignmentId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "eligible",
+                      "prior_incomplete",
+                      "assigned_today",
+                      "initial_incomplete",
+                      "no_source",
+                      "audio_unavailable",
+                      "call_unavailable"
+                    ]
+                  }
+                },
+                "required": [
+                  "skill",
+                  "latestAssignmentId",
+                  "available",
+                  "reason"
+                ],
+                "additionalProperties": false
               }
             },
-            "required": [
-              "skill",
-              "latestAssignmentId",
-              "available",
-              "reason"
-            ],
-            "additionalProperties": false
-          }
+            "priority": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "read",
+                    "write",
+                    "listen"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "speakingTopic": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "locale": {
+                      "type": "string",
+                      "enum": [
+                        "de-DE",
+                        "zh-CN"
+                      ]
+                    },
+                    "assessmentVersion": {
+                      "type": "number",
+                      "const": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    },
+                    "situation": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 500
+                    },
+                    "learnerRole": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 140
+                    },
+                    "partnerRole": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 140
+                    },
+                    "goal": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 300
+                    },
+                    "criteria": {
+                      "minItems": 2,
+                      "maxItems": 5,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 160
+                      }
+                    },
+                    "maxSeconds": {
+                      "type": "number",
+                      "const": 300
+                    }
+                  },
+                  "required": [
+                    "locale",
+                    "title",
+                    "situation",
+                    "learnerRole",
+                    "partnerRole",
+                    "goal",
+                    "criteria",
+                    "maxSeconds"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "coverage": {
+              "minItems": 4,
+              "maxItems": 4,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "skill": {
+                    "type": "string",
+                    "enum": [
+                      "read",
+                      "write",
+                      "listen",
+                      "speak"
+                    ]
+                  },
+                  "opportunities": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "offered": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "independent": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "supported": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "pending": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "unavailable": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "deferred": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "lastOffered": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "skill",
+                  "opportunities",
+                  "offered",
+                  "independent",
+                  "supported",
+                  "pending",
+                  "unavailable",
+                  "deferred",
+                  "lastOffered"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "protocol",
+            "subjectId",
+            "targetLanguage",
+            "cutoff",
+            "maxMinutes",
+            "listeningLocale",
+            "speakingLocale",
+            "readingSources",
+            "lanes",
+            "priority",
+            "speakingTopic",
+            "coverage"
+          ],
+          "additionalProperties": false
         }
-      },
-      "required": [
-        "protocol",
-        "subjectId",
-        "targetLanguage",
-        "cutoff",
-        "maxMinutes",
-        "listeningLocale",
-        "speakingLocale",
-        "readingSources",
-        "lanes"
-      ],
-      "additionalProperties": false
+      ]
     },
     "tts": {
       "type": "object",

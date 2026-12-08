@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { audioLanguage, lessonPackageV3 } from './lesson-package-v3.ts';
 import { lessonSource } from './lesson-items.ts';
 
+export const languageJourneyCapability = 'language-journey-v1';
 export const languagePlanCapability = 'language-plan-v1';
 export const languageScenarioCapability = 'language-scenario-v1';
 
@@ -23,7 +24,7 @@ export const speakingScenario = z.strictObject({
   maxSeconds: z.literal(300),
 });
 
-export const languagePlanContext = z.strictObject({
+const legacyLanguagePlanContext = z.strictObject({
   protocol: z.literal(1),
   subjectId: z.string(),
   targetLanguage: z.string().min(2).max(35),
@@ -41,7 +42,7 @@ export const languagePlanContext = z.strictObject({
   })).length(4),
 });
 
-export const languagePlanResult = z.strictObject({
+const legacyLanguagePlanResult = z.strictObject({
   protocol: z.literal(1),
   subjectId: z.string(),
   expectedRevision: z.number().int().min(0),
@@ -52,6 +53,42 @@ export const languagePlanResult = z.strictObject({
   ])).max(4),
   reason: z.string().trim().max(500),
 });
+
+export const journeyScenario = z.strictObject({
+  title: z.string().trim().min(1).max(120),
+  situation: z.string().trim().min(1).max(500),
+  goal: z.string().trim().min(1).max(300),
+});
+
+export const languageJourneyContext = legacyLanguagePlanContext.extend({
+  protocol: z.literal(2),
+  priority: languageReaderSkill.nullable(),
+  speakingTopic: speakingScenario.nullable(),
+  coverage: z.array(z.strictObject({
+    skill: languageSkill,
+    opportunities: z.number().int().nonnegative(),
+    offered: z.number().int().nonnegative(),
+    independent: z.number().int().nonnegative(),
+    supported: z.number().int().nonnegative(),
+    pending: z.number().int().nonnegative(),
+    unavailable: z.number().int().nonnegative(),
+    deferred: z.number().int().nonnegative(),
+    lastOffered: z.string().nullable(),
+  })).length(4),
+});
+
+const [readerStep, callStep] = legacyLanguagePlanResult.shape.assignments.element.options;
+export const languageJourneyResult = legacyLanguagePlanResult.extend({
+  protocol: z.literal(2),
+  scenario: journeyScenario.nullable(),
+  assignments: z.array(z.discriminatedUnion('type', [
+    readerStep.extend({ label: z.string().trim().min(1).max(120), anchor: z.string().trim().min(3).max(100) }),
+    callStep.extend({ label: z.string().trim().min(1).max(120) }),
+  ])).max(3),
+});
+
+export const languagePlanContext = z.discriminatedUnion('protocol', [legacyLanguagePlanContext, languageJourneyContext]);
+export const languagePlanResult = z.discriminatedUnion('protocol', [legacyLanguagePlanResult, languageJourneyResult]);
 
 export type LanguagePlanContext = z.infer<typeof languagePlanContext>;
 export type LanguagePlanResult = z.infer<typeof languagePlanResult>;

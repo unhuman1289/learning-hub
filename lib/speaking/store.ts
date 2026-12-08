@@ -3,6 +3,7 @@ import { ApiError } from '../api-error.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { randomId, sha256Hex } from '../hash.ts';
 import { speakingScenario } from '../contracts/language-plan.ts';
+import { journeyCallDeferred } from '../lesson-v2/journey.ts';
 import { readSpeakingAssignment } from '../lesson-v2/language-assignments.ts';
 import { localeForSpeaking, practiceTopic, speakingConsentVersion, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
@@ -69,6 +70,21 @@ export function findExpiredOpenCall(db:EvidenceDb,learner:string,now:number) {
     .bind(learner,now).first<{id:string}>();
 }
 
+export async function canStartSpeaking(db:EvidenceDb,env:SpeakingBindings,learner:string,day:string) {
+  const quota=speakingQuota(env);
+  if (!quota || !env.SPEAKING_ROOM || await findPendingSpeakingCall(db,learner)) return false;
+  const usage=await db.prepare(`SELECT count(*) AS total,count(*) FILTER(WHERE learner_id=?) AS owner
+    FROM speaking_calls WHERE learning_day=?`).bind(learner,day).first<Quota>();
+  return !!usage && usage.owner<quota.owner && usage.total<quota.total;
+}
+
+export async function canReconnectSpeaking(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,now:number) {
+  if (call.status!=='open' || call.abandoned_at!=null || call.deadline_at<=now || call.consent_version!==speakingConsentVersion) return false;
+  const scenario=speakingScenario.safeParse(JSON.parse(call.scenario));
+  return scenario.success && await readySpeakingLocale(db,env,call.learner_id,call.subject_id)===scenario.data.locale
+    && (!call.assignment_id || !await journeyCallDeferred(db,call.learner_id,call.assignment_id));
+}
+
 export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learner:string,input:StartSpeakingInput,now:number) {
   const quota=speakingQuota(env);
   if (!quota) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
@@ -83,6 +99,8 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
     if (replay.request_hash!==requestHash) throw new ApiError(409,'Mã bắt đầu cuộc gọi đã dùng cho tình huống khác.');
     return {call:replay,created:false};
   };
+  if (input.assignmentId && await journeyCallDeferred(db,learner,input.assignmentId))
+    throw new ApiError(409,'Hãy đưa bước tùy chọn trở lại trước khi mở cuộc gọi.');
   const existing=await findReplay();
   if (existing) return existing;
   const day=berlinDay(new Date(now));
@@ -98,7 +116,8 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
     SELECT ?,?,?,?,?,?,?,?,?,?,?,'open'
     WHERE EXISTS(${eligibleNotebookSql()} AND (${notebookLanguageSql('s')})=?)
       AND (? IS NULL OR EXISTS(SELECT 1 FROM language_assignments a WHERE a.id=? AND a.learner_id=? AND a.subject_id=?
-        AND a.skill='speak' AND a.completed_at IS NULL AND a.learning_day<=? AND a.scenario=?))
+        AND a.skill='speak' AND a.completed_at IS NULL AND a.learning_day<=? AND a.scenario=?
+        AND NOT EXISTS(SELECT 1 FROM language_journey_steps st WHERE st.assignment_id=a.id AND st.deferred_at IS NOT NULL)))
       AND (SELECT count(*) FROM speaking_calls WHERE learning_day=?)<?
       AND (SELECT count(*) FROM speaking_calls WHERE learning_day=? AND learner_id=?)<?
     RETURNING *`)

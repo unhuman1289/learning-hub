@@ -21,12 +21,18 @@ export function primaryBlocksDailySql(useSubmission: boolean, day = '?', cutoff 
 
 // Custom notebooks no longer have a schedule switch. Legacy notebooks keep their existing policy: they join the
 // nightly schedule only where ai_enabled was turned on, then use their completion rule. Bindings: pilot id, day, cutoff.
-export const dailySubjectEligibleSql = `s.status='active' AND s.system_kind IS NOT 'explore' AND u.status='active'
-  AND (s.legacy_track IS NULL OR s.ai_enabled=1)
+export const activeDailySubjectSql = `s.status='active' AND s.system_kind IS NOT 'explore' AND u.status='active'
+  AND (s.legacy_track IS NULL OR s.ai_enabled=1)`;
+
+const ordinaryPrimaryOpenSql = `NOT EXISTS(
+    SELECT 1 FROM learning_lessons l WHERE l.subject_id=s.id AND l.user_id=s.learner_id AND l.package_version IN ('2','3')
+    AND CASE WHEN s.legacy_track IS NULL OR s.id=cfg.pilot THEN l.slot='primary' AND (${primaryBlocksDailySql(true,'cfg.day','cfg.cutoff')})
+      ELSE l.completed_at IS NULL END)`;
+
+export const dailyGeneralSubjectEligibleSql = `${activeDailySubjectSql} AND s.learning_purpose IS NOT 'language'
+  AND EXISTS(SELECT 1 FROM (SELECT ? AS pilot,? AS day,? AS cutoff) cfg WHERE ${ordinaryPrimaryOpenSql})`;
+
+export const dailySubjectEligibleSql = `${activeDailySubjectSql}
   AND EXISTS(SELECT 1 FROM (SELECT ? AS pilot,? AS day,? AS cutoff) cfg WHERE
     CASE WHEN s.learning_purpose='language' THEN (${languageSubjectEligibleSql('s','cfg.day','cfg.cutoff')})
-    ELSE NOT EXISTS(
-      SELECT 1 FROM learning_lessons l WHERE l.subject_id=s.id AND l.user_id=s.learner_id AND l.package_version IN ('2','3')
-      AND CASE WHEN s.legacy_track IS NULL OR s.id=cfg.pilot THEN l.slot='primary' AND (${primaryBlocksDailySql(true,'cfg.day','cfg.cutoff')})
-        ELSE l.completed_at IS NULL END)
-    END)`;
+      ELSE ${ordinaryPrimaryOpenSql} END)`;

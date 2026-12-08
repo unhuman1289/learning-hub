@@ -131,15 +131,11 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
     const row=desk.getByRole('link',{name:'Xem sổ '+title});
     await row.click();
     await expect(page).toHaveURL(new RegExp('sach='+subject));
-    const skills=page.getByRole('list',{name:'Bốn kỹ năng'});
-    for (const name of ['Đọc','Viết','Nghe','Nói']) {
-      await expect(skills.getByRole('heading',{name,exact:true})).toBeVisible();
-    }
-    const call=skills.getByRole('link',{name:'Luyện nói với Bột',exact:true});
-    await expect(call).toBeVisible();
+    await expect(page.getByRole('list',{name:'Bốn kỹ năng'})).toHaveCount(0);
+    await expect(page.getByRole('link',{name:'Luyện nói với Bột',exact:true})).toHaveCount(0);
     await fit();
     await saveShot(subject===german ? "02d-so-duc" : "02e-so-trung");
-    await call.click();
+    await page.goto('/?luyenNoi='+subject);
     await expect(page.getByRole('heading',{name:'Luyện nói',exact:true})).toBeFocused();
     await expect(page.getByText(language+' · 5 phút')).toBeVisible();
     await expect(dock).toHaveCount(0);
@@ -195,7 +191,7 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
       await page.evaluate(()=>{window.fixtureMicAllowed=false;});
     }
     await page.getByRole('link',{name:'Về sổ'}).click();
-    await expect(call).toBeFocused();
+    await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible();
     await expect(page.getByRole('heading',{name:'Đường học',exact:true})).toHaveCount(0);
     await page.getByText('Bài cũ',{exact:true}).click();
     await page.locator('.lh-folio-archive summary').first().click();

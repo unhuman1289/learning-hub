@@ -366,10 +366,6 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 .lh-editorial-section::-webkit-details-marker { display: none; }
 .lh-editorial-section svg { color: #825d50; rotate: -90deg; }
 .lh-folio-parent[open] > .lh-editorial-section svg { rotate: 0deg; }
-.lh-editorial-lane { display: grid; grid-template-columns: minmax(4.5rem, 14%) minmax(0, 1fr); align-items: center; gap: .4rem; min-height: 52px; }
-.lh-editorial-lane + .lh-editorial-lane { border-top: 1px solid var(--lh-edge); }
-.lh-editorial-lane h3 { display: flex; align-items: center; gap: .35rem; font-size: .83rem; font-weight: 680; }
-.lh-editorial-lane h3 svg { flex: none; color: #7d5547; }
 .lh-folio .lh-task { min-height: 48px; }
 .lh-folio .lh-task :is(strong, small) { display: block; overflow-wrap: anywhere; }
 .lh-folio .lh-task small { color: var(--lh-muted); font-size: .77rem; }

@@ -51,7 +51,7 @@ function reconcileFromProof(db:EvidenceDb,day:string,proof:LanguageAudioProof) {
     FROM daily_cron_runs j, json_each(j.snapshot) v WHERE j.learning_day=?
   ), facts AS MATERIALIZED (
     SELECT t.*,
-      (SELECT json_object('complete',receipt.complete,'lanes',json(receipt.lanes)) FROM language_receipts receipt
+      (SELECT json_object('complete',receipt.complete,'lanes',json(receipt.lanes),'journeyId',CASE WHEN receipt.complete=1 THEN receipt.journey_id END) FROM language_receipts receipt
         WHERE receipt.learner_id=t.learner_id AND receipt.subject_id=t.subject_id AND receipt.learning_day=t.day) AS language_receipt,
       (SELECT l.id FROM learning_lessons l JOIN ai_jobs j ON j.id=l.origin_job_id
         JOIN json_each(j.outcome,'$.subjects') o JOIN json_each(o.value,'$.lessonIds') ids ON ids.value=l.id
@@ -87,7 +87,8 @@ function reconcileFromProof(db:EvidenceDb,day:string,proof:LanguageAudioProof) {
       WHEN EXISTS(SELECT 1 FROM evidence WHERE result='missing') THEN CASE WHEN status='failed' THEN 'failed' ELSE 'pending' END
       WHEN EXISTS(SELECT 1 FROM evidence WHERE eligible=1) THEN 'verified' ELSE 'no_work' END,
     outcome=json_patch(
-      json_object('baselineMissing',json(CASE WHEN json_extract(outcome,'$.baselineMissing')=1 THEN 'true' ELSE 'false' END),'hadPhaseFailure',json(CASE WHEN status='failed' OR json_extract(outcome,'$.hadPhaseFailure')=1 THEN 'true' ELSE 'false' END),'subjects',json(coalesce((SELECT json_group_array(json_patch(json_object('subjectId',subject_id,'status',result),CASE WHEN language_receipt IS NOT NULL THEN json_object('languageLanes',json_extract(language_receipt,'$.lanes')) WHEN saved_id IS NOT NULL THEN json_object('lessonId',saved_id) WHEN result='unchanged' AND previous_id IS NOT NULL THEN json_object('lessonId',previous_id) ELSE json('{}') END)) FROM evidence),'[]'))),
+      json_object('baselineMissing',json(CASE WHEN json_extract(outcome,'$.baselineMissing')=1 THEN 'true' ELSE 'false' END),'hadPhaseFailure',json(CASE WHEN status='failed' OR json_extract(outcome,'$.hadPhaseFailure')=1 THEN 'true' ELSE 'false' END),'subjects',json(coalesce((SELECT json_group_array(json_patch(json_object('subjectId',subject_id,'status',result),CASE WHEN language_receipt IS NOT NULL THEN json_patch(json_object('languageLanes',json_extract(language_receipt,'$.lanes')),
+        CASE WHEN json_type(language_receipt,'$.journeyId')='text' THEN json_object('journeyId',json_extract(language_receipt,'$.journeyId')) ELSE '{}' END) WHEN saved_id IS NOT NULL THEN json_object('lessonId',saved_id) WHEN result='unchanged' AND previous_id IS NOT NULL THEN json_object('lessonId',previous_id) ELSE json('{}') END)) FROM evidence),'[]'))),
       CASE WHEN json_extract(outcome,'$.audioAlertRetry')=1 THEN json_object('audioAlertRetry',1) ELSE json('{}') END
     ),
     finished_at=? WHERE learning_day=? AND status<>'running' AND NOT (${hasUncheckedLanguageAudio('daily_cron_runs.learning_day')})`)

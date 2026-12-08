@@ -3,7 +3,7 @@ import { cutoffFor } from '../daily-policy.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { Job } from './context/common.ts';
 import { primaryBlocksDailySql, primarySnapshotSql } from './daily-eligibility.ts';
-import { languageSnapshotMatchesSql } from './language-eligibility.ts';
+import { journeyApplyEligibleSql, languageSnapshotMatchesSql } from './language-eligibility.ts';
 import { assessmentActiveSql, assessmentJoins } from './assessment-status.ts';
 import { openAiCallLimitSql } from '../subjects/intent.ts';
 
@@ -26,7 +26,7 @@ export const pendingPrimaryAssessmentSql = `ai_jobs.ref_id IS NOT NULL AND EXIST
 )`;
 
 // Checks the lease's stored snapshot. Reuse this predicate when storing a prepared result.
-export const dailyContextMatchesSql = `ai_jobs.context_snapshot IS NOT NULL
+const dailyContextMatchesSql = `ai_jobs.context_snapshot IS NOT NULL
   AND (ai_jobs.language_plan=1 OR NOT (${pendingPrimaryAssessmentSql}))
   AND (ai_jobs.subject_id IS NULL OR json_array_length(ai_jobs.context_snapshot,'$.subjects')=1)
   AND NOT EXISTS (
@@ -55,14 +55,32 @@ export const dailyContextMatchesSql = `ai_jobs.context_snapshot IS NOT NULL
         IS NOT json_extract(c.value,'$.slot.openReviewSetId')))
   )`;
 
-export function dailyContextBindings(day: string) {
-  return [day, cutoffFor(day)];
+const journeyContextMatchesSql = `ai_jobs.journey_version=1
+  AND json_extract(ai_jobs.context_snapshot,'$.languagePlan.protocol')=2
+  AND json_extract(ai_jobs.context_snapshot,'$.languagePlan.subjectId')=ai_jobs.subject_id
+  AND json_extract(ai_jobs.context_snapshot,'$.languagePlan.cutoff')=?
+  AND json_array_length(ai_jobs.context_snapshot,'$.subjects')=1
+  AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
+    WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id
+      AND s.status='active' AND u.status='active' AND s.system_kind IS NOT 'explore'
+      AND s.learning_purpose='language' AND s.sensitivity='normal'
+      AND s.target_language=json_extract(ai_jobs.context_snapshot,'$.languagePlan.targetLanguage')
+      AND s.revision=json_extract(ai_jobs.context_snapshot,'$.subjects[0].revision'))
+  AND (json_type(ai_jobs.context_snapshot,'$.languagePlan.priority')='null' OR (${journeyApplyEligibleSql}))`;
+
+/** Compile the version-specific guard so the legacy predicates do not increase D1 expression depth. */
+export function dailyContextGuard(job: Job) {
+  const cutoff = cutoffFor(job.learning_day);
+  return job.journey_version===1
+    ? {sql:journeyContextMatchesSql,bindings:[cutoff]}
+    : {sql:dailyContextMatchesSql,bindings:[job.learning_day,cutoff]};
 }
 
 export async function assertDailyContext(db: EvidenceDb, job: Job) {
-  const current = await db.prepare(`SELECT 1 FROM ai_jobs WHERE ${dailyContextMatchesSql}
+  const {sql,bindings}=dailyContextGuard(job);
+  const current = await db.prepare(`SELECT 1 FROM ai_jobs WHERE ${sql}
     AND id=? AND status='leased' AND lease_token_sha256=?`)
-    .bind(...dailyContextBindings(job.learning_day), job.id, job.lease_token_sha256).first();
+    .bind(...bindings, job.id, job.lease_token_sha256).first();
   if (!current) throw new DailyContextChanged();
 }
 
@@ -94,7 +112,8 @@ export async function finishStalePreparedDaily(db: EvidenceDb, job: Job, prepare
     db.prepare(`UPDATE ai_jobs SET status=CASE WHEN ${canReplanLanguageSql} THEN 'queued' ELSE 'failed' END,
       finished_at=CASE WHEN ${canReplanLanguageSql} THEN NULL ELSE ? END,
       result_hash=CASE WHEN ${canReplanLanguageSql} THEN NULL ELSE ? END,
-      outcome=json_object('reason',?,'languagePlanProtocol',1),
+      outcome=json_patch(json_object('reason',?,'languagePlanProtocol',1),
+        CASE WHEN journey_version=1 THEN json_object('languageJourneyProtocol',1) ELSE '{}' END),
       error=?,updated_at=?,lease_token_sha256=NULL,lease_expires_at=NULL
       WHERE id=? AND status='leased' AND apply_token IS NULL AND expires_at>?
       AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND p.result_hash=?)`)

@@ -18,7 +18,7 @@ import { prepareAssess } from './apply/assess.ts';
 import { deriveAssessScores } from './apply/derive-score.ts';
 import { prepareRecheck } from './apply/recheck.ts';
 import { recomputeSkill } from '../learner-model/recompute.ts';
-import { assertDailyContext, dailyContextBindings, dailyContextMatchesSql, DailyContextChanged, finishStalePreparedDaily } from './daily-context.ts';
+import { assertDailyContext, dailyContextGuard, DailyContextChanged, finishStalePreparedDaily } from './daily-context.ts';
 import { schemaIssueMessage } from '../contracts/schema-issue.ts';
 import { ambiguousRubricMessage, hasAmbiguousRubric } from './apply/rubric.ts';
 import type { SpeakingBindings } from '../speaking/store.ts';
@@ -47,7 +47,7 @@ export async function applyResult(
     if (job.result_hash !== hash) throw new ApiError(409, 'Job đã hoàn tất với kết quả khác.');
     return { status: 200, outcome: JSON.parse(job.outcome!), replayed: true };
   }
-  const preparingDaily = !internalPreparedJob && job.kind === 'plan' && job.purpose === 'daily' && job.ref_id && job.learning_day > berlinDay(now);
+  const preparingDaily = !internalPreparedJob && job.kind === 'plan' && job.purpose === 'daily' && (job.ref_id || job.journey_version===1) && job.learning_day > berlinDay(now);
   const checkDailyContext = job.kind === 'plan' && job.purpose === 'daily' &&
     (preparingDaily || internalPreparedJob || options.checkDailyContext || job.language_plan === 1);
   if (checkDailyContext) {
@@ -141,6 +141,7 @@ export async function applyResult(
   }
   if (!prepared || !parsed.success) throw new Error('Missing prepared result.');
   if (dryRun) return { status: 200, outcome: { dryRun: true, validated: true }, replayed: false };
+  const dailyGuard = job.kind==='plan' && job.purpose==='daily' ? dailyContextGuard(job) : {sql:'1=1',bindings:[]};
   if (preparingDaily) {
     if ('outcomes' in prepared && prepared.outcomes.some(o => o.status === 'stale')) {
       const current=await readJob(db,id);
@@ -153,9 +154,9 @@ export async function applyResult(
     }
     const saved = await db.prepare(`INSERT OR IGNORE INTO prepared_daily_plans(job_id,result,result_hash,created_at)
       SELECT id,?,?,? FROM ai_jobs WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>?
-        AND apply_token IS NULL AND ${dailyContextMatchesSql}`)
+        AND apply_token IS NULL AND ${dailyGuard.sql}`)
       .bind(JSON.stringify(input), hash, now.toISOString(), id, job.lease_token_sha256, now.toISOString(), now.toISOString(),
-        ...dailyContextBindings(job.learning_day)).run();
+        ...dailyGuard.bindings).run();
     if (!saved.meta.changes) {
       const existing = await db.prepare('SELECT result_hash FROM prepared_daily_plans WHERE job_id=?').bind(id).first<{result_hash:string}>();
       if (existing) {
@@ -208,12 +209,12 @@ export async function applyResult(
   const guardDailyClaim = checkDailyContext || validNoop;
   const claim = internalPreparedJob
     ? db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND expires_at>? AND apply_token IS NULL
-        AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?) AND ${dailyContextMatchesSql}`)
-      .bind(token, id, now.toISOString(), hash, ...dailyContextBindings(job.learning_day))
+        AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?) AND ${dailyGuard.sql}`)
+      .bind(token, id, now.toISOString(), hash, ...dailyGuard.bindings)
     : db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>? AND apply_token IS NULL
         AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)
-        ${guardDailyClaim ? 'AND ' + dailyContextMatchesSql : ''}`)
-      .bind(token, id, job.lease_token_sha256, now.toISOString(), now.toISOString(), ...(guardDailyClaim ? dailyContextBindings(job.learning_day) : []));
+        ${guardDailyClaim ? 'AND ' + dailyGuard.sql : ''}`)
+      .bind(token, id, job.lease_token_sha256, now.toISOString(), now.toISOString(), ...(guardDailyClaim ? dailyGuard.bindings : []));
   let outcomeSql: string, outcomeParams: unknown[];
   const languageOutcome = 'languageOutcome' in prepared ? prepared.languageOutcome : null;
   const hasLanguageAssignments = languageOutcome?.lanes.some(lane=>lane.status==='saved') ?? false;
@@ -345,7 +346,8 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
       }
       if (applied.status === 422) await db.batch([
         db.prepare(`UPDATE ai_jobs SET status='failed',error='Bản soạn không còn hợp lệ',
-          result_hash=?,outcome=CASE WHEN language_plan=1 THEN json_object('reason','prepared_invalid','languagePlanProtocol',1)
+          result_hash=?,outcome=CASE WHEN journey_version=1 THEN json_object('reason','prepared_invalid','languagePlanProtocol',1,'languageJourneyProtocol',1)
+            WHEN language_plan=1 THEN json_object('reason','prepared_invalid','languagePlanProtocol',1)
             ELSE json_object('reason','prepared_invalid') END,finished_at=?,updated_at=?
           WHERE id=? AND status='leased' AND apply_token IS NULL
             AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND p.result_hash=?)`)

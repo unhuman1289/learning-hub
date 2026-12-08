@@ -112,7 +112,7 @@ test('one request saves the draft and submits, with idempotent replay and revisi
 });
 
 
-test('today reads all six independent datasets in one concurrent round', async () => {
+test('today reads independent datasets in one concurrent round', async () => {
   const { db } = await seeded();
   const pending = [];
   const hold = read => new Promise(resolve => pending.push(() => resolve(read())));
@@ -127,7 +127,7 @@ test('today reads all six independent datasets in one concurrent round', async (
     },
   };
   const today = todayFor(counted, 'ech', new Date('2026-10-12T12:00:00Z'), 'ly');
-  assert.equal(pending.length, 6);
+  assert.equal(pending.length, 7);
   pending.forEach(release => release());
   assert.equal((await today).items.length, 1);
   db.sqlite.close();

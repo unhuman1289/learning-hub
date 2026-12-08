@@ -13,15 +13,7 @@ import type { NextAction } from "../next-action";
 import type { BookLessons, Plan, PlanStatus } from "./use-book";
 import { languageSkillLabels } from "../language-labels";
 import type { readLanguageDayPlan } from "../../../lib/ai-jobs/request-language-plan";
-import { speakingUnavailable } from "../../../lib/speaking/contracts";
-
 type LanguagePlan = Awaited<ReturnType<typeof readLanguageDayPlan>>;
-const blockedText: Record<string, string> = {
-  no_source: "Chưa có nguồn phù hợp", audio_unavailable: "Chưa có âm thanh", call_unavailable: speakingUnavailable,
-  initial_incomplete: "Còn bài đầu tiên", prior_incomplete: "Còn bài đang học", assigned_today: "Đã giao hôm nay",
-  below_minutes: "Không đủ thời gian trong lượt này", not_selected: "Để buổi sau",
-  artifact_missing: "Bài chưa dùng được",
-};
 
 export function NotebookToday({ subject, book, actions, language, showingReview, learner, go, refresh, onSnoozed, languagePlan, offline = false }: {
   actions: NextAction[]; language: boolean; showingReview: boolean;
@@ -45,9 +37,10 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
   }
   const open = book.lessons.filter(row => !row.completedAt);
   const [action] = actions;
-  const tasks = actions.filter(({item})=>item.lessonId || item.speakingId || !showingReview);
-  const tagged = language ? tasks.filter(({item})=>!!item.languageSkill) : [];
-  const ordinary = language ? tasks.filter(({item})=>!item.languageSkill) : tasks;
+  const tasks = actions.filter(({item})=>item.lessonId || item.speakingId || item.journey || !showingReview);
+  const journey = language ? tasks.find(({item})=>item.journey) : undefined;
+  const ordinary = tasks.filter(task=>task!==journey).map(task=>
+    journey && task.label==="Học tiếp" ? {...task,label:"Mở bài đang dở"} : task);
   const selected = open.find(row => row.id === action?.item.lessonId);
   const writing = [book.nightly?.status, book.initial?.status, languagePlan?.status].some(status => status === "queued" || status === "leased");
   const practice = book.speakingAvailable && !learner &&
@@ -64,28 +57,21 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
     </RouteLink>;
   return <section aria-labelledby="notebook-today" className="lh-folio-work">
       <h2 id="notebook-today" className="sr-only">Bài cần học</h2>
-      {(book.setup || subject.status === "paused" || (writing && !language) || (!language && !tasks.length)) &&
+      {(book.setup || subject.status === "paused" || writing || !tasks.length) &&
         <p role="status" className="lh-empty flex items-center gap-2">
           {book.setupState === "pending" ? <><SketchIcon name="hourglass" size={20} />Đang chuẩn bị bài đầu tiên.</>
             : writing ? <><SketchIcon name="hourglass" size={20} />Bài hôm nay đang được soạn.</>
             : book.setup ? "Chưa lưu được bài đầu tiên."
             : subject.status === "paused" ? "Sổ đang tạm dừng." : "Hôm nay không có bài cần mở."}
         </p>}
-      {language && <ul aria-label="Bốn kỹ năng" className="lh-editorial-lanes">
-        {(Object.keys(languageSkillLabels) as (keyof typeof languageSkillLabels)[]).map(skill=>{
-          const lane = tagged.filter(({item})=>item.languageSkill===skill);
-          const blocker = languagePlan?.blocked.find(entry=>entry.skill===skill)?.reason;
-          const status = offline ? "Chưa tải được" : subject.status === "paused" ? "Tạm dừng"
-            : blocker ? blockedText[blocker] : writing ? "Đang chờ soạn" : "Chưa giao";
-          const icon = { read: "learn", write: "practice", listen: "speaker", speak: "mic" } as const;
-          return <li className="lh-editorial-lane" key={skill}>
-            <h3><SketchIcon name={icon[skill]} size={16} />{languageSkillLabels[skill]}</h3>
-            {lane.length ? <ul>{lane.map(task=><li key={task.item.id}>{taskLink(task)}</li>)}</ul>
-              : skill==="speak" && practice ? <div>{practice}</div>
-              : <p className="text-sm text-muted">{status}</p>}
-          </li>;
-        })}
-      </ul>}
+      {journey?.item.journey && <div className="mb-4 space-y-2 border-b border-rule pb-4">
+        <h3 className="font-print text-2xl">{journey.item.title}</h3>
+        <p>{journey.item.journey.situation}</p>
+        <p>{journey.item.journey.goal}</p>
+        <p className="text-sm text-muted-paper">{journey.item.journey.ordinal!==null && journey.item.journey.status!=="submitted"
+          ? `Bước ${journey.item.journey.ordinal+1}/${journey.item.journey.count} · ${journey.item.journey.label}` : journey.item.reason}</p>
+        <RouteLink route={journey.route} go={go} className={buttonClass("primary","lh-cta")}>{journey.label}</RouteLink>
+      </div>}
       {!!ordinary.length && <ul aria-label="Bài học hiện có">
         {ordinary.map((task, index) => <li key={task.item.id} className="lh-row">
           {!language && index === 0 ? <>

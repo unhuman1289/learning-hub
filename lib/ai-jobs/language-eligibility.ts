@@ -43,27 +43,45 @@ const laneLastAssignment = (learner: string, subject: string, skill: string) => 
 // Preview Speak artifacts remain readable. They have no supported completion rubric, so after
 // their original day they no longer block a versioned assignment. Their payload and status stay intact.
 const hasCompletionGate = "(a.skill<>'speak' OR json_extract(a.scenario,'$.assessmentVersion')=1)";
-const laneUnfinished = (learner: string, subject: string, skill: string, day: string, cutoff: string) => `EXISTS(
-  SELECT 1 FROM language_assignments a LEFT JOIN learning_lessons l ON l.id=a.reader_lesson_id
-  WHERE a.id=(${laneLastAssignment(learner, subject, skill)})
-    AND (a.learning_day>=${day} OR (${hasCompletionGate} AND coalesce(l.completed_at,a.completed_at,'9999')>=${cutoff}))
+
+const requiredStepUnsettled = (cutoff: string) => `(l.completed_at IS NULL OR l.completed_at>=${cutoff}
+  OR EXISTS(SELECT 1 FROM submissions sub WHERE sub.id=(
+    SELECT recent.id FROM submissions recent WHERE recent.learner_id=l.user_id AND recent.lesson_id=l.id
+    ORDER BY recent.created_at DESC,recent.id DESC LIMIT 1
+  ) AND (sub.status<>'graded' OR sub.graded_at>=${cutoff})))`;
+
+const journeyUnfinished = (learner: string, subject: string, day: string, cutoff: string) => `EXISTS(
+  SELECT 1 FROM language_journeys j WHERE j.learner_id=${learner} AND j.subject_id=${subject}
+    AND (j.learning_day>=${day} OR EXISTS(
+      SELECT 1 FROM language_journey_steps st JOIN language_assignments a ON a.id=st.assignment_id
+      JOIN learning_lessons l ON l.id=a.reader_lesson_id
+      WHERE st.journey_id=j.id AND st.optional=0 AND ${requiredStepUnsettled(cutoff)}
+    ))
 )`;
 
-/** Scheduled jobs can be queued when any lane is open. Transport readiness is checked in its lease. */
+export function journeySubjectEligibleSql(learner: string, subject: string, day: string, cutoff: string, earlierPrimary = 'NULL') {
+  return `NOT (${primaryBeforeLanguages(learner,subject,day,cutoff,earlierPrimary)})
+    AND NOT (${journeyUnfinished(learner,subject,day,cutoff)})
+    AND NOT EXISTS(SELECT 1 FROM language_assignments a
+      WHERE a.learner_id=${learner} AND a.subject_id=${subject} AND a.learning_day>=${day})`;
+}
+
 export function languageSubjectEligibleSql(subject: string, day: string, cutoff: string) {
-  const learner = subject+'.learner_id', id = subject+'.id';
-  return `NOT (${primaryBeforeLanguages(learner,id,day,cutoff)})
-    AND EXISTS(SELECT 1 FROM json_each('${skills}') k WHERE NOT (${laneUnfinished(learner,id,'k.value',day,cutoff)}))`;
+  return `${subject}.sensitivity='normal' AND ${subject}.target_language IS NOT NULL
+    AND (${journeySubjectEligibleSql(subject+'.learner_id',subject+'.id',day,cutoff)})`;
 }
 
 /** Shared by lease read and the assertion in the eventual write batch. */
-export const languageLaneCtes = (values = '?,?,?,?,?,?') => `WITH notebook(learner_id,subject_id,day,cutoff,enabled,earlier_primary_id) AS (VALUES(${values})),
+const languageLaneCtes = (values = '?,?,?,?,?,?', journey = false) => `WITH notebook(learner_id,subject_id,day,cutoff,enabled,earlier_primary_id) AS (VALUES(${values})),
   lane_states AS (
     SELECT k.value AS skill,a.id AS latestAssignmentId,
       CASE
         WHEN a.learning_day>=n.day THEN 'assigned_today'
         WHEN ${primaryBeforeLanguages('n.learner_id','n.subject_id','n.day','n.cutoff','n.earlier_primary_id')} THEN 'initial_incomplete'
-        WHEN a.id IS NOT NULL AND ${hasCompletionGate} AND coalesce(l.completed_at,a.completed_at,'9999')>=n.cutoff THEN 'prior_incomplete'
+        WHEN ${journey
+          ? journeyUnfinished('n.learner_id','n.subject_id','n.day','n.cutoff')
+          : `a.id IS NOT NULL AND ${hasCompletionGate} AND coalesce(l.completed_at,a.completed_at,'9999')>=n.cutoff`}
+          THEN 'prior_incomplete'
         WHEN k.value='read' AND NOT EXISTS(SELECT 1 FROM json_each(n.enabled) WHERE value=k.value) THEN 'no_source'
         WHEN k.value='listen' AND NOT EXISTS(SELECT 1 FROM json_each(n.enabled) WHERE value=k.value) THEN 'audio_unavailable'
         WHEN k.value='speak' AND NOT EXISTS(SELECT 1 FROM json_each(n.enabled) WHERE value=k.value) THEN 'call_unavailable'
@@ -74,12 +92,12 @@ export const languageLaneCtes = (values = '?,?,?,?,?,?') => `WITH notebook(learn
     LEFT JOIN learning_lessons l ON l.id=a.reader_lesson_id
   )`;
 
-export function languageLaneBindings(learner: string, subject: string, day: string, enabled: readonly LanguageSkill[], earlierPrimary:string|null=null) {
+function languageLaneBindings(learner: string, subject: string, day: string, enabled: readonly LanguageSkill[], earlierPrimary:string|null=null) {
   return [learner,subject,day,cutoffFor(day),JSON.stringify(enabled),earlierPrimary];
 }
 
-export async function readLanguageLanes(db: EvidenceDb, learner: string, subject: string, day: string, enabled: readonly LanguageSkill[], earlierPrimary:string|null=null) {
-  const {results=[]} = await db.prepare(`${languageLaneCtes()} SELECT * FROM lane_states`)
+export async function readLanguageLanes(db: EvidenceDb, learner: string, subject: string, day: string, enabled: readonly LanguageSkill[], earlierPrimary:string|null=null, journeyVersion=0) {
+  const {results=[]} = await db.prepare(`${languageLaneCtes(undefined,journeyVersion===1)} SELECT * FROM lane_states`)
     .bind(...languageLaneBindings(learner,subject,day,enabled,earlierPrimary)).all<Omit<Lane,'available'>>();
   return results.map(lane=>({...lane,available:lane.reason==='eligible'}));
 }
@@ -101,3 +119,7 @@ export const languageSnapshotMatchesSql = `json_extract(ai_jobs.context_snapshot
     WHERE current.latestAssignmentId IS NOT json_extract(old.value,'$.latestAssignmentId')
        OR current.reason IS NOT json_extract(old.value,'$.reason')
   )`;
+
+export const journeyApplyEligibleSql = journeySubjectEligibleSql('ai_jobs.learner_id','ai_jobs.subject_id','ai_jobs.learning_day',
+  "json_extract(ai_jobs.context_snapshot,'$.languagePlan.cutoff')",
+  `CASE WHEN ai_jobs.dedupe_key LIKE '%${skillSplitKeySuffix}' THEN ai_jobs.ref_id END`);

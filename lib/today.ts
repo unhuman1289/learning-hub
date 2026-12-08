@@ -6,6 +6,7 @@ import { berlinDay } from './daily-policy.ts';
 import { hasLessonAnswer } from './lesson-v2/answer.ts';
 import type { LessonItemAny } from './contracts/lesson-package-v3.ts';
 import type { LanguageSkill } from './contracts/language-plan.ts';
+import { readCurrentJourneys,unlinkedReaderSql } from './lesson-v2/journey.ts';
 import { openCorrectionSql, readAssignmentSummaries, type AssignmentSummary } from './lesson-v2/assignment-summary.ts';
 import { readOpenSpeakingAssignments } from './lesson-v2/language-assignments.ts';
 import { speakingUnavailable, type SpeakingLocale } from './speaking/contracts.ts';
@@ -13,6 +14,7 @@ import { readySpeakingLocale, type SpeakingBindings } from './speaking/store.ts'
 export type TodayItem = {
   id: string;
   lessonId: string | null;
+  journey?: { situation:string; goal:string; ordinal:number|null; label:string|null; count:number; status:string|null };
   speakingId?: string;
   speakingSuspended?: boolean;
   languageSkill?: LanguageSkill;
@@ -33,7 +35,7 @@ const rank = { correction: 0, review: 1, unfinished: 2, new: 3, exploration: 4 }
 type WeightedTodayItem = TodayItem & { weight?: number };
 const compareToday = (a: WeightedTodayItem, b: WeightedTodayItem) =>
   Number(!!a.speakingSuspended) - Number(!!b.speakingSuspended) ||
-  Number(!a.lessonId && !a.speakingId) - Number(!b.lessonId && !b.speakingId) ||
+  Number(!a.lessonId && !a.speakingId && !a.journey) - Number(!b.lessonId && !b.speakingId && !b.journey) ||
   rank[a.category] - rank[b.category] || (b.weight ?? 0) - (a.weight ?? 0) || a.id.localeCompare(b.id, 'en');
 
 export function sortToday(rows: WeightedTodayItem[], minutes: number, target: number) {
@@ -41,7 +43,7 @@ export function sortToday(rows: WeightedTodayItem[], minutes: number, target: nu
 }
 /** Both entry points use the same open, active, unsnoozed lessons and due reviews. */
 async function todayRows(db: EvidenceDb, learner: string, day: string, callLocale: (subject: string) => Promise<SpeakingLocale | null>, subject?: string) {
-  const [{ results = [] }, { results: due = [] }, speaking] = await Promise.all([
+  const [{ results = [] }, { results: due = [] }, speaking, journeys] = await Promise.all([
     db
     .prepare(
       `SELECT l.id,l.subject_id,json_extract(l.payload,'$.title') AS title,l.assigned_date,l.slot,l.kind,l.est_minutes,s.title AS subject_title,s.weight,s.system_kind,l.language_skill,
@@ -60,7 +62,7 @@ async function todayRows(db: EvidenceDb, learner: string, day: string, callLocal
     OR coalesce(json_extract(d.value,'$.attachmentIds'),'[]')<>a.attachment_ids) END AS draft_candidates,
  EXISTS(SELECT 1 FROM attempts a JOIN grades g ON g.id=a.current_grade_id JOIN ai_jobs j ON j.id=g.job_id
    WHERE a.lesson_id=l.id AND a.learner_id=l.user_id AND g.grader='ai' AND j.status='succeeded') AS has_feedback
- FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id WHERE l.user_id=? AND l.completed_at IS NULL AND s.status='active' AND (l.snoozed_until IS NULL OR l.snoozed_until<=?) AND l.package_version IN ('2','3') ${subject ? 'AND s.id=?' : ''} ORDER BY l.assigned_date,l.id`,
+ FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id WHERE l.user_id=? AND l.completed_at IS NULL AND s.status='active' AND (l.snoozed_until IS NULL OR l.snoozed_until<=?) AND l.package_version IN ('2','3') AND ${unlinkedReaderSql} ${subject ? 'AND s.id=?' : ''} ORDER BY l.assigned_date,l.id`,
     )
     .bind(learner, day, ...(subject ? [subject] : []))
     .all<Record<string, unknown>>(),
@@ -78,6 +80,7 @@ async function todayRows(db: EvidenceDb, learner: string, day: string, callLocal
     .bind(learner, day, day, ...(subject ? [subject] : []))
     .all<{ subject_id: string; title: string; weight: number; n: number }>(),
     readOpenSpeakingAssignments(db,learner,day,subject),
+    readCurrentJourneys(db,learner,day,subject),
   ]);
   const rows: WeightedTodayItem[] = results.map((r) => ({
     id: String(r.id),
@@ -117,6 +120,17 @@ async function todayRows(db: EvidenceDb, learner: string, day: string, callLocal
     assignedDay: String(r.assigned_date),
     weight: Number(r.weight),
   }));
+  for (const row of journeys) {
+    rows.push({
+      id:row.id,lessonId:row.lessonId,subjectId:row.subjectId,subjectTitle:row.subjectTitle,title:row.title,
+      assignedDay:row.assignedDay,minutes:row.minutes,weight:row.weight,optional:false,
+      hasDraft:row.state==='draft',hasWork:row.state!==null && row.state!=='ready',
+      category:row.correction ? 'correction' : row.assignedDay===day ? 'new' : 'unfinished',
+      reason:row.state==='submitted' ? 'Đã nộp · đang chờ lời phê' : row.completedAt ? 'Đã hoàn thành'
+        : row.coreCompletedAt ? 'Đã xong phần chính · có thể luyện thêm' : row.goal,
+      journey:{situation:row.situation,goal:row.goal,ordinal:row.ordinal,label:row.label,count:row.stepCount,status:row.state},
+    });
+  }
   const callLocales = new Map(await Promise.all([...new Set(speaking.map(row=>row.subjectId))]
     .map(async id=>[id,await callLocale(id)] as const)));
   for (const { id,subjectId,subjectTitle,title,assignedDay,minutes,weight,locale } of speaking) {

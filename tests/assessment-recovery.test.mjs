@@ -531,7 +531,8 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
     VALUES('gr_fixture_newer','att_00000000000000000101','auto','incorrect',0,'Bài thử.',?)`).run(start.toISOString());
   db.sqlite.prepare("UPDATE attempts SET current_grade_id='gr_fixture_newer' WHERE id='att_00000000000000000101'").run();
   db.sqlite.exec(migration + readFileSync(new URL('../drizzle/0045_notebook_intent.sql', import.meta.url), 'utf8') +
-    readFileSync(new URL('../drizzle/0046_language_assignments.sql', import.meta.url), 'utf8'));
+    readFileSync(new URL('../drizzle/0046_language_assignments.sql', import.meta.url), 'utf8') +
+    readFileSync(new URL('../drizzle/0050_language_journeys.sql', import.meta.url), 'utf8'));
   assert.equal((await (await watch('att_00000000000000000099', 'handoff')).json()).states.att_00000000000000000099, 'handoff');
   assert.equal(n(db, 'assessment_work'), 0);
   const pastHandoff = await submit(input({ i2: { answer: 'Haus' } }));

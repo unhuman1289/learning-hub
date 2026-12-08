@@ -21,7 +21,7 @@ const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
 const fakeEnv={SPEAKING_ENABLED:'true',SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'3'};
 
 function setup(t,locale='de-DE') {
-  const db=memoryDb({through:'0049'});
+  const db=memoryDb({through:'0050'});
   t.after(()=>db.sqlite.close());
   db.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").run(learner);
   db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')").run(learner);
@@ -348,7 +348,7 @@ test('both locales distinguish supported evidence and restore only the single pe
     const backup=await createBackup(db,learner,clock,'synthetic');
     assert.ok(!('speaking_calls' in backup.tables));
     assert.ok(!('scenario' in backup.tables.speaking_history[0]));
-    const restored=memoryDb({through:'0049'});
+    const restored=memoryDb({through:'0050'});
     t.after(()=>restored.sqlite.close());
     restored.sqlite.exec(buildRestoreSql(backup));
     assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM speaking_calls').get().n,0);
@@ -560,7 +560,7 @@ test('a different rubric stays incomplete even with valid checkpoint evidence',a
   assert.equal(result.level,'insufficient');
   assert.equal(result.completedAssignment,0);
   const backup=await createBackup(second,learner,new Date(startAt+2000),'compatibility');
-  const restored=memoryDb({through:'0049'});
+  const restored=memoryDb({through:'0050'});
   t.after(()=>restored.sqlite.close());
   restored.sqlite.exec(buildRestoreSql(backup));
   const lane=async at=>(await readLanguageLanes(restored,learner,subject,at,['speak'])).find(row=>row.skill==='speak');

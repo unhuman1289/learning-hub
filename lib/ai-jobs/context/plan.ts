@@ -5,6 +5,8 @@ import {decideNext,roadmapSignals} from '../../roadmap/progress.ts';
 import { cutoffFor } from '../../daily-policy.ts';
 import { type LanguageSkill } from '../../contracts/language-plan.ts';
 import { readLanguageLanes, skillSplitReference } from '../language-eligibility.ts';
+import { readLanguageCoverage } from '../language-coverage.ts';
+import { practiceTopic } from '../../speaking/contracts.ts';
 import { dueLanguageRecall } from '../language-recall.ts';
 import { itemPolicy, listeningLanguage } from "../../subjects/item-kinds.ts";
 import {frameworkFor,frameworks,inferFramework} from '../../roadmap/frameworks.ts';
@@ -83,8 +85,10 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     const targetLanguage = String(targetSubject.target_language);
     const subjectId = String(targetSubject.id);
     const earlierPrimary=skillSplitReference(job);
-    context.planningGuidance +=
-      " Ưu tiên một bài ngắn cho mỗi kỹ năng đủ điều kiện nếu nằm trong tổng phút; không tạo bài cho kỹ năng thiếu nguồn, âm thanh hoặc đường gọi.";
+    const journey = job.journey_version === 1;
+    context.planningGuidance += journey
+      ? " Dạy một việc cụ thể qua tình huống chung. Bước đầu cho xem ví dụ hoặc ngữ liệu rồi mới yêu cầu tự làm."
+      : " Ưu tiên một bài ngắn cho mỗi kỹ năng đủ điều kiện nếu nằm trong tổng phút; không tạo bài cho kỹ năng thiếu nguồn, âm thanh hoặc đường gọi.";
     if (earlierPrimary) context.planningGuidance += " Bài cũ được giữ riêng, không dùng làm bài theo kỹ năng.";
     const callLocale = authorsSpeaking ? await readySpeakingLocale(db,speaking,job.learner_id,subjectId) : null;
     const provider = providerLocales[new Intl.Locale(targetLanguage).language as keyof typeof providerLocales];
@@ -98,14 +102,29 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     if (listeningLocale) enabled.push('listen');
     if (speakingLocale) enabled.push('speak');
     const maxMinutes = Math.max(0, Math.min(DAILY_LESSON_MINUTES, target));
-    const lanes = await readLanguageLanes(db,job.learner_id,subjectId,job.learning_day,enabled,earlierPrimary);
+    const lanes = await readLanguageLanes(db,job.learner_id,subjectId,job.learning_day,enabled,earlierPrimary,job.journey_version);
     const recallTarget = allowRecall && maxMinutes > 5 ? await dueLanguageRecall(db, job.learner_id, subjectId, job.learning_day,
       lanes.flatMap(lane => lane.available && (lane.skill === 'write' || lane.skill === 'listen') ? [lane.skill] : [])) : null;
-    context.languagePlan = {
-      protocol:1,subjectId,targetLanguage,cutoff:cutoffFor(job.learning_day),
-      maxMinutes,listeningLocale,speakingLocale,readingSources,lanes,
+    const base = {
+      subjectId,targetLanguage,cutoff:cutoffFor(job.learning_day),maxMinutes,listeningLocale,speakingLocale,readingSources,lanes,
       ...(recallTarget ? { recallTarget } : {}),
     };
+    if (journey) {
+      const coverage = await readLanguageCoverage(db,job.learner_id,subjectId,job.learning_day);
+      const ranked = coverage.filter(row=>lanes.some(lane=>lane.skill===row.skill && lane.available))
+        .sort((a,b)=>(a.lastOffered ?? '').localeCompare(b.lastOffered ?? '') ||
+          Number(b.skill===recallTarget?.lane)-Number(a.skill===recallTarget?.lane) ||
+          Number(a.skill==='listen')-Number(b.skill==='listen') || a.skill.localeCompare(b.skill));
+      const core = ranked.find(row=>row.skill!=='speak');
+      const priority = maxMinutes>=5 && core && core.skill!=='speak' ? core.skill : null;
+      const lastScenarioDay = coverage.reduce((latest,row)=>row.lastOffered && row.lastOffered>latest ? row.lastOffered : latest,'');
+      const preferredCall = ranked[0]?.skill==='speak' && ranked[0].lastOffered!==lastScenarioDay;
+      const speakingTopic = priority && maxMinutes>=10 && speakingLocale && preferredCall
+        ? practiceTopic(speakingLocale,job.learning_day.charCodeAt(9)%2 ? 'community' : 'library') : null;
+      context.languagePlan = {...base,protocol:2,coverage,priority,speakingTopic};
+    } else {
+      context.languagePlan = {...base,protocol:1};
+    }
   }
   const requestMetadata = job.adaptive && job.purpose === 'request' && job.ref_id
     ? await db.prepare('SELECT metadata FROM learner_requests WHERE id=? AND learner_id=?').bind(job.ref_id, job.learner_id).first<{ metadata: string }>()

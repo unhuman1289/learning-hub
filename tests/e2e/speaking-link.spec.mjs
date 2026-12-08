@@ -7,7 +7,10 @@ const callId='sp_22222222222222222222';
 test('the call is live only with connected media, rides out short drops and never creates a second call',async({page})=>{
   const commands=[];
   let generation=0;
-  await page.exposeFunction('syntheticLinkResponse',async (pathname,command)=>{
+  let allowReconnect=true;
+  await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
+  await page.exposeFunction('syntheticLinkResponse',async (pathname,command,preflight)=>{
+    if (preflight) return {callAvailable:allowReconnect};
     if (pathname==='/api/speaking/calls/pending') return {pending:false};
     if (command) commands.push({pathname,...command});
     const now=Date.now();
@@ -23,7 +26,7 @@ test('the call is live only with connected media, rides out short drops and neve
     window.fetch=async (input,init)=>{
       const url=new URL(typeof input==='string' ? input : input.url ?? input,window.location.href);
       if (url.origin!==window.location.origin || !url.pathname.startsWith('/api/speaking/calls')) return network(input,init);
-      return Response.json(await window.syntheticLinkResponse(url.pathname,init?.body ? JSON.parse(init.body) : null));
+      return Response.json(await window.syntheticLinkResponse(url.pathname,init?.body ? JSON.parse(init.body) : null,url.searchParams.get('preflight')==='1'));
     };
     window.__fakeMic={enabled:true,stopped:false,stop(){this.stopped=true;}};
     const stream={getTracks:()=>[window.__fakeMic],getAudioTracks:()=>[window.__fakeMic]};
@@ -103,8 +106,16 @@ test('the call is live only with connected media, rides out short drops and neve
   await page.waitForTimeout(500);
   expect([creates(),reconnects()]).toEqual([1,0]);
   await fits();
+  allowReconnect=false;
+  await reconnect.click();
+  await expect(page.getByText('Cuộc gọi đang tạm tắt.',{exact:true})).toBeVisible();
+  expect(await micStopped()).toBe(true);
+  expect(await page.evaluate(()=>window.__peers.length)).toBe(1);
+  expect(reconnects()).toBe(0);
+  allowReconnect=true;
   await reconnect.click();
   await expect(status).toHaveText('Đang kết nối…');
+  await expect.poll(()=>page.evaluate(()=>window.__peers.length)).toBe(2);
   await page.evaluate(()=>window.__link('connected'));
   await expect(status).toHaveText('Đang nghe');
   expect([creates(),reconnects()]).toEqual([1,1]);
