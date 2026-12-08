@@ -44,7 +44,7 @@ test('Bàn học và Sổ học ưu tiên sửa bài khi nháp chỉ có mã m�
     await route.fulfill({ response, json: { ...(await response.json()), today: [winner, unstartedCode] } });
   });
   await page.goto('/?sach=' + subjectId);
-  const today = page.getByRole('region', { name: 'Hôm nay' });
+  const today = page.getByRole('region', { name: 'Bài cần học' });
   await expect(today.getByRole('link', { name: 'Sửa bài' })).toHaveAttribute('href', target);
   await today.getByRole('link', { name: 'Sửa bài' }).press('Enter');
   await expect(page).toHaveURL(url => url.search === new URL(target, url).search);

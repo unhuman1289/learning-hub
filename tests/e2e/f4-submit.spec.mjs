@@ -313,7 +313,7 @@ test('Tổng kết giữ mốc nộp đầu và góp ý khi nộp sửa lại', 
   const oldUrl = '/api/submissions/' + first.id + '/reflection';
   expect((await (await page.request.get(oldUrl)).json()).reflection).toMatchObject({revision:2,note:'Thêm một câu với kein.'});
   await page.goto('/?sach=' + lesson.subjectId);
-  await page.getByText('Lịch sử', {exact:true}).tap();
+  await page.getByText('Bài cũ', {exact:true}).tap();
   const row = page.locator('li').filter({has:page.locator('a[href*="bai2=' + id + '"]')});
   await expect(row).toHaveCount(1);
   await row.locator('xpath=ancestor::details[1]/summary').tap();

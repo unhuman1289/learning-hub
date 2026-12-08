@@ -194,9 +194,11 @@ export function useRoute() {
       const link = saved.href && document.querySelector<HTMLElement>("main a[href="+CSS.escape(saved.href)+"]");
       if (saved.href && (!link || link.getClientRects().length === 0)) return;
       restored=true;
+      observer.disconnect();
+      const active = document.activeElement;
+      if (active && active!==link && document.querySelector("main")?.contains(active)) return;
       window.scrollTo({top:saved.scroll});
       if (link) link.focus({preventScroll:true});
-      observer.disconnect();
     };
     const observer = new MutationObserver(apply);
     observer.observe(document.querySelector("main") ?? document.body,{childList:true,subtree:true,attributes:true,attributeFilter:["open"]});

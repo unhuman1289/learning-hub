@@ -337,7 +337,7 @@ test('A1 failed preflight and 429 retain the immutable payload', async ({ page }
 test.describe('A1 service worker navigation fallback', () => {
   test.use({ serviceWorkers: 'allow' });
 
-  test('shows work only for a verified lesson in this tab, then reconciles on reconnect', async ({ page, context }) => {
+  test('shows work only for a verified lesson in this tab, then reconciles on reconnect', async ({ page, context }, info) => {
     await page.goto('/');
     await page.getByRole('button', { name: /Ếch thử/ }).tap();
     await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
@@ -348,8 +348,9 @@ test.describe('A1 service worker navigation fallback', () => {
     expect(response.ok()).toBe(true);
     const { lesson } = await response.json();
     const item = lesson.items.find(item => item.input === 'short');
-    const saved = { ...input('Bản có thể sao chép khi mất mạng'), draftRevision: lesson.draftRevision,
-      answers: { [item.id]: { answer: 'Bản có thể sao chép khi mất mạng' } } };
+    const text = 'Bản có thể sao chép khi mất mạng ' + (info.repeatEachIndex + 1);
+    const saved = { ...input(text,crypto.randomUUID()), draftRevision: lesson.draftRevision,
+      answers: { [item.id]: { answer: text } } };
     const storage = 'lh:lesson-draft:v2:demo-ech:' + id + ':submission';
     const writes = [];
     context.on('request', request => {
@@ -379,6 +380,10 @@ test.describe('A1 service worker navigation fallback', () => {
     expect(writes).toEqual([]);
     await page.bringToFront();
     await context.setOffline(false);
+    // Chromium's offline emulation may leave a cached navigation in place.
+    // Exercise the same retry that is offered to the learner if it does.
+    const reconnect = page.getByRole('button', { name: 'Thử kết nối lại' });
+    if (await reconnect.isVisible()) await reconnect.evaluate(button => button.click());
     await expect.poll(async () => {
       const result = await page.request.get(lessonApi + '/submissions?clientSubmissionId=' + saved.clientSubmissionId);
       return result.ok() ? (await result.json()).submission?.attempts?.find(attempt => attempt.item_id === item.id)?.answer : null;

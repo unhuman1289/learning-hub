@@ -25,7 +25,7 @@ export function NotebookPlanRequest({ subjectId, plan, language, slow, blocked, 
     : plan && "skills" in plan && plan.skills.length
       ? "Đã giao: " + plan.skills.map(skill => languageSkillLabels[skill]).join(", ") + "."
       : plan && "lessonIds" in plan && plan.lessonIds.length ? "Hôm nay đã có bài."
-        : plan ? "Lượt hôm nay chưa lưu được bài." : blocked ? "Hãy học tiếp bài đang có." : "";
+        : plan ? "Lượt hôm nay chưa lưu được bài." : blocked ? "Chưa đến lượt giao bài chính mới." : "";
   return <div>
     {status ? <p role="status">{status}</p> :
       <button type="button" className={buttonClass("secondary", "lh-cta")} disabled={busy}
