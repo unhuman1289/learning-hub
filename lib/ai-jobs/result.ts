@@ -12,6 +12,7 @@ import { sha256Hex, type AutomationClient } from '../auth/automation.ts';
 import { canonical } from './context/common.ts';
 import { failLeasedJob, leasedJob, readJob, recheckEscalation } from './lease.ts';
 import { prepareLanguagePlan } from './apply/language-plan.ts';
+import { dueLanguageRecall } from './language-recall.ts';
 import { preparePlan } from './apply/plan.ts';
 import { prepareAssess } from './apply/assess.ts';
 import { deriveAssessScores } from './apply/derive-score.ts';
@@ -277,6 +278,12 @@ export async function applyResult(
     claimed = !!results[0]?.meta.changes;
   } catch (error) {
     if (!String(error).includes('CHECK') && !String(error).includes('UNIQUE')) throw error;
+    if (job.language_plan === 1 && 'languagePlan' in parsed.data &&
+      parsed.data.languagePlan?.assignments.some(entry => entry.type === 'reader' && !!entry.recallItemId)) {
+      const target = (JSON.parse(job.context_snapshot!) as PlanContext).languagePlan?.recallTarget;
+      if (target && job.subject_id && (await dueLanguageRecall(db, job.learner_id, job.subject_id, job.learning_day, [target.lane]))?.skillId !== target.skillId)
+        throw new DailyContextChanged();
+    }
     const fallback = 'lateSupersession' in prepared ? prepared.lateSupersession : null;
     const current = (fallback && String(error).includes('CHECK'))
       ? await db.prepare(`SELECT count(*) AS pending FROM attempts a

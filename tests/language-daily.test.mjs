@@ -9,8 +9,9 @@ import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
 import { beginDailyCron, finishDailyCron, reconcileDailyCron } from '../lib/ai-jobs/daily-journal.ts';
 import { collectAlerts, sendPendingNightlyAlertDigest } from '../lib/alerts.ts';
 import { requestLanguagePlan, readRequestedLanguagePlan } from '../lib/ai-jobs/request-language-plan.ts';
+import { requestDailyNotebookPlan } from '../lib/ai-jobs/request-daily-plan.ts';
 import { createManualPlan, readManualPlan } from '../lib/ai-jobs/manual-plan.ts';
-import { finishStaleDailyLease } from '../lib/ai-jobs/daily-context.ts';
+import { DailyContextChanged, finishStaleDailyLease } from '../lib/ai-jobs/daily-context.ts';
 import { todayFor } from '../lib/today.ts';
 import { readSpeakingAssignment } from '../lib/lesson-v2/language-assignments.ts';
 import { processJob } from '../lib/ai/job.mjs';
@@ -87,6 +88,68 @@ const speaking = () => ({type:'call',skill:'speak',scenario:{
   goal:'Nêu yêu cầu và xác nhận giờ hẹn',criteria:['Nêu nhu cầu đổi giờ','Xác nhận khung giờ mới'],maxSeconds:300,
 }});
 const listening = () => ({type:'reader',skill:'listen',lesson:{...lessonPackage(listeningLesson),sheet:structuredClone(germanLesson.sheet)}});
+
+test('ordinary Xin bài shares the automatic guard and day identity, including a snoozed primary', async t => {
+  const db = setup(t);
+  db.sqlite.prepare("UPDATE subjects SET learning_purpose='knowledge',target_language=NULL WHERE id=?").run(subject);
+  const previous = await insertLessonV2(db, { learnerId: learner, subjectId: subject, day: yesterday, lesson: lessonPackage(germanLesson) });
+  db.sqlite.prepare("UPDATE learning_lessons SET snoozed_until=? WHERE id=?").run('2026-03-30',previous);
+  const bindings = { OPENAI_ENABLED:'true' };
+  await assert.rejects(requestDailyNotebookPlan(db,bindings,'someone-else',subject,now),error=>error.status===404);
+  await assert.rejects(requestDailyNotebookPlan(db,bindings,learner,subject,now),error=>error.status===409);
+  assert.equal((await queueDaily(db,bindings,now)).subjects,0);
+  const stamp = '2026-03-28T15:00:00Z';
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES('prior-sub',?,?,'whole-lesson','prior','h','graded',?)`).run(learner,previous,stamp);
+  const [manual] = await Promise.all([requestDailyNotebookPlan(db,bindings,learner,subject,now),queueDaily(db,bindings,now)]);
+  assert.deepEqual(await requestDailyNotebookPlan(db,bindings,learner,subject,now),manual);
+  assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM ai_jobs WHERE purpose='daily' AND subject_id=?").get(subject).n,1);
+  assert.equal(db.sqlite.prepare("SELECT snoozed_until FROM learning_lessons WHERE id=?").get(previous).snoozed_until,'2026-03-30');
+});
+
+test('a language reader can add one short verified due recall, preserving the original grade', async t => {
+  const db = setup(t);
+  const previous = await insertLessonV2(db, { learnerId: learner, subjectId: subject, day: yesterday, lesson: lessonPackage(germanLesson) });
+  const stamp = '2026-03-28T15:00:00Z';
+  db.sqlite.prepare("UPDATE learning_lessons SET language_skill='read',completed_at=? WHERE id=?").run(stamp, previous);
+  db.sqlite.prepare("UPDATE lesson_items SET stage='independent' WHERE lesson_id=? AND item_id='i1'").run(previous);
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,client_submission_id,request_hash,status,created_at)
+    VALUES('prior-sub',?,?,'prior','h','graded',?)`).run(learner, previous, stamp);
+  db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,answer,support,context,status,current_grade_id,day,created_at)
+    VALUES('prior-try','prior-sub',?,?,'i1',?,json_array(?),'recall',1,'x','none','lesson','graded','prior-grade',?,?)`)
+    .run(learner, previous, subject, skill, yesterday, stamp);
+  db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+    VALUES('prior-grade','prior-try','auto','correct',1,'saved',?)`).run(stamp);
+  db.sqlite.prepare(`INSERT INTO skill_states(skill_id,learner_id,subject_id,mastery,mastery_ceiling,dim_knowledge,dim_recognition,
+    dim_application,dim_retention,attempts_total,evidence_hash,recompute_token,updated_at,next_review_day)
+    VALUES(?,?,?,'demonstrated','demonstrated',3,3,3,3,1,'h','x',?,?)`).run(skill, learner, subject, stamp, day);
+  const grade = () => db.sqlite.prepare("SELECT * FROM grades WHERE id='prior-grade'").get();
+  const original = grade();
+  const {job,lease,context} = await start(db);
+  assert.deepEqual(context.languagePlan.recallTarget,{lane:'read',skillId:skill});
+  const entry = reading();
+  const items = entry.lesson.items;
+  const recall = items.at(-1);
+  Object.assign(recall,{activity:'recall',input:'short',attachment:'none',hints:[],estMinutes:2});
+  for (const item of items.slice(0,-1)) item.estMinutes = 3;
+  entry.lesson.estMinutes = items.reduce((total,item)=>total+item.estMinutes,0);
+  entry.recallItemId = recall.id;
+  const apply = dry => applyResult(db,client,job.id,lease.leaseToken,result(context,[entry]),dry,now);
+  recall.hints = ['Gợi ý'];
+  const hinted = await apply(true);
+  assert.ok(hinted.errors.some(error=>error.code==='language_recall'),JSON.stringify(hinted));
+  recall.hints = [];
+  items.unshift(items.pop());
+  assert.ok((await apply(true)).errors.some(error=>error.code==='language_recall'));
+  items.push(items.shift());
+  db.sqlite.prepare('UPDATE skill_states SET next_review_day=? WHERE skill_id=?').run('2026-04-04',skill);
+  await assert.rejects(apply(true),DailyContextChanged);
+  db.sqlite.prepare('UPDATE skill_states SET next_review_day=? WHERE skill_id=?').run(day,skill);
+  const saved = await apply(false);
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  assert.deepEqual(grade(),original);
+  assert.match(db.sqlite.prepare("SELECT reason FROM learning_lessons WHERE origin_job_id=?").get(job.id).reason,/tự ôn một câu/);
+});
 async function seedCachedVoices(db,job,context,entry) {
   const voice=context.tts.voices['de-DE'];
   for (const {audio} of entry.lesson.items) if (audio) for (const variant of ['f','m']) {

@@ -11,6 +11,8 @@ import { practiceTopic } from '../../speaking/contracts.ts';
 import { itemPolicy } from '../../subjects/item-kinds.ts';
 import type { Job } from '../context/common.ts';
 import type { ValidationIssue } from './plan.ts';
+import { dueLanguageRecall, guardLanguageRecall } from '../language-recall.ts';
+import { DailyContextChanged } from '../daily-context.ts';
 
 type Assignment = {
   id: string;
@@ -44,6 +46,7 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
   const planned: Assignment[] = [];
   const language = context.languagePlan, plan = result.languagePlan, subject = context.subjects[0];
   const issue = (path: string, code: string, message: string) => errors.push({path,code,message});
+  const remainingMinutes = () => (language?.maxMinutes ?? 0) - planned.reduce((sum, entry) => sum + entry.minutes, 0);
   const ready = () => ({
     errors,statements,guards,
     languageOutcome: {
@@ -54,7 +57,8 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
         return {
           skill: lane.skill,
           status: assignment ? 'saved' : lane.available ? 'not_selected' : 'ineligible',
-          reason: assignment ? null : lane.available ? plan?.reason : lane.reason,
+          reason: assignment ? null : !lane.available ? lane.reason :
+            remainingMinutes() < (lane.skill === 'speak' ? speakingMinutes : 5) ? 'below_minutes' : plan?.reason,
           assignmentId: assignment?.id ?? null,
           readerLessonId: assignment?.readerId ?? null,
           ...(assignment && {artifact:{
@@ -132,7 +136,26 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       for (const error of checked.issues) issue(path+'/lesson'+error.path,error.code,error.message);
       continue;
     }
-    const validated = checked.lesson;
+    let validated = checked.lesson;
+    if (entry.recallItemId) {
+      const recall = validated.items.find(item => item.id === entry.recallItemId);
+      const last = validated.stages.filter(stage => stage.itemIds.length).at(-1);
+      const target = language.recallTarget;
+      if (!target || target.lane !== entry.skill || !recall ||
+        recall.skills.length !== 1 || recall.skills[0] !== target.skillId || recall.activity !== 'recall' ||
+        recall.hints.length || recall.input === 'long' || recall.attachment !== 'none' || !recall.estMinutes || recall.estMinutes > 2 ||
+        validated.estMinutes - recall.estMinutes < 5 ||
+        validated.items.at(-1)?.id !== recall.id || (entry.skill === 'listen' && !recall.audio) ||
+        !last || !['check','independent','output'].includes(last.stage) || last.itemIds.at(-1) !== recall.id ||
+        !(validated.sheet || validated.knowledge.length || validated.sections.some(section => section.text.trim()))) {
+        issue(path+'/recallItemId','language_recall','Câu ôn cuối cần kỹ năng đúng hạn, ngữ liệu hướng dẫn và tối đa 2 phút tự làm.');
+        continue;
+      }
+      const current = await dueLanguageRecall(db, job.learner_id, subject.subjectId, job.learning_day, [target.lane]);
+      if (current?.skillId !== target.skillId) throw new DailyContextChanged();
+      guards.push(guardLanguageRecall(db, job.learner_id, subject.subjectId, job.learning_day, target, job.id, token));
+      validated = { ...validated, why: ('Học kỹ năng mới rồi tự ôn một câu đến hạn. ' + validated.why).slice(0, 400) };
+    }
     const refs = [...validated.targetSkills,...validated.items.flatMap(item=>[
       ...item.skills,...(item.rubric ?? []).flatMap(criterion=>criterion.skill ? [criterion.skill] : []),
     ])];
@@ -172,7 +195,7 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       FROM json_each(?) row WHERE EXISTS(SELECT 1 FROM learning_lessons WHERE id=?) AND ${gate}`)
       .bind(readerId,job.learner_id,subject.subjectId,stamp,JSON.stringify(itemRows),readerId,job.id,token));
   }
-  if (planned.reduce((sum,entry)=>sum+entry.minutes,0) > language.maxMinutes)
+  if (remainingMinutes() < 0)
     issue('/languagePlan/assignments','language_minutes','Tổng phút giao bài vượt thời lượng sổ.');
   if (promptHashes.size && await db.prepare(`SELECT 1 FROM lesson_items WHERE learner_id=? AND subject_id=? AND created_at>=?
        AND prompt_hash IN (SELECT value FROM json_each(?)) LIMIT 1`)

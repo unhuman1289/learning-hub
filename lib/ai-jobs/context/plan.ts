@@ -5,6 +5,7 @@ import {decideNext,roadmapSignals} from '../../roadmap/progress.ts';
 import { cutoffFor } from '../../daily-policy.ts';
 import { type LanguageSkill } from '../../contracts/language-plan.ts';
 import { readLanguageLanes, skillSplitReference } from '../language-eligibility.ts';
+import { dueLanguageRecall } from '../language-recall.ts';
 import { itemPolicy, listeningLanguage } from "../../subjects/item-kinds.ts";
 import {frameworkFor,frameworks,inferFramework} from '../../roadmap/frameworks.ts';
 import { contextExcerpt, readExcerptSources } from '../../knowledge/service.ts';
@@ -97,10 +98,15 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     if (listeningLocale) enabled.push('listen');
     if (speakingLocale) enabled.push('speak');
     const subjectId = String(targetSubject.id);
+    const maxMinutes = Math.max(0, Math.min(DAILY_LESSON_MINUTES, target));
+    const lanes = await readLanguageLanes(db,job.learner_id,subjectId,job.learning_day,enabled,earlierPrimary);
+    const recallTarget = maxMinutes > 5 ? await dueLanguageRecall(db, job.learner_id, subjectId, job.learning_day,
+      lanes.flatMap(lane => lane.available && lane.skill !== 'speak' ? [lane.skill] : [])) : null;
+    context.planningGuidance += " Dạy kỹ năng mới bằng phần giải thích hoặc ngữ liệu trước khi kiểm tra. Nếu có recallTarget và còn thời gian, có thể thêm đúng một câu ôn cuối bài, tối đa 2 phút, không có gợi ý; đánh dấu recallItemId và giải thích mục đích ôn.";
     context.languagePlan = {
       protocol:1,subjectId,targetLanguage,cutoff:cutoffFor(job.learning_day),
-      maxMinutes:Math.max(0,Math.min(DAILY_LESSON_MINUTES,target)),listeningLocale,speakingLocale,readingSources,
-      lanes:await readLanguageLanes(db,job.learner_id,subjectId,job.learning_day,enabled,earlierPrimary),
+      maxMinutes,listeningLocale,speakingLocale,readingSources,lanes,
+      ...(recallTarget ? { recallTarget } : {}),
     };
   }
   const requestMetadata = job.adaptive && job.purpose === 'request' && job.ref_id

@@ -2552,6 +2552,10 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "recallItemId": {
+                    "type": "string",
+                    "pattern": "^i\\d{1,2}$"
                   }
                 },
                 "required": [

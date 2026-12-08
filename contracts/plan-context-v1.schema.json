@@ -444,6 +444,28 @@
             }
           ]
         },
+        "recallTarget": {
+          "type": "object",
+          "properties": {
+            "lane": {
+              "type": "string",
+              "enum": [
+                "read",
+                "write",
+                "listen"
+              ]
+            },
+            "skillId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "lane",
+            "skillId"
+          ],
+          "additionalProperties": false
+        },
         "readingSources": {
           "maxItems": 6,
           "type": "array",
