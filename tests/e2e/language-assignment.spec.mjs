@@ -1,4 +1,5 @@
 import {expect,test} from '@playwright/test';
+import {createRequire} from 'node:module';
 
 const subject='sub_88888888888888888888';
 const speaking='la_99999999999999999999';
@@ -16,7 +17,7 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
     }}});
   });
   const reads=[];
-  page.on('request',request=>{if(request.url().includes('/api/subjects/')) reads.push(request.url());});
+  page.on('request',request=>{if(/\/api\/(subjects\/|history)/.test(request.url())) reads.push(request.url());});
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).tap();
   const desk=page.getByRole('region',{name:'Bài tiếp theo'});
@@ -83,6 +84,13 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   await expect(readerLink).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   await parents.nth(1).locator('summary').first().click();
+  expect(reads.filter(url=>url.includes('/api/history'))).toEqual([]);
+  const answers=page.getByRole('button',{name:'Lịch sử làm bài',exact:true});
+  await answers.press('Enter');
+  await expect(page.getByText('Câu trả lời lưu trữ thử',{exact:true})).toBeVisible();
+  await expect(page.getByText('Nhận xét lưu trữ thử',{exact:true})).toBeVisible();
+  expect(reads.filter(url=>url.includes('/api/history'))).toHaveLength(1);
+  await answers.press('Enter');
   const month=page.locator('summary').filter({hasText:'Tháng 12/2025'});
   await month.click();
   const archived=page.getByRole('link',{name:'Viết email đã xong'});
@@ -176,6 +184,68 @@ for (const [initialDay,initialCutoff,followingDay,followingCutoff] of [
   expect(polls).toBe(2);
 });
 
+test('a legacy Deutsch notebook keeps its speaking locale and uses the ordinary list',async ({page})=>{
+  await page.route('/api/ambient',route=>route.fulfill({json:{}}));
+  await page.goto('/');
+  await page.getByRole('button',{name:'Ếch thử'}).tap();
+  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  const id='sub_dddddddddddddddddddd';
+  await page.goto('/?sach='+id);
+  await expect(page.getByRole('heading',{name:'Deutsch',exact:true})).toBeVisible();
+  await expect(page.getByRole('list',{name:'Bài học hiện có'})).toBeVisible();
+  await expect(page.getByRole('list',{name:'Bốn kỹ năng'})).toHaveCount(0);
+  const book=await (await page.request.get('/api/subjects/'+id+'?view=book')).json();
+  expect(book.subject.learningPurpose).toBeNull();
+  expect(book.book.speakingNotebook).toBe(true);
+  expect(book.languagePlan).toBeNull();
+});
+
+test('slow pending plans recheck on return or online and refresh the book once when settled',async ({page})=>{
+  await page.route('/api/ambient',route=>route.fulfill({json:{}}));
+  await page.goto('/');
+  await page.getByRole('button',{name:'Người học thử'}).tap();
+  const link=page.getByRole('link',{name:'Xem sổ Sổ Đức thử'});
+  await expect(link).toBeVisible();
+  const bookUrl='/api/subjects/'+subject+'?view=book';
+  const live=await (await page.request.get(bookUrl)).json();
+  const learningDay='2027-03-28',nextCutoff='2027-03-28T22:00:00Z';
+  let books=0,polls=0;
+  let plan={id:'fixture-slow',status:'queued',learningDay,skills:[],blocked:[],unavailableIds:[]};
+  await page.route(bookUrl,route=>{
+    books++;
+    return route.fulfill({json:{...live,languagePlan:plan,learningDay,nextCutoff}});
+  });
+  await page.route('/api/subjects/'+subject+'/skill-plan',route=>{
+    polls++;
+    return route.fulfill({json:{plan,learningDay,nextCutoff}});
+  });
+  await page.clock.install({time:new Date(Date.parse(nextCutoff)-3600_000)});
+  await link.click();
+  await expect(page.getByText('Đang soạn bài…',{exact:true})).toBeVisible();
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{value:true,configurable:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.fastForward(601_000);
+  expect([books,polls]).toEqual([1,0]);
+  await page.evaluate(()=>{
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    dispatchEvent(new Event('focus'));
+    dispatchEvent(new Event('online'));
+  });
+  await expect(page.getByText('Đang soạn lâu hơn thường lệ.',{exact:true})).toBeVisible();
+  await expect.poll(()=>polls).toBe(1);
+  await page.clock.fastForward(30_000);
+  expect([books,polls]).toEqual([1,1]);
+  plan={...plan,status:'succeeded',skills:['read']};
+  await page.evaluate(()=>dispatchEvent(new Event('online')));
+  await expect(page.getByText('Đã giao: Đọc.',{exact:true})).toBeVisible();
+  await expect.poll(()=>[books,polls]).toEqual([2,2]);
+  await page.clock.fastForward(30_000);
+  expect([books,polls]).toEqual([2,2]);
+});
+
 test('the folio fits six viewport sizes with a quiet, keyboard-accessible progress dialog',async ({page,browserName},info)=>{
   await page.route('/api/ambient', route=>route.fulfill({status:503,body:''}));
   await page.emulateMedia({reducedMotion:'reduce'});
@@ -197,12 +267,21 @@ test('the folio fits six viewport sizes with a quiet, keyboard-accessible progre
   const bookText=await book.text();
   expect(JSON.parse(bookText)).not.toHaveProperty('history');
   console.log(JSON.stringify({profile:'demo-adult',folioBytes:Buffer.byteLength(bookText),serverTiming:book.headers()['server-timing']}));
+  if (process.env.FOLIO_AXE) await page.addScriptTag({path:createRequire(import.meta.url).resolve('axe-core/axe.min.js')});
+  const scanAxe=async (selector,view)=>{
+    if (!process.env.FOLIO_AXE) return;
+    const scan=await page.evaluate(async selector=>(await window.axe.run({include:[selector]})).violations
+      .map(({id,impact,nodes})=>({id,impact,targets:nodes.map(node=>node.target)})),selector);
+    console.log(JSON.stringify({profile:'demo-adult',browser:browserName,view,axe:scan}));
+    await info.attach('axe-'+view,{body:JSON.stringify(scan,null,2),contentType:'application/json'});
+  };
   for (const [width,height] of [[360,640],[390,844],[844,390],[768,1024],[1024,768],[1280,800]]) {
     await page.setViewportSize({width,height});
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
     const summary=folio.locator(':scope > details > summary');
     expect((await summary.first().boundingBox()).height).toBeGreaterThanOrEqual(44);
     if (process.env.FOLIO_PROOF) await page.screenshot({path:process.env.FOLIO_PROOF+'/'+browserName+'-'+width+'x'+height+'.png'});
+    if (width===390 || width===1280) await scanAxe('.lh-notebook-page','folio-'+width);
   }
   const path=page.getByRole('link',{name:'Đường học'});
   await path.focus();
@@ -210,6 +289,7 @@ test('the folio fits six viewport sizes with a quiet, keyboard-accessible progre
   const dialog=page.getByRole('dialog',{name:'Đường học'});
   await expect(dialog).toBeVisible();
   await expect(page).toHaveURL(/trang=tien-do/);
+  await scanAxe('dialog[open]','roadmap');
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(path).toBeFocused();

@@ -48,7 +48,10 @@ test('overview ranks unresolved errors and omits suspected ones when the learner
       INSERT INTO skills(id,subject_id,learner_id,key,name,description,path_order,prerequisites,status,origin,created_at,updated_at) VALUES
         ('active','notebook','learner','verbs','Động từ','',0,'[]','active','ai','t','t'),
         ('retired','notebook','learner','old','Cũ','',0,'[]','retired','ai','t','t'),
-        ('elsewhere','other','learner','other','Khác','',0,'[]','active','ai','t','t');`);
+        ('elsewhere','other','learner','other','Khác','',0,'[]','active','ai','t','t');
+      INSERT INTO skill_states(skill_id,learner_id,subject_id,mastery,mastery_ceiling,
+        dim_knowledge,dim_recognition,dim_application,dim_retention,attempts_total,evidence_hash,recompute_token,updated_at)
+        VALUES('active','learner','notebook','introduced','introduced',0,0,0,0,0,'fixture','fixture','t');`);
     const insert = db.sqlite.prepare(`INSERT INTO error_patterns
       (id,learner_id,subject_id,skill_id,label,label_norm,category,confidence,status,occurrences,days_seen,first_seen_at,last_seen_at)
       VALUES(?,'learner',?,?,?,?,'application',?,?,?,?,'t','t')`);
@@ -64,6 +67,7 @@ test('overview ranks unresolved errors and omits suspected ones when the learner
     const adult = await readNotebookOverview(db, 'learner', 'notebook', null, now);
     assert.deepEqual(adult.errors.map(error => error.id), ['confirmed', 'watch', 'once']);
     assert.equal(adult.errors[1].daysSeen, 1);
+    assert.deepEqual(adult.skills,[{id:'active',name:'Động từ',facet:null,state:'learning'}]);
     const child = await readNotebookOverview(db, 'learner', 'notebook', null, now, false);
     assert.deepEqual(child.errors.map(error => error.id), ['confirmed']);
   } finally {

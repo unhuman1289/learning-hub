@@ -1,7 +1,6 @@
 "use client";
 
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { notebookLanguage } from "./notebook-glance";
 import type { BookPage, Route } from "./use-route";
 import type { ShelfApi } from "./use-shelf";
 import { Book } from "./notebook/book";
@@ -48,7 +47,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
   const languagePlan = plan && "skills" in plan ? plan : null;
   const actions = rankedActions(items.filter(item=>!languagePlan?.unavailableIds.includes(item.id)), ownerId, shelf.learner, drafts);
   const practice = () => document.getElementById("notebook-today")?.scrollIntoView({ block: "start" });
-  const language = !!notebookLanguage(subject);
+  const skillLanes = subject.learningPurpose === "language";
   const canRequest = !!data && !shelf.offline && !shelf.learner && subject.status === "active" && !book.setup;
   const showPath = page === "tien-do";
   return <Book id={id} title={subject.title} page={page} go={go} returnTo={returnTo} paged compactNotebook>
@@ -58,7 +57,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
           <h1 className="lh-title">{subject.title}</h1>
           {subject.level && <p>{subject.level}</p>}
         </header>
-        {book.week && <p className="lh-book-glance">Tuần này · {book.week.completed}/{book.week.assigned} bài đã xong</p>}
+        {!!book.week?.assigned && <p className="lh-book-glance">Tuần này · {book.week.completed}/{book.week.assigned} bài đã xong</p>}
         {data && <RouteLink route={{view:"book",id,page:"tien-do"}} go={go}
           id="folio-path-link" className="lh-text-button" aria-haspopup="dialog">Đường học</RouteLink>}
         {(error || shelf.offline) && <p role="status" className="text-sm">Chưa cập nhật được sổ. <button className={pencilLink} onClick={() => void refresh()}>Thử lại</button></p>}
@@ -68,7 +67,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
           <summary className="lh-editorial-section" onClick={event => {event.preventDefault();panels.setOpen("work",!workOpen);}}>
             Bài học<SketchIcon name="chevron" size={17} /></summary>
           {workOpen && <>
-            <NotebookToday subject={subject} book={book} actions={actions} language={language} showingReview={page === "tien-do"}
+            <NotebookToday subject={subject} book={book} actions={actions} language={skillLanes} showingReview={page === "tien-do"}
               learner={shelf.learner} go={go} refresh={refresh} onSnoozed={shelf.hideLesson} languagePlan={languagePlan} offline={!data || shelf.offline} />
             {canRequest && <div className="lh-folio-requests" aria-label="Xin bài và tự chọn">
               <NotebookRequests subject={subject} book={book} plan={plan} slow={slow} canRequestDaily={!!data?.canRequestDaily}

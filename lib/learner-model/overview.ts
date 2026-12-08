@@ -6,7 +6,7 @@ export async function readNotebookSkillGlance(db: EvidenceDb, learner: string, s
   const { results = [] } = await db.prepare(
     `SELECT k.id,k.key,k.name,k.status,st.mastery,st.next_review_day AS reviewDay
      FROM skills k JOIN skill_states st ON st.skill_id=k.id AND st.learner_id=k.learner_id AND st.subject_id=k.subject_id
-     WHERE k.learner_id=? AND k.subject_id=? AND k.status<>'retired' AND st.mastery<>'not_assessed' AND st.attempts_total>0
+     WHERE k.learner_id=? AND k.subject_id=? AND k.status<>'retired' AND st.mastery<>'not_assessed'
      ORDER BY CASE
        WHEN k.status='active' AND (st.mastery='needs_review' OR st.next_review_day<=?) THEN 0
        WHEN st.mastery IN ('introduced','developing') THEN 1

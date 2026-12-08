@@ -50,6 +50,8 @@ if (process.env.E2E_LH007 === '1') {
 if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
   const day=berlinDay();
   runLocalD1(['execute','learning-hub','--command',`
+    UPDATE subjects SET legacy_track='Deutsch',learning_purpose=NULL,target_language=NULL
+      WHERE id='sub_dddddddddddddddddddd' AND learner_id='demo-ech';
     INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
       VALUES('sub_88888888888888888888','demo-adult','Sổ Đức thử','reading','active','language','de-DE','demo-adult','t','t');
     INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,language_plan)
@@ -91,6 +93,14 @@ if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
     INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at)
       SELECT 'les_88888888888888888889',item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,
         difficulty,auto_gradable,prompt_hash,origin,payload,created_at FROM lesson_items WHERE lesson_id='les_88888888888888888888';
+    INSERT INTO submissions(id,learner_id,lesson_id,client_submission_id,request_hash,status,created_at)
+      VALUES('subm_synthetic_archive','demo-adult','les_88888888888888888889','synthetic-archive','fixture','graded','${day}T08:00:00Z');
+    INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,answer,support,context,status,current_grade_id,day,created_at)
+      SELECT 'att_synthetic_archive','subm_synthetic_archive','demo-adult',lesson_id,item_id,subject_id,skill_ids,activity,1,
+        'Câu trả lời lưu trữ thử','none','lesson','graded','grade_synthetic_archive','${day}','${day}T08:00:00Z'
+      FROM lesson_items WHERE lesson_id='les_88888888888888888889' ORDER BY item_id LIMIT 1;
+    INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+      VALUES('grade_synthetic_archive','att_synthetic_archive','auto','correct',1,'Nhận xét lưu trữ thử','${day}T08:00:00Z');
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<397)
     INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,completed_at)
       SELECT 'les_'||printf('%020x',1000000+i),'demo-adult','sub_88888888888888888888',

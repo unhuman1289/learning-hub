@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { shortDay, pencilLink } from "../paper-bits";
 import { SubmissionDate } from "../lesson/submission-date";
 import { apiJson } from "../api";
+import type { readHistory } from "../../../lib/history";
 
 function HistoryDownloads({ subjectId, learner }: { subjectId: string; learner: string | null }) {
   const query = new URLSearchParams({ subject: subjectId, ...(learner ? { learner } : {}), days: "3660" });
@@ -20,6 +21,48 @@ function HistoryDownloads({ subjectId, learner }: { subjectId: string; learner: 
 }
 
 type HistoryPage = Awaited<ReturnType<typeof readCompletedNotebookLessons>>;
+type Answers = Awaited<ReturnType<typeof readHistory>>;
+const mark: Record<string, string> = { correct: "✓", partial: "½", incorrect: "✗", ungradable: "?" };
+
+function AnswerHistory({ subjectId, learner }: { subjectId: string; learner: string | null }) {
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<Answers | null>(null);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const request = new AbortController();
+    const query = new URLSearchParams({ subject: subjectId, ...(learner ? { learner } : {}) });
+    apiJson<{ history: Answers }>(`/api/history?${query}`, { signal: request.signal }).then(result => {
+      if (!request.signal.aborted) setRows(result.history);
+    }).catch((cause: Error) => {
+      if (!request.signal.aborted) setError(cause.message);
+    });
+    return () => request.abort();
+  }, [learner, open, retry, subjectId]);
+  return <div className="mt-2">
+    <button className={pencilLink} aria-expanded={open} aria-controls="notebook-answers" onClick={() => {
+      setError("");
+      setRows(null);
+      setOpen(!open);
+    }}>Lịch sử làm bài</button>
+    <div id="notebook-answers" hidden={!open}>
+      {error && <p role="alert">{error} <button className={pencilLink} onClick={() => {
+        setError("");
+        setRetry(n => n + 1);
+      }}>Thử lại</button></p>}
+      {open && !rows && !error && <p role="status">Đang tải bài làm…</p>}
+      {rows?.length === 0 && <p>Chưa có bài làm trong 30 ngày qua.</p>}
+      {!!rows?.length && <ul className="mt-2 grid gap-2">{rows.map((row, i) => <li key={i} className="border-b border-rule pb-2 text-sm">
+        <span className="text-muted-paper">{shortDay(row.day)} · {row.lesson}{/^i\d+$/.test(row.itemId) ? ` · Câu ${Number(row.itemId.slice(1))}` : ""} · lần {row.attemptNo}</span>{" "}
+        <strong>{row.result ? mark[row.result] ?? row.result : "Đang chờ chấm"}</strong>
+        <p className="whitespace-pre-wrap break-words">{row.answer}</p>
+        {row.feedback && <p className="whitespace-pre-wrap">{row.feedback}</p>}
+        {row.correction && <p className="whitespace-pre-wrap">Lời giải: {row.correction}</p>}
+      </li>)}</ul>}
+    </div>
+  </div>;
+}
 
 export function NotebookHistory({ subjectId, learner, go, panels, revision }: {
   subjectId: string; learner: string | null; go: (route: Route) => void; panels: ReturnType<typeof useFolioPanels>; revision: string;
@@ -91,6 +134,7 @@ export function NotebookHistory({ subjectId, learner, go, panels, revision }: {
       panels.setOpen("history-page-" + (pages + 1), true);
       setPages(pages + 1);
     }}>{loading ? "Đang đọc…" : "Xem bài cũ hơn"}</button>}
+    <AnswerHistory subjectId={subjectId} learner={learner} />
     <HistoryDownloads subjectId={subjectId} learner={learner} />
   </div>;
 }

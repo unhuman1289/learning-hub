@@ -62,24 +62,26 @@ export function useBook(subjectId: string, learner: string | null) {
   }, [params, subjectUrl]);
 
   useEffect(() => {
-    const visible = () => { if (!document.hidden) void refresh(); };
     const lessonChanged = (event: Event) => {
       if ((event as CustomEvent<{ subjectId: string }>).detail?.subjectId === subjectId) void refresh();
     };
     const initial = requestAnimationFrame(() => void refresh());
-    window.addEventListener("online", visible);
     window.addEventListener("lh:lesson-changed", lessonChanged);
     return () => {
       cancelAnimationFrame(initial);
       inFlight.current?.abort();
-      window.removeEventListener("online", visible);
       window.removeEventListener("lh:lesson-changed", lessonChanged);
     };
   }, [refresh, subjectId]);
 
   const pending = isPending(plan?.status);
+  const polling = canPoll && pending;
   useEffect(() => {
-    if (!learningDay || !nextCutoff) return;
+    if (!learningDay || !nextCutoff) {
+      const reconnect = () => { if (!document.hidden) void refresh(); };
+      window.addEventListener("online",reconnect);
+      return () => window.removeEventListener("online",reconnect);
+    }
     const cutoff = Date.parse(nextCutoff);
     let checking = false;
     const check = () => {
@@ -95,52 +97,78 @@ export function useBook(subjectId: string, learner: string | null) {
     const visible = () => {
       if (document.hidden) return;
       if (Date.now() >= cutoff) check();
-      else if (!pending) void refresh();
+      else if (!polling) void refresh();
     };
     const timer = window.setTimeout(check, Math.max(0,cutoff-Date.now()));
     window.addEventListener("focus",check);
+    window.addEventListener("online",visible);
     document.addEventListener("visibilitychange",visible);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("focus",check);
+      window.removeEventListener("online",visible);
       document.removeEventListener("visibilitychange",visible);
     };
-  },[learningDay,nextCutoff,pending,refresh]);
+  },[learningDay,nextCutoff,polling,refresh]);
 
   useEffect(() => {
-    if (!canPoll || !pending) return;
+    if (!polling) return;
     const abort = new AbortController();
     const started = Date.now();
     let timer: number | undefined, delay = 5000;
-    const check = async () => {
-      if (document.hidden || abort.signal.aborted) return;
-      if (Date.now() - started >= 600_000) { setSlow(true); return; }
+    let checking = false, settled = false, lastCheck = -Infinity;
+    const check = async (onReturn = false) => {
+      if (document.hidden || abort.signal.aborted || checking || settled || Date.now() >= Date.parse(nextCutoff ?? "")) return;
+      const current = Date.now();
+      const slow = current - started >= 600_000;
+      if (slow) {
+        setSlow(true);
+        if (!onReturn) return;
+      }
+      if (onReturn && current - lastCheck < 1000) {
+        if (!slow) {
+          window.clearTimeout(timer);
+          timer = window.setTimeout(() => void check(),delay);
+        }
+        return;
+      }
+      checking = true;
+      lastCheck = current;
+      window.clearTimeout(timer);
       try {
         const status = await apiJson<PlanStatus>(subjectUrl + (isLanguage ? "/skill-plan" : "/daily-plan"),{signal:abort.signal});
         if (abort.signal.aborted) return;
         if (status.learningDay !== learningDay || !isPending(status.plan?.status)) {
+          settled = true;
           setSubmitted(status);
           await refresh();
           return;
         }
       } catch {
         if (abort.signal.aborted) return;
+      } finally {
+        checking = false;
       }
+      if (slow || document.hidden) return;
       delay = Math.min(15000,delay+2500);
       timer = window.setTimeout(() => void check(),delay);
     };
-    const visibility = () => {
-      window.clearTimeout(timer);
-      if (!document.hidden) timer = window.setTimeout(() => void check(),delay);
+    const onReturn = () => {
+      if (document.hidden) window.clearTimeout(timer);
+      else void check(true);
     };
-    visibility();
-    document.addEventListener("visibilitychange",visibility);
+    if (!document.hidden) timer = window.setTimeout(() => void check(),delay);
+    document.addEventListener("visibilitychange",onReturn);
+    window.addEventListener("focus",onReturn);
+    window.addEventListener("online",onReturn);
     return () => {
       abort.abort();
       window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange",visibility);
+      document.removeEventListener("visibilitychange",onReturn);
+      window.removeEventListener("focus",onReturn);
+      window.removeEventListener("online",onReturn);
     };
-  },[canPoll,pending,isLanguage,learningDay,subjectUrl,refresh]);
+  },[polling,isLanguage,learningDay,nextCutoff,subjectUrl,refresh]);
 
   useLiveRefresh(async () => {
     const status = await apiJson<Pick<BookLessons, "initial" | "nightly" | "setup" | "setupState">>(subjectUrl + "/lessons?view=status" + params);
