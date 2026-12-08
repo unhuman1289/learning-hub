@@ -340,16 +340,23 @@ async function retryOfflineNavigation(page) {
     if (!(reconnect instanceof HTMLButtonElement)) return 'already-online';
     setTimeout(() => reconnect.click(), 0);
     return 'manual-retry';
-  }).catch(error => {
-    if (!/Execution context was destroyed|navigation/i.test(error.message)) throw error;
-    return 'navigating';
   });
 }
 
 test.describe('A1 service worker navigation fallback', () => {
   test.use({ serviceWorkers: 'allow' });
 
-  test('shows work only for a verified lesson in this tab, then reconciles on reconnect', async ({ page, context }, info) => {
+  for (const mode of ['automatic online event','manual retry button']) test(`keeps offline work private and reconciles once via ${mode}`, async ({ page, context }, info) => {
+    // Control the browser notification because emulated network transitions dispatch it at different times.
+    // The automatic case delivers it explicitly after restoring real localhost traffic.
+    await page.addInitScript(() => {
+      addEventListener('online', event => {
+        if (event.isTrusted && document.querySelector('#reconnect')) event.stopImmediatePropagation();
+      }, true);
+      addEventListener('click', event => {
+        if (event.target instanceof HTMLElement && event.target.closest('#reconnect')) sessionStorage.setItem('test-used-reconnect', 'yes');
+      }, true);
+    });
     await page.goto('/');
     await page.getByRole('button', { name: /Ếch thử/ }).tap();
     await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
@@ -360,7 +367,7 @@ test.describe('A1 service worker navigation fallback', () => {
     expect(response.ok()).toBe(true);
     const { lesson } = await response.json();
     const item = lesson.items.find(item => item.input === 'short');
-    const text = 'Bản có thể sao chép khi mất mạng ' + (info.repeatEachIndex + 1);
+    const text = `Bản có thể sao chép khi mất mạng ${mode} ${info.repeatEachIndex + 1}`;
     const saved = { ...input(text,crypto.randomUUID()), draftRevision: lesson.draftRevision,
       answers: { [item.id]: { answer: text } } };
     const storage = 'lh:lesson-draft:v2:demo-ech:' + id + ':submission';
@@ -391,20 +398,19 @@ test.describe('A1 service worker navigation fallback', () => {
     await expect(anotherTab.getByText(saved.answers[item.id].answer, { exact: true })).toHaveCount(0);
     expect(writes).toEqual([]);
     await page.bringToFront();
+    const reconnect = page.getByRole('button', { name: 'Thử kết nối lại', exact: true });
+    await expect(reconnect).toBeVisible();
     const reader = page.getByRole('heading', { name: 'Tổng kết bài' });
-    const automatic = reader.waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(error => {
-      if (error.name !== 'TimeoutError') throw error;
-      return false;
-    });
     await context.setOffline(false);
-    // Let the real online navigation reach the reader before looking for the fallback button.
-    const reconnectPath = await automatic ? 'automatic' : await retryOfflineNavigation(page);
+    if (mode === 'automatic online event') await page.evaluate(() => setTimeout(() => dispatchEvent(new Event('online')),0));
+    else await reconnect.tap();
     const submissionPath = lessonApi + '/submissions?clientSubmissionId=' + saved.clientSubmissionId;
     await expect.poll(async () => {
       const result = await page.request.get(submissionPath);
       return result.ok() ? (await result.json()).submission?.attempts?.find(attempt => attempt.item_id === item.id)?.answer : null;
     }).toBe(saved.answers[item.id].answer);
     await expect(reader).toBeVisible();
+    expect(await page.evaluate(() => sessionStorage.getItem('test-used-reconnect'))).toBe(mode === 'manual retry button' ? 'yes' : null);
     expect(await retryOfflineNavigation(page)).toBe('already-online');
     const submission = (await (await page.request.get(submissionPath)).json()).submission;
     expect(submission.id).toBeTruthy();
@@ -412,7 +418,7 @@ test.describe('A1 service worker navigation fallback', () => {
     await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem('lh:verified-lesson-view'))?.id)).toBe(id);
     expect((await (await page.request.get(submissionPath)).json()).submission.id).toBe(submission.id);
     expect(writes).toEqual([saved]);
-    console.log(`A1 ${info.project.name}: ${reconnectPath}, already-online no-op, persisted one submission`);
+    console.log(`A1 ${info.project.name}: ${mode}, already-online no-op, persisted one submission`);
   });
 });
 
