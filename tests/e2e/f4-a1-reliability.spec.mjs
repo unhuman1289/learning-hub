@@ -391,16 +391,20 @@ test.describe('A1 service worker navigation fallback', () => {
     await expect(anotherTab.getByText(saved.answers[item.id].answer, { exact: true })).toHaveCount(0);
     expect(writes).toEqual([]);
     await page.bringToFront();
+    const reader = page.getByRole('heading', { name: 'Tổng kết bài' });
+    const automatic = reader.waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(error => {
+      if (error.name !== 'TimeoutError') throw error;
+      return false;
+    });
     await context.setOffline(false);
-    // Chromium's offline emulation may leave a cached navigation in place.
-    // Exercise the same retry that is offered to the learner if it does.
-    const reconnectPath = await retryOfflineNavigation(page);
+    // Let the real online navigation reach the reader before looking for the fallback button.
+    const reconnectPath = await automatic ? 'automatic' : await retryOfflineNavigation(page);
     const submissionPath = lessonApi + '/submissions?clientSubmissionId=' + saved.clientSubmissionId;
     await expect.poll(async () => {
       const result = await page.request.get(submissionPath);
       return result.ok() ? (await result.json()).submission?.attempts?.find(attempt => attempt.item_id === item.id)?.answer : null;
     }).toBe(saved.answers[item.id].answer);
-    await expect(page.getByRole('heading', { name: 'Tổng kết bài' })).toBeVisible();
+    await expect(reader).toBeVisible();
     expect(await retryOfflineNavigation(page)).toBe('already-online');
     const submission = (await (await page.request.get(submissionPath)).json()).submission;
     expect(submission.id).toBeTruthy();
