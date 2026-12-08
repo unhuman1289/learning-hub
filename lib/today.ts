@@ -29,6 +29,7 @@ export type TodayItem = {
 const rank = { correction: 0, review: 1, unfinished: 2, new: 3, exploration: 4 };
 type WeightedTodayItem = TodayItem & { weight?: number };
 const compareToday = (a: WeightedTodayItem, b: WeightedTodayItem) =>
+  Number(!a.lessonId && !a.speakingId) - Number(!b.lessonId && !b.speakingId) ||
   rank[a.category] - rank[b.category] || (b.weight ?? 0) - (a.weight ?? 0) || a.id.localeCompare(b.id, 'en');
 
 export function sortToday(rows: WeightedTodayItem[], minutes: number, target: number) {
@@ -39,7 +40,7 @@ async function todayRows(db: EvidenceDb, learner: string, day: string, subject?:
   const [{ results = [] }, { results: due = [] }, speaking] = await Promise.all([
     db
     .prepare(
-      `SELECT l.id,l.subject_id,json_extract(l.payload,'$.title') AS title,l.assigned_date,l.slot,l.est_minutes,s.title AS subject_title,s.weight,s.system_kind,l.language_skill,
+      `SELECT l.id,l.subject_id,json_extract(l.payload,'$.title') AS title,l.assigned_date,l.slot,l.kind,l.est_minutes,s.title AS subject_title,s.weight,s.system_kind,l.language_skill,
  ${openCorrectionSql} AS correction,
  EXISTS(SELECT 1 FROM attempts a WHERE a.lesson_id=l.id) AS has_work,
  (SELECT json_group_object(i.item_id,json_extract(i.payload,'$.starter'))
@@ -84,10 +85,10 @@ async function todayRows(db: EvidenceDb, learner: string, day: string, subject?:
     category:
       r.correction === 1
         ? 'correction'
-        : r.slot === 'extra'
-          ? r.system_kind === 'explore' ? 'exploration' : 'new'
-          : r.slot === 'review'
-            ? 'review'
+        : r.slot === 'review' || r.kind === 'review' || r.kind === 'remediation'
+          ? 'review'
+          : r.slot === 'extra'
+            ? r.system_kind === 'explore' ? 'exploration' : 'new'
             : r.assigned_date === day
               ? 'new'
               : 'unfinished',
@@ -95,12 +96,12 @@ async function todayRows(db: EvidenceDb, learner: string, day: string, subject?:
     reason:
       r.correction === 1
         ? 'Có câu cần sửa lại'
-        : r.slot === 'extra' && r.system_kind !== 'explore'
+        : r.kind === 'review' || r.kind === 'remediation' || r.slot === 'review'
+          ? 'Ôn tập'
+          : r.slot === 'extra' && r.system_kind !== 'explore'
           ? 'Bài mới'
-          : r.slot === 'review'
-            ? 'Ôn lại'
           : r.assigned_date === day
-            ? 'Bài mới hôm nay'
+            ? r.kind === 'new' || !r.kind ? 'Bài mới hôm nay' : 'Bài hôm nay'
             : 'Làm tiếp bài hôm trước',
     optional: false,
     hasWork: r.has_work === 1,

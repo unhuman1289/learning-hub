@@ -26,7 +26,8 @@ test('a real draft or pending intent outranks correction, review and historical 
   const entries = storage(t);
   const pick = (rows = items, learner = null, memory = {}) => nextActions(rows, 'owner', learner, memory).get('book');
   assert.deepEqual(pick().route, { view: 'lesson', id: 'correction', correction: true });
-  assert.deepEqual(pick(items.slice(0, -1)).route, { view: 'book', id: 'book', page: 'tien-do' });
+  assert.deepEqual(pick(items.slice(0, -1)).route, { view: 'lesson', id: 'unfinished', correction: undefined });
+  assert.equal(pick([review]).label, 'Xem kỹ năng cần ôn');
   const key = lessonDraftKey('owner', 'new');
   assert.equal(pick(items, null, { [key]: JSON.stringify({ answers: { a: { answer: '[]' } } }) }).item, correction);
   assert.equal(pick(items, null, { [key]: JSON.stringify({ answers: { a: { answer: 'Nháp' } } }) }).item, fresh);
