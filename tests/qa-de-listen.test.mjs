@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
+import { transformSync } from 'esbuild';
 import { Miniflare } from 'miniflare';
+import { useState } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { ApiError } from '../lib/api-error.ts';
 import { audioVariant } from '../lib/audio/hash.mjs';
 import { openAiRealtimeLanguageVoices } from '../lib/audio/openai-voices.ts';
@@ -308,4 +312,104 @@ test('preview interactions are local, including hint and transcript eligibility'
   assert.match(client, /state\.checked &&/);
   assert.match(client, /slow \? 0\.8 : 1/);
   assert.deepEqual([...client.matchAll(/['"]\/api\/(.*?)['"]/g)].map(match => match[1]), ['qa/de-listen/audio/']);
+});
+
+test('only the authorized admin preview mounts preparation, with an explicit empty POST and a verified receipt', async t => {
+  const { sqlite, db, snapshot } = setup();
+  t.after(() => sqlite.close());
+  t.mock.timers.enable({ apis: ['Date'], now });
+  let user = viewer;
+  const notFound = { digest: 'NEXT_HTTP_ERROR_FALLBACK;404' };
+  const runtime = {
+    env: { QA_DE_LISTEN_GRANT: grant },
+    storage: db,
+    getHubUser: async () => user,
+    notFound: () => { throw Object.assign(new Error('Not found'), notFound); },
+    useState,
+  };
+  const key = Symbol.for('qa-de-listen-ui-test');
+  globalThis[key] = runtime;
+  const binding = 'globalThis[Symbol.for("qa-de-listen-ui-test")]';
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      const stub = (name) => ({
+        url: 'data:text/javascript,export const ' + name + '=(...args)=>' + binding + '.' + name + '(...args)',
+        shortCircuit: true,
+      });
+      if (specifier === 'cloudflare:workers')
+        return { url: 'data:text/javascript,export const env=' + binding + '.env', shortCircuit: true };
+      if (specifier.endsWith('/db/storage')) return stub('storage');
+      if (specifier.endsWith('/lib/auth/session')) return stub('getHubUser');
+      if (specifier === 'react' && context.parentURL?.endsWith('/prepare-control.tsx')) return stub('useState');
+      if (specifier === 'next/navigation') return stub('notFound');
+      if (/^\.{1,2}\//.test(specifier) && !/\.[cm]?[jt]sx?$/.test(specifier)) {
+        return next(specifier + (['./preview', './prepare-control'].includes(specifier) ? '.tsx' : '.ts'), context);
+      }
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (url.endsWith('.tsx')) return {
+        format: 'module', shortCircuit: true,
+        source: transformSync(readFileSync(new URL(url), 'utf8'), { loader: 'tsx', jsx: 'automatic' }).code,
+      };
+      return next(url, context);
+    },
+  });
+  t.after(() => { hooks.deregister(); delete globalThis[key]; });
+  const { default: Page } = await import('../app/qa/de-listen/page.tsx');
+  const { PrepareControl } = await import('../app/qa/de-listen/prepare-control.tsx');
+  const { POST } = await import('../app/api/admin/qa/de-listen/prepare/route.ts');
+  const page = async () => renderToStaticMarkup(await Page({ searchParams: Promise.resolve({}) }));
+  let respond;
+  const fetchMock = t.mock.method(globalThis, 'fetch', () => respond());
+  const before = snapshot();
+
+  assert.match(await page(), /Kiểm tra/);
+  assert.doesNotMatch(await page(), /Chuẩn bị âm thanh|\/api\/admin\//);
+  assert.equal((await POST(prepareReq())).status, 403);
+  user = { ...admin, id: 'foreign_admin' };
+  await assert.rejects(page, notFound);
+  user = admin;
+  delete runtime.env.QA_DE_LISTEN_GRANT;
+  await assert.rejects(page, notFound);
+  runtime.env.QA_DE_LISTEN_GRANT = grant;
+  sqlite.exec("UPDATE subjects SET status='archived'");
+  await assert.rejects(page, notFound);
+  sqlite.exec("UPDATE subjects SET status='active'");
+  const markup = await page();
+  assert.match(markup, /<button type="button"[^>]*>Chuẩn bị âm thanh<\/button>/);
+  assert.doesNotMatch(markup, /<form\b|<input\b(?![^>]*type="radio")|\/api\/admin\//);
+  assert.deepEqual(snapshot(), before);
+
+  // Drive the real click handler without a browser or a live transport.
+  let state;
+  runtime.useState = initial => [state ?? initial, value => { state = value; }];
+  const control = () => PrepareControl().props.children;
+  assert.equal(control()[0].props.children, 'Chuẩn bị âm thanh');
+  assert.equal(fetchMock.mock.callCount(), 0);
+  for (const [response, expected] of [
+    [() => Response.json({ ready: { f: true, m: true } }), /Cả hai giọng đã sẵn sàng/],
+    [() => Response.json({ ready: { f: true, m: 'true' } }), /Chưa xác nhận được/],
+    [() => Response.json({ ready: { f: true, m: true } }, { status: 409 }), /Lượt chuẩn bị đã được dùng/],
+    [() => Response.json({ error: 'server-only detail' }, { status: 403 }), /không còn quyền/],
+    [() => new Response('invalid JSON'), /Chưa xác nhận được/],
+    [() => Promise.reject(new Error('offline')), /Chưa xác nhận được/],
+  ]) {
+    state = undefined;
+    respond = response;
+    const calls = fetchMock.mock.callCount();
+    const pending = control()[0].props.onClick();
+    assert.equal(control()[0].props.disabled, true);
+    assert.match(control()[1].props.children, /Đang chuẩn bị/);
+    await pending;
+    const [button, message] = control();
+    assert.equal(button.props.disabled, false);
+    assert.equal(message.props.role, 'status');
+    assert.match(message.props.children, expected);
+    assert.equal(button.props.children, state === 'ready' || state === 'conflict' ? 'Tải lại trang' : 'Chuẩn bị âm thanh');
+    assert.equal(fetchMock.mock.callCount(), calls + 1);
+    assert.deepEqual(fetchMock.mock.calls[calls].arguments, [
+      '/api/admin/qa/de-listen/prepare', { method: 'POST', credentials: 'same-origin', redirect: 'error' },
+    ]);
+  }
 });
