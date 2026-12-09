@@ -82,3 +82,55 @@ test('personal request suggests notebook-only and sends an explicit override whe
   expect(response.status()).toBe(201);
   expect(response.request().postDataJSON().sourceScope).toBe('supplemental');
 });
+
+test('two notebook editors keep the newer goal and can save the still-unsent level',async ({page,context})=>{
+  await signIn(page);
+  const {subjects}=await (await page.request.get('/api/subjects')).json();
+  const id=subjects.find(s=>s.status==='active' && !s.systemKind && !s.legacyTrack).id;
+  const settings='/?sach='+id+'&trang=cai-dat';
+  await page.goto(settings);
+  const editor=p=>p.getByRole('dialog',{name:'Cài đặt sổ'});
+  const committed=Promise.withResolvers(), deliver=Promise.withResolvers();
+  let first=true;
+  const path='/api/subjects/'+id;
+  await page.route('**'+path+'*',async route=>{
+    if(route.request().method()!=='PATCH' || !first) return route.continue();
+    first=false;
+    const response=await route.fetch();
+    committed.resolve(response);
+    // Model the supported server read-after-write interleaving: the response
+    // observed by A can contain the newer row read after B's successful PATCH.
+    const newer=await deliver.promise;
+    await route.fulfill({response,json:newer});
+  });
+  const a=editor(page);
+  await a.getByRole('textbox',{name:'Mục tiêu',exact:true}).fill('Mục tiêu từ A');
+  await a.getByRole('button',{name:'Lưu',exact:true}).tap();
+  const firstCommit=await committed.promise;
+  expect(firstCommit.status(),await firstCommit.text()).toBe(200);
+  await a.getByRole('textbox',{name:'Trình độ hiện tại'}).fill('Mức A chưa gửi');
+
+  const tabB=await context.newPage();
+  await tabB.goto(new URL(settings,page.url()).href);
+  const b=editor(tabB);
+  const goalB=b.getByRole('textbox',{name:'Mục tiêu',exact:true});
+  await expect(goalB).toHaveValue('Mục tiêu từ A');
+  await goalB.fill('Mục tiêu mới từ B');
+  const saveB=tabB.waitForResponse(r=>new URL(r.url()).pathname===path && r.request().method()==='PATCH');
+  await b.getByRole('button',{name:'Lưu',exact:true}).tap();
+  const respB=await saveB;
+  expect(respB.status(),await respB.text()).toBe(200);
+  deliver.resolve(await respB.json());
+
+  await expect(a.getByRole('button',{name:'Lưu',exact:true})).toBeDisabled();
+  await a.getByRole('button',{name:'Đã xem, tiếp tục sửa'}).tap();
+  await expect(a.getByRole('textbox',{name:'Mục tiêu',exact:true})).toHaveValue('Mục tiêu mới từ B');
+  await expect(a.getByRole('textbox',{name:'Trình độ hiện tại'})).toHaveValue('Mức A chưa gửi');
+  const saveA=page.waitForResponse(r=>new URL(r.url()).pathname===path && r.request().method()==='PATCH');
+  await a.getByRole('button',{name:'Lưu',exact:true}).tap();
+  const final=await saveA;
+  expect(final.status(),await final.text()).toBe(200);
+  expect(final.request().postDataJSON()).not.toHaveProperty('goal');
+  expect((await final.json()).subject).toMatchObject({goal:'Mục tiêu mới từ B',level:'Mức A chưa gửi'});
+  await tabB.close();
+});
