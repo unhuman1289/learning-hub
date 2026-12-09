@@ -51,6 +51,104 @@ async function openPractice(page) {
   return start;
 }
 
+async function backgroundAndReturn(page) {
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+}
+
+async function holdInitialStarts(page) {
+  const starts=[];
+  await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
+  await page.route('/api/speaking/calls',async route=>{
+    if (route.request().method()!=='POST') return route.continue();
+    const outcome=Promise.withResolvers();
+    starts.push({route,requestId:route.request().postDataJSON().requestId,release:outcome.resolve});
+    await outcome.promise;
+  });
+  await fakePeer(page);
+  return starts;
+}
+
+async function releaseStart(attempt,response) {
+  await attempt.route.fulfill(response);
+  attempt.release();
+}
+
+const isEnd=response=>response.url().includes('/api/speaking/calls/') &&
+  response.request().postDataJSON()?.action==='end';
+
+for (const timing of ['after B replies','while B is pending','before B is tapped']) {
+  test(`synthetic canceled start cannot end B when A replies ${timing}`,async({page})=>{
+    const starts=await holdInitialStarts(page);
+    const endIds=[];
+    await page.route('/api/speaking/calls/pending',route=>route.fulfill({json:{pending:false}}));
+    await page.route(/\/api\/speaking\/calls\/sp_[a-f0-9]+$/,route=>{
+      const id=new URL(route.request().url()).pathname.split('/').at(-1);
+      if (route.request().postDataJSON()?.action==='end') endIds.push(id);
+      return route.fulfill({json:{id,phase:'closed'}});
+    });
+    const start=await openPractice(page);
+    const status=page.locator('.speaking-state');
+    await start.click();
+    await expect.poll(()=>starts.length).toBe(1);
+    await backgroundAndReturn(page);
+    await expect(start).toBeEnabled();
+    expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
+    const [a]=starts;
+    const aId=callId;
+    const reply=(attempt,id)=>{
+      const now=Date.now();
+      return releaseStart(attempt,{json:{id,phase:'active',generation:1,answer:'synthetic-sdp',
+        startedAt:now,deadlineAt:now+300_000,serverNow:now}});
+    };
+    const replyA=async()=>{
+      await reply(a,aId);
+      await expect.poll(()=>endIds.length).toBe(1);
+    };
+    if (timing==='before B is tapped') await replyA();
+    await start.click();
+    await expect.poll(()=>starts.length).toBe(2);
+    const b=starts[1];
+    // Deliberately allow two successful offers here. Equal keys still replay the same call ID.
+    const bId=a.requestId===b.requestId ? aId : 'sp_33333333333333333333';
+    if (timing==='while B is pending') {
+      await replyA();
+      await expect(status).toHaveText('Đang kết nối…');
+    }
+    await reply(b,bId);
+    await page.evaluate(()=>window.__link('connected'));
+    await expect(status).toHaveText('Đang nghe');
+    if (timing==='after B replies') await replyA();
+    expect(endIds).toEqual([aId]);
+    expect(endIds).not.toContain(bId);
+    expect(b.requestId).not.toBe(a.requestId);
+    await expect(status).toHaveText('Đang nghe');
+    expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(false);
+    await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
+    await expect.poll(()=>endIds).toEqual([aId,bId]);
+  });
+}
+
+test('a settled uncertain start retries with the same request ID',async({page})=>{
+  const starts=await holdInitialStarts(page);
+  const start=await openPractice(page);
+  await start.click();
+  await expect.poll(()=>starts.length).toBe(1);
+  await starts[0].route.abort('failed');
+  starts[0].release();
+  await expect(page.getByText('Mất kết nối. Chưa lưu gì; thử lại khi có mạng.')).toBeVisible();
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect.poll(()=>starts.length).toBe(2);
+  expect(starts[1].requestId).toBe(starts[0].requestId);
+  await releaseStart(starts[1],{json:{id:callId,phase:'closed'}});
+  await expect(start).toBeEnabled();
+});
+
 test('the call is live only with connected media, rides out short drops and never creates a second call',async({page})=>{
   const commands=[];
   const preflights=[];
@@ -275,4 +373,58 @@ test('hiding or leaving during mic or offer opening cancels the attempt through 
     }
   }
   expect(await page.evaluate(()=>window.__peers.length)).toBe(2);
+});
+
+test('the real Worker applies one-open admission during an invalidated initial start',async({page,browserName})=>{
+  // Split the two real orders across projects to stay within the fixture's per-learner quota.
+  const admitAFirst=browserName==='webkit';
+  const starts=await holdInitialStarts(page);
+  const start=await openPractice(page);
+  await start.click();
+  await expect.poll(()=>starts.length).toBe(1);
+  await backgroundAndReturn(page);
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect.poll(()=>starts.length).toBe(2);
+  const [a,b]=starts;
+  expect(a.requestId).not.toBe(b.requestId);
+  const admitted=await (admitAFirst ? a : b).route.fetch();
+  expect(admitted.status()).toBe(200);
+  const admittedId=(await admitted.json()).id;
+  const denied=await (admitAFirst ? b : a).route.fetch();
+  expect(denied.status()).toBe(409);
+  expect(await denied.json()).toMatchObject({error:'Hồ sơ đang có một cuộc gọi chưa kết thúc.'});
+
+  let liveId=admittedId;
+  if (admitAFirst) {
+    const staleEnd=page.waitForResponse(isEnd);
+    await releaseStart(a,{response:admitted});
+    const closed=await staleEnd;
+    expect(new URL(closed.url()).pathname).toBe('/api/speaking/calls/'+admittedId);
+    expect(await closed.json()).toMatchObject({id:admittedId,phase:'closed'});
+    await releaseStart(b,{response:denied});
+    await expect(start).toBeEnabled();
+    await start.click();
+    await expect.poll(()=>starts.length).toBe(3);
+    const retry=starts[2];
+    expect(retry.requestId).toBe(b.requestId);
+    const reopened=await retry.route.fetch();
+    expect(reopened.status()).toBe(200);
+    liveId=(await reopened.json()).id;
+    expect(liveId).not.toBe(admittedId);
+    await releaseStart(retry,{response:reopened});
+  } else {
+    await releaseStart(b,{response:admitted});
+    await releaseStart(a,{response:denied});
+  }
+  await page.evaluate(()=>window.__link('connected'));
+  await expect(page.locator('.speaking-state')).toHaveText('Đang nghe');
+  const live=await page.request.get('/api/speaking/calls/'+liveId);
+  expect(live.status()).toBe(200);
+  expect(await live.json()).toMatchObject({id:liveId,phase:'active'});
+  const currentEnd=page.waitForResponse(isEnd);
+  await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
+  const closed=await currentEnd;
+  expect(new URL(closed.url()).pathname).toBe('/api/speaking/calls/'+liveId);
+  expect(await closed.json()).toMatchObject({id:liveId,phase:'closed'});
 });

@@ -64,6 +64,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const operation=useRef(0);
   const opening=useRef(false);
   const intent=useRef<string>(undefined);
+  const pendingStart=useRef<Readonly<{turn:number;requestId:string}>|null>(null);
 
   const dispose=useCallback(()=>{
     opening.current=false;
@@ -244,9 +245,12 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     setMuted(false);
     setTalking(false);
     setAllowAudio(false);
-    intent.current ??= crypto.randomUUID();
     if (operation.current!==turn) return;
     if (document.hidden) {setPhase(reconnect ? "network" : "ready");return;}
+    const pending=pendingStart.current;
+    // A canceled start can still return a call to close. Give the new tap its own request ID.
+    if (!reconnect && pending && pending.turn!==turn && pending.requestId===intent.current) intent.current=undefined;
+    const requestId=intent.current ??= crypto.randomUUID();
     opening.current=true;
     const preflightUrl = reconnect ? last && callUrl+"/"+last.id+"?preflight=1&generation="+last.generation
       : assignmentId ? "/api/speaking/"+assignmentId+"?preflight=1"
@@ -356,10 +360,21 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       const offer=connection.localDescription?.sdp;
       if (!offer) throw new Error("Chưa tạo được kết nối âm thanh.");
       const requestedAt=performance.now();
-      const saved=reconnect && last
-        ? await apiJson<CallSession>(callUrl+"/"+last.id,{method:"POST",json:{action:"reconnect",generation:last.generation,offer}})
-        : await apiJson<CallSession>(callUrl,{method:"POST",json:{requestId:intent.current,subjectId,assignmentId,consentVersion:speakingConsentVersion,offer}});
+      let saved:CallSession;
+      if (reconnect && last) {
+        saved=await apiJson<CallSession>(callUrl+"/"+last.id,{method:"POST",json:{action:"reconnect",generation:last.generation,offer}});
+      } else {
+        const dispatched={turn,requestId};
+        pendingStart.current=dispatched;
+        try {
+          saved=await apiJson<CallSession>(callUrl,{method:"POST",json:{requestId,subjectId,assignmentId,consentVersion:speakingConsentVersion,offer}});
+        } finally {
+          if (pendingStart.current===dispatched) pendingStart.current=null;
+        }
+      }
       if (operation.current!==turn) {
+        // If no new tap has replaced this key, retire it before closing the canceled call.
+        if (!reconnect && intent.current===requestId) intent.current=undefined;
         void apiJson(callUrl+"/"+saved.id,{method:"POST",json:{action:"end"},keepalive:true}).catch(()=>{});
         return;
       }
