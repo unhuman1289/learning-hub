@@ -10,9 +10,11 @@ export class RealtimeAudioCollector {
   private state: 'collecting' | 'done' | Failure = 'collecting';
 
   private readonly responseId: string;
+  private readonly maxWavBytes: number;
 
-  constructor(responseId: string) {
+  constructor(responseId: string, maxWavBytes = MAX_PCM_WAV_BYTES) {
     this.responseId = responseId;
+    this.maxWavBytes = maxWavBytes;
     if (!responseId) throw new Error('response_id_required');
   }
 
@@ -39,7 +41,7 @@ export class RealtimeAudioCollector {
       this.stream = key;
       // Include the eventual WAV header before allocating decoded bytes.
       const length = event.delta.length / 4 * 3 - (event.delta.endsWith('==') ? 2 : event.delta.endsWith('=') ? 1 : 0);
-      if (this.size + length + PCM_WAV_HEADER_BYTES > MAX_PCM_WAV_BYTES) this.fail('size_limit');
+      if (this.size + length + PCM_WAV_HEADER_BYTES > this.maxWavBytes) this.fail('size_limit');
       let raw: string;
       try { raw = atob(event.delta); } catch { return this.fail('invalid_audio'); }
       if (btoa(raw) !== event.delta) this.fail('invalid_audio');

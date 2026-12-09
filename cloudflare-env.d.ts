@@ -9,6 +9,8 @@ declare namespace Cloudflare {
     AI_PRICE_TABLE?:string;
     AI_QUEUE?:Queue;
     OPENAI_API_KEY?: string;
+    /** Encrypted Worker secret for the one-time synthetic QA render. */
+    GOAL_LISTEN_RENDER_GRANT?: string;
     SPEAKING_ENABLED?: string;
     SPEAKING_PRIVACY_VERIFIED?: string;
     SPEAKING_ENDPOINT_ZDR_VERIFIED?: string;
