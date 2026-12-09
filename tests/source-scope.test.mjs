@@ -45,6 +45,11 @@ const args = id => ({params:Promise.resolve({id})});
 const englishPermission = 'Use external sources too, not only my notebook documents.';
 const germanPermission = 'Nutze auch externe Quellen, nicht nur meine Dokumente.';
 const vietnamesePermission = 'Bạn có thể tham khảo thêm nguồn bên ngoài, không chỉ tài liệu của sổ.';
+const rolloutCases = [
+  'Please do not use only my notebook documents. Other sources are welcome.',
+  'Đừng chỉ dùng tài liệu của sổ. Có thể thêm nguồn ngoài.',
+  'Nur für den Einstieg meine Dokumente nutzen. Ergänze sie mit externen Quellen.',
+];
 
 async function asProfile(id) {
   runtime.headers = new Headers({cookie:'lh_profile='+await signValue(profileSecret,id)});
@@ -100,20 +105,35 @@ test('multilingual detection prompts only for material restrictions',()=>{
   for (const text of ['Summarize only my two documents.','Summarize only my 2 documents.',
     'Summarize only these two documents.','Fasse nur meine zwei Dokumente zusammen.',
     'Chỉ tóm tắt hai tài liệu của tôi.','Tóm tắt chỉ hai tài liệu của tôi.',
-    'Use the report. Nothing else.','Write a report and assess only the accuracy of its conclusions.',
+    'Use the report. Nothing else.', 'Only use the sources in this notebook.',
+    'Use solely the notes attached to this notebook.', 'Nur meine Dokumente verwenden.',
+    'Chỉ dùng tài liệu đã gắn với sổ này.',
     'Do not use external sources, use only my notebook documents.',
     'Verwende keine externen Quellen, nutze nur meine Dokumente.',
     'Verwende externe Quellen nicht, nutze nur meine Dokumente.',
-    'Không dùng tài liệu bên ngoài. Chỉ dùng tài liệu của sổ.',
-    'Do not only learn grammar, use only my notebook documents.'])
+    'Không dùng tài liệu bên ngoài. Chỉ dùng tài liệu của sổ.'])
     assert.equal(detectNotebookOnly(text),true,text);
   for (const text of ['Practise writing a report.','Only practise arithmetic using invented examples.','',
     englishPermission,germanPermission,vietnamesePermission,
+    ...rolloutCases,
+    'Write a report and assess only the accuracy of its conclusions.',
+    'Read only books.', 'Only read the report.', 'Nur Bücher lesen.', 'Chỉ đọc sách.',
+    'Only for the first week use my documents.',
+    'Use only my notebook documents for the first lesson.',
+    'For the introduction, use only my notebook documents.',
+    'Chỉ tuần đầu dùng tài liệu của sổ.',
+    'Nur die Titelseite meiner Dokumente zusammenfassen.',
+    'Discuss the phrase “Use only my notebook documents”.',
+    'Do not only learn grammar, use only my notebook documents.',
     'Use not just my notebook documents.', 'Don’t just use my notebook documents.',
     'Verwende nicht ausschließlich meine Dokumente.', 'Không giới hạn trong tài liệu của sổ.',
     'Use only my notebook documents. External sources are allowed.',
     'Nutze nur meine Dokumente. Externe Quellen sind erlaubt.',
     'Chỉ dùng tài liệu của sổ. Tài liệu bên ngoài được phép dùng.',
+    'Use only my notebook documents. Other sources are welcome.',
+    'Chỉ dùng tài liệu của sổ. Có thể thêm nguồn ngoài.',
+    'Nutze nur meine Dokumente. Ergänze sie mit externen Quellen.',
+    'Use only my notebook documents. Please do not use only my notebook documents.',
     'Do not use external sources. Use external sources too, not only my notebook documents.'])
     assert.equal(detectNotebookOnly(text),false,text);
 });
@@ -144,6 +164,7 @@ test('permission in new notebook goals opens through the legacy writer while exp
     [englishPermission,undefined,'supplemental'],
     [germanPermission,undefined,'supplemental'],
     [vietnamesePermission,undefined,'supplemental'],
+    ...rolloutCases.map(goal=>[goal,undefined,'supplemental']),
     [englishPermission,'notebook','notebook'],
     ['Use only my notebook documents.','supplemental','supplemental'],
   ]) {
@@ -238,12 +259,18 @@ test('0054 normalizes a pre-existing legacy scope before old-runner access and p
   assert.deepEqual(historical(db),previous);
 });
 
-test('0054 leaves pre-existing permission supplemental and delivers the pending opening without a hold',async t=>{
+for (const [name,brief,goal] of [
+  ['conflicting fields',germanPermission,'Nutze nur meine Dokumente.'],
+  ['English permission',rolloutCases[0],'Read a report'],
+  ['Vietnamese permission',rolloutCases[1],'Tóm tắt nội dung'],
+  ['German introduction',rolloutCases[2],'Einführung'],
+  ['incidental restriction','Write a report and assess only the accuracy of its conclusions.','Read a report'],
+]) test('0054 delivers the pending supplemental opening: '+name,async t=>{
   const db = await setup(t,{through:'0052'});
   const id = 'sub_pre_migration_opening';
   db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,created_by,created_at,updated_at,setup_protocol,
     opening_title,opening_brief,goal,instructions) VALUES(?,?,'Bibliothek','skill','setup',?,?,?,2,'Bibliothek',?,?,?)`)
-    .run(id,learner,learner,yesterday,yesterday,germanPermission,'Nutze nur meine Dokumente.','');
+    .run(id,learner,learner,yesterday,yesterday,brief,goal,'');
   const pending = await enqueue(db,{}, {kind:'plan',purpose:'initial',learnerId:learner,subjectId:id,openingNotebook:true},now);
   assert.ok(pending);
   db.sqlite.exec(readFileSync(new URL('../drizzle/0054_source_scope.sql',import.meta.url),'utf8'));
@@ -251,7 +278,7 @@ test('0054 leaves pre-existing permission supplemental and delivers the pending 
   await completeClassifiedOpening(db,pending.id);
   assert.equal(rowFor(db,id).source_scope_review_pending,0);
   assert.equal(rowFor(db,id).source_scope,null);
-  assert.equal(rowFor(db,id).opening_brief,germanPermission);
+  assert.equal(rowFor(db,id).opening_brief,brief);
 });
 
 test('per-request override, inheritance and expiry are independent of notebook authority',async t=>{
@@ -301,7 +328,7 @@ test('permission in an actual request leaves the default open and inherits an ex
     db.sqlite.prepare('UPDATE subjects SET source_scope=? WHERE id=?').run(defaultScope,subject);
     db.setSqlClock(undefined);
     const {request:created} = await ok(await requests.POST(request('/api/requests','POST',
-      {subjectId:subject,mode:'personal',clientRequestId:crypto.randomUUID(),note:englishPermission,sourceScope})),201);
+      {subjectId:subject,mode:'personal',clientRequestId:crypto.randomUUID(),note:rolloutCases[0],sourceScope})),201);
     db.setSqlClock(now);
     const row = jobForRequest(db,created.id);
     assert.equal(JSON.parse(row.metadata).sourceScope,sourceScope);
