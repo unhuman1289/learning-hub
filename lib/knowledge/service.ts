@@ -151,6 +151,29 @@ export async function readExcerptSources(db:Db, excerpt:{versionSeq:number|null;
   });
 }
 
+export async function bindLessonSources(
+  db:Db,
+  excerpt:Parameters<typeof readExcerptSources>[1] | undefined,
+  subjectId:string,
+  cited:readonly Omit<Awaited<ReturnType<typeof readExcerptSources>>[number],'id'>[],
+) {
+  const candidates = excerpt ? await readExcerptSources(db,excerpt,subjectId) : [];
+  const sources = new Map<string,typeof cited[number]>();
+  const unmatched: {index:number;source:typeof cited[number]}[] = [];
+  for (const [index, source] of cited.entries()) {
+    const titleMatches = candidates.filter(candidate => candidate.title === source.title);
+    const match = candidates.find(candidate => candidate.url === source.url) ??
+      (titleMatches.length === 1 ? titleMatches[0] : undefined);
+    if (!match) {
+      unmatched.push({index,source});
+      continue;
+    }
+    const {title,url,readScope,retrievedAt,publishedAt} = match;
+    sources.set(url,{title,url,readScope,retrievedAt,publishedAt});
+  }
+  return {sources:[...sources.values()],unmatched};
+}
+
 export async function upsertSource(db: Db, principal: KnowledgePrincipal, input: unknown) {
   const data = parse(sourceInput,input);
   const checked = await replay(db,principal,data.clientChangeId,data);

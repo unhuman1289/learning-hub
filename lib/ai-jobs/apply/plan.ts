@@ -1,3 +1,4 @@
+import { bindPlanLessonSources } from './source-citation.ts';
 import { skillIdForKey } from '../../hash.ts';
 import { openAiGermanVoices } from '../../audio/openai-voices.ts';
 import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
@@ -343,7 +344,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       ['reviewSet', s.reviewSet],
     ] as const) {
       if (!packageInput) continue;
-      const preparedInput = goalAssignment && scenario ? await goalLessonInput(db,context,job,packageInput,scenario,token,issue,path+'/'+field,applyGuards) : packageInput;
+      const preparedInput = goalAssignment && scenario ? await goalLessonInput(db,context,job,packageInput,scenario,token,issue,path+'/'+field,applyGuards) : await bindPlanLessonSources(db,job,context,s.subjectId,packageInput,path+'/'+field,issue);
       if (!preparedInput) continue;
       const listening = context.adaptive?.listening;
       const validationFramework = classifiedOpening ? stepFramework : c.framework?.key;

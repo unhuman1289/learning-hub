@@ -1,3 +1,4 @@
+import { bindPlanLessonSources } from './source-citation.ts';
 import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
 import {checkRoadmapLesson,guardRoadmapIntroduction,openRoadmapStep} from '../../roadmap/lesson.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
@@ -84,7 +85,7 @@ export async function prepareExplorations(
       issue(path,'goal_scope','Bài thêm phải thuộc đúng sổ và yêu cầu của lượt soạn.');
       continue;
     }
-    const preparedInput = context.goalAssignment && scenario ? await goalLessonInput(db,context,job,e.lesson,scenario,token,issue,path+'/lesson',guards) : e.lesson;
+    const preparedInput = context.goalAssignment && scenario ? await goalLessonInput(db,context,job,e.lesson,scenario,token,issue,path+'/lesson',guards) : await bindPlanLessonSources(db,job,context,targetId,e.lesson,path+'/lesson',issue);
     if (!preparedInput) continue;
     const listening = context.adaptive?.listening;
     const draftIssues = listeningIssues(e.lesson.items, listening, known?.framework?.key);

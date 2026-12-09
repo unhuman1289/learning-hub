@@ -800,3 +800,46 @@ test('more than two extra errors are rejected by the assessment dry run', async 
  const checked=await hub.result(lease,result,true);assert.equal(checked.status,422);
  assert.ok(checked.body.errors.some(e=>e.path==='/grades/0/errors'));
 });
+
+test('C7 the default writer schema only offers exact, unique and visible citation titles', async () => {
+  const subjectContext = {subjectId:subject,sensitivity:'normal',revision:1,slot:{openPrimaryLessonId:null},
+    goal:'',instructions:'',progressSummary:'',skills:[],errorPatterns:[],recentLessons:[]};
+  const base = {contract:'plan-context/1',purpose:'daily',subjects:[subjectContext],
+    learner:{displayName:'Synthetic Learner',ref:'synthetic-ref'},explorations:[]};
+  const notes = [
+    {sourceId:'first',title:'Unique public source'},
+    {sourceId:'first',title:'Unique public source'},
+    {sourceId:'second',title:'Ambiguous source'},
+    {sourceId:'third',title:'Ambiguous source'},
+    {sourceId:'fourth',title:'Synthetic Learner (redacted)'},
+  ].map(note=>({...note,url:'https://fixture.example.test/'+note.sourceId,body:'Public synthetic notes'}));
+  async function capture(context, engineName='openai') {
+    const engine = fakeEngine(engineName,[()=>({contract:'plan-result/1',contextHash:'sha256:'+'1'.repeat(64),
+      summary:'Bài thử',subjects:[],explorations:[]})]);
+    const hub = {
+      context:async()=>context,result:async()=>({status:200}),fail:async()=>{},
+      state:async()=>({status:'succeeded',outcome:{}}),
+    };
+    await processJob(hub,{kind:'plan',jobId:'job_schema'},engine,{maxRounds:1});
+    return engine.seen[0].schema;
+  }
+  const sources = schema => schema.properties.subjects.items.properties.primaryLesson.anyOf[0].properties.sources;
+  const constrained = sources(await capture({...base,knowledge:{versionSeq:1,notes}}));
+  assert.deepEqual(constrained.items.properties.title,{enum:['Unique public source']});
+  assert.deepEqual(constrained.items.properties.url,{const:'https://example.invalid/'});
+  assert.deepEqual(constrained.items.properties.publishedAt,{const:null});
+  assert.equal(sources(await capture(base)).maxItems,0);
+  assert.equal(sources(await capture({...base,knowledge:{versionSeq:1,notes:notes.slice(2,4)}})).maxItems,0);
+
+  const goal = {...base,goalAssignment:{maxMinutes:30,openedSources:[{id:'first'}]}};
+  const language = {...base,languagePlan:{protocol:1,subjectId:subject,lanes:[{skill:'read',available:true}],
+    maxMinutes:30,readingSources:[{id:'first'}]}};
+  const schemaHash = async context => {
+    const schema = await capture(context);
+    const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(schema)));
+    return Buffer.from(digest).toString('hex');
+  };
+  assert.deepEqual(await Promise.all([schemaHash(goal),schemaHash(language)]),[
+    'e3196af65d8ae11d97dd3ab64ebc728681461b21b6a7d5367ffe9d142fbe1dbe','c9dd38f068d85ed1ebf8707ff416515deafc19598d055f39ab305be75a11da70',
+  ]);
+});
