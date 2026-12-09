@@ -1,11 +1,14 @@
 import type { EvidenceDb } from './evidence/submit.ts';
+import { listeningSpeech } from './audio/openai-voices.ts';
 
 export type AiControlBindings = {
   OPENAI_ENABLED?: string;
 };
 
-export async function aiSubjects(db: EvidenceDb, env: AiControlBindings, tts = false) {
+export async function aiSubjects(db: EvidenceDb, env: AiControlBindings, tts = false, now = Date.now()) {
   if (env.OPENAI_ENABLED !== 'true') return [];
+  // The generic result path only uses this list for built-in legacy TTS requirements.
+  if (tts && listeningSpeech({ languagePlan: false, goalV1: false, ttsEnabled: true, now }) !== 'legacy') return [];
   const { results = [] } = await db.prepare(tts
     ? 'SELECT s.id AS subject_id FROM subjects s LEFT JOIN ai_subject_controls c ON c.subject_id=s.id WHERE coalesce(c.tts_enabled,1)=1'
     : 'SELECT id AS subject_id FROM subjects').all<{subject_id:string}>();

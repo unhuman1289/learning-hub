@@ -4,7 +4,7 @@ import { consumeCalibration, recoverCalibrationJobs } from './calibration-queue.
 import { answerTutor } from '../lib/tutor/openai.ts';
 import { QueueAudioError, speechJobLimit, uploadOpenAiPlanAudio } from './openai-tts.ts';
 import { uploadAudio } from '../lib/audio/upload.ts';
-import { legacySpeechRetired, openAiGermanVoices, openAiLanguageVoices, openAiRealtimeLanguageVoices } from '../lib/audio/openai-voices.ts';
+import { listeningSpeech, openAiGermanVoices, openAiLanguageVoices, openAiRealtimeLanguageVoices } from '../lib/audio/openai-voices.ts';
 import { openAiEngine } from '../lib/ai/openai.mjs';
 import { contractFor, processJob } from '../lib/ai/job.mjs';
 import { applyResult } from '../lib/ai-jobs/result.ts';
@@ -134,15 +134,22 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
     let stage = 'lease';
     let assessDiagnostic: string | null = null;
     try {
-      const realtime = job.language_plan === 1 && (env.OPENAI_REALTIME_TTS_SUBJECT_IDS ?? '')
-        .split(',').some(subject=>subject.trim()===job.subject_id);
-      const tts = job.assignment_protocol !== 1 && planSubject?.tts === 1 && (realtime || !legacySpeechRetired());
+      const leaseAt = new Date();
+      const tts = listeningSpeech({
+        languagePlan: job.language_plan === 1,
+        goalV1: job.assignment_protocol === 1,
+        ttsEnabled: planSubject?.tts === 1,
+        subjectId: job.subject_id,
+        realtimeIds: env.OPENAI_REALTIME_TTS_SUBJECT_IDS,
+        now: leaseAt.getTime(),
+      });
+      const realtime = tts === 'realtime';
       const [lease] = await leaseJobs(db, client, {
         kinds: [job.kind], subjectIds: [job.subject_id], jobId: id, max: 1,
         capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, 'vision', ...(tts ? ['tts'] : [])],
         ...(tts ? { ttsVoices: realtime ? openAiRealtimeLanguageVoices : job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
         runner: { name: 'openai-staging', version: '1', model: 'openai' },
-      }, 'staging', new Date(), env);
+      }, 'staging', leaseAt, env);
       if (!lease) {
         const current = await readJob(db, id);
         if (current?.status === 'queued' || (current?.status === 'leased' && current.lease_client_id === client.id))
@@ -187,7 +194,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const ttsSubjectIds = job.kind === 'plan' && bucket
         ? snapshot.subjects?.length === 1 && snapshot.subjects[0].subjectId === job.subject_id
           ? tts ? [job.subject_id] : []
-          : await aiSubjects(db,env,true)
+          : await aiSubjects(db,env,true,leaseAt.getTime())
         : [];
       const identity = await db.prepare('SELECT name FROM user WHERE id=?').bind(job.learner_id).first<{name:string}>();
       engine.privateNames = [job.learner_id, identity?.name].filter((name): name is string => !!name);

@@ -145,6 +145,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
       );
     }
     if (action === 'result' && req.method === 'POST') {
+      const now = new Date();
       const result = await applyResult(
         db,
         client,
@@ -152,10 +153,10 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
         token,
         body,
         new URL(req.url).searchParams.get('dryRun') === '1',
-        new Date(),
+        now,
         env.AI_PRICE_TABLE,
         env.UPLOADS,
-        env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true) : [],
+        env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true, now.getTime()) : [],
         { speaking: env },
       );
       // Email only when the third failed check ends the job; the 06:00 digest covers the rest.

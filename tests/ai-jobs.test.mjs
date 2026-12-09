@@ -2029,18 +2029,23 @@ test('v3 planning requires runner support and does not write a new lesson after 
   }
 });
 
-test('a Deutsch notebook with TTS disabled saves its roadmap and places from text evidence', async () => {
+for (const [label, stamp, ttsEnabled] of [
+  ['with TTS disabled', now, false],
+  ['at the legacy speech cutoff with TTS enabled', new Date('2027-01-06T00:00:00Z'), true],
+]) test(`a Deutsch notebook ${label} saves its roadmap and places from text evidence`, async t => {
+  const now = stamp;
   const { db, lesson: openLesson } = await assigned();
+  t.after(() => db.sqlite.close());
   db.sqlite.prepare('UPDATE learning_lessons SET est_minutes=90 WHERE id=?').run(openLesson);
   const notebook = await createSubject(db, learner, learner, parseSubjectInput({
     title: 'Deutsch mới', goal: 'Đặt lịch làm việc, trình độ A2',
   }), now);
   const job = await enqueue(db, {}, { learnerId: learner, kind: 'plan', purpose: 'initial', subjectId: notebook.id }, now);
   const bucket = { head: async () => null };
-  await setAiControls(db,{OPENAI_ENABLED:'true'},notebook.id,{ttsEnabled:false},'admin');
+  await setAiControls(db,{OPENAI_ENABLED:'true'},notebook.id,{ttsEnabled},'admin');
   const ttsSubjectIds = await aiSubjects(db, { OPENAI_ENABLED:'true', ENVIRONMENT: 'staging', UPLOADS: bucket, OPENAI_API_KEY: 'fixture-key',
-    OPENAI_SUBJECT_IDS: notebook.id + ',' + subject, OPENAI_TTS_SUBJECT_IDS: subject }, true);
-  assert.deepEqual(ttsSubjectIds, [subject]);
+    OPENAI_SUBJECT_IDS: notebook.id + ',' + subject, OPENAI_TTS_SUBJECT_IDS: subject }, true, now.getTime());
+  assert.deepEqual(ttsSubjectIds, ttsEnabled ? [] : [subject]);
   const [lease] = await leaseJobs(db, client, {
     ...input, capabilities: ['lesson-v3', 'roadmap-v2', 'tts'], ttsVoices: openAiGermanVoices,
   }, 'test', now);
@@ -2089,11 +2094,11 @@ test('a Deutsch notebook with TTS disabled saves its roadmap and places from tex
     .run(learner,placed.id,now.toISOString());
   const items=db.sqlite.prepare('SELECT item_id,skill_ids,activity FROM lesson_items WHERE lesson_id=? ORDER BY item_id').all(placed.id);
   const attempt=db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,answer,support,context,status,current_grade_id,day,created_at)
-    VALUES(?,'placement',?,?,?,?,?,?,1,'answer','none','lesson','graded',?,'2026-10-13',?)`);
+    VALUES(?,'placement',?,?,?,?,?,?,1,'answer','none','lesson','graded',?,?,?)`);
   const grade=db.sqlite.prepare("INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at) VALUES(?,?,'auto',?,?,'',?)");
   for(const [i,item] of items.entries()){
     const id='placement-'+i;
-    attempt.run(id,learner,placed.id,item.item_id,notebook.id,item.skill_ids,item.activity,'gr-'+id,now.toISOString());
+    attempt.run(id,learner,placed.id,item.item_id,notebook.id,item.skill_ids,item.activity,'gr-'+id,now.toISOString().slice(0,10),now.toISOString());
     grade.run('gr-'+id,id,i===2?'incorrect':'correct',i===2?0:1,now.toISOString());
   }
   await completeLesson(db,learner,placed.id,true,placed.updated,new Date(now.getTime()+1));
@@ -2146,7 +2151,6 @@ test('a Deutsch notebook with TTS disabled saves its roadmap and places from tex
     assert.equal(db.sqlite.prepare('SELECT status FROM roadmap_steps WHERE id=?').get(steps[0].id).status,'placed');
     assert.equal((await applyResult(db,client,pending.jobId,pending.leaseToken,payload,false,stamp)).replayed,true);
   }
-  db.sqlite.close();
 });
 
 test('daily scheduling and OpenAI dispatch ignore both stored notebook switches', async t => {
