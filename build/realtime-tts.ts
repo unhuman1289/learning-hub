@@ -28,7 +28,7 @@ export async function dialRealtimeTts(apiKey: string, fetcher: typeof fetch, sig
 export function realtimeTts(options: {
   text: string; voice: string; locale?: 'de-DE' | 'zh-CN'; rate?: number;
   dial: RealtimeDialer; signal?: AbortSignal; timeoutMs?: number;
-  limits?: { maxOutputTokens: number; maxPcmBytes: number; canSend: () => boolean };
+  limits?: { maxOutputTokens: number; maxPcmBytes: number; inScope: () => boolean };
 }): Promise<ArrayBuffer> {
   const { text, voice, locale = 'de-DE', rate = 1, dial, signal, timeoutMs = 18000, limits } = options;
   if (!text.trim() || text.length > 4096 || !['marin','cedar'].includes(voice) ||
@@ -94,6 +94,7 @@ export function realtimeTts(options: {
       if (event.type === 'error') return fail('transport_error');
       if (event.type==='session.created' || event.type==='session.updated') {
         try {
+          if (limits && (signal?.aborted || !limits.inScope())) return fail('aborted');
           if (event.type==='session.created' && handshake==='created') {
             handshake='updated';
             socket.send(JSON.stringify({type:'session.update',session:{
@@ -107,7 +108,6 @@ export function realtimeTts(options: {
             const output=session?.audio?.output;
             if (output?.speed!==rate || output.voice!==voice || output.format?.type!=='audio/pcm' || output.format.rate!==24000)
               return fail('invalid_audio_config');
-            if (limits && (signal?.aborted || !limits.canSend())) return fail('aborted');
             handshake='ready';
             speak();
           } else return fail('invalid_event');
@@ -151,6 +151,10 @@ export function realtimeTts(options: {
           if (!response || typeof response !== 'object' || response.id !== responseId) return fail('invalid_event');
           if (!audioFinished || !transcript || transcriptStream !== audioStream) return fail('transcript_mismatch');
           if (limits) {
+            if (signal?.aborted || !limits.inScope()) return fail('aborted');
+            const audio = response.audio as { output?: { voice?: unknown } | null } | null | undefined;
+            const reportedVoice = audio?.output?.voice;
+            if (reportedVoice !== undefined && reportedVoice !== voice) return fail('invalid_audio_config');
             const usage = response.usage as { output_tokens?: unknown } | null | undefined;
             const tokens = usage?.output_tokens;
             if (typeof tokens !== 'number' || !Number.isSafeInteger(tokens) || tokens <= 0 ||

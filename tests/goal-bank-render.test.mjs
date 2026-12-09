@@ -34,13 +34,16 @@ const text = [
 ];
 
 // Runs in Node and in a Workerd fixture. No network or provider credentials.
-function fakeProvider(calls, mode) {
+function fakeProvider(calls, mode, beforeEvent) {
   return async (url, init) => {
     const ix = calls.length;
     const call = { url, auth: init.headers.Authorization, redirect: init.redirect, sent: [], closed: false };
     calls.push(call);
     let listen;
-    const emit = event => queueMicrotask(() => listen?.({ data: JSON.stringify(event) }));
+    const emit = event => queueMicrotask(() => {
+      beforeEvent?.(event, ix);
+      listen?.({ data: JSON.stringify(event) });
+    });
     const socket = {
       addEventListener(type, cb) { if (type === 'message') listen = cb; },
       removeEventListener(type) { if (type === 'message') listen = undefined; },
@@ -62,6 +65,9 @@ function fakeProvider(calls, mode) {
         emit({ type: 'response.output_audio_transcript.done', ...stream,
           transcript: mode === 'transcript' && wrong ? 'Wrong' : msg.response.input[0].content[0].text });
         emit({ type: 'response.done', response: { id: 'r', status: 'completed',
+          ...(ix % 2 === 0 && { audio: { output: {
+            voice: mode === 'voice' && wrong ? 'cedar' : msg.response.audio.output.voice,
+          } } }),
           usage: mode === 'missing-usage' && wrong ? null : { output_tokens: mode === 'usage' && wrong ? 257 : 256 } } });
       },
     };
@@ -110,9 +116,29 @@ test('invalid management, scope, request input and methods never write or dial',
   assert.deepEqual(calls, []);
 });
 
+test('a clock fault after admission closes the request before reservation even if the clock recovers', async () => {
+  for (const bad of [NaN, -Infinity, Infinity, -1, now - 1, now + 30 * 60_000]) {
+    let reads = 0;
+    let writes = 0;
+    let beforeReserve = false;
+    const clock = () => beforeReserve && ++reads === 1 ? bad : now;
+    const calls = [];
+    const runtime = { ...env, DB: fixtureDb(), UPLOADS: {
+      head() { beforeReserve = true; return null; },
+      put() { writes++; return null; },
+    } };
+    const response = await goalBankRenderRoute(req(), runtime, fakeProvider(calls), clock);
+    assert.equal(response.status, 404, String(bad));
+    assert.equal(reads, 1, 'closed gate does not read a recovered clock');
+    assert.equal(writes, 0);
+    assert.deepEqual(calls, []);
+  }
+});
+
 test('one reservation serializes concurrent POSTs and holds on wrong, partial, costly or identical audio', async t => {
   const mf = new Miniflare({ modules: true, script: 'export default { fetch() { return new Response(null) } }',
-    r2Buckets: ['OK', 'PARTIAL', 'USAGE', 'MISSING_USAGE', 'LONG', 'SAME', 'TRANSCRIPT', 'UNCERTAIN', 'EXPIRE', 'FAILED_WRITE', 'CONFLICT'] });
+    r2Buckets: ['OK', 'PARTIAL', 'USAGE', 'MISSING_USAGE', 'LONG', 'SAME', 'TRANSCRIPT', 'VOICE',
+      'UNCERTAIN', 'EXPIRE', 'BAD_CREATED', 'BAD_UPDATED', 'BAD_DONE', 'BAD_PUBLISH', 'FAILED_WRITE', 'CONFLICT'] });
   t.after(() => mf.dispose());
   const bucket = await mf.getR2Bucket('OK');
   const runtime = { ...env, DB: fixtureDb(), UPLOADS: bucket };
@@ -181,7 +207,7 @@ test('one reservation serializes concurrent POSTs and holds on wrong, partial, c
   assert.equal((await run({ ...runtime, OPENAI_ENABLED: undefined, OPENAI_API_KEY: undefined })).status, 200);
   assert.equal(calls.length, 16);
 
-  for (const mode of ['partial', 'usage', 'missing-usage', 'long', 'same', 'transcript']) {
+  for (const mode of ['partial', 'usage', 'missing-usage', 'long', 'same', 'transcript', 'voice']) {
     const target = await mf.getR2Bucket(mode.toUpperCase().replace('-', '_'));
     const options = { ...runtime, UPLOADS: target };
     const seen = [];
@@ -191,19 +217,30 @@ test('one reservation serializes concurrent POSTs and holds on wrong, partial, c
     assert.equal((await run(options, fakeProvider(seen))).status, 409);
     assert.equal(seen.length, mode === 'same' ? 8 : 9);
   }
-  const expired = await mf.getR2Bucket('EXPIRE');
-  let clock = now;
-  const attempted = [];
-  const dial = fakeProvider(attempted);
-  assert.equal((await run({ ...runtime, UPLOADS: expired }, async (...args) => {
-    const result = await dial(...args);
-    const accept = result.webSocket.accept;
-    result.webSocket.accept = () => { clock = now + 30 * 60_000; accept(); };
-    return result;
-  }, () => clock)).status, 404);
-  assert.equal(attempted.length, 1);
-  assert.equal(attempted[0].sent.length, 1); // Expired during the handshake, before response.create.
-  assert.deepEqual((await expired.list()).objects.map(o => o.key), [reservation]);
+  for (const [bucketName, phase, bad, callCount, responses, validReads] of [
+    ['EXPIRE', 'session.updated', now + 30 * 60_000, 1, 0, 0],
+    ['BAD_CREATED', 'session.created', NaN, 1, 0, 0],
+    ['BAD_UPDATED', 'session.updated', -Infinity, 1, 0, 0],
+    ['BAD_DONE', 'response.done', NaN, 1, 1, 0],
+    ['BAD_PUBLISH', 'response.done', now - 1, 16, 16, 1],
+  ]) {
+    const target = await mf.getR2Bucket(bucketName);
+    let remainingReads = Infinity;
+    const seen = [];
+    const dial = fakeProvider(seen, undefined, (event, i) => {
+      if (event.type === phase && i === callCount - 1) remainingReads = validReads;
+    });
+    const clock = () => remainingReads-- === 0 ? bad : now;
+    const options = { ...runtime, UPLOADS: target };
+    assert.equal((await run(options, dial, clock)).status, 404, bucketName);
+    assert.equal(seen.length, callCount);
+    assert.equal(seen.flatMap(call => call.sent).filter(event => event.type === 'response.create').length, responses);
+    if (phase === 'session.created') assert.deepEqual(seen[0].sent, []);
+    assert.ok(seen.every(call => call.closed));
+    assert.deepEqual((await target.list()).objects.map(o => o.key), [reservation]);
+    assert.equal((await run(options, dial)).status, 409);
+    assert.equal(seen.length, callCount);
+  }
 
   for (const [name, expected] of [['UNCERTAIN', 200], ['FAILED_WRITE', 503], ['CONFLICT', 409]]) {
     const target = await mf.getR2Bucket(name);

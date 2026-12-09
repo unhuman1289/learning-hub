@@ -50,6 +50,17 @@ function expiry(value: string | undefined, now: number) {
   return expires > now && expires - now <= MAX_SCOPE_MS && expires <= SUNSET ? expires : 0;
 }
 
+function scopeClock(clock: () => number, start: number, expires: number) {
+  let last = start;
+  return () => {
+    if (last === expires) return 0;
+    const now = clock();
+    // A bad reading closes this request even if the underlying clock recovers.
+    last = Number.isSafeInteger(now) && now >= last && now < expires ? now : expires;
+    return expires - last;
+  };
+}
+
 const sha256 = async (bytes: ArrayBuffer) => Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
 
 function storedDigest(object: R2Object) {
@@ -62,7 +73,7 @@ function storedDigest(object: R2Object) {
   return Buffer.from(digest).toString('hex');
 }
 
-async function makeBundle(key: string, fetcher: typeof fetch, expires: number, clock: () => number) {
+async function makeBundle(key: string, fetcher: typeof fetch, remainingMs: () => number) {
   const variants = [];
   let responses = 0;
   for (const entry of entries) {
@@ -72,17 +83,17 @@ async function makeBundle(key: string, fetcher: typeof fetch, expires: number, c
     for (const variant of ['f', 'm'] as const) {
       const turns: Uint8Array[] = [];
       for (const { speaker, text } of lines) {
-        const remaining = expires - clock();
+        const remaining = remainingMs();
         if (remaining <= 0 || ++responses > TURN_COUNT) throw Error('turn_scope');
         const signal = AbortSignal.timeout(Math.min(TURN_TIMEOUT_MS, remaining));
         const socket = await dialRealtimeTts(key, fetcher, signal);
-        if (signal.aborted || clock() >= expires) {
+        if (signal.aborted || !remainingMs()) {
           socket.close();
           throw Error('turn_scope');
         }
         const wav = await realtimeTts({
           text, voice: voices[variant][speaker], locale: lang, rate, signal, dial: () => socket,
-          limits: { maxOutputTokens: 256, maxPcmBytes: MAX_TURN_PCM_BYTES, canSend: () => clock() < expires },
+          limits: { maxOutputTokens: 256, maxPcmBytes: MAX_TURN_PCM_BYTES, inScope: () => remainingMs() > 0 },
         });
         if (!pcmWavDurationMs(wav) || wav.byteLength > PCM_WAV_HEADER_BYTES + MAX_TURN_PCM_BYTES) throw Error('turn_wav');
         turns.push(new Uint8Array(wav, PCM_WAV_HEADER_BYTES));
@@ -102,32 +113,32 @@ async function makeBundle(key: string, fetcher: typeof fetch, expires: number, c
     sampleRateHz: 24_000, channels: 1, bitDepth: 16, responses, variants }));
 }
 
-async function render(env: RenderEnv, expires: number, fetcher: typeof fetch, clock: () => number) {
+async function render(env: RenderEnv, fetcher: typeof fetch, remainingMs: () => number) {
   const { UPLOADS: bucket, OPENAI_API_KEY: key } = env;
   if (!bucket) return uncertain();
   const prior = await bucket.head(BUNDLE);
-  if (clock() >= expires) return missing();
+  if (!remainingMs()) return missing();
   if (prior) return storedDigest(prior) ? ready() : conflict();
   if (env.OPENAI_ENABLED !== 'true' || !key) return uncertain();
   for (const entry of entries) {
     if (!entry || entry.audio.rate !== 0.8 || entry.audio.lines.length !== 4 ||
         await sha256Hex(canonical(entry.audio)) !== entry.sha256) return uncertain();
   }
-  if (clock() >= expires) return missing();
+  if (!remainingMs()) return missing();
 
   // An ambiguous reservation never authorizes inference. Only the successful creator may dial.
   const reservation = await bucket.put(RESERVATION, '1', { onlyIf });
-  if (clock() >= expires) return missing();
+  if (!remainingMs()) return missing();
   if (!reservation) {
     const existing = await bucket.head(BUNDLE);
-    if (clock() >= expires) return missing();
+    if (!remainingMs()) return missing();
     return existing ? (storedDigest(existing) ? ready() : conflict()) : spent();
   }
 
-  const bytes = await makeBundle(key, fetcher, expires, clock);
+  const bytes = await makeBundle(key, fetcher, remainingMs);
   if (bytes.byteLength > MAX_BUNDLE_BYTES) return uncertain();
   const digest = await sha256(bytes.buffer);
-  if (clock() >= expires) return missing();
+  if (!remainingMs()) return missing();
   let putFailed = false;
   try {
     await bucket.put(BUNDLE, bytes, {
@@ -139,7 +150,7 @@ async function render(env: RenderEnv, expires: number, fetcher: typeof fetch, cl
     putFailed = true;
   }
   const stored = await bucket.head(BUNDLE);
-  if (clock() >= expires) return missing();
+  if (!remainingMs()) return missing();
   if (!stored) return putFailed ? uncertain() : conflict();
   return stored.size === bytes.byteLength && storedDigest(stored) === digest ? ready() : conflict();
 }
@@ -193,20 +204,22 @@ export async function goalBankRenderRoute(req: Request, env: RenderEnv, fetcher 
   if (pathname !== PAGE && pathname !== POST) return null;
   if (req.url.includes('?') || req.method !== (pathname === PAGE ? 'GET' : 'POST')) return missing();
   const now = clock();
+  if (!Number.isSafeInteger(now) || now < 0) return missing();
   const expires = expiry(env.GOAL_LISTEN_RENDER_GRANT, now);
   if (!expires || !householdMode(env) || !env.DB) return missing();
   if (pathname === POST && req.headers.get('Origin') !== origin) return missing();
 
+  const remainingMs = scopeClock(clock, now, expires);
   const db = env.DB;
   if (!(await canPrepareInHousehold(() => db, null, req.headers.get('cookie'), env, now).catch(() => false))) return missing();
   try {
-    if (clock() >= expires) return missing();
+    if (!remainingMs()) return missing();
     if (pathname === PAGE) return page();
     const length = req.headers.get('Content-Length');
     if ((length !== null && length !== '0') || !(await hasEmptyBody(req.body))) return missing();
-    if (clock() >= expires) return missing();
-    return await render(env, expires, fetcher, clock);
+    if (!remainingMs()) return missing();
+    return await render(env, fetcher, remainingMs);
   } catch {
-    return clock() < expires ? uncertain() : missing();
+    return remainingMs() ? uncertain() : missing();
   }
 }
