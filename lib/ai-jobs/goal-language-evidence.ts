@@ -6,7 +6,9 @@ const unitSymbol = 'm|g|s|A|K|mol|cd|rad|sr|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|
 // Products written with separators already split into runs. Only join factors
 // in familiar compact notation, so ordinary words do not split into SI atoms.
 const compactUnit = `${unitPrefix}(?:[WAV]h|VA(?:r)?|[Ng]m)|mmHg`;
-const unit = new RegExp(`^(?:${unitPrefix}(?:${unitSymbol}|bar|cal|Eq)|${compactUnit}|BTU|IU|mcg|Torr|ppm|ppb)$`, 'iu');
+const unitPattern = `(?:${unitPrefix}(?:${unitSymbol}|bar|cal|Eq)|${compactUnit}|BTU|IU|mcg|Torr|ppm|ppb)`;
+const unit = new RegExp(`^${unitPattern}$`, 'iu');
+const canonicalUnit = new RegExp(`^${unitPattern}$`, 'u');
 // Keep ordinary words with these spellings. VA and nA still match as units.
 const unitWordCollisions = new Set(['das', 'Das', 'va', 'Va', 'na', 'Na']);
 const otherSymbols = new Set([
@@ -19,11 +21,24 @@ const otherSymbols = new Set([
 const number = /\p{N}/u;
 const measurementGap = /^[\s%°():=+−-]*$/u;
 const measurementCode = /^(?:pH|[b-df-hj-np-tvxz]{3,6})$/i;
+const pluralMeasurementCode = /^[A-Z]{2,6}s$/u;
+const rateDenominator = `(?:${unitPattern}|sec(?:onds?)?|min(?:utes?)?|hrs?|hours?|days?)`;
+// A leading or quantified rate can contain a spelled numerator (beats/min)
+// and a spelled denominator (beats per minute).
+const writtenRate = new RegExp(String.raw`(^|\p{N}\s*)\p{L}[\p{L}\p{M}]*(?:\s*[/⁄∕]\s*|\s+per\s+)${rateDenominator}(?![\p{L}\p{M}\p{N}])`, 'giu');
+
+function isShortNumberedReply(text: string) {
+  const word = text.match(/^\s*(\p{L}{2})\s+\p{Nd}+(?::\p{Nd}{2})?[.!?]?\s*$/u)?.[1];
+  // SI case distinguishes aT from At. Leave a word-shaped reply to the rubric.
+  return !!word && /\p{Ll}/u.test(word) && !canonicalUnit.test(word) &&
+    !otherSymbols.has(word.toLowerCase()) && !measurementCode.test(word);
+}
 
 /** Pragmatic floor shared by model solutions and learner answers. The rubric still judges meaning and target language. */
 export function hasLanguageExpression(text: string) {
-  const normalized = text.normalize('NFKC');
+  const normalized = text.normalize('NFKC').replace(writtenRate, '$1 ');
   if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(normalized)) return true;
+  if (isShortNumberedReply(normalized)) return true;
   // Keep alphanumeric identifiers intact so their letters cannot earn writing credit.
   const tokens = [...normalized.matchAll(/[A-Z]{2,6}-\p{N}+|[\p{L}\p{M}\p{N}]+/gu)];
   const words = tokens.flatMap((token, index) => {
@@ -34,8 +49,10 @@ export function hasLanguageExpression(text: string) {
   let shortRuns = 0;
   for (const {token, index} of words) {
     const [run] = token;
+    const pluralCode = pluralMeasurementCode.test(run);
+    if (pluralCode && tokens.length === 1) continue;
     // Let pronounceable words beside numbers reach the semantic rubric.
-    if (measurementCode.test(run)) {
+    if (pluralCode || measurementCode.test(run)) {
       const previous = tokens[index - 1], next = tokens[index + 1];
       // A neighbouring quantity can have measurement punctuation, but a comma
       // separating a reply from a number (e.g. "Yes, 8.") is a word boundary.

@@ -325,6 +325,7 @@ test('W2 writing floor handles normalized symbols and short multilingual answers
     'kcal', 'mcg', '500 kcal', '100 mcg', 'KCAL', 'MCG', 'kcal / mcg', 'kcal mcg', 'ppm', 'Torr',
     '120 bpm', 'SpO2 98%', 'HbA1c 7%', 'pH 7.4', '60 FPS', '100 µL/min', 'mmHg',
     '120 qzx', '120 bpm, SpO₂ 98%', '120 bpm / 60 FPS', 'SpO2: 98 %', 'ABC-12 98%', '120-bpm',
+    '120 beats/min', 'beats/min', '120 beats per minute', '12 pulses/second', '3 METs', 'METs', 'aT 8', 'AT 8',
   ];
   const writing = [
     '8 passt.', '10/12 passt mir gut.', 'Es sind 22 kg.', 'Danke!', 'Vielen Dank!', '好', '谢谢',
@@ -334,15 +335,17 @@ test('W2 writing floor handles normalized symbols and short multilingual answers
     'Um 8 Uhr.', '8 Uhr.', '8 ist ok.', 'Bis 8:30!', 'At 8:30, please.', '8:30 — danke!',
     'Yes, 8.', 'The screen runs at 60 FPS.', 'Gemessen wurden 120 bpm und 98 %.', '好，98%。',
     'Bis 8!', 'Bus 8.', 'May 5.', 'Day 3.', 'BUS 8.', 'Dry 8.', 'abc 120',
+    'At 8.', 'At 8:30.', 'The monitor shows 120 beats/min.', 'I reached 3 METs.', '120 beats', '3 mets', 'IDs ok.',
   ];
   for (const answer of numeric) assert.equal(hasLanguageExpression(answer), false, answer);
   for (const answer of writing) assert.equal(hasLanguageExpression(answer), true, answer);
 });
 
-for (const [symbolicAnswer, writtenAnswer] of [
+for (const [symbolicAnswer, writtenAnswer, ambiguousAnswer = 'abc 120'] of [
   ['kcal','Sie'], ['mcg','das'], ['10 kWh','8 passt.'],
   ['120 bpm','Danke!'], ['SpO2 98%','Um 8 Uhr.'],
   ['120 bpm','Bis 8!'], ['SpO2 98%','Bus 8.'], ['60 FPS','May 5.'], ['120 qzx','Day 3.'],
+  ['120 beats/min','At 8.','120 beats'], ['3 METs','At 8.','3 mets'],
 ]) test(`W2 authoring, grades and recall distinguish "${symbolicAnswer}" from "${writtenAnswer}"`, async t => {
   const db = memoryDb();
   t.after(() => db.sqlite.close());
@@ -433,7 +436,7 @@ for (const [symbolicAnswer, writtenAnswer] of [
       feedback:'Ví dụ trong lời phê: Danke!',correction:attempt.solution,errors:[],checkItem:null};
   }
   const submission = await submit(lessonId,{
-    [number.id]:symbolicAnswer,[german.id]:writtenAnswer,[chinese.id]:'好',[zero.id]:'abc 120',[domain.id]:'Es sind 22 kg.',
+    [number.id]:symbolicAnswer,[german.id]:writtenAnswer,[chinese.id]:'好',[zero.id]:ambiguousAnswer,[domain.id]:'Es sind 22 kg.',
   },now);
   const pointsByItem = {[chinese.id]:[0,0],[zero.id]:[0,1]};
   submission.body.grades = submission.snapshot.attempts.map(a => grade(a,pointsByItem[a.itemId] ?? [2,1]));
