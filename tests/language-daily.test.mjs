@@ -23,6 +23,7 @@ import { consumeOpenAi } from '../build/openai-queue.ts';
 import { createBackup } from '../lib/backup-store.ts';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
 import { stage, upsertSource } from '../lib/knowledge/service.ts';
+import { appointmentStep, journeyResult, scenario } from './fixtures/language-journey.mjs';
 
 const learner = 'synthetic-learner';
 const subject = 'sub_aaaaaaaaaaaaaaaaaaaa';
@@ -52,8 +53,8 @@ const readySpeaking = {
   SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'5',
 };
 
-function setup(t, locale = 'de-DE') {
-  const db = memoryDb({through:"0051"});
+function setup(t, locale = 'de-DE', through = '0051') {
+  const db = memoryDb({through});
   t.after(()=>db.sqlite.close());
   db.sqlite.exec(`CREATE TRIGGER fixture_baseline_language_queue AFTER INSERT ON ai_jobs
     WHEN NEW.journey_version=1 BEGIN UPDATE ai_jobs SET journey_version=0 WHERE id=NEW.id; END;`);
@@ -672,6 +673,132 @@ test('Queue preflights both audio variants before spending and retries an afford
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM ai_jobs WHERE subject_id=?').get(subject).n,1);
 });
 
+for (const [locale, failure, expectedSpeech, succeeds] of [
+  ['de-DE','text mismatch',6,true],
+  ['zh-CN','text mismatch',6,true],
+  ['de-DE','provider unavailable',6,true],
+  ['de-DE','wrong response',6,false],
+  ['de-DE','wrong stream',6,false],
+  ['de-DE','invalid transcript',6,false],
+  ['de-DE','missing transcript',6,false],
+  ['de-DE','partial audio',6,false],
+  ['de-DE','storage',6,false],
+  ['de-DE','privacy',0,false],
+  ['de-DE','exhausted rounds',6,false],
+  ['de-DE','stale context',6,false],
+  ['de-DE','invalid retained text',6,false],
+]) test(`standalone audio isolation (${locale}, ${failure})`,async t=>{
+  const db=setup(t,locale,'0052');
+  t.mock.timers.enable({apis:['Date'],now});
+  db.setSqlClock(now);
+  const objects=new Map();
+  const bucket={
+    head:async key=>objects.get(key)??null,
+    put:async (key,bytes,options)=>{
+      if (failure==='storage' && objects.size) throw new Error('synthetic R2 failure');
+      const object={size:bytes.byteLength,customMetadata:options.customMetadata};
+      objects.set(key,object);
+      return object;
+    },
+  };
+  const env={DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',
+    OPENAI_REALTIME_TTS_SUBJECT_IDS:subject,UPLOADS:bucket};
+  await queueDaily(db,env,now);
+  const {id}=db.sqlite.prepare('SELECT id FROM ai_jobs WHERE subject_id=?').get(subject);
+  db.sqlite.prepare('UPDATE ai_jobs SET journey_version=1,openai_calls=? WHERE id=?')
+    .run(Number(failure==='exhausted rounds'),id);
+  const read=appointmentStep('read',{skill});
+  read.sourceIds=['library-source'];
+  const write=appointmentStep('write',{skill});
+  if (failure==='invalid retained text') read.sourceIds=['invalid-source'];
+  const listen=appointmentStep('write',{skill,label:'Nghe lời nhắn'});
+  listen.skill='listen';
+  delete listen.lesson.gradingMode;
+  const item=structuredClone(listeningLesson.items[0]);
+  item.skills=[skill];
+  item.prompt='Nghe lời nhắn ở Stadtbibliothek và chọn thời gian.';
+  item.estMinutes=5;
+  item.audio.lang=locale;
+  if (locale==='zh-CN') ['明天八点可以吗？','九点见面吧。','好，九点见。']
+    .forEach((line,index)=>{item.audio.lines[index].text=line;});
+  if (failure==='privacy') item.audio.lines[0].text='demo-private@example.test';
+  listen.lesson.items=[item];
+  let planCalls=0,speechCalls=0,acks=0,retries=0;
+  const messages=[{body:{jobId:id},ack:()=>acks++,retry:()=>retries++}];
+  const run=()=>consumeOpenAi({messages},env,()=>'synthetic',async url=>{
+    if (url==='https://api.openai.com/v1/responses') {
+      planCalls++;
+      const context=JSON.parse((await readJob(db,id)).context_snapshot);
+      assert.equal(context.languagePlan.priority,'read');
+      const json=journeyResult(context,[read,listen,write],scenario);
+      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(json)}]}],
+        usage:{input_tokens:1,output_tokens:1}});
+    }
+    assert.equal(url,'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
+    const rejectTurn=++speechCalls===4;
+    if (rejectTurn && failure==='provider unavailable') return new Response(null,{status:503});
+    const listeners=new Map();
+    const emit=value=>queueMicrotask(()=>listeners.get('message')?.({data:JSON.stringify(value)}));
+    return {status:101,webSocket:{
+      addEventListener:(type,fn)=>listeners.set(type,fn),
+      removeEventListener:type=>listeners.delete(type),
+      accept:()=>emit({type:'session.created'}),
+      close:()=>{},
+      send(data){
+        const event=JSON.parse(data);
+        if (event.type==='session.update') return emit({type:'session.updated',session:event.session});
+        assert.equal(event.type,'response.create');
+        const stream={response_id:'response',item_id:'item',output_index:0,content_index:0};
+        const text=event.response.input[0].content[0].text;
+        const alteredStream={...stream,
+          ...(rejectTurn && failure==='wrong response' && {response_id:'other-response'}),
+          ...(rejectTurn && failure==='wrong stream' && {item_id:'other-item'})};
+        emit({type:'response.created',response:{id:'response'}});
+        emit({type:'response.output_audio.delta',delta:Buffer.alloc(48_000,1).toString('base64'),...stream});
+        if (!(rejectTurn && failure==='partial audio')) emit({type:'response.output_audio.done',...stream});
+        if (!(rejectTurn && failure==='missing transcript')) emit({
+          type:'response.output_audio_transcript.done',...alteredStream,
+          transcript:rejectTurn && failure!=='storage' ? (failure==='invalid transcript' ? 42 : text+'!') : text,
+        });
+        if (rejectTurn && failure==='stale context')
+          db.sqlite.prepare('UPDATE subjects SET revision=revision+1 WHERE id=?').run(subject);
+        emit({type:'response.done',response:{id:'response',status:'completed'}});
+      },
+    }};
+  });
+  await run();
+  const saved=await readJob(db,id);
+  assert.equal(saved.status,succeeds ? 'succeeded' : failure==='stale context' ? 'queued' : 'failed',saved.error);
+  assert.equal(saved.openai_calls,failure==='exhausted rounds' ? 2 : 1);
+  assert.equal(saved.speech_calls,expectedSpeech);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE language_skill='listen'").get().n,0);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM lesson_items WHERE stimulus='audio'").get().n,0);
+  const textLessons=db.sqlite.prepare('SELECT language_skill,payload FROM learning_lessons ORDER BY language_skill').all();
+  assert.deepEqual(textLessons.map(row=>row.language_skill),succeeds ? ['read','write'] : []);
+  if (failure==='stale context') {
+    assert.deepEqual({acks,retries,planCalls,speechCalls},{acks:0,retries:1,planCalls:1,speechCalls:expectedSpeech});
+    return;
+  }
+  if (succeeds) {
+    assert.equal(objects.size,1,'only the already completed internal voice may remain cached');
+    for (const [index,draft] of [read,write].entries())
+      assert.deepEqual(JSON.parse(textLessons[index].payload).items,draft.lesson.items);
+    const {lanes,journey}=JSON.parse(saved.outcome).languagePlan;
+    assert.deepEqual(lanes.find(lane=>lane.skill==='listen'),{skill:'listen',status:'not_selected',
+      reason:'Chưa tạo được âm thanh. Bỏ qua phần Nghe trong lượt này.',assignmentId:null,readerLessonId:null});
+    assert.deepEqual(journey.steps,[read,write].map(draft=>({label:draft.label,optional:false,
+      assignmentId:lanes.find(lane=>lane.skill===draft.skill).assignmentId})));
+    assert.deepEqual(db.sqlite.prepare('SELECT ordinal,label,optional FROM language_journey_steps ORDER BY ordinal').all()
+      .map(row=>({...row})),[read,write].map((draft,ordinal)=>({ordinal,label:draft.label,optional:0})));
+  }
+  await run();
+  assert.equal(acks,2);
+  assert.equal(retries,0);
+  assert.equal(planCalls,1);
+  assert.equal(speechCalls,expectedSpeech);
+  assert.equal((await readJob(db,id)).outcome,saved.outcome);
+});
+
 test('built-in Queue classifies non-plan envelopes before reading TTS scope',async t=>{
   const db=setup(t);
   t.mock.timers.enable({apis:['Date'],now});
@@ -831,6 +958,46 @@ test('synthetic runner gets a language-only schema and saves the real scheduled 
   assert.equal(calls,1,JSON.stringify(outcome));
   assert.equal((await readJob(db,job.id)).status,'succeeded',JSON.stringify(outcome));
 });
+
+for (const mode of ['legacy optional','legacy Listen only','priority Listen','optional call after Listen'])
+  test(`standalone audio isolation keeps the result boundary (${mode})`,async t=>{
+    const db=setup(t);
+    const {lease,context}=await start(db,{...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices});
+    const required=mode==='legacy Listen only' || mode==='priority Listen';
+    const journey=mode==='priority Listen' || mode==='optional call after Listen';
+    const read=journey ? appointmentStep('read',{skill}) : reading();
+    const listen={...listening(),...(journey && {label:'Nghe',anchor:read.anchor})};
+    const call={...speaking(),label:'Nói'};
+    if (journey) Object.assign(context.languagePlan,{protocol:2,priority:required ? 'listen' : 'read',speakingTopic:call.scenario});
+    const drafts=required ? [listen,...(journey ? [read,call] : [])] : [read,listen,...(journey ? [call] : [])];
+    const json=journey ? journeyResult(context,drafts) : result(context,drafts);
+    let runs=0,preparations=0,checks=0;
+    const failures=[],submissions=[];
+    const outcome=await processJob({
+      context:async()=>context,checkPlan:async()=>checks++,heartbeat:async()=>{},
+      result:async (_lease,body,dry)=>{
+        submissions.push({body,dry});
+        return {status:200};
+      },
+      state:async()=>({status:'succeeded'}),
+      fail:async (_lease,_reason,retryable)=>failures.push(retryable),
+    },lease,{name:'synthetic',run:async function () {runs++;return {json,usage:json.usage};}},
+    {getPrompt:()=>'',prepareAudio:async function () {
+      preparations++;
+      throw Object.assign(new Error('synthetic speech failure'),{
+        optionalListeningRecoverable:true,diagnostic:{path:`/languagePlan/assignments/${drafts.indexOf(listen)}/lesson/items/0/audio/lines/0/text`},
+      });
+    }});
+    assert.deepEqual({runs,preparations,checks},{runs:1,preparations:1,checks:required ? 1 : 2});
+    assert.equal(outcome.status,required ? 'failed' : 'succeeded');
+    assert.deepEqual(failures,required ? [false] : []);
+    assert.deepEqual(submissions.map(entry=>entry.dry),required ? [] : [true,false]);
+    if (!required) {
+      assert.deepEqual(submissions[0].body,submissions[1].body);
+      assert.deepEqual(submissions[1].body.languagePlan.assignments.map(entry=>entry.skill),journey ? ['read','speak'] : ['read']);
+      if (journey) assert.deepEqual(submissions[1].body.languagePlan.assignments[1],call);
+    }
+  });
 
 test('all four language lanes fit one guarded batch and Listen requires both cached voices',async t=>{
   const db = setup(t);

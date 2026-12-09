@@ -5,12 +5,13 @@ import { AudioStorageError, type uploadAudio } from '../lib/audio/upload.ts';
 import { MAX_AUDIO_BYTES, MAX_PCM_WAV_BYTES, PCM_WAV_HEADER_BYTES, pcmWav, pcmWavBytes } from '../lib/audio/wav.ts';
 import { aacDurationMs } from '../lib/audio/aac.ts';
 import { legacySpeechRetired, OPENAI_REALTIME_SPEECH_MODEL, OPENAI_REALTIME_VOICE_PREFIX, OPENAI_SPEECH_MODEL, OPENAI_VOICE_PREFIX } from '../lib/audio/openai-voices.ts';
-import { dialRealtimeTts, realtimeTts } from './realtime-tts.ts';
+import { dialRealtimeTts, realtimeTts, RealtimeTranscriptTextMismatch } from './realtime-tts.ts';
 import { containsContactDetails } from '../lib/automation/privacy.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import type { PlanContext, PlanResult } from '../lib/contracts/ai-common.ts';
 import type { AudioSpec } from '../lib/contracts/lesson-package-v3.ts';
 import { sha256Hex } from '../lib/hash.ts';
+import { openAiCallLimitSql } from '../lib/subjects/intent.ts';
 
 export function speechJobLimit(value: string | undefined): number {
   if (value === undefined) return 12;
@@ -28,8 +29,9 @@ type AudioDiagnostic = {
 
 export class QueueAudioError extends Error {
   readonly diagnostic: AudioDiagnostic;
-  constructor(diagnostic: AudioDiagnostic) {
-    super(diagnostic.code);
+  optionalListeningRecoverable = false;
+  constructor(diagnostic: AudioDiagnostic, cause?: string) {
+    super(diagnostic.code, {cause});
     this.diagnostic = diagnostic;
   }
 }
@@ -44,9 +46,9 @@ const speechTurnHash = (audio:AudioSpec,line:AudioSpec['lines'][number],voice:st
 
 export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number], voice: string, apiKey: string,
   fetcher: typeof fetch, signal: AbortSignal, location: Pick<AudioDiagnostic, 'path' | 'variant'>, db?: EvidenceDb, jobId?: string, maxPerJob = 12) {
-  const speechError = (code: string, httpStatus?: number) => new QueueAudioError({
+  const speechError = (code: string, httpStatus?: number, cause?: string) => new QueueAudioError({
     ...location, stage: 'speech_api', code, ...(httpStatus !== undefined ? { httpStatus } : {}),
-  });
+  }, cause);
   const realtime = voice.startsWith(OPENAI_REALTIME_VOICE_PREFIX);
   if (realtime && (audio.lang!=='de-DE' && audio.lang!=='zh-CN' || audio.rate<0.25 || audio.rate>1.5))
     throw speechError('realtime_scope');
@@ -78,7 +80,10 @@ export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number],
       return new Uint8Array(wav,PCM_WAV_HEADER_BYTES);
     } catch (error) {
       if (error instanceof QueueAudioError) throw error;
-      throw speechError(turnSignal.aborted ? 'speech_timeout' : 'realtime_speech_failed');
+      const recoverable = error instanceof RealtimeTranscriptTextMismatch ||
+        error instanceof Error && error.message === 'realtime_unavailable';
+      throw speechError(turnSignal.aborted ? 'speech_timeout' : 'realtime_speech_failed', undefined,
+        recoverable ? 'realtime_recoverable' : 'realtime_failed');
     }
   }
   let response;
@@ -122,6 +127,14 @@ export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number],
   const bytes = data.slice(0, size);
   if (!aacDurationMs(bytes.buffer)) throw new QueueAudioError({ ...location, stage: 'audio_format', code: 'aac_invalid' });
   return bytes;
+}
+
+function recoverableSpeech(error: unknown): error is QueueAudioError {
+  if (!(error instanceof QueueAudioError) || error.diagnostic.stage !== 'speech_api') return false;
+  const { code, httpStatus } = error.diagnostic;
+  return error.cause === 'realtime_recoverable' ||
+    (error.cause === undefined && ['speech_timeout','speech_transport','speech_read_failed'].includes(code)) ||
+    code === 'speech_http' && httpStatus !== undefined && (httpStatus === 429 || httpStatus >= 500);
 }
 
 type Upload = (req: Request, hash: string) => ReturnType<typeof uploadAudio>;
@@ -189,10 +202,12 @@ export async function uploadOpenAiPlanAudio(
       audio.lines.map((line, index) => ({ hash, audio, line, path: `${path}/lines/${index}/text`, voice: voices[line.speaker === 'a' ? 0 : 1] })));
     return {variant,pending,turns};
   }));
+  let canRepairAudioOmission = false;
   if (result.languagePlan && db) {
     const allTurns = variants.flatMap(group=>group.turns);
     const hashes = await Promise.all(allTurns.map(({audio,line,voice})=>speechTurnHash(audio,line,voice)));
-    const job = await db.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').bind(jobId).first<{speech_calls:number}>();
+    const job = await db.prepare(`SELECT speech_calls, openai_calls<${openAiCallLimitSql('ai_jobs')} AS can_repair
+      FROM ai_jobs WHERE id=?`).bind(jobId).first<{speech_calls:number;can_repair:number}>();
     const {results:existing=[]} = hashes.length ? await db.prepare(`SELECT hash,openai_calls FROM ai_speech_calls
       WHERE hash IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(hashes)).all<{hash:string;openai_calls:number}>() : {};
     const counts = new Map(existing.map(row=>[row.hash,row.openai_calls]));
@@ -204,6 +219,7 @@ export async function uploadOpenAiPlanAudio(
     if (!job || job.speech_calls+allTurns.length>maxPerJob || callBudgetExceeded)
       return [{path:'/languagePlan/assignments',code:'speech_job_limit',
         message:'Không đủ lượt tạo hai giọng. Rút ngắn hội thoại hoặc bỏ bài Nghe trong lượt này.'}];
+    canRepairAudioOmission = !!context.languagePlan && job.can_repair === 1;
   }
   for (const {variant,pending,turns} of variants) {
     if (!pending.size) continue;
@@ -214,9 +230,22 @@ export async function uploadOpenAiPlanAudio(
     for (let offset = 0; offset < turns.length; offset += 4) {
       await checkPlan?.();
       const group = turns.slice(offset, offset + 4);
-      const bytes = await Promise.all(group.map(({ audio, line, voice, path }) =>
+      const requests = group.map(({ audio, line, voice, path }) =>
         speech(audio, line, voice, apiKey, fetcher, voice.startsWith(OPENAI_REALTIME_VOICE_PREFIX) ? realtimeSignal : legacySignal,
-          { path, variant }, db, jobId, maxPerJob)));
+          { path, variant }, db, jobId, maxPerJob));
+      // Wait for this batch's reservations and failures before allowing omission.
+      // A transport failure must not mask a concurrent budget or validation failure.
+      const bytes = canRepairAudioOmission ? await Promise.allSettled(requests).then(results => {
+        const failures = results.filter(entry => entry.status === 'rejected');
+        const blocking = failures.find(entry => !recoverableSpeech(entry.reason));
+        if (blocking) throw blocking.reason;
+        if (failures.length) {
+          const error = failures[0].reason;
+          error.optionalListeningRecoverable = true;
+          throw error;
+        }
+        return results.map(entry => (entry as PromiseFulfilledResult<Uint8Array>).value);
+      }) : await Promise.all(requests);
       group.forEach(({ hash, voice, path }, index) => {
         const pieces = clips.get(hash) ?? [];
         pieces.push(bytes[index]);

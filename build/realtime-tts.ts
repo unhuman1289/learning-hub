@@ -10,10 +10,15 @@ export type RealtimeSocket = {
 };
 export type RealtimeDialer = (options: { model: string }) => RealtimeSocket;
 
+export class RealtimeTranscriptTextMismatch extends Error {
+  constructor() { super('transcript_mismatch'); }
+}
+
 export async function dialRealtimeTts(apiKey: string, fetcher: typeof fetch, signal: AbortSignal) {
   const response = await fetcher('https://api.openai.com/v1/realtime?model='+OPENAI_REALTIME_SPEECH_MODEL, {
     redirect:'manual',signal,headers:{Upgrade:'websocket',Authorization:'Bearer '+apiKey},
-  });
+  }).catch(() => { throw new Error('realtime_unavailable'); });
+  if (response.status===429 || response.status>=500) throw new Error('realtime_unavailable');
   if (response.status!==101 || !response.webSocket) throw new Error('realtime_upgrade');
   return response.webSocket as unknown as RealtimeSocket;
 }
@@ -37,6 +42,7 @@ export function realtimeTts(options: {
     let collector: RealtimeAudioCollector | undefined;
     let responseId: string | undefined;
     let transcript = false;
+    let transcriptTextMatches = false;
     let audioStream: string | undefined;
     let transcriptStream: string | undefined;
     let audioFinished = false;
@@ -48,9 +54,9 @@ export function realtimeTts(options: {
       socket.removeEventListener('close', onClose);
       try { socket.close(); } catch { /* already closed */ }
     };
-    const fail = (code: string) => {
+    const fail = (code: string | RealtimeTranscriptTextMismatch) => {
       if (settled) return;
-      settled = true; cleanup(); reject(new Error(code));
+      settled = true; cleanup(); reject(typeof code === 'string' ? new Error(code) : code);
     };
     const onAbort = () => fail('aborted');
     const onError = () => fail('transport_error');
@@ -109,13 +115,14 @@ export function realtimeTts(options: {
           event.type === 'response.output_audio_transcript.done' || event.type === 'response.done') {
         if (!collector || !responseId) return fail('invalid_event');
         if (event.type === 'response.output_audio_transcript.done') {
-          if (event.response_id !== responseId || transcript || typeof event.transcript !== 'string' || event.transcript !== text)
+          if (event.response_id !== responseId || transcript || typeof event.transcript !== 'string' || !event.transcript.trim())
             return fail('transcript_mismatch');
           if (typeof event.item_id !== 'string' || !event.item_id || !Number.isSafeInteger(event.output_index) ||
               (event.output_index as number) < 0 || !Number.isSafeInteger(event.content_index) || (event.content_index as number) < 0)
             return fail('invalid_event');
           transcriptStream = JSON.stringify([event.item_id, event.output_index, event.content_index]);
           transcript = true;
+          transcriptTextMatches = event.transcript === text;
           return;
         }
         if (event.type === 'response.output_audio.delta') {
@@ -137,6 +144,7 @@ export function realtimeTts(options: {
           collector.event(event);
           if (event.type === 'response.done') {
             const wav = collector.wav();
+            if (!transcriptTextMatches) return fail(new RealtimeTranscriptTextMismatch());
             settled = true; cleanup(); resolve(wav);
           }
         } catch { fail('invalid_response'); }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { realtimeTts } from '../build/realtime-tts.ts';
+import { realtimeTts, RealtimeTranscriptTextMismatch } from '../build/realtime-tts.ts';
 
 class FakeSocket {
   listeners = new Map(); sent = []; closed = 0;
@@ -44,7 +44,7 @@ test('partial, mismatched, failed, unbound, and multiple responses fail closed',
     [created(), {...delta(),event_id:'duplicate'}, {...delta(),event_id:'duplicate'}],
     [created(),delta(),audioDone(),delta()],
     [created(),delta(),transcript(),done()],
-    [created(),delta(),done()], [created(),delta(),transcript('hello')],
+    [created(),delta(),done()], [created(),delta(),transcript('hello'),done()],
     [created(),delta(),transcript(),done('failed')], [delta()],
     [created(),created('r2')], [created(),delta('r2')],
     [created(),delta(),transcript('Hello','r2')], [created(),delta(),transcript(),done('completed','r2')],
@@ -53,8 +53,16 @@ test('partial, mismatched, failed, unbound, and multiple responses fail closed',
   ];
   for (const events of scenarios) {
     const s = setup(); ready(s.socket); for (const event of events) s.socket.event(event);
-    await assert.rejects(s.promise); assert.equal(s.socket.closed,1);
+    await assert.rejects(s.promise,error=>!(error instanceof RealtimeTranscriptTextMismatch));
+    assert.equal(s.socket.closed,1);
   }
+});
+
+test('only a completed same-stream text mismatch has a typed error', async () => {
+  const s = setup(); ready(s.socket);
+  for (const event of [created(),delta(),audioDone(),transcript('hello'),done()]) s.socket.event(event);
+  await assert.rejects(s.promise,RealtimeTranscriptTextMismatch);
+  assert.equal(s.socket.closed,1);
 });
 
 test('close, error, abort, timeout and malformed messages reject without exposing payload', async () => {
