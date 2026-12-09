@@ -1,5 +1,5 @@
 import { openLessonSummary } from './lesson-summary.mjs';
-import { ASSISTED_LESSONS, DICTATION_RETRY_LESSON, LISTENING_LESSON, TRANSCRIPT, VOICE_HASHES } from './fixtures/listening.mjs';
+import { ASSISTED_LESSONS, DICTATION_RETRY_LESSON, LISTENING_LESSON, TRANSCRIPT, VOICE_HASHES, WAV_BYTES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
 import { expect, test } from '@playwright/test';
 import { routeMetrics } from './route-metrics.mjs';
 
@@ -27,7 +27,9 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   const plays = [];
   page.on('response', response => {
     const path = new URL(response.url()).pathname;
-    if (path.startsWith('/api/audio/')) heardRequests.push({ url: path, status: response.status() });
+    if (path.startsWith('/api/audio/')) heardRequests.push({
+      url: path, status: response.status(), range: response.request().headers().range,
+    });
     if (path === itemUrl + '/plays' && response.ok()) plays.push(response.request().postDataJSON().slow);
   });
   const clips = await Promise.all(Object.values(voiceSrc).map(async src => {
@@ -52,7 +54,8 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   const media = article.locator('audio');
   await expect(media).toHaveAttribute('preload', 'none');
   await expect.poll(() => heardRequests).toEqual(expect.arrayContaining([
-    { url: voiceSrc.f, status: 206 }, { url: '/api/audio/' + VOICE_HASHES.next, status: 206 },
+    { url: voiceSrc.f, status: 206, range: 'bytes=0-65535' },
+    { url: '/api/audio/' + VOICE_HASHES.next, status: 206, range: 'bytes=0-65535' },
   ]));
   await expect(article.getByText('Còn 2 lượt nghe')).toBeVisible();
   const screenshot = async (name) => {
@@ -73,6 +76,7 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   }
   await play.tap();
   await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
+  expect(await media.evaluate(node => [node.playbackRate, node.preservesPitch])).toEqual([1, true]);
   await screenshot('02-dang-phat');
   if (simulated) await media.dispatchEvent('ended');
   await expect(article.getByText('Còn 1 lượt nghe')).toBeVisible();
@@ -102,6 +106,7 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   await retry.focus();
   await page.keyboard.press('r');
   await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
+  expect(await media.evaluate(node => [node.playbackRate, node.preservesPitch])).toEqual([0.9, true]);
   if (simulated) await media.dispatchEvent('ended');
   await expect(article.getByText('Còn 1 lượt nghe')).toBeVisible();
   expect(await savedPlays()).toBe(1);
@@ -181,6 +186,79 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
     expect.objectContaining({ item_id: 'i2', support: 'hint2' }),
   ]);
 });
+
+for (const { id, hash, rate } of WAV_LESSONS) {
+  test(`plays and seeks in a large WAV with authored rate ${rate}`, async ({ page, context }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: /Người học thử/ }).tap();
+    await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+    const settingsUrl = '/api/learners/me/settings';
+    const { settings } = await (await context.request.get(settingsUrl)).json();
+    const reset = await context.request.patch(settingsUrl, {
+      headers: { origin: new URL(page.url()).origin },
+      data: { preferences: { ...settings.preferences, listeningVoice: 'f', replaceAudioWithText: false } },
+    });
+    expect(reset.status(), await reset.text()).toBe(200);
+    await page.goto('/?bai2=' + id);
+    const url = '/api/lessons/' + id;
+    const src = '/api/audio/' + hash;
+    const readLesson = async () => (await (await context.request.get(url)).json()).lesson;
+    const { audio } = (await readLesson()).items[0];
+    expect(audio).toEqual({ lang: 'de-DE', rate, maxPlays: 2, transcript: 'after_answer',
+      durationMs: WAV_SECONDS * 1000, src: { f: src, m: voiceSrc.m }, bakedRate: { f: true } });
+
+    const range = value => context.request.get(src, { headers: { Range: value } });
+    const probe = await range('bytes=0-1');
+    expect(probe.status()).toBe(206);
+    expect(probe.headers()).toMatchObject({
+      'content-type': 'audio/wav', 'content-range': `bytes 0-1/${WAV_BYTES}`,
+    });
+    expect(await probe.body()).toEqual(Buffer.from('RI'));
+    const beyondMiB = 1024 * 1024;
+    const tail = await range(`bytes=${beyondMiB}-${beyondMiB + 1}`);
+    expect(tail.status()).toBe(206);
+    expect(tail.headers()['content-range']).toBe(`bytes ${beyondMiB}-${beyondMiB + 1}/${WAV_BYTES}`);
+    expect(await tail.body()).toHaveLength(2);
+    const outside = await range(`bytes=${WAV_BYTES}-`);
+    expect(outside.status()).toBe(416);
+    expect(outside.headers()['content-range']).toBe(`bytes */${WAV_BYTES}`);
+    expect(await outside.body()).toHaveLength(0);
+
+    const prefix = page.waitForResponse(response => response.url().endsWith(src) &&
+      response.request().headers().range === 'bytes=0-65535', { timeout: 10_000 });
+    await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
+    const prefetched = await prefix;
+    expect(prefetched.status()).toBe(206);
+    expect(prefetched.headers()['content-range']).toBe(`bytes 0-65535/${WAV_BYTES}`);
+
+    const article = page.locator('article.lesson-item:visible');
+    const media = article.locator('audio');
+    await expect(media).toHaveAttribute('src', src);
+    const playing = article.getByText('Đang phát', { exact: true });
+    await article.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
+    await expect(playing).toBeVisible();
+    expect(await media.evaluate(node => [node.duration, node.playbackRate, node.preservesPitch])).toEqual([WAV_SECONDS, 1, true]);
+    // At 24 kHz mono PCM, 23 seconds is beyond the first MiB. Require native
+    // decoding and time advancement at the new position.
+    await media.evaluate(node => { node.currentTime = 23; });
+    await expect.poll(() => media.evaluate(node => !node.seeking && node.currentTime > 23.1)).toBe(true);
+    await article.getByRole('button', { name: 'Tạm dừng', exact: true }).tap();
+    await expect(playing).toHaveCount(0);
+
+    const slow = article.getByRole('button', { name: 'Nghe chậm', exact: true });
+    await slow.tap();
+    await expect(slow).toHaveAttribute('aria-pressed', 'true');
+    // The disabled play button during the assistance save is not a request for another gesture.
+    const resume = article.getByRole('button', { name: /^(Phát âm thanh|Nghe tiếp)$/ })
+      .and(article.locator('button:enabled'));
+    await expect(playing.or(resume)).toBeVisible();
+    if (await resume.isVisible()) await resume.tap();
+    await expect(playing).toBeVisible();
+    expect(await media.evaluate(node => [node.playbackRate, node.preservesPitch, node.paused])).toEqual([0.8, true, false]);
+    await expect.poll(() => media.evaluate(node => node.currentTime)).toBeGreaterThan(0.1);
+    expect((await readLesson()).listen_log).toEqual({});
+  });
+}
 
 test('dictation gives a hint in the summary and shows the fix only after a retry', async ({ page }) => {
   await page.goto('/');

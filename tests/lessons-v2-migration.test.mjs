@@ -69,6 +69,7 @@ test('v2 lessons: stored with items, one primary and one review per notebook per
   await insertLessonV2(db, { learnerId: 'ech', subjectId: 'sub_aaaaaaaaaaaaaaaaaaaa', day: '2026-10-12', lesson: fixture('review-deutsch') });
   await insertLessonV2(db, { learnerId: 'ech', subjectId: 'sub_aaaaaaaaaaaaaaaaaaaa', day: '2026-10-13', lesson });
 
+  db.sqlite.exec(read('0031_listening.sql'));
   const view = await readLessonV2(db, 'ech', id);
   assert.equal(view.title, lesson.title);
   const text = JSON.stringify(view.items);
@@ -113,6 +114,7 @@ test('0028 and 0029 promote saved packages and preserve drafts and completion', 
   assert.equal(row.package_version, '3');
   assert.deepEqual(validateLessonPackage(JSON.parse(row.payload)).lesson, { ...lesson, contract: 'lesson-package/3', knowledge: [] });
   assert.deepEqual(db.sqlite.prepare('SELECT * FROM lesson_items WHERE lesson_id=? ORDER BY rowid').all(id), items);
+  db.sqlite.exec(read('0031_listening.sql'));
   const view = await readLessonV2(db, 'ech', id);
   assert.deepEqual(view.draft, { i3: { answer: 'Ich kann lesen.' } });
   assert.equal(view.draftRevision, 2);

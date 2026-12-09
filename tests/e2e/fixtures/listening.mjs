@@ -1,5 +1,11 @@
 export const LISTENING_LESSON = 'les_00000000000000000007';
 export const DICTATION_RETRY_LESSON = 'les_00000000000000000010';
+export const WAV_SECONDS = 26;
+export const WAV_BYTES = 44 + WAV_SECONDS * 24_000 * 2;
+export const WAV_LESSONS = [
+  { id: 'les_00000000000000000011', rate: 0.8, hash: '4'.repeat(64) },
+  { id: 'les_00000000000000000012', rate: 0.9, hash: '5'.repeat(64) },
+];
 export const VOICE_HASHES = { f: '1'.repeat(64), m: '2'.repeat(64), next: '3'.repeat(64) };
 export const TRANSCRIPT = 'Guten Morgen.';
 export const AUDIO = {

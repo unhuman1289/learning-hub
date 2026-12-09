@@ -28,6 +28,33 @@ function clock(seconds: number) {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
+const prefixBytes = 64 * 1024;
+
+async function prefetchAudioPrefix(url: string, signal: AbortSignal) {
+  const response = await fetch(url, { headers: { Range: `bytes=0-${prefixBytes - 1}` }, signal });
+  const body = response.body;
+  if (!body) return;
+  const range = /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get("Content-Range") ?? "");
+  const length = range ? Number(range[1]) + 1 : 0;
+  const contentLength = response.headers.get("Content-Length");
+  if (response.status !== 206 || !range || length !== Math.min(prefixBytes, Number(range[2])) ||
+      (contentLength !== null && Number(contentLength) !== length)) {
+    await body.cancel();
+    return;
+  }
+  const reader = body.getReader();
+  let received = 0;
+  try {
+    while (received < length) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      received += value.byteLength;
+    }
+  } finally {
+    await reader.cancel();
+  }
+}
+
 export function LessonAudio({ audio, active = true, ...controls }: { audio: ListeningAudio; active?: boolean } & ListeningControls) {
   if (controls.asText) return <AudioTranscript audio={audio} item={controls.item} automatic active={active} />;
   const src = audio.src?.[controls.voice];
@@ -63,9 +90,7 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
       observer.disconnect();
       // Keep the displayed element at preload=none. These requests warm the media cache.
       for (const url of new Set([src, nextSrc])) {
-        if (url) void fetch(url, { headers: { Range: "bytes=0-" }, signal: controller.signal }).then(
-          response => response.arrayBuffer(), () => undefined,
-        ).catch(() => {});
+        if (url) void prefetchAudioPrefix(url, controller.signal).catch(() => {});
       }
     });
     const controller = new AbortController();
@@ -125,7 +150,8 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
       player.currentTime = 0;
       setElapsed(0);
     }
-    player.playbackRate = current.slow ? 0.8 : audio.rate;
+    const normalRate = audio.bakedRate?.[voice] ? 1 : audio.rate;
+    player.playbackRate = current.slow ? 0.8 : normalRate;
     player.preservesPitch = true;
     setState("starting");
     waitForPlayback();

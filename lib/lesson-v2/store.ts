@@ -61,7 +61,9 @@ export async function insertLessonV2(db: Db & { batch(statements: unknown[]): Pr
 }
 
 /** What a learner may see of an item before revealing hints or the solution, or before it is graded. */
-type PublicAudio = Omit<AudioSpec, 'lines'> & { src?: { f: string; m: string }; durationMs?: number };
+type PublicAudio = Omit<AudioSpec, 'lines'> & {
+  src?: { f: string; m: string }; durationMs?: number; bakedRate?: Partial<Record<'f' | 'm', true>>;
+};
 type PublicItem<T> = T extends LessonItemAny ? Omit<T, 'key' | 'hints' | 'solution' | 'explanation' | 'audio'> : never;
 export type ItemView = PublicItem<LessonItemAny> & {
   audio?: PublicAudio;
@@ -69,7 +71,7 @@ export type ItemView = PublicItem<LessonItemAny> & {
 };
 export type Support = Record<string, 'hint1' | 'hint2' | 'solution'>;
 
-export function itemView(item: LessonItemAny & { audio?: AudioSpec & Partial<LessonAudio> }, stage: string, support: Support[string] | undefined, graded: boolean, flag: string | null = null): ItemView {
+export function itemView(item: LessonItemAny & { audio?: AudioSpec & Partial<LessonAudio> }, stage: string, support: Support[string] | undefined, graded: boolean, flag: string | null = null, bakedRate?: PublicAudio['bakedRate']): ItemView {
   const { key, hints, solution, explanation, audio, ...visible } = item;
   const level = graded && key?.type !== 'dictation' ? 'solution' : support;
   const shownHints = level === 'solution' ? hints : level === 'hint2' ? hints.slice(0, 2) : level === 'hint1' ? hints.slice(0, 1) : [];
@@ -81,6 +83,7 @@ export function itemView(item: LessonItemAny & { audio?: AudioSpec & Partial<Les
       ...(audio.hashF && audio.hashM ? { src: { f: '/api/audio/' + audio.hashF, m: '/api/audio/' + audio.hashM } } : {}),
       lang: audio.lang, rate: audio.rate, maxPlays: audio.maxPlays,
       durationMs: audio.durationMs, transcript: audio.transcript,
+      ...(bakedRate ? { bakedRate } : {}),
     } } : {}),
     revealed: { hints: shownHints, solutionSeen: support === "solution", ...(level === 'solution' ? { solution, ...(explanation ? { explanation } : {}) } : {}) },
   };
@@ -91,7 +94,18 @@ type LessonRow = {
   kind: string; slot: string; reason: string; est_minutes: number | null; draft: string; draft_revision: number; support: string; listen_log?: string; snoozed_until: string | null;
   assignment_metadata?: string | null;
 };
-type ItemRow = { item_id: string; stage: string; payload: string; flag: string | null };
+type ItemRow = {
+  item_id: string; stage: string; payload: string; flag: string | null;
+  baked_hash_f: string | null; baked_hash_m: string | null;
+};
+
+// Uploads use hash-addressed AAC/WAV keys only for OpenAI. Also accept the stored
+// OpenAI voice pair when the storage key predates that convention.
+const bakedRateHash = (asset: 'f' | 'm') => `CASE WHEN
+  ${asset}.r2_key IN ('audio/' || ${asset}.hash || '.aac', 'audio/' || ${asset}.hash || '.wav')
+  OR (json_extract(CASE WHEN json_valid(${asset}.voices) THEN ${asset}.voices END, '$[0]') GLOB 'openai:*'
+    AND json_extract(CASE WHEN json_valid(${asset}.voices) THEN ${asset}.voices END, '$[1]') GLOB 'openai:*')
+  THEN ${asset}.hash END`;
 
 /** The learner-facing lesson strips answer keys and unrevealed help. */
 export async function readLessonV2(db: Db, learnerId: string, lessonId: string, gradedItemIds: ReadonlySet<string> = new Set(), includeAssignment = false) {
@@ -101,7 +115,12 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
       JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id WHERE l.id=? AND l.user_id=? AND l.package_version IN ('2','3')`)
     .bind(lessonId, learnerId).first<LessonRow>();
   if (!row) throw new ApiError(404, 'Không tìm thấy bài.');
-  const { results: items = [] } = await db.prepare('SELECT item_id, stage, payload, flag FROM lesson_items WHERE lesson_id = ? ORDER BY rowid').bind(lessonId).all<ItemRow>();
+  const { results: items = [] } = await db.prepare(`SELECT i.item_id, i.stage, i.payload, i.flag,
+      ${bakedRateHash('f')} AS baked_hash_f, ${bakedRateHash('m')} AS baked_hash_m
+    FROM lesson_items i
+    LEFT JOIN audio_assets f ON f.hash=i.audio_hash_f
+    LEFT JOIN audio_assets m ON m.hash=i.audio_hash_m
+    WHERE i.lesson_id=? ORDER BY i.rowid`).bind(lessonId).all<ItemRow>();
   const lesson = JSON.parse(row.payload) as LessonPackage;
   const support = JSON.parse(row.support) as Support;
   const scenario = row.assignment_metadata ? goalAssignmentMetadata.safeParse(JSON.parse(row.assignment_metadata)).data : undefined;
@@ -114,7 +133,13 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
     ...(scenario ? {assignment:{situation:scenario.situation,objective:scenario.objective,output:scenario.output,
       steps:scenario.steps.map(step=>({id:step.id,label:step.label,itemIds:step.items.map(item=>item.id)}))}} : {}),
     stages: lesson.stages.map((stage) => ({ stage: stage.stage, title: stage.title, itemIds: stage.itemIds })),
-    items: items.map((item) => itemView(JSON.parse(item.payload) as LessonItemAny, item.stage, support[item.item_id], gradedItemIds.has(item.item_id), item.flag)),
+    items: items.map((item) => {
+      const payload = JSON.parse(item.payload) as LessonItemAny & { audio?: AudioSpec & Partial<LessonAudio> };
+      const f = item.baked_hash_f && item.baked_hash_f === payload.audio?.hashF;
+      const m = item.baked_hash_m && item.baked_hash_m === payload.audio?.hashM;
+      const bakedRate = f || m ? { ...(f && { f: true as const }), ...(m && { m: true as const }) } : undefined;
+      return itemView(payload, item.stage, support[item.item_id], gradedItemIds.has(item.item_id), item.flag, bakedRate);
+    }),
     draft: JSON.parse(row.draft) as Record<string, { answer: string; attachmentIds?: string[] }>,
     draftRevision: row.draft_revision,
     listen_log: JSON.parse(row.listen_log ?? "{}") as Record<string, number>,

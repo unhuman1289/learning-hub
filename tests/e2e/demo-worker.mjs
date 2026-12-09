@@ -1,8 +1,9 @@
-import { accessSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import '../../scripts/wrangler-env.mjs';
-import { ASSISTED_LESSONS, AUDIO, DICTATION_RETRY_LESSON, LISTENING_LESSON, VOICE_HASHES } from './fixtures/listening.mjs';
+import { ASSISTED_LESSONS, AUDIO, DICTATION_RETRY_LESSON, LISTENING_LESSON, VOICE_HASHES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
 import { runLocalD1 } from '../../scripts/local-db.mjs';
+import { pcmWav } from '../../lib/audio/wav.ts';
 import { practiceTopic } from '../../lib/speaking/contracts.ts';
 import { berlinDay } from '../../lib/daily-policy.ts';
 
@@ -216,10 +217,21 @@ if (process.env.E2E_PHOTO === '1') {
 if (process.env.E2E_LISTENING === '1') {
   const { f, m, next } = VOICE_HASHES;
   const voices = {
-    f: { fixture: 'tests/fixtures/audio/de-DE-f.aac', key: 'audio/e2e-listening-f.aac', duration: 1254 },
+    f: { fixture: 'tests/fixtures/audio/de-DE-f.aac', key: 'audio/e2e-listening-f.aac', duration: 1254,
+      voices: ['openai:gpt-4o-mini-tts-2025-12-15:marin', 'openai:gpt-4o-mini-tts-2025-12-15:marin'], rate: 0.9 },
     m: { fixture: 'tests/fixtures/audio/de-DE-m.m4a', key: 'audio/e2e-listening-m.m4a', duration: 1672 },
   };
-  for (const { fixture, key } of Object.values(voices)) {
+  const wavAssets = WAV_LESSONS.map(({ hash, rate }) => {
+    const pcm = new Uint8Array(WAV_SECONDS * 24_000 * 2);
+    const samples = new DataView(pcm.buffer);
+    for (let i = 0; i < pcm.length / 2; i++) {
+      samples.setInt16(i * 2, Math.round(2000 * Math.sin(2 * Math.PI * 440 * rate * i / 24_000)), true);
+    }
+    const fixture = state + '/' + hash + '.wav';
+    writeFileSync(fixture, Buffer.from(pcmWav([pcm])));
+    return { fixture, key: 'audio/' + hash + '.wav', duration: WAV_SECONDS * 1000, rate };
+  });
+  for (const { fixture, key } of [...Object.values(voices), ...wavAssets]) {
     const upload = spawnSync(process.execPath, [
       'node_modules/wrangler/bin/wrangler.js', 'r2', 'object', 'put', 'learning-hub-uploads-local/' + key,
       '--file', fixture, '--local', '--persist-to', state, '--config', 'wrangler.jsonc',
@@ -228,15 +240,19 @@ if (process.env.E2E_LISTENING === '1') {
     if (upload.status !== 0) throw Error('Could not seed listening audio.');
   }
   const quote = value => "'" + JSON.stringify(value).replaceAll("'", "''") + "'";
-  const asset = (hash, { fixture, key, duration }) =>
-    `('${hash}','de-DE',1,'{}',${duration},${statSync(fixture).size},'${key}','e2e','2026-11-15T00:00:00Z')`;
-  const rows = [asset(f, voices.f), asset(m, voices.m), asset(next, voices.f)];
-  const audio = { ...AUDIO, hashF: f, hashM: m, durationMs: voices.f.duration };
-  const listeningLessons = [...ASSISTED_LESSONS, { id: DICTATION_RETRY_LESSON, mode: 'whole-lesson' }];
-  const preparedLessons = listeningLessons.map(({ id, mode, level }) => {
+  const asset = (hash, { fixture, key, duration, rate = 1, voices = {} }) =>
+    `('${hash}','de-DE',${rate},${quote(voices)},${duration},${statSync(fixture).size},'${key}','e2e','2026-11-15T00:00:00Z')`;
+  const rows = [asset(f, voices.f), asset(m, voices.m), asset(next, voices.f),
+    ...WAV_LESSONS.map(({ hash }, index) => asset(hash, wavAssets[index]))];
+  const audio = { ...AUDIO, rate: 0.9, hashF: f, hashM: m, durationMs: voices.f.duration };
+  const listeningLessons = [...ASSISTED_LESSONS, { id: DICTATION_RETRY_LESSON, mode: 'whole-lesson' }, ...WAV_LESSONS];
+  const preparedLessons = listeningLessons.map(({ id, mode, level, rate, hash }) => {
     const dictation = id === DICTATION_RETRY_LESSON;
     const key = quote({ type: 'dictation', text: 'Guten Morgen.', ignore: ['case', 'punctuation'] });
     const item = dictation ? `json_set(json_remove(payload, '$.rubric'), '$.key', json(${key}), '$.solution', 'Guten Morgen.')` : 'payload';
+    const itemAudio = hash
+      ? `json_set(${item},'$.audio',json(${quote({ ...audio, rate, hashF: hash, durationMs: WAV_SECONDS * 1000 })}))`
+      : `json_set(${item},'$.audio.maxPlays',${level === 'extra' ? 1 : 2})`;
     return `
     INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot)
       SELECT '${id}',user_id,subject_id,json_patch(json_set(payload,
@@ -247,7 +263,7 @@ if (process.env.E2E_LISTENING === '1') {
     INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,
       auto_gradable,prompt_hash,origin,payload,created_at,stimulus,audio_hash_f,audio_hash_m)
       SELECT '${id}',item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,
-        ${dictation ? '1' : 'auto_gradable'},prompt_hash,origin,json_set(${item},'$.audio.maxPlays',${level === 'extra' ? 1 : 2}),created_at,stimulus,audio_hash_f,audio_hash_m
+        ${dictation ? '1' : 'auto_gradable'},prompt_hash,origin,${itemAudio},created_at,stimulus,${hash ? `'${hash}'` : 'audio_hash_f'},audio_hash_m
       FROM lesson_items WHERE lesson_id='${LISTENING_LESSON}' AND item_id='i1';
     `;
   });
