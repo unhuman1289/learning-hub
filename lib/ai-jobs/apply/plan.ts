@@ -20,8 +20,9 @@ import { prepareExplorations } from './explorations.ts';
 import { primaryBlocksDailySql, primarySnapshotSql } from '../daily-eligibility.ts';
 import { adaptivePrimaryKinds } from '../adaptive.ts';
 import { goalAssignmentWrites, goalLessonInput } from './goal-assignment.ts';
+import { goalListenLessonAudio, type GoalListenReference } from '../goal-listen.ts';
 export type ValidationIssue = { path: string; code: string; message: string };
-export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = []) {
+export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], goalListen?: GoalListenReference) {
   const errors: ValidationIssue[] = [],
     statements: ReturnType<EvidenceDb['prepare']>[] = [],
     applyGuards: ReturnType<EvidenceDb['prepare']>[] = [],
@@ -49,7 +50,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     issue('/subjects', 'notebook_intent', 'Lượt này cần một sổ đang chờ mở.');
   if (ids.length !== new Set(ids).size || ids.length !== expected.length || expected.some((id) => !ids.includes(id)))
     issue('/subjects', 'unknown_reference', 'Mỗi sổ trong ngữ cảnh phải xuất hiện đúng một lần.');
-  const extra = await prepareExplorations(db, job, context, result, token, now, issue, audioBucket);
+  const extra = await prepareExplorations(db, job, context, result, token, now, issue, audioBucket, goalListen);
   const savedIds: string[] = [...extra.savedIds];
   statements.push(...extra.statements);
   applyGuards.push(...extra.guards);
@@ -344,16 +345,20 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       ['reviewSet', s.reviewSet],
     ] as const) {
       if (!packageInput) continue;
-      const preparedInput = goalAssignment && scenario ? await goalLessonInput(db,context,job,packageInput,scenario,token,issue,path+'/'+field,applyGuards) : await bindPlanLessonSources(db,job,context,s.subjectId,packageInput,path+'/'+field,issue);
+      const lessonPath = path + '/' + field;
+      const lessonListen = goalListen?.lessonPath === lessonPath ? goalListen : undefined;
+      const preparedInput = goalAssignment && scenario ? await goalLessonInput(db,context,job,packageInput,scenario,token,issue,lessonPath,applyGuards,lessonListen) : await bindPlanLessonSources(db,job,context,s.subjectId,packageInput,path+'/'+field,issue);
       if (!preparedInput) continue;
-      const listening = context.adaptive?.listening;
+      const listening = goalAssignment ? { min: 0, max: lessonListen ? 1 : 0 } : context.adaptive?.listening;
       const validationFramework = classifiedOpening ? stepFramework : c.framework?.key;
       const itemKinds = c.opening && !c.opening.explicitItemKinds ? itemPolicy(validationFramework).kinds : c.limits.itemKinds;
-      const draftIssues = listeningIssues(packageInput.items, listening, validationFramework);
+      const draftIssues = listeningIssues(packageInput.items, listening, validationFramework, lessonListen?.locale);
       for (const problem of draftIssues) issue(path + '/' + field + problem.path, problem.code, problem.message);
       if (draftIssues.length) continue;
-      const audio = await resolveLessonAudio(db, preparedInput, context.tts, audioBucket);
-      const checked = validateLessonPackage(audio.lesson, { listening, maxDifficulty: context.adaptive?.difficulty?.max ?? c.limits.maxDifficulty, minDifficulty: context.adaptive?.difficulty?.min, sensitivity: c.sensitivity, subjectTitle:c.title, frameworkKey:validationFramework, itemKinds, aiSizes: true, adaptive: !!context.adaptive });
+      const audio = goalAssignment
+        ? goalListenLessonAudio(preparedInput, lessonListen)
+        : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket);
+      const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale, maxDifficulty: context.adaptive?.difficulty?.max ?? c.limits.maxDifficulty, minDifficulty: context.adaptive?.difficulty?.min, sensitivity: c.sensitivity, subjectTitle:c.title, frameworkKey:validationFramework, itemKinds, aiSizes: true, adaptive: !!context.adaptive });
       for (const e of checked.issues) issue(path + '/' + field + e.path, e.code, e.message);
       if (!checked.lesson) continue;
       if(modern&&checked.lesson.template==='reading'&&context.knowledge?.missingForStepIds?.includes(context.adaptive?.step?.id??''))

@@ -7,12 +7,14 @@ import type { EvidenceDb } from '../../evidence/submit.ts';
 import { sha256Hex } from '../../hash.ts';
 import { readExcerptSources } from '../../knowledge/service.ts';
 import type { Job } from '../context/common.ts';
+import type { GoalListenReference } from '../goal-listen.ts';
 import { dueGoalRecall, guardGoalRecall } from '../language-recall.ts';
 
 type Issue = (path: string, code: string, message: string) => void;
 
 export async function goalLessonInput(db: EvidenceDb, context: PlanContext, job: Job, input: LessonPackageV3,
-  meta: GoalAssignmentMetadata, token: string, issue: Issue, path: string, guards: ReturnType<EvidenceDb['prepare']>[]) {
+  meta: GoalAssignmentMetadata, token: string, issue: Issue, path: string, guards: ReturnType<EvidenceDb['prepare']>[],
+  goalListen?: GoalListenReference) {
   const goal = context.goalAssignment!;
   if (input.gradingMode !== 'whole-lesson' || input.estMinutes > goal.maxMinutes ||
     input.items.some(item=>item.estMinutes === undefined) || input.items.length > 25) {
@@ -39,14 +41,20 @@ export async function goalLessonInput(db: EvidenceDb, context: PlanContext, job:
       WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
       .bind(token+':goal-source',excerpt!.versionSeq,job.id,token));
   }
-  if (input.items.some(item=>item.audio) || meta.steps.some(step=>step.items.some(item=>item.modality==='listen'))) {
-    issue(path,'goal_audio','Lượt soạn này chỉ dùng ngữ liệu văn bản.');
-    return null;
+  const audioItems = input.items.filter(item => item.audio);
+  const listenItems = meta.steps.flatMap(step => step.items).filter(item => item.modality === 'listen');
+  if (audioItems.length || listenItems.length) {
+    if (!goalListen || audioItems.length !== 1 || listenItems.length !== 1 ||
+        audioItems[0].id !== goalListen.itemId || listenItems[0].id !== goalListen.itemId ||
+        listenItems[0].competency || meta.recallItemId === goalListen.itemId || audioItems[0].activity === 'recall') {
+      issue(path,'goal_audio','Câu nghe và bước luyện cần khớp đúng ngữ liệu đã cấp cho lượt soạn.');
+      return null;
+    }
   }
   const eligible = goalLanguageModalities(context.subjects[0].goal,goal.openedSources.length>0);
   const entries = meta.steps.flatMap(step=>step.items);
   for (const entry of entries) {
-    if (entry.modality==='domain' && !entry.competency) continue;
+    if ((entry.modality==='domain' || entry.modality==='listen') && !entry.competency) continue;
     const item = input.items.find(item=>item.id===entry.id);
     if (!entry.competency || entry.modality!==entry.competency || !eligible.includes(entry.competency) ||
         !hasGoalLanguageCriterion(entry.competency,entry.skill,item && 'rubric' in item ? item.rubric : undefined)) {

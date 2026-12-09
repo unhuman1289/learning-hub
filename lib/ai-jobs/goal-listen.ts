@@ -1,0 +1,233 @@
+import { goalListenCapability, goalListenIssuance, validateGoalListenPlacement } from '../audio/goal-listen-policy.ts';
+import { resolveGoalListenAssets, selectGoalListenAssets, type GoalListenAssetBindings, type VerifiedGoalListenAssets } from '../audio/goal-listen-assets.ts';
+import type { LessonAudio } from '../audio/lesson.ts';
+import type { LessonPackage } from '../contracts/lesson-package-v3.ts';
+import { containsContactDetails, containsPossibleClinicalIdentifier } from '../automation/privacy.ts';
+import { planContext, type PlanContext } from '../contracts/ai-common.ts';
+import { goalAssignmentCapability, goalAssignmentMetadata, goalListenEntry, type GoalListenSnapshot, type VerifiedGoalListenGrant } from '../contracts/goal-assignment.ts';
+import type { EvidenceDb } from '../evidence/submit.ts';
+import { openAiLeaseClientId } from './assessment-recovery.ts';
+import { contextHash, type Job } from './context/common.ts';
+
+export type GoalListenBindings = GoalListenAssetBindings & {
+  OPENAI_ENABLED?: string;
+  OPENAI_API_KEY?: string;
+  OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
+  OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
+};
+
+type SubjectFacts = {
+  status: string; sensitivity: string; revision: number; goal: string; tts: number;
+  learner_status: string; role: string | null; has_guardian: number; name: string | null; display_name: string | null;
+};
+
+const subjectFactsSql = `FROM subjects s JOIN user u ON u.id=s.learner_id
+  LEFT JOIN learner_settings ls ON ls.user_id=s.learner_id
+  LEFT JOIN ai_subject_controls c ON c.subject_id=s.id`;
+const noGuardianSql = 'NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=s.learner_id)';
+
+async function readGoalListenEligibility(db: EvidenceDb, job: Job, env?: GoalListenBindings) {
+  if (!env?.OPENAI_GOAL_LISTEN_LEARNER_IDS || !env.OPENAI_GOAL_LISTEN_SUBJECT_IDS || !job.subject_id ||
+      job.assignment_protocol !== 1 || job.language_plan === 1 || job.kind !== 'plan' || (job.purpose !== 'daily' && job.purpose !== 'request') ||
+      !job.dedupe_key || job.dedupe_key.endsWith(':r1')) return null;
+  const row = await db.prepare(`SELECT s.status,s.sensitivity,s.revision,s.goal,coalesce(c.tts_enabled,1) AS tts,
+    u.status AS learner_status,u.name,ls.role,ls.display_name,NOT (${noGuardianSql}) AS has_guardian
+    ${subjectFactsSql} WHERE s.id=? AND s.learner_id=? AND s.system_kind IS NOT 'explore'`).bind(job.subject_id, job.learner_id).first<SubjectFacts>();
+  if (!row) return null;
+  const capability = await goalListenIssuance({
+    capabilities: [goalAssignmentCapability, goalListenCapability],
+    job: { kind: job.kind, assignmentProtocol: job.assignment_protocol, purpose: job.purpose,
+      dedupeKey: job.dedupe_key, learnerId: job.learner_id, subjectId: job.subject_id },
+    subject: { id: job.subject_id, learnerId: job.learner_id, status: row.status, sensitivity: row.sensitivity,
+      ttsEnabled: row.tts === 1, revision: row.revision, goal: row.goal },
+    learner: { id: job.learner_id, active: row.learner_status === 'active',
+      settings: row.role === null ? null : { role: row.role }, hasGuardian: row.has_guardian !== 0 },
+    openAiEnabled: env.OPENAI_ENABLED, hasOpenAiKey: !!env.OPENAI_API_KEY, hasUploadsBucket: !!env.UPLOADS,
+    learnerAllowlist: env.OPENAI_GOAL_LISTEN_LEARNER_IDS, subjectAllowlist: env.OPENAI_GOAL_LISTEN_SUBJECT_IDS,
+  }, code => console.info(JSON.stringify({ component: 'goal-listen', code })));
+  return capability ? { capability, row, subjectId: job.subject_id } : null;
+}
+
+export async function issueGoalListen(db: EvidenceDb, job: Job, env: GoalListenBindings): Promise<VerifiedGoalListenGrant | undefined> {
+  const eligible = await readGoalListenEligibility(db, job, env);
+  if (!eligible) return undefined;
+  const { capability, subjectId } = eligible;
+  const witness = await selectGoalListenAssets(db, env, capability.locale);
+  if (!witness) return undefined;
+  const listen: GoalListenSnapshot = {
+    protocol: 1, locale: capability.locale, maxItems: 1, optional: true, voices: capability.voices, basis: capability.basis,
+    bankVersion: 1, entryId: witness.pin.id, entryDigest: witness.pin.entrySha256,
+    renderManifestVersion: witness.pin.manifestVersion, renderManifestSha256: witness.pin.manifestSha256,
+    byteDigests: { f: witness.f.byteSha256, m: witness.m.byteSha256 },
+  };
+  return { jobId: job.id, learnerId: job.learner_id, subjectId, listen };
+}
+
+const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
+  ? value as Record<string, unknown> : undefined;
+const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+
+function rawAudioItems(input: unknown) {
+  const result = record(input);
+  const items = (value: unknown, path: string, scope: Record<string, unknown> | undefined, slot: 'primary' | 'review' | 'extra') => list(record(value)?.items)
+    .flatMap((raw, index) => {
+      const item = record(raw);
+      return item ? [{ item, path: path + '/items/' + index + '/audio', lessonPath: path, scope, slot }] : [];
+    });
+  const primary = list(result?.subjects).flatMap((subject, index) => [
+    ...items(record(subject)?.primaryLesson, '/subjects/' + index + '/primaryLesson', record(subject), 'primary'),
+    ...items(record(subject)?.reviewSet, '/subjects/' + index + '/reviewSet', record(subject), 'review'),
+  ]);
+  const extra = list(result?.explorations).flatMap((exploration, index) =>
+    items(record(exploration)?.lesson, '/explorations/' + index + '/lesson', record(exploration), 'extra'));
+  return [...primary, ...extra];
+}
+
+function privateAudioText(audio: unknown, row: SubjectFacts, context: PlanContext, learnerId: string) {
+  const normalize = (text: string) => text.normalize('NFC').toLowerCase().replace(/\s+/gu, ' ').trim();
+  const names = [row.name, row.display_name, learnerId].flatMap(name => {
+    const value = name && normalize(name);
+    if (!value) return [];
+    return [new RegExp(`(?<![\\p{L}\\p{N}])${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u')];
+  });
+  const subject = context.subjects[0];
+  const personal = [row.goal, subject.title, subject.curriculum, subject.instructions, context.learner.personalPrompt,
+    ...context.explorations.map(request => request.text)].filter((value): value is string => typeof value === 'string').map(normalize);
+  return list(record(audio)?.lines).some(line => {
+    const raw = record(line)?.text;
+    if (typeof raw !== 'string') return true;
+    const text = normalize(raw);
+    if (containsContactDetails(raw) || containsPossibleClinicalIdentifier(raw, 'normal') ||
+        names.some(name => name.test(text))) return true;
+    for (let i = 0; i + 20 <= text.length; i++) {
+      const fragment = text.slice(i, i + 20);
+      if (personal.some(value => value.includes(fragment))) return true;
+    }
+    return false;
+  });
+}
+
+export type GoalListenReference = Readonly<{ lessonPath: string; itemId: string; locale: GoalListenSnapshot['locale']; audio: LessonAudio }>;
+
+export function goalListenLessonAudio(lesson: LessonPackage, reference?: GoalListenReference) {
+  const assets = new Map<string, LessonAudio>();
+  if (reference && lesson.contract === 'lesson-package/3' && lesson.items.some(item => item.id === reference.itemId && item.audio))
+    assets.set(reference.itemId, reference.audio);
+  return { lesson, assets };
+}
+
+type GoalListenProof = Readonly<{
+  reference: GoalListenReference;
+  witness: VerifiedGoalListenAssets;
+  goal: string;
+  revision: number;
+  manifest: string | undefined;
+  path: string;
+}>;
+
+export const goalAudioMissing = (path: string) => ({
+  path, code: 'goal_audio_missing', message: 'Ngữ liệu nghe đã duyệt không còn đủ hai bản âm thanh cho lượt này.',
+});
+const invalidAudio = (path: string) => ({
+  path, code: 'goal_audio', message: 'Câu nghe và bước luyện cần khớp đúng ngữ liệu đã cấp cho lượt soạn.',
+});
+
+export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unknown, env?: GoalListenBindings) {
+  const rawResult = record(input);
+  if (rawResult?.contextHash !== job.context_hash) return {};
+  const items = rawAudioItems(rawResult);
+  const audio = items.filter(({ item }) => item.audio !== undefined);
+  const rawMeta = record(record(rawResult?.goalAssignment)?.scenario);
+  const placements = list(rawMeta?.steps).flatMap(step => list(record(step)?.items));
+  const hasListen = placements.some(item => record(item)?.modality === 'listen');
+  if (!audio.length && !hasListen) return {};
+  const path = audio[0]?.path ?? '/goalAssignment/scenario/steps';
+  if (audio.length !== 1 || !hasListen || audio[0].item.activity === 'recall')
+    return { issue: invalidAudio(path) };
+
+  const { item, slot, scope, lessonPath } = audio[0];
+  const expectedSlot = job.purpose === 'daily' && slot === 'primary' && scope?.subjectId === job.subject_id ||
+    job.purpose === 'request' && slot === 'extra' && !!job.ref_id && scope?.requestId === job.ref_id &&
+    scope.subjectId === job.subject_id;
+  if (!expectedSlot || scope?.action !== 'assign') return { issue: invalidAudio(path) };
+
+  const snapshot = JSON.parse(job.context_snapshot ?? 'null') as unknown;
+  const rawListen = record(record(snapshot)?.goalAssignment)?.listen;
+  if (rawListen === undefined) return { issue: invalidAudio(path) };
+  const parsed = planContext.safeParse(snapshot);
+  const context = parsed.data;
+  const listen = context?.goalAssignment?.listen;
+  if (!context || !listen || context.tts || context.languagePlan || context.jobId !== job.id ||
+      context.contextHash !== job.context_hash || context.purpose !== job.purpose || context.learningDay !== job.learning_day ||
+      context.subjects.length !== 1 || context.subjects[0].subjectId !== job.subject_id ||
+      context.subjects[0].revision !== listen.basis.subjectRevision ||
+      (job.purpose === 'request' && !context.explorations.some(request => request.requestId === job.ref_id)) ||
+      context.goalAssignment?.listeningLanguages.length !== 1 || context.goalAssignment.listeningLanguages[0] !== listen.locale ||
+      job.lease_client_id !== openAiLeaseClientId || !env ||
+      await contextHash({ ...context, contextHash: undefined }) !== job.context_hash)
+    return { issue: goalAudioMissing(path) };
+
+  const eligible = await readGoalListenEligibility(db, job, env);
+  const entry = goalListenEntry(listen);
+  if (!eligible || !entry || eligible.capability.locale !== listen.locale ||
+      eligible.capability.basis.subjectRevision !== listen.basis.subjectRevision ||
+      eligible.capability.basis.goalHash !== listen.basis.goalHash ||
+      eligible.capability.voices.f !== listen.voices.f || eligible.capability.voices.m !== listen.voices.m)
+    return { issue: goalAudioMissing(path) };
+
+  const metadata = goalAssignmentMetadata.safeParse(rawMeta);
+  const placementItems = items.map(({ item }) => ({ id: typeof item.id === 'string' ? item.id : '', audio: item.audio }));
+  if (!metadata.success || typeof item.id !== 'string' ||
+      !await validateGoalListenPlacement({ ...eligible.capability, catalog: [entry] }, placementItems, metadata.data) ||
+      privateAudioText(item.audio, eligible.row, context, job.learner_id))
+    return { issue: invalidAudio(path) };
+
+  const manifest = env.GOAL_LISTEN_AUDIO_MANIFEST;
+  const witness = await resolveGoalListenAssets(db, { GOAL_LISTEN_AUDIO_MANIFEST: manifest, UPLOADS: env.UPLOADS },
+    { locale: listen.locale, audio: item.audio, pin: {
+      id: entry.id, entrySha256: listen.entryDigest, manifestVersion: listen.renderManifestVersion,
+      manifestSha256: listen.renderManifestSha256,
+    } });
+  if (!witness || witness.f.byteSha256 !== listen.byteDigests.f || witness.m.byteSha256 !== listen.byteDigests.m)
+    return { issue: goalAudioMissing(path) };
+
+  const proof: GoalListenProof = {
+    reference: { lessonPath, itemId: item.id, locale: listen.locale, audio: {
+      hashF: witness.f.row.hash, hashM: witness.m.row.hash, durationMs: witness.durationMs,
+    } },
+    witness, goal: eligible.row.goal, revision: eligible.row.revision, manifest, path,
+  };
+  return { proof };
+}
+
+export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalListenBindings) {
+  if (!proof) return { sql: '1=1', bindings: [] };
+  const { witness } = proof;
+  const allowlisted = (list: string | undefined, id: string | null) => !!id && list?.split(',').some(entry => entry.trim() === id);
+  const configured = env?.OPENAI_ENABLED === 'true' && !!env.OPENAI_API_KEY && !!env.UPLOADS &&
+    env.GOAL_LISTEN_AUDIO_MANIFEST === proof.manifest &&
+    allowlisted(env.OPENAI_GOAL_LISTEN_LEARNER_IDS, job.learner_id) &&
+    allowlisted(env.OPENAI_GOAL_LISTEN_SUBJECT_IDS, job.subject_id);
+  const asset = `EXISTS(SELECT 1 FROM audio_assets
+    WHERE hash=? AND r2_key=? AND lang=? AND rate=? AND voices=? AND bytes=? AND duration_ms=?)`;
+  const assetBindings = ({ row }: VerifiedGoalListenAssets['f']) =>
+    [row.hash, row.r2_key, row.lang, row.rate, row.voices, row.bytes, row.duration_ms];
+  // Config and R2 are checked in the resolver. D1 facts and the lease snapshot
+  // are matched atomically by the statement that prepares or claims the job.
+  return {
+    sql: `?=1 AND ai_jobs.assignment_protocol=1 AND ai_jobs.language_plan=0 AND ai_jobs.kind='plan' AND ai_jobs.purpose=? AND ai_jobs.learning_day=?
+      AND ai_jobs.dedupe_key=? AND ai_jobs.learner_id=? AND ai_jobs.subject_id=? AND ai_jobs.ref_id IS ? AND ai_jobs.lease_client_id=?
+      AND ai_jobs.context_hash=? AND ai_jobs.context_snapshot=?
+      AND EXISTS(SELECT 1 ${subjectFactsSql} WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id
+        AND s.revision=? AND s.goal=? AND s.status='active' AND s.system_kind IS NOT 'explore'
+        AND s.sensitivity='normal' AND coalesce(c.tts_enabled,1)=1
+        AND u.status='active' AND ls.role='adult' AND ${noGuardianSql})
+      AND ${asset} AND ${asset}`,
+    bindings: [Number(Boolean(configured)), job.purpose, job.learning_day, job.dedupe_key, job.learner_id, job.subject_id, job.ref_id, openAiLeaseClientId,
+      job.context_hash, job.context_snapshot, proof.revision, proof.goal, ...assetBindings(witness.f), ...assetBindings(witness.m)],
+  };
+}
+
+export async function goalListenGuardCurrent(db: EvidenceDb, job: Job, guard: ReturnType<typeof goalListenGuard>) {
+  return !!await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND ${guard.sql}`).bind(job.id, ...guard.bindings).first();
+}

@@ -13,6 +13,8 @@ import { ApiError } from '../lib/api-error.ts';
 import { failLeasedJob, heartbeat, leasedJob, leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { languageJourneyCapability, languageScenarioCapability, languagePlanCapability } from '../lib/contracts/language-plan.ts';
 import { goalAssignmentCapability } from '../lib/contracts/goal-assignment.ts';
+import { goalListenCapability } from '../lib/audio/goal-listen-policy.ts';
+import { issueGoalListen } from '../lib/ai-jobs/goal-listen.ts';
 import { isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
 import { aiSubjectEnabled, aiSubjects, queuePlanSubject } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
@@ -135,9 +137,11 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
     let assessDiagnostic: string | null = null;
     try {
       const leaseAt = new Date();
-      const tts = listeningSpeech({
+      const goalAssignment = job.assignment_protocol === 1;
+      const goalListenGrant = goalAssignment ? await issueGoalListen(db, job, env) : undefined;
+      const tts = goalAssignment ? null : listeningSpeech({
         languagePlan: job.language_plan === 1,
-        goalV1: job.assignment_protocol === 1,
+        goalV1: false,
         ttsEnabled: planSubject?.tts === 1,
         subjectId: job.subject_id,
         realtimeIds: env.OPENAI_REALTIME_TTS_SUBJECT_IDS,
@@ -146,10 +150,10 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const realtime = tts === 'realtime';
       const [lease] = await leaseJobs(db, client, {
         kinds: [job.kind], subjectIds: [job.subject_id], jobId: id, max: 1,
-        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, 'vision', ...(tts ? ['tts'] : [])],
+        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, 'vision', ...(goalListenGrant ? [goalListenCapability] : []), ...(tts ? ['tts'] : [])],
         ...(tts ? { ttsVoices: realtime ? openAiRealtimeLanguageVoices : job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
         runner: { name: 'openai-staging', version: '1', model: 'openai' },
-      }, 'staging', leaseAt, env);
+      }, 'staging', leaseAt, env, { goalListenGrant });
       if (!lease) {
         const current = await readJob(db, id);
         if (current?.status === 'queued' || (current?.status === 'leased' && current.lease_client_id === client.id))
@@ -191,7 +195,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         }
       } });
       const snapshot = JSON.parse(active.context_snapshot!);
-      const ttsSubjectIds = job.kind === 'plan' && bucket
+      const ttsSubjectIds = !goalAssignment && job.kind === 'plan' && bucket
         ? snapshot.subjects?.length === 1 && snapshot.subjects[0].subjectId === job.subject_id
           ? tts ? [job.subject_id] : []
           : await aiSubjects(db,env,true,leaseAt.getTime())
@@ -238,7 +242,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         heartbeat: async () => heartbeat(db, client, id, token),
         result: async (_lease: unknown, body: unknown, dry: boolean) => {
           stage = dry ? 'validate_result' : 'save_result';
-          const response = await applyResult(db, client, id, token, body, dry, new Date(), env.AI_PRICE_TABLE, bucket, ttsSubjectIds, { checkDailyContext: true, speaking: env });
+          const response = await applyResult(db, client, id, token, body, dry, new Date(), env.AI_PRICE_TABLE, bucket, ttsSubjectIds, { checkDailyContext: true, speaking: env, goalListen: env });
           return { status: response.status, body: response };
         },
         state: async () => {

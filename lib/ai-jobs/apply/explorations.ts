@@ -12,6 +12,7 @@ import { skillIdForKey } from '../../hash.ts';
 import { DEFAULT_LIMITS, exploreSubjectId } from '../../subjects/sql.ts';
 import type { Job } from '../context/common.ts';
 import { goalAssignmentWrites, goalLessonInput } from './goal-assignment.ts';
+import { goalListenLessonAudio, type GoalListenReference } from '../goal-listen.ts';
 
 type Issue = (path: string, code: string, message: string) => void;
 type Statement = ReturnType<EvidenceDb['prepare']>;
@@ -32,6 +33,7 @@ export async function prepareExplorations(
   now: Date,
   issue: Issue,
   audioBucket?: Pick<R2Bucket, 'head'>,
+  goalListen?: GoalListenReference,
 ) {
   const statements: Statement[] = [],
     guards: Statement[] = [],
@@ -85,14 +87,18 @@ export async function prepareExplorations(
       issue(path,'goal_scope','Bài thêm phải thuộc đúng sổ và yêu cầu của lượt soạn.');
       continue;
     }
-    const preparedInput = context.goalAssignment && scenario ? await goalLessonInput(db,context,job,e.lesson,scenario,token,issue,path+'/lesson',guards) : await bindPlanLessonSources(db,job,context,targetId,e.lesson,path+'/lesson',issue);
+    const lessonPath = path + '/lesson';
+    const lessonListen = goalListen?.lessonPath === lessonPath ? goalListen : undefined;
+    const preparedInput = context.goalAssignment && scenario ? await goalLessonInput(db,context,job,e.lesson,scenario,token,issue,lessonPath,guards,lessonListen) : await bindPlanLessonSources(db,job,context,targetId,e.lesson,path+'/lesson',issue);
     if (!preparedInput) continue;
-    const listening = context.adaptive?.listening;
-    const draftIssues = listeningIssues(e.lesson.items, listening, known?.framework?.key);
+    const listening = context.goalAssignment ? { min: 0, max: lessonListen ? 1 : 0 } : context.adaptive?.listening;
+    const draftIssues = listeningIssues(e.lesson.items, listening, known?.framework?.key, lessonListen?.locale);
     for (const problem of draftIssues) issue(path + '/lesson' + problem.path, problem.code, problem.message);
     if (draftIssues.length) continue;
-    const audio = await resolveLessonAudio(db, preparedInput, context.tts, audioBucket);
-    const checked = validateLessonPackage(audio.lesson, { listening,
+    const audio = context.goalAssignment
+      ? goalListenLessonAudio(preparedInput, lessonListen)
+      : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket);
+    const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale,
       maxDifficulty: context.adaptive?.difficulty?.max ?? known?.limits.maxDifficulty ?? DEFAULT_LIMITS.maxDifficulty,
       minDifficulty:context.adaptive?.difficulty?.min,
       sensitivity: known?.sensitivity ?? 'normal',
