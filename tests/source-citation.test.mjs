@@ -158,21 +158,34 @@ test('C4 revocation between binding and atomic daily claim saves nothing', async
   assert.deepEqual(saved(db,lease.jobId),[]);
 });
 
-for (const mode of ['learn','practice','personal','explore']) test('C5 request '+mode+' applies scoped source binding', async t => {
+for (const mode of ['learn','practice','personal','explore','personal with supplemental text in a strict notebook'])
+  test('C5 request '+mode+' applies scoped source binding', async t => {
   const standalone = mode==='explore';
+  const strict = mode==='personal with supplemental text in a strict notebook';
   const db = setup(t,{modern:true,knowledge:true,practice:mode==='practice'});
+  if (strict) {
+    db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+    addForeignSource(db);
+  }
   db.setSqlClock(undefined);
   const request = await createRequest(db,{},learner,learner,parseRequest(standalone?
     {kind:'explore',text:'Höflich fragen',urgency:'now'}:
-    {subjectId:subject,mode,clientRequestId:crypto.randomUUID(),...(mode==='personal'&&{note:'Tóm tắt chỉ hai tài liệu của tôi.'})}),now);
+    {subjectId:subject,mode:strict?'personal':mode,clientRequestId:crypto.randomUUID(),
+      ...(strict ? {note:'Use external sources too, not only my notebook documents.'} :
+        mode==='personal' ? {note:'Tóm tắt chỉ hai tài liệu của tôi.'} : {})}),now);
   db.setSqlClock(now);
   const jobId = db.sqlite.prepare('SELECT job_id FROM learner_requests WHERE id=?').get(request.id).job_id;
   const {lease,context} = await leaseFor(db,{id:jobId});
   assert.equal(Boolean(context.knowledge),!standalone);
+  if (strict) {
+    assert.equal(context.subjects[0].sourceScope,'notebook');
+    assert.deepEqual(context.ownedSourceIds,['fixture-library-source']);
+  }
   const body = result(context);
-  const kind = {learn:'new',practice:'review',personal:'exploration',explore:'exploration'}[mode];
+  const kind = {learn:'new',practice:'review'}[mode] ?? 'exploration';
   const refs = standalone ? ['key:storage-state'] : [skill];
-  const requestLesson = lesson(context,[invented],{kind});
+  const rejectedSource = strict ? {...invented,title:'Foreign notes',url:'https://foreign.example.test/page'} : invented;
+  const requestLesson = lesson(context,[rejectedSource],{kind});
   requestLesson.targetSkills = refs;
   for (const item of requestLesson.items) {
     item.skills = refs;

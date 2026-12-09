@@ -24,7 +24,7 @@ globalThis.settingsFixtureHooks = {
 const stub = 'data:text/javascript,export const {useState,useRef,useCallback,useEffect,useId}=globalThis.settingsFixtureHooks';
 const hooks = registerHooks({
   resolve(specifier,context,next) {
-    if (specifier==='react' && /(?:settings\.tsx|use-book\.ts|use-live-refresh\.ts)$/.test(context.parentURL ?? ''))
+    if (specifier==='react' && /(?:settings\.tsx|use-book\.ts|use-live-refresh\.ts|new-notebook\.tsx)$/.test(context.parentURL ?? ''))
       return next(stub,context);
     try {return next(specifier,context);}
     catch (error) {
@@ -43,6 +43,7 @@ const hooks = registerHooks({
 });
 const book = await import('../app/hub/notebook/use-book.ts');
 const {SubjectForm} = await import('../app/hub/notebook/settings.tsx');
+const {NewNotebookDialog} = await import('../app/hub/new-notebook.tsx');
 hooks.deregister();
 
 function render(instance,component) {
@@ -94,6 +95,25 @@ async function setup(t, acknowledgeLatest) {
 }
 
 const flush = () => new Promise(resolve=>setImmediate(resolve));
+
+test('new notebook form shows supplemental for permission text and submits a deliberate strict selection',async()=>{
+  for (const choice of [undefined,'notebook']) {
+    const form = {values:[]};
+    const submitted = [];
+    const shelf = {subjects:[],async create(input) {submitted.push(input); return {id:'sub-fixture'};}};
+    const tree = () => elements(render(form,()=>NewNotebookDialog({shelf,forName:null,onClose(){},onCreated(){}})));
+    const scope = () => tree().find(node=>node.type.name==='SourceScopeField');
+    const goal = 'Use external sources too, not only my notebook documents.';
+    tree().find(node=>node.type==='input').props.onChange({target:{value:'Bibliothek'}});
+    tree().find(node=>node.type==='textarea').props.onChange({target:{value:goal}});
+    assert.equal(scope().props.value,'supplemental');
+    if (choice) scope().props.onChange(choice);
+    assert.equal(scope().props.value,choice ?? 'supplemental');
+    tree().find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
+    await flush();
+    assert.deepEqual(submitted,[{title:'Bibliothek',goal,sourceScope:choice}]);
+  }
+});
 
 test('settings review a newer PATCH response and save only edits made while waiting',async t=>{
   const ui = await setup(t,true);

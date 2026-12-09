@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 import {memoryDb} from './d1-adapter.mjs';
-import {learner,otherLearner,subject,lesson,seedHistorical,seedLibrarySource} from './fixtures/unified-assignment.mjs';
+import {learner,otherLearner,subject,lesson,seedHistorical,seedLibrarySource,openingResult} from './fixtures/unified-assignment.mjs';
 import {detectNotebookOnly,sourceScopeCapability,sourceHoldMessage} from '../lib/subjects/source-scope.ts';
 import {assertJobKnowledgeScope,ownedExcerpt} from '../lib/knowledge/service.ts';
 import {leaseJobs,readJob} from '../lib/ai-jobs/lease.ts';
@@ -13,7 +13,6 @@ import {applyResult} from '../lib/ai-jobs/result.ts';
 import {sha256Hex} from '../lib/hash.ts';
 import {signValue} from '../lib/household.ts';
 import {consumeOpenAi} from '../build/openai-queue.ts';
-import {openingResult} from './fixtures/unified-assignment.mjs';
 
 const runtime = globalThis.sourceScopeFixture = {env:{},headers:new Headers()};
 const hooks = registerHooks({
@@ -43,6 +42,9 @@ const config = {runner:{name:'source-scope-fixture',version:'1',model:'synthetic
   capabilities:['lesson-v3','roadmap-v2','adaptive-plan','notebook-intent-v2','goal-assignment-v1'],max:1};
 const cohort = JSON.stringify({fromDay:'2026-01-01',learnerIds:[learner]});
 const args = id => ({params:Promise.resolve({id})});
+const englishPermission = 'Use external sources too, not only my notebook documents.';
+const germanPermission = 'Nutze auch externe Quellen, nicht nur meine Dokumente.';
+const vietnamesePermission = 'Bạn có thể tham khảo thêm nguồn bên ngoài, không chỉ tài liệu của sổ.';
 
 async function asProfile(id) {
   runtime.headers = new Headers({cookie:'lh_profile='+await signValue(profileSecret,id)});
@@ -98,10 +100,64 @@ test('multilingual detection prompts only for material restrictions',()=>{
   for (const text of ['Summarize only my two documents.','Summarize only my 2 documents.',
     'Summarize only these two documents.','Fasse nur meine zwei Dokumente zusammen.',
     'Chỉ tóm tắt hai tài liệu của tôi.','Tóm tắt chỉ hai tài liệu của tôi.',
-    'Use the report. Nothing else.','Write a report and assess only the accuracy of its conclusions.'])
+    'Use the report. Nothing else.','Write a report and assess only the accuracy of its conclusions.',
+    'Do not use external sources, use only my notebook documents.',
+    'Verwende keine externen Quellen, nutze nur meine Dokumente.',
+    'Verwende externe Quellen nicht, nutze nur meine Dokumente.',
+    'Không dùng tài liệu bên ngoài. Chỉ dùng tài liệu của sổ.',
+    'Do not only learn grammar, use only my notebook documents.'])
     assert.equal(detectNotebookOnly(text),true,text);
-  for (const text of ['Practise writing a report.','Only practise arithmetic using invented examples.',''])
+  for (const text of ['Practise writing a report.','Only practise arithmetic using invented examples.','',
+    englishPermission,germanPermission,vietnamesePermission,
+    'Use not just my notebook documents.', 'Don’t just use my notebook documents.',
+    'Verwende nicht ausschließlich meine Dokumente.', 'Không giới hạn trong tài liệu của sổ.',
+    'Use only my notebook documents. External sources are allowed.',
+    'Nutze nur meine Dokumente. Externe Quellen sind erlaubt.',
+    'Chỉ dùng tài liệu của sổ. Tài liệu bên ngoài được phép dùng.',
+    'Do not use external sources. Use external sources too, not only my notebook documents.'])
     assert.equal(detectNotebookOnly(text),false,text);
+});
+
+async function completeClassifiedOpening(db, jobId) {
+  const [lease] = await leaseFor(db,jobId,false);
+  assert.equal(lease?.jobId,jobId);
+  const job = await readJob(db,jobId);
+  assert.equal(job.assignment_protocol,0);
+  const context = JSON.parse(job.context_snapshot);
+  assert.equal(context.subjects[0].sourceScope,undefined);
+  const body = openingResult({...context,goalAssignment:{openedSources:[]}},true);
+  delete body.goalAssignment;
+  body.subjects[0].notebookSetup = {template:'skill',goal:'Mục tiêu thử',level:'',curriculum:'',instructions:'',
+    framework:{key:'milestones'},intent:{purpose:'knowledge',targetLanguage:null}};
+  const applied = await applyResult(db,client,jobId,lease.leaseToken,body,false,now);
+  assert.equal(applied.status,200,JSON.stringify(applied));
+  assert.equal((await readJob(db,jobId)).status,'succeeded');
+  assert.equal(rowFor(db,job.subject_id).status,'active');
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS count FROM learning_lessons WHERE origin_job_id=?').get(jobId).count,1);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS count FROM knowledge_gaps WHERE subject_id=? AND question=?')
+    .get(job.subject_id,sourceHoldMessage).count,0);
+}
+
+test('permission in new notebook goals opens through the legacy writer while explicit scope wins',async t=>{
+  const db = await setup(t);
+  for (const [goal,sourceScope,expected] of [
+    [englishPermission,undefined,'supplemental'],
+    [germanPermission,undefined,'supplemental'],
+    [vietnamesePermission,undefined,'supplemental'],
+    [englishPermission,'notebook','notebook'],
+    ['Use only my notebook documents.','supplemental','supplemental'],
+  ]) {
+    const {subject:created} = await ok(await subjects.POST(request('/api/subjects','POST',
+      {title:'Sổ thử '+crypto.randomUUID(),goal,sourceScope})),201);
+    assert.equal(created.sourceScope,expected);
+    const job = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE subject_id=? AND purpose='initial'").get(created.id);
+    if (expected==='supplemental') {
+      await completeClassifiedOpening(db,job.id);
+    } else {
+      assert.deepEqual(await leaseFor(db,job.id,false),[]);
+      assert.equal((await readJob(db,job.id)).error,null);
+    }
+  }
 });
 
 for (const goal of [false,true]) test(`opening entry holds without an owned source and can resume (${goal?'goal':'classified'})`,async t=>{
@@ -182,6 +238,22 @@ test('0054 normalizes a pre-existing legacy scope before old-runner access and p
   assert.deepEqual(historical(db),previous);
 });
 
+test('0054 leaves pre-existing permission supplemental and delivers the pending opening without a hold',async t=>{
+  const db = await setup(t,{through:'0052'});
+  const id = 'sub_pre_migration_opening';
+  db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,created_by,created_at,updated_at,setup_protocol,
+    opening_title,opening_brief,goal,instructions) VALUES(?,?,'Bibliothek','skill','setup',?,?,?,2,'Bibliothek',?,?,?)`)
+    .run(id,learner,learner,yesterday,yesterday,germanPermission,'Nutze nur meine Dokumente.','');
+  const pending = await enqueue(db,{}, {kind:'plan',purpose:'initial',learnerId:learner,subjectId:id,openingNotebook:true},now);
+  assert.ok(pending);
+  db.sqlite.exec(readFileSync(new URL('../drizzle/0054_source_scope.sql',import.meta.url),'utf8'));
+  assert.equal(rowFor(db,id).source_scope_review_pending,1);
+  await completeClassifiedOpening(db,pending.id);
+  assert.equal(rowFor(db,id).source_scope_review_pending,0);
+  assert.equal(rowFor(db,id).source_scope,null);
+  assert.equal(rowFor(db,id).opening_brief,germanPermission);
+});
+
 test('per-request override, inheritance and expiry are independent of notebook authority',async t=>{
   const db = await setup(t);
   db.sqlite.prepare("UPDATE subjects SET source_scope='notebook',legacy_track=NULL WHERE id=?").run(subject);
@@ -215,6 +287,33 @@ test('per-request override, inheritance and expiry are independent of notebook a
   const standalone = await requests.POST(request('/api/requests','POST',
     {kind:'explore',text:'Chỉ tóm tắt tài liệu của tôi.'}));
   assert.equal(standalone.status,400);
+});
+
+test('permission in an actual request leaves the default open and inherits an explicit strict notebook',async t=>{
+  const db = await setup(t);
+  db.sqlite.prepare("UPDATE subjects SET legacy_track=NULL WHERE id=?").run(subject);
+  seedOwned(db,subject,1);
+  for (const [defaultScope,sourceScope,expected] of [
+    [null,undefined,'supplemental'],
+    ['notebook',undefined,'notebook'],
+    ['notebook','supplemental','supplemental'],
+  ]) {
+    db.sqlite.prepare('UPDATE subjects SET source_scope=? WHERE id=?').run(defaultScope,subject);
+    db.setSqlClock(undefined);
+    const {request:created} = await ok(await requests.POST(request('/api/requests','POST',
+      {subjectId:subject,mode:'personal',clientRequestId:crypto.randomUUID(),note:englishPermission,sourceScope})),201);
+    db.setSqlClock(now);
+    const row = jobForRequest(db,created.id);
+    assert.equal(JSON.parse(row.metadata).sourceScope,sourceScope);
+    const [lease] = await leaseFor(db,row.job_id,expected==='notebook');
+    assert.equal(lease?.jobId,row.job_id);
+    const context = JSON.parse((await readJob(db,lease.jobId)).context_snapshot);
+    assert.equal(context.subjects[0].sourceScope,expected==='notebook' ? 'notebook' : undefined);
+    if (expected==='notebook') {
+      assert.deepEqual(context.ownedSourceIds,['scope-source-0']);
+      assert.deepEqual(context.knowledge.notes.map(note=>note.sourceId),context.ownedSourceIds);
+    }
+  }
 });
 
 test('saved adaptive request replays its pre-W1 identity and note without changing the saved record',async t=>{
