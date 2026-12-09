@@ -169,18 +169,28 @@
 .lh-cta.notebook-primary { color: white; border-color: var(--lh-wine); background: var(--lh-wine); }
 .lh-cta:hover:not(:disabled) { filter: brightness(.94); }
 .lh-scene {
+  --lh-window-frame: clamp(7px, 1.15vw, 11px);
   position: relative;
-  overflow: hidden;
-  padding: clamp(7px, 1.15vw, 11px);
+  padding: var(--lh-window-frame);
   border-radius: 5px;
   background: var(--lh-oak-grain) center / 240px, linear-gradient(#c49870, var(--lh-oak) 56%, #825739);
   box-shadow: inset 0 1px 1px #fff8, inset 0 -2px 3px #44271170, 0 8px 22px #52372125;
 }
 .lh-scene .lhw-window { aspect-ratio: 628 / 336; height: auto; }
-.lh-scene .lh-desk-companion { position: absolute; inset-inline-end: 6%; bottom: 5%; }
+/* Match the sill at SVG y=330 (18 units from the bottom of the viewBox). The
+   seat is around y=164 of the 192×208 sprite; Bột's feet can hang below it. */
+.lh-scene .lh-desk-companion {
+  --lh-seated-width: clamp(64px, 13vw, 96px);
+  position: absolute;
+  display: grid;
+  inset-inline-end: 8%;
+  bottom: calc(var(--lh-window-frame) + (100% - 2 * var(--lh-window-frame)) * 18 / 336);
+  translate: 0 calc(var(--lh-seated-width) * 44 / 192);
+  pointer-events: none;
+}
 .lh-scene .tutor-pet-fallback { width: 2rem; height: 2rem; font-size: .75rem; }
 .lh-scene .tutor-pet-desk {
-  --pet-width: clamp(64px, 13vw, 96px);
+  --pet-width: var(--lh-seated-width);
   --pet-height: calc(var(--pet-width) * 208 / 192);
   margin: 0;
 }

@@ -52,7 +52,7 @@ const SKELETON = `
 </g>
 <rect x="40" y="20" width="600" height="310" fill="none" stroke="#1f1f22" stroke-width="8"/>
 <rect x="30" y="330" width="620" height="13" fill="#7c5c3c"/><rect x="30" y="330" width="620" height="13" fill="url(#lhw-wood)"/>
-<g data-p="pot"></g>`;
+<g data-p="pot" transform="translate(-504 0)"></g>`;
 
 function staticLayers() {
   const rnd = seeded(11);

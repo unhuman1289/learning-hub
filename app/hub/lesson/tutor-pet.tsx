@@ -20,13 +20,13 @@ function PetImage({state, size}: {state:TutorPetState; size:"panel" | "corner" |
   useEffect(() => {
     if (state === 'blocked') { const timer = setTimeout(() => setCovered(true), 720); return () => clearTimeout(timer); }
     if (state === 'talk') { const timer = setInterval(() => setAlternate(value => !value), 4000); return () => clearInterval(timer); }
-    if (state !== 'idle') return;
+    if (state !== 'idle' || size === 'desk') return;
     let timer: ReturnType<typeof setTimeout>;
     const schedule = () => { clearTimeout(timer); setAlternate(false); timer = setTimeout(() => setAlternate(true), 20_000); };
     schedule();
     if (state === 'idle') { window.addEventListener('pointerdown', schedule); window.addEventListener('keydown', schedule); }
     return () => { clearTimeout(timer); window.removeEventListener('pointerdown', schedule); window.removeEventListener('keydown', schedule); };
-  }, [state]);
+  }, [state, size]);
   const [name, frames] = state === 'idle' && alternate ? ['idle',6] : state === 'talk' && alternate ? ['explain',6] : state === 'blocked' && covered ? rows.talk : rows[state];
   const count = monthly ? 4 : frames;
   const style = {'--frames':count, '--duration':`${count * (monthly ? 180 : 120)}ms`} as CSSProperties;

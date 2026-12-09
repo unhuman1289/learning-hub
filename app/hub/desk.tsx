@@ -24,14 +24,8 @@ function subscribeNetwork(update: () => void) {
 }
 
 function DeskPet({ enabled }: { enabled: boolean }) {
-  const [greeting, setGreeting] = useState(true);
-  useEffect(() => {
-    if (!enabled) return;
-    const timer = window.setTimeout(() => setGreeting(false), 720);
-    return () => window.clearTimeout(timer);
-  }, [enabled]);
   if (!enabled) return null;
-  return <div className="lh-desk-companion"><TutorPet size="desk" state={greeting ? "greet" : "idle"} /></div>;
+  return <div className="lh-desk-companion"><TutorPet size="desk" state="idle" /></div>;
 }
 
 export type Viewing = {
