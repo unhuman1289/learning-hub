@@ -84,6 +84,8 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
         </li>)}
       </ul>}
       {!language && practice}
+      {!offline && !learner && book.localSpeakingLocale &&
+        <a href={"/luyen-noi-may#" + book.localSpeakingLocale} rel="noreferrer" className={buttonClass("secondary", "lh-cta")}>Luyện nói trên máy</a>}
       {open.filter(row=>row.snoozedUntil && row.snoozedUntil>book.day && !actions.some(action=>action.item.id===row.id)
         && !languagePlan?.unavailableIds.includes(row.id)).map(row=><p key={row.id} className="text-sm">
         <RouteLink route={{view:"lesson",id:row.id}} go={go} className="lh-text-button">{row.title}</RouteLink> · Đã để sau

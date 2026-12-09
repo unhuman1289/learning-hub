@@ -5,6 +5,7 @@ import type { TodayItem } from "../../../lib/today";
 import type { readDailyNotebookPlan } from "../../../lib/ai-jobs/request-daily-plan";
 import type { readLanguageDayPlan } from "../../../lib/ai-jobs/request-language-plan";
 import type { NotebookLessonRow } from "../../../lib/lesson-v2/notebook-list";
+import type { LocalSpeakingLocale } from "../../../lib/local-speaking/policy";
 import type { SubjectView } from "../../../lib/subjects/service";
 import type { listRequests } from "../../../lib/requests/service";
 import { apiJson } from "../api";
@@ -16,6 +17,7 @@ export type BookLessons = {
   week?: { assigned: number; completed: number } | null;
   speakingNotebook?:boolean;
   speakingAvailable?:boolean;
+  localSpeakingLocale?: LocalSpeakingLocale | null;
 };
 type BookData = {
   today: TodayItem[]; subject: SubjectView; book: BookLessons; requests: Awaited<ReturnType<typeof listRequests>>;

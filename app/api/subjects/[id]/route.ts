@@ -21,6 +21,7 @@ import { resolveLearner } from '../../../../lib/access';
 import { parseSubjectPatch } from '../../../../lib/subjects/policy';
 import { usesAdaptivePlan } from '../../../../lib/subjects/sql';
 import { getSubject, subjectWithRoadmap, toView, updateSubject } from '../../../../lib/subjects/service';
+import { localSpeakingLocale } from '../../../../lib/local-speaking/policy';
 import { resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
@@ -67,7 +68,8 @@ export async function GET(req: Request, context: Context) {
       ]);
       return Response.json({ subject, book: { ...book, week: active ? {
         assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
-      } : null, speakingNotebook: user.id===learnerId && !!speakingNotebook, speakingAvailable: user.id===learnerId && !!speakingLocale }, languagePlan: assignmentPlan && !("skills" in assignmentPlan) ? null : languagePlan, requests, today,
+      } : null, speakingNotebook: user.id===learnerId && !!speakingNotebook, speakingAvailable: user.id===learnerId && !!speakingLocale,
+      localSpeakingLocale: query.has('learner') ? null : localSpeakingLocale(env.LOCAL_SPEAKING_PROFILE_IDS, user, learnerId, subject) }, languagePlan: assignmentPlan && !("skills" in assignmentPlan) ? null : languagePlan, requests, today,
         ...(goalWriter ? {assignmentPlan,goalWriter} : {}),
         canRequestDaily: scope?.eligible===1, dailyRequestBlocked: scope?.eligible===0,
         archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },
