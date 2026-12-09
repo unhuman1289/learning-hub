@@ -1,0 +1,311 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { Miniflare } from 'miniflare';
+import { ApiError } from '../lib/api-error.ts';
+import { audioVariant } from '../lib/audio/hash.mjs';
+import { openAiRealtimeLanguageVoices } from '../lib/audio/openai-voices.ts';
+import { playAudio } from '../lib/audio/playback.ts';
+import { pcmWavDurationMs } from '../lib/audio/wav.ts';
+import { authorizeViewer, prepareQaListening, readGrant, serveAudio } from '../lib/qa/de-listen.ts';
+import { audioSpec, fixture, initialPreview, LINE, previewReducer, QA_VERSION, SUNSET } from '../lib/qa/de-listen-fixture.ts';
+
+const now = Date.parse('2026-12-14T01:00:00Z');
+const subject = 'sub_' + 'a'.repeat(20);
+const learner = 'synthetic_qa_adult';
+const title = 'Synthetic notebook title';
+const admin = { id: learner, role: 'admin' };
+const viewer = { id: learner, role: 'learner' };
+const grant = learner + ':' + subject + ':' + SUNSET;
+const prepareUrl = 'https://hub.invalid/api/admin/qa/de-listen/prepare';
+const audioUrl = 'https://hub.invalid/api/qa/de-listen/audio/';
+const prepareReq = (init = {}, url = prepareUrl) =>
+  new Request(url, { method: 'POST', headers: { Origin: 'https://hub.invalid' }, ...init });
+const status = code => error => error instanceof ApiError && error.status === code;
+const denied = error => status(404)(error) && error.message === 'Không tìm thấy bản xem thử.';
+
+function setup() {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(`
+    CREATE TABLE user(id TEXT PRIMARY KEY, status TEXT);
+    CREATE TABLE learner_settings(user_id TEXT PRIMARY KEY, role TEXT);
+    CREATE TABLE guardians(learner_id TEXT, guardian_id TEXT);
+    CREATE TABLE subjects(id TEXT PRIMARY KEY, learner_id TEXT, title TEXT, status TEXT, sensitivity TEXT,
+      learning_purpose TEXT, target_language TEXT, legacy_track TEXT);
+    CREATE TABLE audio_assets(hash TEXT);
+    CREATE TABLE lesson_items(learner_id TEXT, audio_hash_f TEXT, audio_hash_m TEXT);
+    CREATE TABLE attempts(id TEXT);
+    CREATE TABLE learning_lessons(id TEXT);
+    CREATE TABLE ai_speech_calls(hash TEXT);
+  `);
+  sqlite.prepare("INSERT INTO user VALUES (?,'active')").run(learner);
+  sqlite.prepare("INSERT INTO learner_settings VALUES (?,'adult')").run(learner);
+  sqlite.prepare("INSERT INTO subjects VALUES (?,?,?,'active','normal','language','de-DE',NULL)").run(subject, learner, title);
+  const statements = [];
+  const db = () => ({ prepare(sql) {
+    assert.match(sql, /^SELECT\b/i);
+    assert.doesNotMatch(sql, /\b(INSERT|UPDATE|DELETE|REPLACE|PRAGMA|ATTACH)\b/i);
+    statements.push(sql);
+    return { bind: (...params) => ({ first: async () => sqlite.prepare(sql).get(...params) ?? null }) };
+  } });
+  const snapshot = () => sqlite.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all()
+    .map(({name}) => [name, sqlite.prepare('SELECT * FROM ' + name).all()]);
+  return { sqlite, db, statements, snapshot };
+}
+
+class SyntheticSocket {
+  listeners = new Map();
+  frames = [];
+  closed = false;
+
+  constructor(options) { this.options = options; }
+  addEventListener(type, cb) { this.listeners.set(type, cb); }
+  removeEventListener(type) { this.listeners.delete(type); }
+  close() { this.closed = true; }
+  accept() { queueMicrotask(() => this.emit({ type: 'session.created' })); }
+  emit(event) { this.listeners.get('message')?.({ data: JSON.stringify(event) }); }
+  send(payload) {
+    const frame = JSON.parse(payload);
+    this.frames.push(frame);
+    queueMicrotask(() => {
+      if (frame.type === 'session.update') {
+        this.emit({ type: 'session.updated', session: frame.session });
+        return;
+      }
+      const stream = { response_id: 'r1', item_id: 'i1', output_index: 0, content_index: 0 };
+      this.emit({ type: 'response.created', response: { id: stream.response_id } });
+      this.emit({ type: 'response.output_audio.delta', delta: Buffer.alloc(96_000, 1).toString('base64'), ...stream });
+      this.emit({ type: 'response.output_audio.done', ...stream });
+      this.emit({ type: 'response.output_audio_transcript.done', transcript: this.options.mismatch ? 'Falsch.' : LINE, ...stream });
+      this.emit({ type: 'response.done', response: { id: stream.response_id, status: 'completed' } });
+    });
+  }
+}
+
+function provider(options = {}) {
+  const calls = [];
+  const fetcher = async (url, init) => {
+    const socket = new SyntheticSocket(options);
+    calls.push({ url, init, socket });
+    if (options.transportFailure) throw new DOMException('Synthetic timeout', 'TimeoutError');
+    return { status: 101, webSocket: socket };
+  };
+  return { calls, fetcher };
+}
+
+const getEnv = UPLOADS => ({
+  QA_DE_LISTEN_GRANT: grant, OPENAI_ENABLED: 'true', OPENAI_API_KEY: 'synthetic-not-a-credential', UPLOADS,
+});
+const prepare = (db, env, fetcher, user = admin, req = prepareReq(), clock = () => now) =>
+  prepareQaListening(db, user, req, env, fetcher, clock);
+const media = (db, env, voice = 'f', headers = {}, user = viewer, url = audioUrl + voice) =>
+  serveAudio(db, user, env, new Request(url, { headers }), voice, now);
+const keyFor = async voice => {
+  const { hash } = await audioVariant(audioSpec, openAiRealtimeLanguageVoices['de-DE'], voice);
+  return 'qa/' + QA_VERSION + '/' + hash + '.wav';
+};
+
+test('authorization rejects malformed or closed grants and out-of-scope requests before any provider or R2 work', async () => {
+  const { sqlite, db, statements } = setup();
+  const bucket = new Proxy({}, { get: () => assert.fail('denied request touched R2') });
+  const env = getEnv(bucket);
+  const { fetcher, calls } = provider();
+  assert.equal(readGrant(env, now).expires, Date.parse(SUNSET));
+  assert.equal(readGrant({ ...env, QA_DE_LISTEN_GRANT: grant.replace('00Z', '00.000Z') }, now).learnerId, learner);
+  for (const value of [
+    undefined, '', grant + '\n', grant + ':extra', 'bad/id:' + subject + ':' + SUNSET,
+    grant.replace(subject, 'sub_bad'), grant.replace(SUNSET, '2026-12-14T01:00:00Z'),
+    grant.replace(SUNSET, '2026-12-17T01:00:01Z'), grant.replace(SUNSET, '2026-12-16T00:00:01Z'),
+    grant.replace(SUNSET, '2026-11-31T12:00:00Z'), grant.replace(SUNSET, '2026-12-14T24:00:00Z'),
+    grant.replace(SUNSET, '2026-12-16T00:00:00+00:00'),
+  ]) {
+    const bad = { ...env, QA_DE_LISTEN_GRANT: value };
+    await assert.rejects(prepare(db, bad, fetcher), denied);
+    await assert.rejects(authorizeViewer(db, viewer, bad, now), denied);
+    await assert.rejects(media(db, bad), denied);
+  }
+  assert.throws(() => readGrant(env, Date.parse(SUNSET) - 72 * 60 * 60 * 1000 - 1), denied);
+  for (const [user, req, check] of [
+    [null, prepareReq(), status(401)],
+    [viewer, prepareReq(), status(403)],
+    [admin, prepareReq({ headers: {} }), status(403)],
+    [admin, prepareReq({ headers: { Origin: 'https://elsewhere.invalid' } }), status(403)],
+    [admin, prepareReq({ body: 'untrusted text' }), status(400)],
+    [admin, prepareReq({ body: '' }), status(400)],
+    [admin, prepareReq({ headers: { Origin: 'https://hub.invalid', 'Content-Length': '2' } }), status(400)],
+    [admin, prepareReq({}, prepareUrl + '?text=unknown'), status(400)],
+    [{ ...admin, id: 'foreign_admin' }, prepareReq(), denied],
+  ]) await assert.rejects(prepare(db, env, fetcher, user, req), check);
+  for (const user of [null, { id: 'foreign_admin', role: 'admin' }, { id: 'guardian' }, { id: 'another_profile' }]) {
+    await assert.rejects(authorizeViewer(db, user, env, now), denied);
+    await assert.rejects(media(db, env, 'f', {}, user), denied);
+  }
+  assert.equal(statements.length, 0);
+  for (const missingBinding of [{ OPENAI_ENABLED: 'false' }, { OPENAI_API_KEY: '' }, { UPLOADS: undefined }]) {
+    await assert.rejects(prepare(db, { ...env, ...missingBinding }, fetcher), status(503));
+  }
+  const rejectedTargets = [
+    ["UPDATE learner_settings SET role='child'", "UPDATE learner_settings SET role='adult'"],
+    ['DELETE FROM learner_settings', "INSERT INTO learner_settings SELECT id,'adult' FROM user"],
+    ["INSERT INTO guardians VALUES ('" + learner + "','guardian')", 'DELETE FROM guardians'],
+    ["UPDATE user SET status='inactive'", "UPDATE user SET status='active'"],
+    ["UPDATE subjects SET status='archived'", "UPDATE subjects SET status='active'"],
+    ["UPDATE subjects SET sensitivity='clinical'", "UPDATE subjects SET sensitivity='normal'"],
+    ["UPDATE subjects SET target_language='de-AT'", "UPDATE subjects SET target_language='de-DE'"],
+    ["UPDATE subjects SET learning_purpose='knowledge'", "UPDATE subjects SET learning_purpose='language'"],
+    ["UPDATE subjects SET learner_id='another_profile'", "UPDATE subjects SET learner_id='" + learner + "'"],
+  ];
+  for (const [disable, restore] of rejectedTargets) {
+    sqlite.exec(disable);
+    await assert.rejects(prepare(db, env, fetcher), denied);
+    await assert.rejects(authorizeViewer(db, viewer, env, now), denied);
+    await assert.rejects(media(db, env), denied);
+    sqlite.exec(restore);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await authorizeViewer(db, viewer, env, now)).title, title);
+  sqlite.close();
+});
+
+test('real local R2 preconditions enforce the two-session cap through concurrent prepare and failed retries', async t => {
+  const mf = new Miniflare({
+    modules: true, script: 'export default { fetch: () => new Response() }',
+    r2Buckets: ['OK', 'MISMATCH', 'R2_FAIL', 'REVOKE', 'TRANSPORT', 'EXPIRE'],
+  });
+  t.after(() => mf.dispose());
+  const { sqlite, db, snapshot } = setup();
+  t.after(() => sqlite.close());
+  const before = snapshot();
+  const bucket = await mf.getR2Bucket('OK');
+  const env = getEnv(bucket);
+  const { fetcher, calls } = provider();
+  const result = await Promise.allSettled(Array.from({ length: 10 }, () => prepare(db, env, fetcher)));
+  assert.ok(result.some(r => r.status === 'fulfilled'));
+  for (const r of result) {
+    if (r.status === 'fulfilled') assert.deepEqual(r.value, { ready: { f: true, m: true } });
+    else assert.ok(status(409)(r.reason), String(r.reason?.stack));
+  }
+  assert.deepEqual(await prepare(db, env, fetcher), { ready: { f: true, m: true } });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(call => call.socket.frames[0].session.audio.output.voice), ['marin', 'cedar']);
+  for (const { url, init, socket } of calls) {
+    assert.equal(url, 'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
+    assert.equal(init.redirect, 'manual');
+    assert.equal(init.headers.Authorization, 'Bearer synthetic-not-a-credential');
+    const [session, request] = socket.frames;
+    assert.equal(socket.closed, true);
+    assert.equal(socket.frames.length, 2);
+    assert.equal(session.session.audio.output.speed, 0.8);
+    assert.deepEqual(request.response.input, [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: LINE }] }]);
+    assert.equal(request.response.conversation, 'none');
+    for (const value of [learner, subject, title, grant]) assert.ok(!JSON.stringify(socket.frames).includes(value));
+  }
+
+  const keys = await Promise.all(['f', 'm'].map(keyFor));
+  assert.deepEqual((await bucket.list()).objects.map(o => o.key).sort(), keys.flatMap(k => [k, k + '.reserve']).sort());
+  assert.equal((await authorizeViewer(db, viewer, env, now)).title, title);
+  assert.equal((await authorizeViewer(db, admin, env, now)).title, title);
+  const full = await media(db, env);
+  assert.equal(full.status, 200);
+  assert.equal(full.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal(full.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(full.headers.get('Content-Type'), 'audio/wav');
+  assert.equal(full.headers.get('Accept-Ranges'), 'bytes');
+  assert.equal(pcmWavDurationMs(await full.arrayBuffer()), 2000);
+  for (const [range, contentRange, bytes] of [
+    ['bytes=0-1', 'bytes 0-1/96044', [82, 73]],
+    ['bytes=-2', 'bytes 96042-96043/96044', [1, 1]],
+    ['bytes=96042-', 'bytes 96042-96043/96044', [1, 1]],
+  ]) {
+    const response = await media(db, env, 'm', { Range: range });
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('Content-Range'), contentRange);
+    assert.equal(response.headers.get('Content-Length'), '2');
+    assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], bytes);
+  }
+  const invalid = await media(db, env, 'f', { Range: 'bytes=96044-' });
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get('Content-Range'), 'bytes */96044');
+  const nonMatchingETag = await media(db, env, 'f', { Range: 'bytes=0-1', 'If-Range': '"other-revision"' });
+  assert.equal(nonMatchingETag.status, 200);
+  await nonMatchingETag.body.cancel();
+  await assert.rejects(media(db, env, 'x'), denied);
+  await assert.rejects(media(db, env, 'f', {}, viewer, audioUrl + 'f?learner=other'), denied);
+  const hash = keys[0].split('/').at(-1).slice(0, -4);
+  await assert.rejects(playAudio(db(), bucket, viewer, new Request('https://hub.invalid/api/audio/' + hash), hash), status(404));
+
+  for (const [name, options] of [['MISMATCH', { mismatch: true }], ['TRANSPORT', { transportFailure: true }], ['R2_FAIL', {}]]) {
+    const storage = await mf.getR2Bucket(name);
+    const testBucket = name === 'R2_FAIL' ? {
+      head: key => storage.head(key),
+      put: (key, ...args) => key.endsWith('.wav') ? Promise.reject(new Error('synthetic R2 failure')) : storage.put(key, ...args),
+    } : storage;
+    const failureEnv = getEnv(testBucket);
+    const failure = provider(options);
+    await assert.rejects(prepare(db, failureEnv, failure.fetcher), status(503));
+    await assert.rejects(prepare(db, failureEnv, failure.fetcher), status(409));
+    assert.equal(failure.calls.length, 1);
+    assert.deepEqual((await storage.list()).objects.map(o => o.key), [keys[0] + '.reserve']);
+  }
+
+  const revokeStorage = await mf.getR2Bucket('REVOKE');
+  const revokeEnv = getEnv({
+    head: key => revokeStorage.head(key),
+    async put(key, ...args) {
+      const result = await revokeStorage.put(key, ...args);
+      if (result && key === keys[1] + '.reserve') sqlite.exec("UPDATE subjects SET status='archived'");
+      return result;
+    },
+  });
+  const revoked = provider();
+  await assert.rejects(prepare(db, revokeEnv, revoked.fetcher), denied);
+  assert.equal(revoked.calls.length, 1);
+  sqlite.exec("UPDATE subjects SET status='active'");
+  await assert.rejects(prepare(db, revokeEnv, revoked.fetcher), status(409));
+  assert.equal(revoked.calls.length, 1);
+  await assert.rejects(media(db, revokeEnv, 'f'), denied);
+  await assert.rejects(media(db, revokeEnv, 'm'), denied);
+
+  const expireStorage = await mf.getR2Bucket('EXPIRE');
+  const expired = provider();
+  let time = now;
+  const expireEnv = getEnv({
+    head: key => expireStorage.head(key),
+    async put(key, ...args) {
+      const result = await expireStorage.put(key, ...args);
+      time = Date.parse(SUNSET);
+      return result;
+    },
+  });
+  await assert.rejects(prepare(db, expireEnv, expired.fetcher, admin, prepareReq(), () => time), denied);
+  assert.equal(expired.calls.length, 0);
+  assert.deepEqual(snapshot(), before);
+});
+
+test('preview interactions are local, including hint and transcript eligibility', () => {
+  let state = initialPreview;
+  assert.equal(previewReducer(state, { type: 'check' }), state);
+  for (let i = 0; i < 2; i++) state = previewReducer(state, { type: 'played' });
+  assert.equal(state.hints, 0);
+  assert.equal(previewReducer(state, { type: 'slow' }).hints, 1);
+  state = previewReducer(state, { type: 'played' });
+  assert.equal(state.hints, 1);
+  state = previewReducer(state, { type: 'hint' });
+  assert.equal(state.hints, 2);
+  state = previewReducer(state, { type: 'choose', choice: fixture.key });
+  assert.equal(state.checked, false);
+  state = previewReducer(state, { type: 'check' });
+  assert.equal(state.checked && state.choice === fixture.key, true);
+  state = previewReducer(state, { type: 'choose', choice: 'c' });
+  assert.equal(state.checked, false);
+  state = previewReducer(state, { type: 'check' });
+  assert.equal(state.checked && state.choice !== fixture.key, true);
+  assert.deepEqual(initialPreview, { choice: '', checked: false, plays: 0, hints: 0 });
+
+  const client = readFileSync(new URL('../app/qa/de-listen/preview.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(client, /fetch\s*\(|sendBeacon|localStorage|sessionStorage|indexedDB|document\.cookie|<form\b|\/api\/lessons\//);
+  assert.match(client, /state\.checked &&/);
+  assert.match(client, /slow \? 0\.8 : 1/);
+  assert.deepEqual([...client.matchAll(/['"]\/api\/(.*?)['"]/g)].map(match => match[1]), ['qa/de-listen/audio/']);
+});
