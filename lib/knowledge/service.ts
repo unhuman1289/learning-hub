@@ -1,3 +1,5 @@
+import { normalizeNotebookSourceScope } from '../subjects/source-scope-store.ts';
+import { jobSubjectScopeSql, sourceScopeUnchangedSql } from '../ai-jobs/source-authority.ts';
 import { sha256Hex } from '../hash.ts';
 import { ApiError } from '../api-error.ts';
 import type { EvidenceDb as Db } from '../evidence/submit.ts';
@@ -44,8 +46,15 @@ export const jobKnowledgeAllowedSql = `NOT EXISTS(
       AND subject.learner_id=ai_jobs.learner_id AND ${visibleNote('n')} AND ${visibleSource}
       AND (d.reading=0 OR (subject.id=json_extract(ai_jobs.context_snapshot,'$.languagePlan.subjectId')
         AND s.read_scope IN ('full','partial')))
-      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink('l')} AND ${notebookLink('subject','l')})
+      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink('l')} AND CASE WHEN json_extract(ai_jobs.context_snapshot,'$.subjects[0].sourceScope')='notebook'
+        AND ai_jobs.kind='plan' THEN l.subject_id=subject.id ELSE ${notebookLink('subject','l')} END)
   ))`;
+
+export const planSourcesAllowedSql = `${sourceScopeUnchangedSql}
+  AND (json_extract(ai_jobs.context_snapshot,'$.subjects[0].sourceScope') IS NOT 'notebook' OR EXISTS(
+    SELECT 1 FROM knowledge_versions WHERE status='active'
+      AND seq=json_extract(ai_jobs.context_snapshot,'$.knowledge.versionSeq')))
+  AND (${jobKnowledgeAllowedSql})`;
 
 export class JobKnowledgeChanged extends ApiError {
   constructor() {super(409,'Nguồn của công việc đã thay đổi. Đọc lại trạng thái công việc.');}
@@ -53,10 +62,21 @@ export class JobKnowledgeChanged extends ApiError {
 
 export async function assertJobKnowledgeScope(db:Db, job:{id:string;context_snapshot:string|null}) {
   if(!job.context_snapshot) return;
-  const context=JSON.parse(job.context_snapshot);
-  if(!context?.knowledge?.notes && !context?.languagePlan?.readingSources) return;
-  if(!await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND context_snapshot=? AND ${jobKnowledgeAllowedSql}`)
-    .bind(job.id,job.context_snapshot).first()) throw new JobKnowledgeChanged();
+  const context = JSON.parse(job.context_snapshot);
+  const plan = context?.contract==='plan-context/1';
+  if (!plan && !context?.knowledge?.notes && !context?.languagePlan?.readingSources) return;
+  const allowed = () => db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND context_snapshot=? AND ${plan ? planSourcesAllowedSql : jobKnowledgeAllowedSql}`)
+    .bind(job.id,job.context_snapshot).first();
+  if (await allowed()) return;
+  if (plan) {
+    const {results = []} = await db.prepare(`SELECT s.id,s.learner_id,s.revision,s.opening_brief,s.goal,s.instructions,
+      s.source_scope,s.source_scope_review_pending FROM ai_jobs JOIN subjects s ON ${jobSubjectScopeSql('ai_jobs','s')}
+      WHERE ai_jobs.id=? AND s.source_scope_review_pending=1`)
+      .bind(job.id).all<Parameters<typeof normalizeNotebookSourceScope>[2] & {learner_id:string}>();
+    for (const row of results) await normalizeNotebookSourceScope(db,row.learner_id,row);
+    if (results.length && await allowed()) return;
+  }
+  throw new JobKnowledgeChanged();
 }
 
 const version = (db: Db, id: string) => db.prepare('SELECT * FROM knowledge_versions WHERE id=?').bind(id).first<Version>();
@@ -128,18 +148,66 @@ export async function contextExcerpt(db: Db, {subjectId, learnerId, query, maxBy
   return excerpt.notes.length||excerpt.missingForStepIds?.length ? excerpt : undefined;
 }
 
-export async function readExcerptSources(db:Db, excerpt:{versionSeq:number|null;notes:readonly {id:string;sourceId:string}[]}, currentGoalSubject?: string) {
+// One ranked note for every owned source. A seventh row signals that the
+// complete set cannot be represented, even if some sources have no term match.
+export async function ownedExcerpt(db: Db, subjectId: string, learnerId: string, query: string, version?: number | null) {
+  if (version===null) return {status:'missing'} as const;
+  const versionFilter = version===undefined ? "status='active'" : 'seq=?';
+  const {results = []} = await db.prepare(`${lineageSql(versionFilter)}, ranked AS (
+    SELECT n.id,n.heading,n.body,s.id AS sourceId,s.url,s.title,s.publisher,s.published_at,s.read_scope,
+      (SELECT coalesce(sum(t.weight),0) FROM knowledge_terms t WHERE t.note_id=n.id
+        AND t.term IN (SELECT value FROM json_each(?))) AS score,
+      (SELECT max(seq) FROM lineage) AS versionSeq
+    FROM subjects subject JOIN knowledge_links l ON l.subject_id=subject.id
+    JOIN knowledge_notes n ON n.id=l.note_id JOIN knowledge_sources s ON s.id=n.source_id
+    WHERE subject.id=? AND subject.learner_id=?
+      AND ${visibleLink('l')} AND ${visibleNote('n')} AND ${visibleSource}
+  ), chosen AS (
+    SELECT *,row_number() OVER (PARTITION BY sourceId ORDER BY score DESC,id) AS position FROM ranked
+  ) SELECT id,heading,body,sourceId,url,title,publisher,published_at,read_scope,score,versionSeq
+    FROM chosen WHERE position=1 ORDER BY sourceId LIMIT 7`)
+    .bind(...(version===undefined ? [] : [version]),JSON.stringify(terms(query,32)),subjectId,learnerId)
+    .all<NonNullable<Awaited<ReturnType<typeof contextExcerpt>>>['notes'][number] & {versionSeq:number}>();
+  if (!results.length) return {status:'missing'} as const;
+  if (results.length>6) return {status:'limit'} as const;
+  const versionSeq = results[0].versionSeq;
+  const bytes = (value:unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+  const notes = results.map(({id,heading,sourceId,url,title,publisher,published_at,read_scope,score})=>({
+    id,heading,body:'',sourceId,url,title,publisher,published_at,read_scope,score,
+  }));
+  const bodies = results.map(row=>Array.from(row.body.trim()));
+  const minimum = bodies.map(body=>Math.min(80,body.length));
+  notes.forEach((note,index)=>{ note.body=bodies[index].slice(0,minimum[index]).join('').trimEnd(); });
+  const spare = 4096-bytes({versionSeq,notes});
+  if (spare<0 || notes.some(note=>!note.body)) return {status:'limit'} as const;
+  const share = Math.floor(spare/notes.length);
+  notes.forEach((note,index)=>{
+    const budget = bytes(note)+share;
+    const body = bodies[index];
+    let low = minimum[index], high = body.length;
+    while (low<high) {
+      const middle = Math.ceil((low+high)/2);
+      note.body = body.slice(0,middle).join('').trimEnd();
+      if (bytes(note)<=budget) low=middle;
+      else high=middle-1;
+    }
+    note.body = body.slice(0,low).join('').trimEnd();
+  });
+  return {status:'ready',excerpt:{versionSeq,notes}} as const;
+}
+
+export async function readExcerptSources(db:Db, excerpt:{versionSeq:number|null;notes:readonly {id:string;sourceId:string}[]}, currentGoalSubject?: string, owned = false, requireActive = true) {
   if (!excerpt.versionSeq || !excerpt.notes.length) return [];
   const {results=[]} = await db.prepare(`${lineage}
     SELECT s.id,s.url,s.title,s.read_scope AS readScope,s.retrieved_at AS retrievedAt,s.published_at AS publishedAt
     FROM knowledge_sources s WHERE ${visibleSource} AND s.read_scope IN ('full','partial'${currentGoalSubject ? ",'abstract'" : ""})
-    ${currentGoalSubject ? `AND EXISTS(SELECT 1 FROM knowledge_versions WHERE seq=? AND status='active')
+    ${currentGoalSubject ? `${requireActive ? "AND EXISTS(SELECT 1 FROM knowledge_versions WHERE seq=? AND status='active')" : ''}
       AND EXISTS(SELECT 1 FROM knowledge_notes n JOIN knowledge_links l ON l.note_id=n.id
         JOIN subjects subject ON subject.id=? WHERE n.source_id=s.id AND n.id IN (SELECT value FROM json_each(?))
-        AND ${notebookLink('subject','l')}
+        AND ${owned ? 'l.subject_id=subject.id' : notebookLink('subject','l')}
         AND ${visibleNote('n')} AND ${visibleLink('l')})` : ''}
     AND s.id IN (SELECT value FROM json_each(?)) ORDER BY s.id`)
-    .bind(excerpt.versionSeq,...(currentGoalSubject ? [excerpt.versionSeq,currentGoalSubject,JSON.stringify(excerpt.notes.map(note=>note.id))] : []),
+    .bind(excerpt.versionSeq,...(currentGoalSubject ? [...(requireActive ? [excerpt.versionSeq] : []),currentGoalSubject,JSON.stringify(excerpt.notes.map(note=>note.id))] : []),
       JSON.stringify([...new Set(excerpt.notes.map(note=>note.sourceId))])).all<{
       id:string;url:string;title:string;readScope:string;retrievedAt:string;publishedAt:string|null;
     }>();
@@ -156,8 +224,9 @@ export async function bindLessonSources(
   excerpt:Parameters<typeof readExcerptSources>[1] | undefined,
   subjectId:string,
   cited:readonly Omit<Awaited<ReturnType<typeof readExcerptSources>>[number],'id'>[],
+  owned = false,
 ) {
-  const candidates = excerpt ? await readExcerptSources(db,excerpt,subjectId) : [];
+  const candidates = excerpt ? await readExcerptSources(db,excerpt,subjectId,owned) : [];
   const sources = new Map<string,typeof cited[number]>();
   const unmatched: {index:number;source:typeof cited[number]}[] = [];
   for (const [index, source] of cited.entries()) {
@@ -409,9 +478,9 @@ export async function deprecateSource(db:Db,principal:KnowledgePrincipal,input:{
   return {sourceId:saved.target,replayed:false};
 }
 
-type GapInput = {subjectId:string;question:string;why:string;origin:'plan'|'assess'|'request'|'admin';jobId?:string;stepId?:string;priority:'normal'|'high'};
+type GapInput = {subjectId:string;question:string;why:string;origin:'plan'|'assess'|'request'|'admin';notebookOnly?:boolean;jobId?:string;stepId?:string;priority:'normal'|'high'};
 
-async function prepareGap(db:Db,input:GapInput,applyToken?:string) {
+async function prepareGap(db:Db,input:GapInput,applyToken?:string, sourceHold=false) {
   const question=parse(text(300),input.question),why=parse(text(300),input.why);
   requirePublicText([question,why]);
   const normalized=terms(question,100).join(' ');
@@ -420,10 +489,10 @@ async function prepareGap(db:Db,input:GapInput,applyToken?:string) {
   if(input.stepId&&!(await db.prepare('SELECT 1 FROM roadmap_steps WHERE id=? AND subject_id=?')
     .bind(input.stepId,input.subjectId).first())) throw new ApiError(422,'Bước học ngoài sổ.');
   const topic=subject?.topic_key??null;
-  const hash=await sha256Hex((topic??input.subjectId)+'\n'+normalized);
+  const hash=await sha256Hex((input.notebookOnly ? input.subjectId : topic??input.subjectId)+'\n'+normalized);
   const statement=db.prepare(`INSERT INTO knowledge_gaps
     (id,subject_id,question,why_missing,origin,job_id,priority,status,dedupe_hash,created_at,topic_key,step_id)
-    SELECT ?,?,?,?,?,?,?,'open',?,?,?,? WHERE (? IS NULL OR EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?))
+    SELECT ?,?,?,?,?,?,?,'open',?,?,?,? WHERE (? IS NULL OR EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND ${sourceHold ? "status='cancelled' AND lease_token_sha256=?" : 'apply_token=?'}))
     ON CONFLICT(dedupe_hash) DO UPDATE SET
     seen_count=knowledge_gaps.seen_count+1,priority=CASE WHEN excluded.priority='high' THEN 'high' ELSE knowledge_gaps.priority END`)
     .bind(crypto.randomUUID(),input.subjectId,question,why,input.origin,input.jobId??null,input.priority,hash,new Date().toISOString(),topic,input.stepId??null,applyToken??null,input.jobId??null,applyToken??null);
@@ -436,14 +505,14 @@ export async function recordGap(db:Db,input:GapInput) {
   return db.prepare('SELECT id,status,seen_count FROM knowledge_gaps WHERE dedupe_hash=?').bind(hash).first();
 }
 
-export async function jobGapStatements(db:Db, job:{id:string;subject_id:string|null;kind:string;purpose:string}, gaps:Omit<GapInput,'subjectId'|'origin'|'jobId'>[], token:string) {
+export async function jobGapStatements(db:Db, job:{id:string;subject_id:string|null;kind:string;purpose:string}, gaps:Omit<GapInput,'subjectId'|'origin'|'jobId'>[], token:string, sourceHold=false) {
   if (!job.subject_id) return [];
   const statements = [];
   const seen = new Set<string>();
   for (const gap of gaps) {
     try {
       const {statement,hash} = await prepareGap(db,{...gap,subjectId:job.subject_id,jobId:job.id,
-        origin:job.kind==='assess'?'assess':job.purpose==='request'?'request':'plan'},token);
+        origin:job.kind==='assess'?'assess':job.purpose==='request'?'request':'plan'},token,sourceHold);
       if (!seen.has(hash)) statements.push(statement);
       seen.add(hash);
     } catch(error) {

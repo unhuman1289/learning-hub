@@ -1,3 +1,5 @@
+import { detectNotebookOnly, type SourceScope } from '../subjects/source-scope.ts';
+import { parseSourceScope } from '../subjects/policy.ts';
 import { randomId, sha256Hex } from '../hash.ts';
 import { ApiError } from '../api-error.ts';
 import { DEFAULT_LIMITS, exploreSubjectId, usesAdaptivePlan } from '../subjects/sql.ts';
@@ -15,7 +17,7 @@ import { containsContactDetails } from '../automation/privacy.ts';
  */
 export type RequestKind = 'explore' | 'extra_practice' | 'school_topic' | 'note';
 export type RequestMode = "learn" | "practice" | "personal";
-export type RequestInput = { kind: RequestKind; subjectId: string | null; text: string; urgency: 'tonight' | 'now'; adaptive?: { mode: RequestMode; clientRequestId: string; stepId?:string } };
+export type RequestInput = { kind: RequestKind; subjectId: string | null; text: string; urgency: 'tonight' | 'now'; sourceScope?: SourceScope; adaptive?: { mode: RequestMode; clientRequestId: string; stepId?:string } };
 
 export const REQUESTS_PER_HOUR = 10;
 const kinds = new Set(['explore', 'extra_practice', 'school_topic', 'note']);
@@ -28,19 +30,20 @@ export const needsGoalAccess = (kind: RequestKind) => kind === 'school_topic' ||
 export function parseRequest(body: unknown): RequestInput {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('Yêu cầu không hợp lệ.');
   const value = body as Record<string, unknown>;
+  const sourceScope = value.sourceScope === undefined ? undefined : parseSourceScope(value.sourceScope);
   if (value.mode !== undefined) {
     const { mode, clientRequestId, subjectId,stepId } = value;
     const note = typeof value.note === 'string' ? value.note.trim() : '';
-    if (Object.keys(value).some(key => !['mode','clientRequestId','subjectId','note','stepId'].includes(key)) ||
+    if (Object.keys(value).some(key => !['mode','clientRequestId','subjectId','note','stepId','sourceScope'].includes(key)) ||
         (mode !== 'learn' && mode !== 'practice' && mode !== 'personal') ||
         (stepId!==undefined&&(mode!=='practice'||typeof stepId!=='string'||!/^[-_:a-zA-Z0-9]{1,128}$/.test(stepId))) ||
         typeof clientRequestId !== 'string' || !/^[0-9a-f-]{36}$/i.test(clientRequestId) ||
         typeof subjectId !== 'string' || !/^sub_[A-Za-z0-9]{6,40}$/.test(subjectId) ||
         (mode === 'personal' ? !note || note.length > 1000 || containsContactDetails(note) : !!note))
       throw bad('Kiểm tra nội dung yêu cầu và bỏ thông tin liên hệ.');
-    return { kind: 'extra_practice', subjectId, urgency: 'now', text: note || (mode === 'learn' ? 'Học mới' : 'Luyện tập'), adaptive: { mode, clientRequestId,...(typeof stepId==='string'?{stepId}:{}) } };
+    return { kind: 'extra_practice', subjectId, urgency: 'now', text: note || (mode === 'learn' ? 'Học mới' : 'Luyện tập'), sourceScope, adaptive: { mode, clientRequestId,...(typeof stepId==='string'?{stepId}:{}) } };
   }
-  if (Object.keys(value).some((key) => !['kind', 'subjectId', 'text', 'urgency'].includes(key))) throw bad('Yêu cầu có trường lạ.');
+  if (Object.keys(value).some((key) => !['kind', 'subjectId', 'text', 'urgency', 'sourceScope'].includes(key))) throw bad('Yêu cầu có trường lạ.');
   if (!kinds.has(value.kind as string)) throw bad('Loại yêu cầu không hợp lệ.');
   const note = typeof value.text === 'string' ? value.text.trim() : '';
   const text = !note && value.kind === 'extra_practice' ? 'Bài tiếp theo' : note;
@@ -51,7 +54,13 @@ export function parseRequest(body: unknown): RequestInput {
   const kind = value.kind as RequestKind;
   if (kind !== 'explore' && !subjectId) throw bad('Chọn sổ cho yêu cầu này.');
   const urgency = value.urgency === 'now' ? 'now' : 'tonight';
-  return { kind, subjectId, text, urgency: kind === 'explore' || kind === 'extra_practice' ? urgency : 'tonight' };
+  if (sourceScope && (!subjectId || needsGoalAccess(kind))) throw bad('Chỉ chọn phạm vi tài liệu khi xin bài trong sổ.');
+  if (!subjectId && detectNotebookOnly(text)) throw bad('Chọn sổ có tài liệu để gửi yêu cầu này.');
+  return { kind, subjectId, text, sourceScope, urgency: kind === 'explore' || kind === 'extra_practice' ? urgency : 'tonight' };
+}
+
+function requestedScope(input: RequestInput) {
+  return input.sourceScope ?? (!needsGoalAccess(input.kind) && detectNotebookOnly(input.text) ? 'notebook' : undefined);
 }
 
 export async function createRequest(db: EvidenceDb, bindings: QueueBindings, learnerId: string, createdBy: string, input: RequestInput, now = new Date()) {
@@ -73,15 +82,16 @@ export async function createRequest(db: EvidenceDb, bindings: QueueBindings, lea
     .bind(learnerId, new Date(now.getTime() - 3600000).toISOString())
     .first<{ n: number }>();
   if ((recent?.n ?? 0) >= REQUESTS_PER_HOUR) throw new ApiError(429, 'Bạn vừa gửi nhiều yêu cầu. Thử lại sau một giờ.');
+  const scope = requestedScope(input);
   const id = makeId(),
     stamp = now.toISOString(),
     lasting = needsGoalAccess(input.kind);
   await db
     .prepare(
-      `INSERT INTO learner_requests(id,learner_id,subject_id,kind,text,urgency,created_by,status,active_until,created_at)
-       VALUES(?,?,?,?,?,?,?,'queued',?,?)`,
+      `INSERT INTO learner_requests(id,learner_id,subject_id,kind,text,urgency,created_by,status,active_until,created_at,metadata)
+       VALUES(?,?,?,?,?,?,?,'queued',?,?,?)`,
     )
-    .bind(id, learnerId, input.subjectId, input.kind, input.text, input.urgency, createdBy, lasting ? addDays(berlinDay(now), 14) : null, stamp)
+    .bind(id, learnerId, input.subjectId, input.kind, input.text, input.urgency, createdBy, lasting ? addDays(berlinDay(now), 14) : null, stamp, scope ? JSON.stringify({sourceScope:scope}) : null)
     .run();
   if (lasting) return readRequest(db, learnerId, id);
   let tonight = input.urgency === 'tonight';
@@ -117,7 +127,9 @@ async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings, le
   if(metadata.stepId&&!(await db.prepare("SELECT id FROM roadmap_steps WHERE id=? AND subject_id=? AND learner_id=? AND status IN ('practising','passed','placed')")
    .bind(metadata.stepId,input.subjectId,learnerId).first()))throw bad('Bước học không còn phù hợp.');
   const id = 'req_' + (await sha256Hex(learnerId + ':' + metadata.clientRequestId)).slice(0, 20);
-  const encoded = JSON.stringify(metadata);
+  const scope = requestedScope(input);
+  const oldMetadata = JSON.stringify(metadata);
+  const encoded = scope ? JSON.stringify({...metadata,sourceScope:scope}) : oldMetadata;
   const existing = () => db.prepare('SELECT * FROM learner_requests WHERE id=? AND learner_id=?').bind(id, learnerId).first<Record<string, unknown>>();
   let row = await existing();
   if (!row) {
@@ -126,8 +138,14 @@ async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings, le
     row = await existing();
     if (!row) throw new ApiError(429, 'Bạn vừa gửi nhiều yêu cầu. Thử lại sau ít phút.');
   }
-  if (row.metadata !== encoded || row.subject_id !== input.subjectId || row.text !== input.text)
+  const legacyReplay = !input.sourceScope && row.metadata === oldMetadata;
+  if ((!legacyReplay && row.metadata !== encoded) || row.subject_id !== input.subjectId || row.text !== input.text)
     throw new ApiError(409, 'Mã gửi đã dùng cho một yêu cầu khác.');
+  if (legacyReplay && scope && ['queued','in_job'].includes(String(row.status))) {
+    await db.prepare(`UPDATE learner_requests SET metadata=?
+      WHERE id=? AND learner_id=? AND metadata=? AND status IN ('queued','in_job')`)
+      .bind(encoded,id,learnerId,oldMetadata).run();
+  }
   if (!row.job_id && row.status === 'queued') {
     const job = await enqueue(db, bindings, { learnerId, subjectId: input.subjectId, kind: 'plan', purpose: 'request', refId: id, adaptiveRequest: true }, now);
     if (job.id) await db.prepare("UPDATE learner_requests SET status='in_job',job_id=? WHERE id=? AND learner_id=? AND status='queued'").bind(job.id,id,learnerId).run();
@@ -137,7 +155,7 @@ async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings, le
 function requestView(row: Record<string, unknown>) {
   return {
     id: row.id as string,
-    mode: row.metadata ? (JSON.parse(String(row.metadata)) as { mode: RequestMode }).mode : null,
+    mode: row.metadata ? (JSON.parse(String(row.metadata)) as { mode: RequestMode }).mode ?? null : null,
     subjectId: (row.subject_id as string | null) ?? null,
     kind: row.kind as RequestKind,
     text: row.text as string,

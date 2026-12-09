@@ -1,3 +1,4 @@
+import { planSourcesAllowedSql } from '../lib/knowledge/service.ts';
 import type { EvidenceDb } from '../lib/evidence/submit.ts';
 import { audioVariant } from '../lib/audio/hash.mjs';
 import { ApiError } from '../lib/api-error.ts';
@@ -45,7 +46,7 @@ const speechTurnHash = (audio:AudioSpec,line:AudioSpec['lines'][number],voice:st
     : [OPENAI_SPEECH_MODEL,audio.lang,audio.rate,voice,line.text,'aac']));
 
 export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number], voice: string, apiKey: string,
-  fetcher: typeof fetch, signal: AbortSignal, location: Pick<AudioDiagnostic, 'path' | 'variant'>, db?: EvidenceDb, jobId?: string, maxPerJob = 12) {
+  fetcher: typeof fetch, signal: AbortSignal, location: Pick<AudioDiagnostic, 'path' | 'variant'>, db?: EvidenceDb, jobId?: string, maxPerJob = 12, leaseHash?: string) {
   const speechError = (code: string, httpStatus?: number, cause?: string) => new QueueAudioError({
     ...location, stage: 'speech_api', code, ...(httpStatus !== undefined ? { httpStatus } : {}),
   }, cause);
@@ -56,16 +57,27 @@ export async function speech(audio: AudioSpec, line: AudioSpec['lines'][number],
   if (db) {
     const hash = await speechTurnHash(audio,line,voice);
     await db.prepare('INSERT OR IGNORE INTO ai_speech_calls(hash,openai_calls) VALUES(?,0)').bind(hash).run();
-    // Reserve job budget first. This conditional UPDATE serializes concurrent
-    // turns and persists across leases. A rejected per-file reservation may use
-    // a job slot, conservatively preventing extra provider calls.
-    const reserved = await db.prepare(`UPDATE ai_jobs SET speech_calls=speech_calls+1
-      WHERE id=? AND status='leased' AND speech_calls<?
-      AND EXISTS(SELECT 1 FROM ai_speech_calls WHERE hash=? AND openai_calls<2)
-      AND NOT EXISTS(SELECT 1 FROM ai_subject_controls WHERE subject_id=ai_jobs.subject_id
-        AND tts_enabled=0)`).bind(jobId, maxPerJob, hash).run();
+    const leaseGuard = `id=? AND status='leased' AND lease_token_sha256=? AND context_snapshot IS NOT NULL AND apply_token IS NULL
+      AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)
+      AND lease_expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now') AND expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      AND (SELECT seq FROM knowledge_versions WHERE status='active') IS
+        CASE WHEN json_type(context_snapshot,'$.speechSourceVersion') IS NULL
+          THEN json_extract(context_snapshot,'$.knowledge.versionSeq')
+          ELSE json_extract(context_snapshot,'$.speechSourceVersion') END
+      AND (${planSourcesAllowedSql})
+      AND NOT EXISTS(SELECT 1 FROM ai_subject_controls WHERE subject_id=ai_jobs.subject_id AND tts_enabled=0)`;
+    // Both reservations see the same lease and active source version. Also
+    // respect the goal-writer trigger, which can ignore the first UPDATE.
+    const [reserved,count] = await db.batch([
+      db.prepare(`UPDATE ai_jobs SET speech_calls=speech_calls+1
+        WHERE ${leaseGuard} AND speech_calls<?
+          AND EXISTS(SELECT 1 FROM ai_speech_calls WHERE hash=? AND openai_calls<2)`)
+        .bind(jobId,leaseHash ?? null,maxPerJob,hash),
+      db.prepare(`UPDATE ai_speech_calls SET openai_calls=openai_calls+1
+        WHERE hash=? AND openai_calls<2 AND changes()=1 AND EXISTS(SELECT 1 FROM ai_jobs WHERE ${leaseGuard})`)
+        .bind(hash,jobId,leaseHash ?? null),
+    ]) as {meta:{changes?:number}}[];
     if (!reserved.meta.changes) throw speechError('speech_job_limit');
-    const count = await db.prepare("UPDATE ai_speech_calls SET openai_calls=openai_calls+1 WHERE hash=? AND openai_calls<2 AND EXISTS(SELECT 1 FROM ai_jobs j LEFT JOIN ai_subject_controls c ON c.subject_id=j.subject_id WHERE j.id=? AND j.status='leased' AND coalesce(c.tts_enabled,1)=1)").bind(hash,jobId).run();
     if (!count.meta.changes) throw speechError('speech_call_limit');
   }
   if (realtime && (audio.lang==='de-DE' || audio.lang==='zh-CN')) {
@@ -142,7 +154,7 @@ type Upload = (req: Request, hash: string) => ReturnType<typeof uploadAudio>;
 export async function uploadOpenAiPlanAudio(
   context: PlanContext, result: PlanResult, apiKey: string, upload: Upload,
   fetched: Set<string>, log: (entry: { variant: string; ms: number; count: number }) => void, fetcher = fetch, db?: EvidenceDb, jobId?: string, maxPerJob = 12,
-  checkPlan?: () => Promise<void>, bucket?: Pick<R2Bucket,'head'>,
+  checkPlan?: () => Promise<void>, bucket?: Pick<R2Bucket,'head'>, leaseHash?: string,
 ) {
   const drafts = [
     ...result.subjects.flatMap((entry, index) => (['primaryLesson', 'reviewSet'] as const)
@@ -232,7 +244,7 @@ export async function uploadOpenAiPlanAudio(
       const group = turns.slice(offset, offset + 4);
       const requests = group.map(({ audio, line, voice, path }) =>
         speech(audio, line, voice, apiKey, fetcher, voice.startsWith(OPENAI_REALTIME_VOICE_PREFIX) ? realtimeSignal : legacySignal,
-          { path, variant }, db, jobId, maxPerJob));
+          { path, variant }, db, jobId, maxPerJob, leaseHash));
       // Wait for this batch's reservations and failures before allowing omission.
       // A transport failure must not mask a concurrent budget or validation failure.
       const bytes = canRepairAudioOmission ? await Promise.allSettled(requests).then(results => {

@@ -12,7 +12,7 @@ import type { SubjectView } from "../../lib/subjects/service";
 
 export type ShelfSubject = SubjectView;
 export type NewSubject = {
-  title?: string; template?: "skill" | "reading"; goal?: string; level?: string; curriculum?: string; legacyTrack?: string;
+  title?: string; template?: "skill" | "reading"; goal?: string; level?: string; curriculum?: string; legacyTrack?: string; sourceScope?: ShelfSubject['sourceScope'];
 };
 
 const query = (learner: string | null) => (learner ? `?learner=${encodeURIComponent(learner)}` : "");

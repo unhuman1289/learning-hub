@@ -1,3 +1,4 @@
+import type { SourceScope } from './source-scope.ts';
 import { randomId, sha256Hex } from '../hash.ts';
 import type { ItemKind } from './item-kinds.ts';
 import type { LearningTrack } from '../daily-policy.ts';
@@ -11,6 +12,7 @@ export type SubjectRow = {
   id: string; learner_id: string; title: string; template: SubjectTemplate; sensitivity: SubjectSensitivity;
   goal: string; opening_brief: string | null; level: string; curriculum: string; instructions?: string; limits: string; weight: number; status: SubjectStatus;
   ai_enabled: number; system_kind: string | null; legacy_track: LearningTrack | null; progress_summary: string; roadmap?: string; framework?:string|null; topic_key?:string|null; progress_updated_at: string | null;
+  source_scope?: SourceScope | null; source_scope_review_pending?: number;
   revision: number; created_by: string; created_at: string; updated_at: string;
   setup_protocol?: 1 | 2; opening_protocol?: 0 | 1; opening_title?: string | null;
   learning_purpose?: 'knowledge' | 'language' | null; target_language?: string | null;
@@ -44,8 +46,8 @@ export const listSubjectsSql = `SELECT * FROM subjects WHERE learner_id = ? AND 
 export const readSubjectSql = 'SELECT * FROM subjects WHERE id = ? AND learner_id = ?';
 function notebookInsertSql(protocol: "default" | "classified" | "goal") {
   return `INSERT INTO subjects
- (id, learner_id, title, template, sensitivity, goal, level, curriculum, limits, weight, status, ai_enabled, legacy_track, created_by, created_at, updated_at, opening_brief${protocol === 'classified' ? ',setup_protocol,opening_title' : protocol === 'goal' ? ',opening_protocol' : ''})
- VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?${protocol === 'classified' ? ',2,?' : protocol === 'goal' ? ',1' : ''})`;
+ (id, learner_id, title, template, sensitivity, goal, level, curriculum, limits, weight, status, ai_enabled, legacy_track, created_by, created_at, updated_at, opening_brief, source_scope${protocol === 'classified' ? ',setup_protocol,opening_title' : protocol === 'goal' ? ',opening_protocol' : ''})
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?${protocol === 'classified' ? ',2,?' : protocol === 'goal' ? ',1' : ''})`;
 }
 
 export const insertSubjectSql = notebookInsertSql('default');

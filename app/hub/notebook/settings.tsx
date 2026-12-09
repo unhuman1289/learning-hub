@@ -1,5 +1,7 @@
 "use client";
 
+import { detectNotebookOnly } from '../../../lib/subjects/source-scope';
+import { SourceScopeField } from '../source-scope-field';
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { RuledPage } from "../../../components/notebook/paper";
 import { SketchIcon } from "../sketch-icons";
@@ -55,7 +57,7 @@ const itemLabels: Record<ItemKind, string> = {
 export function SubjectForm({ subject, shelf, canManage = false }: {
   subject: ShelfSubject; shelf: ShelfApi; canManage?: boolean;
 }) {
-  type Draft = Partial<Pick<ShelfSubject, "goal" | "level" | "curriculum" | "instructions">>;
+  type Draft = Partial<Pick<ShelfSubject, "goal" | "level" | "curriculum" | "instructions" | "sourceScope">>;
   const [draft, setDraft] = useState<Draft>({});
   const [framework, setFramework] = useState(subject.framework.key);
   const [custom, setCustom] = useState(subject.framework.custom ?? "");
@@ -67,7 +69,10 @@ export function SubjectForm({ subject, shelf, canManage = false }: {
   const kindsInvalid = canManage && kinds.length < policy.minimum;
   const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState("");
-  const changed = editedKinds !== null || frameworkChanged || Object.entries(draft).some(([field, value]) => value !== subject[field as keyof Draft]);
+  const suggested = !subject.sourceScopeExplicit && detectNotebookOnly([draft.goal, draft.instructions].filter(Boolean).join("\n"));
+  const sourceScope = draft.sourceScope ?? (suggested ? "notebook" : subject.sourceScope);
+  const scopeChanged = (draft.sourceScope !== undefined && !subject.sourceScopeExplicit) || sourceScope !== subject.sourceScope;
+  const changed = scopeChanged || editedKinds !== null || frameworkChanged || Object.entries(draft).some(([field, value]) => value !== subject[field as keyof Draft]);
 
   function edit(fields: Draft) {
     setDraft(current => ({ ...current, ...fields }));
@@ -78,7 +83,7 @@ export function SubjectForm({ subject, shelf, canManage = false }: {
     setState("saving");
     setError("");
     try {
-      const saved = await shelf.update(subject.id, { revision: subject.revision, ...draft, ...(editedKinds ? { limits: { ...subject.limits, itemKinds: editedKinds } } : {}), ...(frameworkChanged ? { framework: { key: framework, ...(framework === "custom" ? { custom: custom.trim() } : {}) } } : {}) });
+      const saved = await shelf.update(subject.id, { revision: subject.revision, ...draft, ...(scopeChanged ? {sourceScope} : {}), ...(editedKinds ? { limits: { ...subject.limits, itemKinds: editedKinds } } : {}), ...(frameworkChanged ? { framework: { key: framework, ...(framework === "custom" ? { custom: custom.trim() } : {}) } } : {}) });
       setEditedKinds(current => current === editedKinds ? null : current);
       setDraft(current => current === draft ? {} : current);
       setFramework(current => current === framework ? saved.framework.key : current);
@@ -115,6 +120,7 @@ export function SubjectForm({ subject, shelf, canManage = false }: {
         <span className="block text-sm font-normal text-muted">Điều bạn muốn cô soạn và sửa bài lưu ý.</span>
         <textarea value={draft.instructions ?? subject.instructions} maxLength={4000} rows={6} onChange={(event) => edit({ instructions: event.target.value })} className={fieldClass} />
       </label>
+      <SourceScopeField value={sourceScope} onChange={sourceScope => edit({sourceScope})} disabled={state === "saving"} />
       {canManage && <fieldset className="grid gap-1" disabled={state === "saving"}>
         <legend className={labelClass}>Dạng câu trong bài mới</legend>
         {availableKinds.map(kind => <label key={kind} className="flex min-h-9 items-center gap-3 text-sm">

@@ -8,6 +8,7 @@ import { goalAssignmentCapability, goalAssignmentMetadata, goalListenEntry, type
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { contextHash, type Job } from './context/common.ts';
+import { effectiveSourceScopeSql } from './source-authority.ts';
 
 export type GoalListenBindings = GoalListenAssetBindings & {
   OPENAI_ENABLED?: string;
@@ -24,6 +25,8 @@ type SubjectFacts = {
 const subjectFactsSql = `FROM subjects s JOIN user u ON u.id=s.learner_id
   LEFT JOIN learner_settings ls ON ls.user_id=s.learner_id
   LEFT JOIN ai_subject_controls c ON c.subject_id=s.id`;
+const bankSourceSql = (job: string) =>
+  `s.source_scope_review_pending=0 AND ${effectiveSourceScopeSql(job, 's')}='supplemental'`;
 const noGuardianSql = 'NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=s.learner_id)';
 const extraPracticeTargetSql = `EXISTS(SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id
   AND r.job_id=ai_jobs.id AND r.learner_id=ai_jobs.learner_id AND r.subject_id=ai_jobs.subject_id
@@ -35,7 +38,9 @@ async function readGoalListenEligibility(db: EvidenceDb, job: Job, env?: GoalLis
       !job.dedupe_key || job.dedupe_key.endsWith(':r1')) return null;
   const row = await db.prepare(`SELECT s.status,s.sensitivity,s.revision,s.goal,coalesce(c.tts_enabled,1) AS tts,
     u.status AS learner_status,u.name,ls.role,ls.display_name,NOT (${noGuardianSql}) AS has_guardian
-    ${subjectFactsSql} WHERE s.id=? AND s.learner_id=? AND s.system_kind IS NOT 'explore'`).bind(job.subject_id, job.learner_id).first<SubjectFacts>();
+    ${subjectFactsSql} JOIN ai_jobs j ON j.subject_id=s.id AND j.learner_id=s.learner_id
+    WHERE j.id=? AND s.id=? AND s.learner_id=? AND s.system_kind IS NOT 'explore' AND ${bankSourceSql('j')}`)
+    .bind(job.id, job.subject_id, job.learner_id).first<SubjectFacts>();
   if (!row) return null;
   const capability = await goalListenIssuance({
     capabilities: [goalAssignmentCapability, goalListenCapability],
@@ -164,7 +169,7 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
   const listen = context?.goalAssignment?.listen;
   if (!context || !listen || context.tts || context.languagePlan || context.jobId !== job.id ||
       context.contextHash !== job.context_hash || context.purpose !== job.purpose || context.learningDay !== job.learning_day ||
-      context.subjects.length !== 1 || context.subjects[0].subjectId !== job.subject_id ||
+      context.subjects.length !== 1 || context.subjects[0].sourceScope === 'notebook' || context.subjects[0].subjectId !== job.subject_id ||
       context.subjects[0].revision !== listen.basis.subjectRevision ||
       (job.purpose === 'request' && !context.explorations.some(request => request.requestId === job.ref_id)) ||
       context.goalAssignment?.listeningLanguages.length !== 1 || context.goalAssignment.listeningLanguages[0] !== listen.locale ||
@@ -234,7 +239,7 @@ export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalLis
       AND EXISTS(SELECT 1 ${subjectFactsSql} WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id
         AND s.revision=? AND s.goal=? AND s.status='active' AND s.system_kind IS NOT 'explore'
         AND s.sensitivity='normal' AND coalesce(c.tts_enabled,1)=1
-        AND u.status='active' AND ls.role='adult' AND ${noGuardianSql})
+        AND u.status='active' AND ls.role='adult' AND ${noGuardianSql} AND ${bankSourceSql('ai_jobs')})
       AND ${asset} AND ${asset}
       ${proof.inheritedRequestTarget ? 'AND ' + extraPracticeTargetSql : ''}`,
     bindings: [Number(Boolean(configured)), job.purpose, job.learning_day, job.dedupe_key, job.learner_id, job.subject_id, job.ref_id, openAiLeaseClientId,

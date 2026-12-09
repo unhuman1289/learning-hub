@@ -1,5 +1,6 @@
 import type { LanguagePlanContext } from '../contracts/language-plan.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
+import { storedWritingEvidenceSql } from './goal-language-evidence.ts';
 
 type Target = NonNullable<LanguagePlanContext['recallTarget']>;
 
@@ -52,6 +53,7 @@ const goalRecallEvidence = `WITH candidates AS (
     AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND g.result='correct'
     AND st.skill_id IN (SELECT value FROM json_each(a.skill_ids))
     AND (coalesce(l.language_skill,json_extract(mapping.value,'$.modality'))<>'listen' OR (item.stimulus='audio' AND a.stimulus='audio'))
+    AND (l.language_skill IS NOT NULL OR json_extract(mapping.value,'$.modality')<>'write' OR ${storedWritingEvidenceSql})
 ) SELECT skillId,lane FROM candidates WHERE lane IN (SELECT value FROM json_each(?))
   ORDER BY due,day DESC,skillId,lane LIMIT 1`;
 

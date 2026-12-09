@@ -92,6 +92,7 @@ export function itemView(item: LessonItemAny & { audio?: AudioSpec & Partial<Les
 type LessonRow = {
   id: string; subject_id: string; subject_title:string; payload: string; assigned_date: string; completed_at: string | null; updated: string; template: string;
   kind: string; slot: string; reason: string; est_minutes: number | null; draft: string; draft_revision: number; support: string; listen_log?: string; snoozed_until: string | null;
+  notebook_sources?: number;
   assignment_metadata?: string | null;
 };
 type ItemRow = {
@@ -109,7 +110,10 @@ const bakedRateHash = (asset: 'f' | 'm') => `CASE WHEN
 
 /** The learner-facing lesson strips answer keys and unrevealed help. */
 export async function readLessonV2(db: Db, learnerId: string, lessonId: string, gradedItemIds: ReadonlySet<string> = new Set(), includeAssignment = false) {
-  const row = await db.prepare(`SELECT l.*,s.title AS subject_title ${includeAssignment ? `,
+  const row = await db.prepare(`SELECT l.*,s.title AS subject_title,
+      EXISTS(SELECT 1 FROM ai_jobs j JOIN json_each(j.context_snapshot,'$.subjects') c
+        WHERE j.id=l.origin_job_id AND j.learner_id=l.user_id
+          AND json_extract(c.value,'$.subjectId')=l.subject_id AND json_extract(c.value,'$.sourceScope')='notebook') AS notebook_sources ${includeAssignment ? `,
       (SELECT a.metadata FROM goal_assignments a WHERE a.lesson_id=l.id AND a.learner_id=l.user_id
         AND a.subject_id=l.subject_id AND a.job_id=l.origin_job_id) AS assignment_metadata` : ''} FROM learning_lessons l
       JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id WHERE l.id=? AND l.user_id=? AND l.package_version IN ('2','3')`)
@@ -130,6 +134,7 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
     title: lesson.title, objective: lesson.objective, why: lesson.why, level: lesson.level, sheet: lesson.sheet, sections: lesson.sections,
     diagram: lesson.diagram, output: lesson.output, sources: lesson.sources, nextTopic: lesson.nextTopic,
     ...(lesson.contract === 'lesson-package/3' ? { knowledge: lesson.knowledge } : {}),
+    ...(row.notebook_sources ? {notebookSources:true as const} : {}),
     ...(scenario ? {assignment:{situation:scenario.situation,objective:scenario.objective,output:scenario.output,
       steps:scenario.steps.map(step=>({id:step.id,label:step.label,itemIds:step.items.map(item=>item.id)}))}} : {}),
     stages: lesson.stages.map((stage) => ({ stage: stage.stage, title: stage.title, itemIds: stage.itemIds })),

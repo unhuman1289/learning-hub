@@ -66,8 +66,9 @@ function reconcileFromProof(db:EvidenceDb,day:string,proof:LanguageAudioProof) {
       EXISTS(SELECT 1 FROM ai_jobs j JOIN json_each(j.outcome,'$.subjects') o
         WHERE j.learner_id=t.learner_id AND (j.subject_id=t.subject_id OR j.subject_id IS NULL)
         AND j.learning_day=t.day AND j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
-        AND j.language_plan=0 AND j.status IN ('succeeded','cancelled') AND (json_extract(j.outcome,'$.goalAssignment.protocol')=1 OR json_extract(j.context_snapshot,'$.adaptive.mode')='none' OR EXISTS(
-          SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=t.subject_id AND json_extract(c.value,'$.slot.eligibleForPrimary')=0))
+        AND j.status IN ('succeeded','cancelled') AND (json_extract(j.outcome,'$.reason')='notebook_source_hold'
+          OR j.language_plan=0 AND (json_extract(j.outcome,'$.goalAssignment.protocol')=1 OR json_extract(j.context_snapshot,'$.adaptive.mode')='none' OR EXISTS(
+          SELECT 1 FROM json_each(j.context_snapshot,'$.subjects') c WHERE json_extract(c.value,'$.subjectId')=t.subject_id AND json_extract(c.value,'$.slot.eligibleForPrimary')=0)))
         AND json_extract(o.value,'$.subjectId')=t.subject_id AND json_extract(o.value,'$.status')='no_action') AS no_action,
       (t.previous_id IS NULL OR EXISTS(SELECT 1 FROM learning_lessons l WHERE l.id=t.previous_id AND l.user_id=t.learner_id AND l.subject_id=t.subject_id))
         AND NOT EXISTS(SELECT 1 FROM learning_lessons l JOIN ai_jobs j ON j.id=l.origin_job_id

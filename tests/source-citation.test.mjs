@@ -1,13 +1,20 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {createBackup} from '../lib/backup-store.ts';
+import {buildRestoreSql} from '../lib/backup-contract.mjs';
 import {memoryDb} from './d1-adapter.mjs';
-import {learner,otherLearner,subject,lesson as prior,seedHistorical,seedLibrarySource} from './fixtures/unified-assignment.mjs';
+import {learner,otherLearner,subject,lesson as prior,seedHistorical,seedLibrarySource,openingResult} from './fixtures/unified-assignment.mjs';
 import {enqueue,queueDaily,queuePreparedDaily,recoverFailedPreparedDaily} from '../lib/ai-jobs/queue.ts';
 import {leaseJobs,readJob} from '../lib/ai-jobs/lease.ts';
+import {beginDailyCron,finishDailyCron,reconcileDailyCron} from '../lib/ai-jobs/daily-journal.ts';
 import {applyPreparedDaily,applyResult} from '../lib/ai-jobs/result.ts';
 import {createRequest,parseRequest} from '../lib/requests/service.ts';
 import {canonical} from '../lib/ai-jobs/context/common.ts';
+import {speech} from '../build/openai-tts.ts';
+import {OPENAI_REALTIME_VOICE_PREFIX} from '../lib/audio/openai-voices.ts';
+import {consumeOpenAi} from '../build/openai-queue.ts';
+import {systemPrompt} from '../lib/ai/job.mjs';
 import {sha256Hex} from '../lib/hash.ts';
 
 const now = new Date('2026-03-28T23:00:00Z'); // 00:00 Berlin
@@ -18,7 +25,7 @@ const other = 'sub_other_source_only';
 const client = {id:'citation-fixture',learnerIds:[learner],scopes:['jobs:plan'],
   purposes:['daily','request'],triggers:['scheduled','on_demand','deferred']};
 const config = {runner:{name:'citation-fixture',version:'1',model:'synthetic'},kinds:['plan'],
-  capabilities:['lesson-v3','roadmap-v2','adaptive-plan'],max:1};
+  capabilities:['lesson-v3','roadmap-v2','adaptive-plan','source-scope-v1'],max:1};
 const load = name => JSON.parse(readFileSync(new URL('../fixtures/lessons/'+name+'.json',import.meta.url)));
 const canonicalSource = {title:'Termine in der Stadtbibliothek',url:'https://fixture.example.test/library',
   readScope:'full',retrievedAt:'2026-03-20T08:00:00.000Z',publishedAt:'2026-03-20'};
@@ -223,4 +230,299 @@ test('C8 skill content needs no citations and abstract-only cannot support a rea
   const delivered = JSON.parse(saved(db,lease.jobId)[0].payload);
   assert.deepEqual(delivered.sources,[]);
   assert.deepEqual(delivered.sheet,supplemental.sheet);
+});
+
+test('W1 a tighter scope invalidates a prepared default result and keeps the existing lesson', async t => {
+  const db = setup(t,{modern:true});
+  db.setSqlClock(before);
+  const job = await queuePreparedDaily(db,{},learner,prior,before);
+  const {lease,context} = await leaseFor(db,job,before);
+  assert.equal(context.subjects[0].sourceScope,undefined);
+  const body = result(context,lesson(context,[],{template:'skill'}));
+  assert.deepEqual((await apply(db,lease,body,before)).outcome,{prepared:true});
+  assert.equal((await apply(db,lease,body,before)).replayed,true);
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+  const original = db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(prior);
+  db.setSqlClock(now);
+  await applyPreparedDaily(db,now);
+  assert.deepEqual(saved(db,job.id),[]);
+  assert.deepEqual(db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(prior),original);
+  await recoverFailedPreparedDaily(db,{},now);
+  const replacement = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE subject_id=? AND dedupe_key LIKE '%:r1'").get(subject);
+  assert.ok(replacement);
+  assert.deepEqual(await leaseJobs(db,client,{...config,jobId:replacement.id},'local',now),[]);
+  assert.equal((await readJob(db,replacement.id)).error,'Sổ chưa có tài liệu để soạn bài');
+});
+
+test('W1 notebook scope requires cited material even in a skill lesson', async t => {
+  const db = setup(t,{modern:true,knowledge:true});
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+  const {lease,context} = await leaseFor(db,await daily(db));
+  const body = result(context,lesson(context,[],{template:'skill'}));
+  const invalid = await apply(db,lease,body);
+  assert.equal(invalid.status,422);
+  assert.equal(invalid.errors[0].code,'notebook_sources');
+  body.subjects[0].primaryLesson.sources = [canonicalSource];
+  const applied = await apply(db,lease,body);
+  assert.equal(applied.status,200,JSON.stringify(applied));
+  assert.equal((await apply(db,lease,body)).replayed,true);
+});
+
+function dailyWriterResult(context, refs) {
+  const skill = context.subjects[0].skills[0].skillId;
+  const body = openingResult({...context,goalAssignment:context.goalAssignment ?? {openedSources:[]}},true);
+  const target = body.subjects[0];
+  const emitted = target.primaryLesson;
+  delete target.openingSteps;
+  target.skillChanges = [];
+  emitted.kind = 'new';
+  emitted.targetSkills = [skill];
+  for (const item of emitted.items) {
+    item.skills = [skill];
+    for (const criterion of item.rubric) criterion.skill = skill;
+  }
+  if (context.goalAssignment) {
+    for (const step of body.goalAssignment.scenario.steps)
+      for (const item of step.items) item.skill = skill;
+  } else {
+    delete body.goalAssignment;
+    emitted.sources = refs.map(ref=>({ref}));
+    emitted.estMinutes = 45;
+    emitted.items = Array.from({length:15},(_,index)=>({
+      ...emitted.items[index%emitted.items.length],id:'i'+(index+1),estMinutes:3,
+      prompt:'Fall '+(index+1)+': '+emitted.items[index%emitted.items.length].prompt,
+    }));
+    emitted.stages.at(-1).itemIds = emitted.items.map(item=>item.id);
+  }
+  return body;
+}
+
+function sourceTransport(db, delivered, verify) {
+  return async (url,init)=>{
+    assert.equal(url,'https://api.openai.com/v1/responses');
+    const wire = JSON.parse(init.body);
+    const prompt = JSON.parse(wire.input.split('<context>\n')[1].split('\n</context>')[0]);
+    const schema = JSON.parse(wire.input.split('optional fields:\n')[1].split('\nDữ liệu')[0]);
+    const frozen = JSON.parse((await readJob(db,prompt.jobId)).context_snapshot);
+    assert.doesNotMatch(wire.input,/https:\/\/fixture\.example\.test/);
+    const refs = [...new Set((prompt.knowledge?.notes ?? []).map(note=>note.citationRef).filter(Boolean))];
+    verify?.(frozen,schema,refs);
+    delivered.push(prompt.subjects[0].subjectId);
+    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',
+      text:JSON.stringify(dailyWriterResult(frozen,refs))}]}]});
+  };
+}
+
+async function workerDelivery(db,env,id,fetcher,queue=[]) {
+  let ack = 0;
+  let retries = 0;
+  await consumeOpenAi({messages:[{body:{jobId:id},ack:()=>ack++,retry:()=>retries++}]},
+    {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-no-provider',...env,AI_QUEUE:{send:async body=>queue.push(body.jobId)}},
+    systemPrompt,fetcher);
+  assert.equal(ack,1);
+  assert.equal(retries,0);
+}
+
+function addSource(db,id,index,{notes=1,title='Identical title',readScope='full'}={}) {
+  const sourceId = 'extra-'+index;
+  db.sqlite.prepare(`INSERT INTO knowledge_sources(id,url,title,publisher,source_type,read_scope,retrieved_at,published_at,language,added_seq,created_by)
+    VALUES(?,?,?,'Fixture','official_doc',?,'2026-03-20T08:00:00Z',?,'de',1,'fixture')`)
+    .run(sourceId,'https://fixture.example.test/extra-'+index,title,readScope,'2026-03-'+String(index+10));
+  for (let j=0;j<notes;j++) {
+    const noteId=sourceId+'-'+j;
+    db.sqlite.prepare("INSERT INTO knowledge_notes(id,source_id,heading,body,added_seq) VALUES(?,?,'Fixture note',?,1)")
+      .run(noteId,sourceId,'Bản ghi thử cho bài đọc. '.repeat(45));
+    db.sqlite.prepare('INSERT INTO knowledge_links(note_id,subject_id,added_seq) VALUES(?,?,1)').run(noteId,id);
+    db.sqlite.prepare("INSERT INTO knowledge_terms(note_id,term,weight) VALUES(?,'library',?)").run(noteId,j+1);
+  }
+}
+
+for (const count of [2,6,7]) test(`W1 full default Worker dispatch with ${count} owned sources and duplicate titles`, async t=>{
+  const db = setup(t,{knowledge:true});
+  t.mock.timers.enable({apis:['Date'],now});
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+  db.sqlite.exec("UPDATE knowledge_sources SET title='Identical title'");
+  for (let i=1;i<count;i++) addSource(db,subject,i,{notes:count>=6 ? 9 : 1,readScope:i===1?'partial':'full'});
+  await queueDaily(db,{},now);
+  const job = await daily(db);
+  const delivered=[];
+  const fetcher=sourceTransport(db,delivered,(frozen,schema,refs)=>{
+    assert.equal(frozen.knowledge.notes.length,count);
+    assert.ok(Buffer.byteLength(JSON.stringify(frozen.knowledge))<=4096);
+    assert.equal(refs.length,count);
+    assert.equal(new Set(refs).size,count);
+    const citations=schema.properties.subjects.items.properties.primaryLesson.anyOf[0].properties.sources;
+    assert.equal(citations.minItems,1);
+    assert.deepEqual(new Set(citations.items.properties.ref.enum),new Set(refs));
+    assert.equal(citations.items.properties.url,undefined);
+  });
+  const start = process.cpuUsage();
+  const calls = {direct:0,batches:0,batchStatements:0};
+  const {prepare,batch} = db;
+  t.mock.method(db,'prepare',sql=>{
+    const statement = prepare(sql);
+    for (const method of ['first','all','run']) {
+      const execute = statement[method];
+      statement[method] = (...args)=>{ calls.direct++; return execute(...args); };
+    }
+    return statement;
+  });
+  t.mock.method(db,'batch',statements=>{
+    calls.batches++;
+    calls.batchStatements+=statements.length;
+    return batch(statements);
+  });
+  await workerDelivery(db,{},job.id,fetcher);
+  const cpu = process.cpuUsage(start);
+  assert.ok(calls.direct+calls.batches<50,JSON.stringify(calls));
+  t.diagnostic(`full dispatch ${count} sources: ${calls.direct} direct D1 calls, ${calls.batches} batches (${calls.batchStatements} statements), ${((cpu.user+cpu.system)/1000).toFixed(2)} ms local process CPU`);
+  await workerDelivery(db,{},job.id,fetcher);
+  const current = await readJob(db,job.id);
+  if (count===7) {
+    assert.equal(current.status,'cancelled');
+    assert.match(current.error,/6 nguồn/);
+    assert.deepEqual(delivered,[]);
+    assert.deepEqual(saved(db,job.id),[]);
+  } else {
+    assert.equal(current.status,'succeeded',current.error);
+    assert.deepEqual(delivered,[subject]);
+    const rows = saved(db,job.id);
+    assert.equal(rows.length,1);
+    const sources = JSON.parse(rows[0].payload).sources;
+    assert.equal(sources.length,count);
+    assert.equal(new Set(sources.map(source=>source.url)).size,count);
+    assert.ok(sources.every(source=>source.title==='Identical title'));
+    assert.deepEqual(sources.find(source=>source.url.endsWith('extra-1')),{
+      title:'Identical title',url:'https://fixture.example.test/extra-1',readScope:'partial',
+      retrievedAt:'2026-03-20T08:00:00.000Z',publishedAt:'2026-03-11',
+    });
+  }
+});
+
+for (const goal of [false,true]) for (const present of [false,true]) {
+  test(`W1 old scheduled group matches individual scheduled receipts (${goal?'Goal':'v1'}, owned source ${present?'present':'absent'})`,async t=>{
+    t.mock.timers.enable({apis:['Date'],now});
+    const second = 'sub_05400000000000000044';
+    const excluded = 'sub_05400000000000000045';
+    const env = goal ? {GOAL_ASSIGNMENT_WRITER:JSON.stringify({fromDay:'2026-03-01',learnerIds:[learner]})} : {};
+    async function run(split) {
+      const db = setup(t,{knowledge:present});
+      db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+      const add = db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,
+        created_by,created_at,updated_at) VALUES(?,?,?,'skill','active','Fälle vergleichen',?,?,?,'t','t')`);
+      add.run(second,learner,'Zweiter Testband','AI',1,learner);
+      add.run(excluded,learner,'Ausgeschlossener Testband','Bột',0,learner);
+      db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+        VALUES('sk_secondaryScope',?,?,'scope-second','Vergleichen','active','user','t','t')`).run(second,learner);
+      const historical = db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(prior);
+      await beginDailyCron(db,env,now);
+      const delivered = [];
+      const queue = [];
+      const fetcher = sourceTransport(db,delivered);
+      if (split) {
+        const parent = await enqueue(db,{}, {kind:'plan',purpose:'daily',learnerId:learner},now);
+        await workerDelivery(db,env,parent.id,fetcher,queue);
+        await workerDelivery(db,env,parent.id,fetcher,queue);
+        const root = await readJob(db,parent.id);
+        assert.equal(root.status,'cancelled');
+        assert.equal(root.error,null);
+        assert.deepEqual(new Set(JSON.parse(root.outcome).subjectIds),new Set([subject,second]));
+        assert.equal(queue.length,2);
+        // Re-running the actual scheduler before the children are processed
+        // does not admit a second identity for either slot.
+        assert.deepEqual(await queueDaily(db,env,now),{subjects:0,failed:0});
+      } else {
+        for (const id of [subject,second])
+          assert.deepEqual(await queueDaily(db,env,now,[id]),{subjects:1,failed:0});
+        queue.push(...db.sqlite.prepare("SELECT id FROM ai_jobs WHERE status='queued' ORDER BY subject_id").all().map(row=>row.id));
+      }
+      for (const id of queue) {
+        await workerDelivery(db,env,id,fetcher);
+        await workerDelivery(db,env,id,fetcher);
+      }
+      await finishDailyCron(db,now,false);
+      await reconcileDailyCron(db,now);
+      assert.deepEqual(db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(prior),historical);
+      const journal = db.sqlite.prepare('SELECT status,outcome FROM daily_cron_runs').get();
+      assert.equal(journal.status,'verified');
+      assert.deepEqual(JSON.parse(journal.outcome).subjects.map(({subjectId,status})=>({subjectId,status})),[
+        {subjectId:subject,status:present?'assigned':'no_action'},
+        {subjectId:second,status:'assigned'},
+        {subjectId:excluded,status:'unchanged'},
+      ]);
+      const receipts = db.sqlite.prepare(`SELECT j.subject_id,j.assignment_protocol,j.language_plan,j.status,j.error,l.payload
+        FROM ai_jobs j LEFT JOIN learning_lessons l ON l.origin_job_id=j.id WHERE j.subject_id IS NOT NULL AND j.learning_day=?
+        ORDER BY j.subject_id`).all('2026-03-29');
+      assert.equal(receipts.length,2);
+      assert.ok(receipts.every(row=>row.assignment_protocol===Number(goal)));
+      assert.equal(receipts[0].status,present?'succeeded':'cancelled');
+      assert.equal(receipts[1].status,'succeeded',receipts[1].error);
+      assert.deepEqual(delivered.sort(),(present?[subject,second]:[second]).sort());
+      const gaps = db.sqlite.prepare('SELECT subject_id,question FROM knowledge_gaps ORDER BY subject_id').all();
+      assert.equal(gaps.length,present?0:1);
+      if (!present) assert.equal(gaps[0].subject_id,subject);
+      return {receipts,gaps};
+    }
+    assert.deepEqual(await run(true),await run(false));
+  });
+}
+
+test('W1 Workerd D1 splits a scheduled group and dispatches a six-source lesson', async t=>{
+  const {Miniflare} = await import('miniflare');
+  const at = new Date();
+  const local = setup(t,{knowledge:true});
+  local.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+  for (let i=1;i<6;i++) addSource(local,subject,i,{notes:9});
+  const snapshot = await createBackup(local,learner,at);
+  const mf = new Miniflare({modules:true,script:'export default {fetch:()=>new Response()}',
+    d1Databases:{DB:'synthetic-w1'},compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat']});
+  t.after(()=>mf.dispose());
+  const db = await mf.getD1Database('DB');
+  const definitions = local.sqlite.prepare(`SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL
+    ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,rowid`).all();
+  await db.batch(definitions.map(row=>db.prepare(row.sql)));
+  await db.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo','owner@example.test','learner','active',1)")
+    .bind(learner).run();
+  await db.batch(buildRestoreSql(snapshot).split('\n').filter(Boolean).map(sql=>db.prepare(sql)));
+  await db.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").bind(subject).run();
+  const parent = await enqueue(db,{}, {kind:'plan',purpose:'daily',learnerId:learner},at);
+  const started = performance.now();
+  const delivered=[];
+  const queue=[];
+  const fetcher=sourceTransport(db,delivered,(frozen,schema,refs)=>{
+    assert.equal(frozen.knowledge.notes.length,6);
+    assert.equal(refs.length,6);
+    assert.ok(Buffer.byteLength(JSON.stringify(frozen.knowledge))<=4096);
+  });
+  await workerDelivery(db,{},parent.id,fetcher,queue);
+  assert.equal(queue.length,1);
+  await workerDelivery(db,{},queue[0],fetcher);
+  const elapsed = performance.now()-started;
+  await workerDelivery(db,{},queue[0],fetcher);
+  const current=await readJob(db,queue[0]);
+  assert.equal(current.status,'succeeded',current.error);
+  assert.deepEqual(delivered,[subject]);
+  const stored = await db.prepare("SELECT json_array_length(payload,'$.sources') count FROM learning_lessons WHERE origin_job_id=?")
+    .bind(queue[0]).first();
+  assert.equal(stored.count,6);
+  t.diagnostic(`Workerd D1 group split plus full six-source dispatch: ${elapsed.toFixed(1)} ms wall clock with fake provider`);
+
+  await db.prepare("UPDATE subjects SET source_scope='supplemental' WHERE id=?").bind(subject).run();
+  const audioJob = await enqueue(db,{}, {kind:'plan',purpose:'request',subjectId:subject,learnerId:learner},at);
+  const leaseHash='fixture-workerd-lease-hash';
+  await db.prepare(`UPDATE ai_jobs SET status='leased',lease_token_sha256=?,lease_expires_at='2099-01-01',
+    context_snapshot='{"contract":"plan-context/1","speechSourceVersion":1}' WHERE id=?`).bind(leaseHash,audioJob.id).run();
+  let speechTransportCalls = 0;
+  const line = {speaker:'a',text:'Guten Tag'};
+  const reservation = () => speech({lang:'de-DE',rate:1,lines:[line]},line,OPENAI_REALTIME_VOICE_PREFIX+'marin','synthetic',
+    async()=>{speechTransportCalls++;return new Response(null,{status:503});},AbortSignal.timeout(1000),
+    {path:'/fixture',variant:'f'},db,audioJob.id,12,leaseHash);
+  await assert.rejects(reservation(),error=>error.diagnostic?.code==='realtime_speech_failed');
+  assert.equal(speechTransportCalls,1);
+  await db.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").bind(subject).run();
+  await assert.rejects(reservation(),error=>error.diagnostic?.code==='speech_job_limit');
+  assert.equal(speechTransportCalls,1);
+  const counted = await db.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').bind(audioJob.id).first();
+  assert.equal(counted.speech_calls,1);
+  assert.equal((await db.prepare('SELECT sum(openai_calls) n FROM ai_speech_calls').first()).n,1);
 });

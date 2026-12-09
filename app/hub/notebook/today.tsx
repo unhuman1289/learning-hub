@@ -57,9 +57,9 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
     </RouteLink>;
   return <section aria-labelledby="notebook-today" className="lh-folio-work">
       <h2 id="notebook-today" className="sr-only">Bài cần học</h2>
-      {(book.setup || subject.status === "paused" || writing || !tasks.length) &&
+      {(book.setup || subject.status === "paused" || writing || book.sourceHold || !tasks.length) &&
         <p role="status" className="lh-empty flex items-center gap-2">
-          {book.setupState === "pending" ? <><SketchIcon name="hourglass" size={20} />Đang chuẩn bị bài đầu tiên.</>
+          {book.sourceHold ? book.sourceHold + "." : book.setupState === "pending" ? <><SketchIcon name="hourglass" size={20} />Đang chuẩn bị bài đầu tiên.</>
             : writing ? <><SketchIcon name="hourglass" size={20} />Bài hôm nay đang được soạn.</>
             : book.setup ? "Chưa lưu được bài đầu tiên."
             : subject.status === "paused" ? "Sổ đang tạm dừng." : "Hôm nay không có bài cần mở."}
@@ -104,7 +104,7 @@ export function NotebookRequests({ subject, book, plan, slow, canRequestDaily, d
   const sharedRequest = bySkill || canRequestDaily || dailyRequestBlocked;
   return <>
     {sharedRequest && <NotebookPlanRequest subjectId={subject.id} plan={plan} language={bySkill} slow={slow} blocked={dailyRequestBlocked} onSaved={onPlan} />}
-    {book.adaptive ? <AdaptiveRequests initial={requests} subjectId={subject.id} learner={null} go={go} onSaved={refresh} personalOnly={sharedRequest && !goalWriter} />
+    {book.adaptive ? <AdaptiveRequests initial={requests} subjectId={subject.id} sourceScope={subject.sourceScope} learner={null} go={go} onSaved={refresh} personalOnly={sharedRequest && !goalWriter} />
       : !sharedRequest && !book.lessons.length &&
         <NewLessonRequest initial={requests} subjectId={subject.id} onOpen={id => { void refresh(); go({ view: "lesson", id }); }} />}
   </>;

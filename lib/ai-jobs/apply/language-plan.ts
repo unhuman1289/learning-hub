@@ -141,6 +141,10 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       continue;
     }
     const id = await stableId('la_',job.id,entry.skill);
+    if (subject.sourceScope === 'notebook' && entry.skill !== 'read') {
+      issue(path,'notebook_sources','Lượt này chỉ soạn bài có nguồn gắn với sổ.');
+      continue;
+    }
     if (entry.type === 'call') {
       if (!language.speakingLocale || entry.scenario.locale !== language.speakingLocale || containsUnsafeScenario(entry)) {
         issue(path,'language_scenario','Kịch bản hoặc ngôn ngữ không phù hợp với sổ.');

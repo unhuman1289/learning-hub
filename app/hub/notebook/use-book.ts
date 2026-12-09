@@ -13,6 +13,7 @@ import { useLiveRefresh } from "../use-live-refresh";
 export type BookLessons = {
   lessons: NotebookLessonRow[]; nextOffset: number | null; adaptive: boolean; day: string;
   nightly: Awaited<ReturnType<typeof readDailyNotebookPlan>>; initial: { status: string } | null; setup: boolean; setupState: 'pending' | 'error' | null;
+  sourceHold?: string | null;
   week?: { assigned: number; completed: number } | null;
   speakingNotebook?:boolean;
   speakingAvailable?:boolean;
@@ -173,8 +174,8 @@ export function useBook(subjectId: string, learner: string | null) {
   },[polling,isLanguage,learningDay,nextCutoff,subjectUrl,refresh]);
 
   useLiveRefresh(async () => {
-    const status = await apiJson<Pick<BookLessons, "initial" | "nightly" | "setup" | "setupState">>(subjectUrl + "/lessons?view=status" + params);
-    if (status.setup !== book?.setup || status.setupState !== book?.setupState ||
+    const status = await apiJson<Pick<BookLessons, "initial" | "nightly" | "setup" | "setupState" | "sourceHold">>(subjectUrl + "/lessons?view=status" + params);
+    if (status.setup !== book?.setup || status.setupState !== book?.setupState || status.sourceHold !== book?.sourceHold ||
         status.initial?.status !== book?.initial?.status || status.nightly?.status !== book?.nightly?.status) await refresh();
   },book?.setupState === "pending" || (!canPoll && isPending(book?.nightly?.status)),5000);
 

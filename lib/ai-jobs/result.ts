@@ -2,7 +2,7 @@ import { isClassifiedOpening } from '../subjects/intent.ts';
 import { latestPendingAttemptSql } from './assessment-status.ts';
 import { berlinDay } from '../daily-policy.ts';
 import {checkCoverage} from '../roadmap/coverage.ts';
-import {assertJobKnowledgeScope, JobKnowledgeChanged, jobKnowledgeAllowedSql, jobGapStatements} from '../knowledge/service.ts';
+import {assertJobKnowledgeScope, JobKnowledgeChanged, jobKnowledgeAllowedSql, planSourcesAllowedSql, jobGapStatements} from '../knowledge/service.ts';
 import { estimateCost } from './cost.ts';
 import { planResult, assessResult, type PlanContext, type AssessContext } from '../contracts/ai-common.ts';
 import type { Job } from './context/common.ts';
@@ -181,7 +181,7 @@ export async function applyResult(
     }
     const insert = db.prepare(`INSERT OR IGNORE INTO prepared_daily_plans(job_id,result,result_hash,created_at)
       SELECT id,?,?,? FROM ai_jobs WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>?
-        AND apply_token IS NULL AND ${jobKnowledgeAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql}`)
+        AND apply_token IS NULL AND ${planSourcesAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql}`)
       .bind(JSON.stringify(input), hash, now.toISOString(), id, job.lease_token_sha256, now.toISOString(), now.toISOString(),
         ...dailyGuard.bindings, ...listenGuard.bindings);
     let saved;
@@ -247,10 +247,10 @@ export async function applyResult(
   const guardDailyClaim = checkDailyContext || validNoop;
   const claim = internalPreparedJob
     ? db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND expires_at>? AND apply_token IS NULL
-        AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?) AND ${jobKnowledgeAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql}`)
+        AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?) AND ${planSourcesAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql}`)
       .bind(token, id, now.toISOString(), hash, ...dailyGuard.bindings, ...listenGuard.bindings)
     : db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>? AND apply_token IS NULL
-        AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id) AND ${jobKnowledgeAllowedSql}
+        AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id) AND ${job.kind==='plan' ? planSourcesAllowedSql : jobKnowledgeAllowedSql}
         ${guardDailyClaim ? 'AND ' + dailyGuard.sql : ''} AND ${listenGuard.sql}`)
       .bind(token, id, job.lease_token_sha256, now.toISOString(), now.toISOString(), ...(guardDailyClaim ? dailyGuard.bindings : []), ...listenGuard.bindings);
   let outcomeSql: string, outcomeParams: unknown[];

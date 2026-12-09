@@ -1,3 +1,8 @@
+import { LegacyDailySourceSplit, splitLegacyDaily } from './legacy-daily-sources.ts';
+import type { QueueBindings } from './queue.ts';
+import { notebookSourceJobSql, NotebookSourceHold } from './source-authority.ts';
+import { holdNotebookPlan } from './source-hold.ts';
+import { sourceScopeCapability } from '../subjects/source-scope.ts';
 import type { TtsVoices } from '../contracts/lesson-package-v3.ts';
 import { goalAssignmentCapability, type VerifiedGoalListenGrant } from '../contracts/goal-assignment.ts';
 import { languageJourneyCapability, languageScenarioCapability, languagePlanCapability } from '../contracts/language-plan.ts';
@@ -49,15 +54,20 @@ export async function maintainJobs(db: EvidenceDb, now = new Date()) {
       .bind(stamp, new Date(now.getTime() - 15 * 60000).toISOString()),
   ]);
 }
+type LeaseReceipt = {
+  jobId: string; adaptive?: boolean; kind: Job['kind']; purpose: string; trigger: string;
+  leaseToken: string; leaseExpiresAt: string | null; contextUrl: string;
+};
+
 export async function leaseJobs(
   db: EvidenceDb,
   client: AutomationClient,
   input: { kinds: string[]; subjectIds?: string[]; excludeSubjectIds?: string[]; jobId?: string; textOnly?: boolean; purposes?: string[]; triggers?: string[]; max: number; runner: { name: string; version: string; model: string }; capabilities?: string[]; ttsVoices?: TtsVoices },
   environment: string,
   now = new Date(),
-  bindings: GoalListenBindings & { LANGUAGE_RECALL_PAUSED?: string } = {},
-  internal: { goalListenGrant?: VerifiedGoalListenGrant } = {},
-) {
+  bindings: GoalListenBindings & QueueBindings & { LANGUAGE_RECALL_PAUSED?: string } = {},
+  internal: { goalListenGrant?: VerifiedGoalListenGrant; retrySourceHold?: boolean } = {},
+): Promise<LeaseReceipt[]> {
   if(input.subjectIds && !input.subjectIds.length) return [];
   await maintainJobs(db, now);
   const kinds = input.kinds.filter((k) => client.scopes.includes(k === 'plan' ? 'jobs:plan' : 'jobs:assess'));
@@ -73,6 +83,7 @@ export async function leaseJobs(
   const supportsLanguagePlan = input.capabilities?.includes(languagePlanCapability) ?? false;
   const supportsLanguageJourney = input.capabilities?.includes(languageJourneyCapability) ?? false;
   const supportsLanguageScenario = input.capabilities?.includes(languageScenarioCapability) ?? false;
+  const supportsSourceScope = input.capabilities?.includes(sourceScopeCapability) ?? false;
   const vision = input.capabilities?.includes('vision') && client.scopes.includes('attachments:read') ? 1 : 0;
   const packageFilter = input.capabilities?.includes('lesson-v3') ? '' : `
     AND kind<>'plan'
@@ -95,6 +106,7 @@ export async function leaseJobs(
             WHEN ${classifiedOpeningSql('ai_jobs')} THEN json_set(?,'$.notebookIntentProtocol',2)
             WHEN language_plan=1 THEN json_patch(json_set(?,'$.languagePlanProtocol',1),
               CASE WHEN journey_version=1 THEN json_object('languageJourneyProtocol',1) ELSE '{}' END) ELSE ? END,updated_at=? WHERE id=(SELECT id FROM ai_jobs WHERE status='queued' AND kind IN (${placeholders(kinds)}) AND purpose IN (${placeholders(purposes)}) AND trigger IN (${placeholders(triggers)}) AND expires_at>? AND needs_vision<=? AND (adaptive=0 OR (kind='plan' AND ?=1) OR (kind='assess' AND purpose='submission' AND ?=1) OR (kind='assess' AND purpose='recheck' AND ?=1)) AND NOT (purpose='request' AND trigger='deferred' AND learning_day>=? AND created_at=updated_at AND EXISTS (SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id AND r.kind='extra_practice')) ${client.learnerIds ? 'AND learner_id IN (SELECT value FROM json_each(?))' : ''} ${input.subjectIds ? 'AND subject_id IN (' + placeholders(input.subjectIds) + ')' : ''} ${input.textOnly ? `AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.learner_id=ai_jobs.learner_id AND a.attachment_ids<>'[]' AND (a.submission_id=ai_jobs.ref_id OR a.id=(SELECT attempt_id FROM disputes WHERE id=ai_jobs.ref_id AND learner_id=ai_jobs.learner_id)))` : ''} ${input.jobId ? 'AND id=?' : ''} ${input.excludeSubjectIds?.length ? 'AND (subject_id IS NULL OR subject_id NOT IN (SELECT value FROM json_each(?)))' : ''} ${packageFilter}
+          ${supportsSourceScope || !kinds.includes('plan') ? '' : `AND NOT ${notebookSourceJobSql('ai_jobs')}`}
           AND (language_plan=0 OR ?=1) AND (journey_version=0 OR ?=1)
           AND (assignment_protocol=0 OR (?=1 AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
             WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND u.status='active'
@@ -138,6 +150,13 @@ export async function leaseJobs(
         ? await buildPlanContext(db, job, environment, roadmapV2, tts, supportsLanguageScenario, bindings,
           bindings.LANGUAGE_RECALL_PAUSED !== 'true', supportsGoalAssignment && !input.textOnly ? internal.goalListenGrant : undefined)
         : await buildAssessContext(db, job, environment, now);
+      // Scope may have changed between the atomic lease and context construction.
+      if (!supportsSourceScope && 'ownedSourceIds' in context) {
+        await db.prepare(`UPDATE ai_jobs SET status='queued',lease_count=lease_count-1,lease_token_sha256=NULL,lease_expires_at=NULL
+          WHERE id=? AND status='leased' AND lease_token_sha256=? AND apply_token IS NULL`)
+          .bind(job.id,job.lease_token_sha256).run();
+        break;
+      }
       if (job.assignment_protocol === 1 && (!('goalAssignment' in context) || !context.goalAssignment || context.subjects.length !== 1)) {
         await failLeasedJob(db, job, false, now, 'Sổ không còn đủ điều kiện soạn bài.');
         continue;
@@ -166,6 +185,16 @@ export async function leaseJobs(
         contextUrl: `/api/automation/v2/jobs/${job.id}/context`,
       });
     } catch (error) {
+      if (error instanceof LegacyDailySourceSplit) {
+        if (!await splitLegacyDaily(db,bindings,job,now,hash)) break;
+        continue;
+      }
+      if (error instanceof NotebookSourceHold) {
+        const held = await holdNotebookPlan(db,job,error,now);
+        if (!held && internal.retrySourceHold !== false)
+          jobs.push(...await leaseJobs(db,client,{...input,jobId:job.id,max:1},environment,now,bindings,{...internal,retrySourceHold:false}));
+        continue;
+      }
       if (error instanceof AmbiguousRubricError) {
         await failLeasedJob(db, job, false, now, error.message);
         continue;

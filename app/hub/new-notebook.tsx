@@ -1,5 +1,7 @@
 "use client";
 
+import { detectNotebookOnly, type SourceScope } from '../../lib/subjects/source-scope';
+import { SourceScopeField } from './source-scope-field';
 import { useRef, useState } from "react";
 import { learningTracks } from "../../lib/daily-policy";
 import { coverTitle, trackInfo } from "./model";
@@ -23,6 +25,8 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
   const selectedTrack = prepared.find(track => track === legacyTrack) ?? prepared[0];
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
+  const [choice, setChoice] = useState<SourceScope>();
+  const sourceScope = choice ?? (!usePrepared && detectNotebookOnly(goal) ? 'notebook' : 'supplemental');
   const [busy, setBusy] = useState(false);
   const creating = useRef(false);
   const [error, setError] = useState("");
@@ -41,8 +45,8 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
     setBusy(true);
     setError("");
     const input: NewSubject = usePrepared
-      ? { legacyTrack: selectedTrack }
-      : { title: title.trim(), goal: goal.trim() };
+      ? { legacyTrack: selectedTrack, sourceScope: choice }
+      : { title: title.trim(), goal: goal.trim(), sourceScope: choice };
     try {
       const created = await shelf.create(input);
       onCreated(created);
@@ -77,6 +81,7 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
             </label>
           </div>
         )}
+        <SourceScopeField value={sourceScope} onChange={setChoice} disabled={busy} />
         {error && <p role="alert" className="rounded-md bg-rose-soft px-3 py-2 text-sm leading-6 text-accent-hover">{error}</p>}
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
           {prepared.length > 0 && (

@@ -1,5 +1,7 @@
 import type {AssessContext, AssessResult} from '../../contracts/ai-common.ts';
+import {goalLanguageCriteria} from '../../contracts/goal-assignment.ts';
 import {ambiguousCriteria, criterionIdentity} from '../../lesson-v2/rubric.ts';
+import {hasLanguageExpression} from '../goal-language-evidence.ts';
 
 type Grade = AssessResult['grades'][number];
 type Attempt = AssessContext['attempts'][number];
@@ -28,6 +30,14 @@ export function matchRubricScores(g: Grade, a: Attempt) {
     matches.push({score: {...score, criterion: expected.criterion}, max: expected.points});
   }
   return matches;
+}
+
+export function storedRubricScores(grade: Grade, attempt: Attempt, writingAnswer?: string) {
+  const expression = writingAnswer !== undefined && hasLanguageExpression(writingAnswer);
+  return matchRubricScores(grade, attempt)!.map(({score}) =>
+    expression && score.criterion === goalLanguageCriteria.write && score.points > 0
+      ? {...score, languageExpression: true}
+      : score);
 }
 
 /** The same rubric checks for saved submissions, rechecks and synthetic calibration. */

@@ -53,7 +53,7 @@ const readySpeaking = {
   SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'5',
 };
 
-function setup(t, locale = 'de-DE', through = '0051') {
+function setup(t, locale = 'de-DE', through = '0054') {
   const db = memoryDb({through});
   t.after(()=>db.sqlite.close());
   db.sqlite.exec(`CREATE TRIGGER fixture_baseline_language_queue AFTER INSERT ON ai_jobs
@@ -268,7 +268,7 @@ test('rollback pauses new recall leases and drains saved preparations on a fresh
   const capabilities={...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices};
   const restore=async (source,at)=>{
     const snapshot=await createBackup(source,learner,at,'synthetic-rollback');
-    const fresh=memoryDb({through:'0051'});
+    const fresh=memoryDb({through:'0054'});
     t.after(()=>fresh.sqlite.close());
     // Account identities live outside the learning-data backup.
     fresh.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").run(learner);
@@ -688,7 +688,7 @@ for (const [locale, failure, expectedSpeech, succeeds] of [
   ['de-DE','stale context',6,false],
   ['de-DE','invalid retained text',6,false],
 ]) test(`standalone audio isolation (${locale}, ${failure})`,async t=>{
-  const db=setup(t,locale,'0052');
+  const db=setup(t,locale,'0054');
   t.mock.timers.enable({apis:['Date'],now});
   db.setSqlClock(now);
   const objects=new Map();
@@ -1184,3 +1184,49 @@ test('a prior Worker cannot lease a new language job and an empty selection reco
   assert.equal(saved.outcome.languagePlan.lanes.filter(lane=>lane.status==='not_selected').length,3);
   assert.equal(saved.outcome.languagePlan.lanes.filter(lane=>lane.status==='ineligible').length,1);
 });
+
+for (const change of ['notebook scope','active version','owned link']) {
+  test(`v1 daily Realtime has zero Speech reservations when ${change} changes after generation`,async t=>{
+    const db = setup(t);
+    t.mock.timers.enable({apis:['Date'],now});
+    db.setSqlClock(now);
+    const env = {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',
+      OPENAI_REALTIME_TTS_SUBJECT_IDS:subject,UPLOADS:{head:async()=>null}};
+    await queueDaily(db,env,now);
+    const {id} = db.sqlite.prepare('SELECT id FROM ai_jobs WHERE subject_id=?').get(subject);
+    let injected = false;
+    const batch = db.batch;
+    t.mock.method(db,'batch',statements=>{
+      if (!injected && statements[0]?.sql.includes('UPDATE ai_jobs SET speech_calls=')) {
+        injected = true;
+        if (change==='notebook scope') db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+        else if (change==='active version') db.sqlite.exec(`UPDATE knowledge_versions SET status='superseded' WHERE seq=1;
+          INSERT INTO knowledge_versions(seq,id,status,parent_seq,created_by,reason,created_at)
+          VALUES(2,'synthetic-v2','active',1,'fixture','updated corpus','t')`);
+        else db.sqlite.exec("UPDATE knowledge_links SET removed_seq=1 WHERE note_id='library-note'");
+      }
+      return batch(statements);
+    });
+    let textCalls = 0;
+    let speechCalls = 0;
+    await consumeOpenAi({messages:[{body:{jobId:id},ack:()=>{},retry:()=>{}}]},env,()=>'Synthetic',
+      async url=>{
+        if (url!=='https://api.openai.com/v1/responses') {
+          speechCalls++;
+          return new Response(null,{status:503});
+        }
+        textCalls++;
+        const context = JSON.parse((await readJob(db,id)).context_snapshot);
+        assert.equal(context.languagePlan.protocol,1);
+        assert.deepEqual(context.languagePlan.readingSources.map(source=>source.id),['library-source']);
+        return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',
+          text:JSON.stringify(result(context,[reading(),listening()]))}]}]});
+      });
+    assert.equal(injected,true);
+    assert.ok(textCalls>0);
+    assert.equal(speechCalls,0);
+    assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(id).speech_calls,0);
+    assert.equal(db.sqlite.prepare('SELECT coalesce(sum(openai_calls),0) n FROM ai_speech_calls').get().n,0);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM language_assignments WHERE job_id=?').get(id).n,0);
+  });
+}

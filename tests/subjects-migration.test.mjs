@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
-import { legacyTrackDefaults, insertSubjectSql, listSubjectsSql, newSubjectId, DEFAULT_LIMITS } from '../lib/subjects/sql.ts';
+import { legacyTrackDefaults, listSubjectsSql, newSubjectId, DEFAULT_LIMITS } from '../lib/subjects/sql.ts';
 import { memoryDb } from './d1-adapter.mjs';
 
 const migrations = readdirSync(new URL('../drizzle/', import.meta.url)).filter((f) => f.endsWith('.sql')).sort();
+const frozenInsertSubjectSql = `INSERT INTO subjects
+  (id,learner_id,title,template,sensitivity,goal,level,curriculum,limits,weight,status,ai_enabled,legacy_track,created_by,created_at,updated_at)
+  VALUES(?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)`;
 const read = (file) => readFileSync(new URL('../drizzle/' + file, import.meta.url), 'utf8');
 
 function databaseBefore0007() {
@@ -55,7 +58,7 @@ test('0007 creates one notebook per (learner, legacy track) and leaves lessons u
 test('0007 constraints reject invalid notebooks, skills, guardians and requests', () => {
   const db = memoryDb({ through: "0025" }).sqlite;
   const now = '2026-10-12T10:00:00.000Z';
-  const insert = (id, learner, title, template = 'skill') => db.prepare(insertSubjectSql).run(id, learner, title, template, 'normal', '', '', '', JSON.stringify(DEFAULT_LIMITS), 3, 'setup', null, learner, now, now);
+  const insert = (id, learner, title, template = 'skill') => db.prepare(frozenInsertSubjectSql).run(id, learner, title, template, 'normal', '', '', '', JSON.stringify(DEFAULT_LIMITS), 3, 'setup', null, learner, now, now);
   insert('sub_a', 'ech', 'Toán 7');
   assert.throws(() => insert('sub_b', 'ech', 'Toán 7'), /UNIQUE/);
   insert('sub_c', 'vu', 'Toán 7');
@@ -90,7 +93,7 @@ test('backups carry the new tables and older format-3 snapshots still restore', 
     { tutor_self: null, tutor_call: null });
   copy.prepare("UPDATE learner_settings SET tutor_self='con', tutor_call='bố Thạch' WHERE user_id='vu'").run();
   const now = 't';
-  copy.prepare(insertSubjectSql).run('sub_x', 'vu', 'Deutsch B2', 'skill', 'normal', 'B2', 'A2', '', JSON.stringify(DEFAULT_LIMITS), 3, 'active', null, 'vu', now, now);
+  copy.prepare(frozenInsertSubjectSql).run('sub_x', 'vu', 'Deutsch B2', 'skill', 'normal', 'B2', 'A2', '', JSON.stringify(DEFAULT_LIMITS), 3, 'active', null, 'vu', now, now);
   copy.prepare("INSERT INTO guardians VALUES('vu','ech','admin',?)").run(now);
   const tables = {};
   for (const table of ['learning_workspace', 'learning_lessons', 'learning_slots', 'learning_runs', 'runs', 'legacy_run_items', 'automation_runs', 'run_targets', 'run_items', 'run_events', 'backup_events', 'study_time', 'learner_settings', 'guardians', 'subjects', 'skills', 'learner_requests']) {

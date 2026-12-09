@@ -1,3 +1,4 @@
+import { sourceScopeCapability } from '../../../../../lib/subjects/source-scope';
 import { assertJobKnowledgeScope } from '../../../../../lib/knowledge/service';
 import { languageJourneyCapability, languageScenarioCapability, languagePlanCapability } from '../../../../../lib/contracts/language-plan';
 import { goalAssignmentCapability } from '../../../../../lib/contracts/goal-assignment';
@@ -41,7 +42,7 @@ const leaseBody = z
     max: z.number().int().min(1).max(5),
     runner: z.object({ name: z.string().min(1).max(80), version: z.string().max(80), model: z.string().max(120) }).strict(),
     capabilities: z
-      .array(z.enum(['vision', 'adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, 'tts']))
+      .array(z.enum(['vision', 'adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, sourceScopeCapability, 'tts']))
       .max(9)
       .optional(),
     ttsVoices: ttsVoices.optional(),

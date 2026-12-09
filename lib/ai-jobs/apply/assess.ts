@@ -8,7 +8,8 @@ import {roadmapProgressWrite} from '../../roadmap/progress.ts';
 import { prepareJobStates } from '../../learner-model/job-state.ts';
 import type { ValidationIssue } from './plan.ts';
 import { checkGradeEvidence } from './evidence.ts';
-import { matchRubricScores, rubricIssues } from './rubric.ts';
+import { storedRubricScores, rubricIssues } from './rubric.ts';
+import { goalWriteItems } from '../goal-language-evidence.ts';
 import { latestPendingAttemptSql, mustUseLatestAssessmentSql } from '../assessment-status.ts';
 import { promptHash } from '../../lesson-v2/store.ts';
 export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessContext, result: AssessResult, token: string, now: Date) {
@@ -28,6 +29,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     .bind(job.id, job.learner_id, job.ref_id, context.lesson.lessonId)
     .first<{ payload: string; legacy_adopted: number }>();
   const appended = JSON.parse(original!.payload), checkIds = new Set<string>();
+  const writeItems = await goalWriteItems(db, job.learner_id, context.subject.subjectId, context.lesson.lessonId);
   const latestOnly = !!original!.legacy_adopted;
   const liveAnswers = new Map<string, string>();
   let changed = false;
@@ -121,7 +123,8 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
           job.id,
           solutionSeen ? 'incorrect' : g.result,
           solutionSeen ? 0 : g.score,
-          JSON.stringify(solutionSeen || !g.rubricScores.length ? [] : matchRubricScores(g, a)!.map(({score}) => score)),
+          JSON.stringify(solutionSeen || !g.rubricScores.length ? [] :
+            storedRubricScores(g, a, writeItems.has(a.itemId) ? answer : undefined)),
           solutionSeen ? 'Đã xem lời giải. ' + evidence.feedback : evidence.feedback,
           g.correction,
           JSON.stringify(solutionSeen ? [] : evidence.errors),

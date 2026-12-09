@@ -1,3 +1,4 @@
+import { isSourceScope, type SourceScope } from './source-scope.ts';
 import { itemKindsInput } from './item-kinds.ts';
 import {frameworkInput} from '../roadmap/frameworks.ts';
 import type { z } from 'zod/v4';
@@ -8,13 +9,18 @@ import { DEFAULT_LIMITS, legacyTrackDefaults, type SubjectLimits, type SubjectSe
 /** Fields a learner, guardian or admin may set. The initial plan may fill missing notebook details. */
 export type SubjectInput = {
   title: string; template: SubjectTemplate; sensitivity: SubjectSensitivity; goal: string; level: string;
-  curriculum: string; limits: SubjectLimits; weight: number; legacyTrack?: LearningTrack;
+  curriculum: string; limits: SubjectLimits; weight: number; legacyTrack?: LearningTrack; sourceScope?: SourceScope;
 };
 export type SubjectPatch = Partial<SubjectInput & { status: SubjectStatus; aiEnabled: boolean; instructions: string; framework:z.infer<typeof frameworkInput> }> & { revision: number };
 
 const templates = new Set(['skill', 'reading']);
 const sensitivities = new Set(['normal', 'clinical', 'child_dev']);
 const statuses = new Set(['setup', 'active', 'paused', 'archived']);
+
+export function parseSourceScope(value: unknown) {
+  if (!isSourceScope(value)) throw new ApiError(400, 'Phạm vi tài liệu không hợp lệ.');
+  return value;
+}
 
 const bad = (message: string) => new ApiError(400, message);
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -64,6 +70,7 @@ export function parseSubjectInput(body: unknown): SubjectInput {
   if (!templates.has(template as string)) throw bad('Khuôn bài phải là skill hoặc reading.');
   if (!sensitivities.has(sensitivity as string)) throw bad('Mức nhạy cảm không hợp lệ.');
   return {
+    ...(body.sourceScope === undefined ? {} : { sourceScope: parseSourceScope(body.sourceScope) }),
     title: text(body.title, 'Tên sổ', 80, 1),
     template: template as SubjectTemplate,
     sensitivity: sensitivity as SubjectSensitivity,
@@ -75,7 +82,7 @@ export function parseSubjectInput(body: unknown): SubjectInput {
   };
 }
 
-const patchable = new Set(['title', 'template', 'sensitivity', 'goal', 'level', 'curriculum', 'instructions', 'limits', 'weight', 'status', 'aiEnabled', 'revision','framework']);
+const patchable = new Set(['title', 'template', 'sensitivity', 'goal', 'level', 'curriculum', 'instructions', 'limits', 'weight', 'status', 'aiEnabled', 'revision','framework','sourceScope']);
 
 export function parseSubjectPatch(body: unknown): SubjectPatch {
   if (!isRecord(body)) throw bad('Dữ liệu sổ không hợp lệ.');
@@ -85,6 +92,7 @@ export function parseSubjectPatch(body: unknown): SubjectPatch {
   if ('title' in body) patch.title = text(body.title, 'Tên sổ', 80, 1);
   if ('template' in body) { if (!templates.has(body.template as string)) throw bad('Khuôn bài phải là skill hoặc reading.'); patch.template = body.template as SubjectTemplate; }
   if ('sensitivity' in body) { if (!sensitivities.has(body.sensitivity as string)) throw bad('Mức nhạy cảm không hợp lệ.'); patch.sensitivity = body.sensitivity as SubjectSensitivity; }
+  if ('sourceScope' in body) patch.sourceScope = parseSourceScope(body.sourceScope);
   if ('goal' in body) patch.goal = text(body.goal, 'Mục tiêu', 2000);
   if ('level' in body) patch.level = text(body.level, 'Trình độ', 200);
   if ('curriculum' in body) patch.curriculum = text(body.curriculum, 'Chương trình', 500);

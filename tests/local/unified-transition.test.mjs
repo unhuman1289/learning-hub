@@ -53,7 +53,7 @@ const adminJobs=await import('../../app/api/admin/ai-jobs/route.ts');
 const notebookBook=await import('../../app/api/subjects/[id]/route.ts');
 hooks.deregister();
 
-const migration=readFileSync(new URL('../../drizzle/0052_goal_writer_boundaries.sql',import.meta.url),'utf8');
+const overlapMigrations=['0052_goal_writer_boundaries.sql','0053_speaking_self_declarations.sql','0054_source_scope.sql'];
 const scopes={id:'synthetic',scopes:['jobs:plan'],purposes:['daily','initial'],triggers:['scheduled','on_demand']};
 const runner={name:'synthetic',version:'1',model:'fixture'};
 const capabilities=['lesson-v3','roadmap-v2','adaptive-plan','language-plan-v1','goal-assignment-v1'];
@@ -68,8 +68,8 @@ test('reader rollout applies the documented migrations in order to the live sche
   const old=live.sqlite.prepare('SELECT * FROM learning_lessons').get();
   const runbook=readFileSync(new URL('../../docs/ops/GOAL-ASSIGNMENT.md',import.meta.url),'utf8');
   const step=runbook.split('\n').find(line=>line.startsWith('2. Để trống'));
-  const files=[...step.matchAll(/`(005[012]_[^`]+\.sql)`/g)].map(match=>match[1]);
-  assert.deepEqual(files,['0050_language_journeys.sql','0051_goal_assignment.sql','0052_goal_writer_boundaries.sql']);
+  const files=[...step.matchAll(/`(005[0-4]_[^`]+\.sql)`/g)].map(match=>match[1]);
+  assert.deepEqual(files,['0050_language_journeys.sql','0051_goal_assignment.sql',...overlapMigrations]);
   for(const file of files) live.sqlite.exec(readFileSync(new URL('../../drizzle/'+file,import.meta.url),'utf8'));
   assert.deepEqual(live.sqlite.prepare('SELECT * FROM learning_lessons').get(),old);
   assert.deepEqual(live.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
@@ -79,7 +79,7 @@ test('reader rollout applies the documented migrations in order to the live sche
 
 test('with switches empty the live and migrated schedules issue the same v1 job and lease context',async t=>{
   const target='sub_05400000000000000008';
-  for(const [schedule,through] of [[baseline.queueDaily,'0049'],[queueDaily,'0052']]) {
+  for(const [schedule,through] of [[baseline.queueDaily,'0049'],[queueDaily,'0054']]) {
     const db=memoryDb({through}); t.after(()=>db.sqlite.close()); seedHistorical(db);
     db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,learning_purpose,target_language,
       created_by,created_at,updated_at) VALUES(?,?,'Lịch thử trước thí điểm','skill','active',?,'language','de-DE',?,'t','t')`)
@@ -90,10 +90,10 @@ test('with switches empty the live and migrated schedules issue the same v1 job 
     db.sqlite.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,slot,skill,job_id,scenario,est_minutes,created_at)
       VALUES('la_05400000000000000009',?,?,'2026-03-28','primary','speak','job_05400000000000000009','{}',4,'t')`).run(learner,target);
     await schedule(db,{},now);
-    const fields=through==='0052' ? 'language_plan,journey_version,assignment_protocol' : 'language_plan,0 journey_version,0 assignment_protocol';
+    const fields=through==='0054' ? 'language_plan,journey_version,assignment_protocol' : 'language_plan,0 journey_version,0 assignment_protocol';
     const fresh=db.sqlite.prepare(`SELECT id,${fields},status FROM ai_jobs WHERE subject_id=? AND learning_day=?`).get(target,day);
     assert.deepEqual({...fresh,id:'new'},{id:'new',language_plan:1,journey_version:0,assignment_protocol:0,status:'queued'});
-    if(through==='0052') {
+    if(through==='0054') {
       const [lease]=await leaseJobs(db,scopes,{kinds:['plan'],jobId:fresh.id,max:1,runner,capabilities:capabilities.filter(value=>value!=='goal-assignment-v1')},'test',now);
       assert.equal(lease.jobId,fresh.id);
       assert.equal(JSON.parse((await readJob(db,fresh.id)).context_snapshot).languagePlan.protocol,1);
@@ -103,12 +103,15 @@ test('with switches empty the live and migrated schedules issue the same v1 job 
 
 test('a live recovery sweep overlapping an opening cannot take the goal identity after migration',async t=>{
   const db=memoryDb({through:'0051'}); t.after(()=>db.sqlite.close()); seedHistorical(db);
-  const oldRace=await create(db,'Lượt bị worker cũ giành',true);
+  // The historical 0051 opening intent cannot use the contemporary 0054 INSERT.
+  const oldRace={id:'sub_05400000000000000998'};
+  db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,goal,status,ai_enabled,created_by,created_at,updated_at,opening_brief,opening_protocol)
+    VALUES(?,?,'Lượt bị worker cũ giành','skill',?,'setup',0,?,'t','t',?,1)`).run(oldRace.id,learner,languageGoal,learner,languageGoal);
   await baseline.recoverInitialPlans(db,{},now);
   const [wrong]=rowFor(db,oldRace.id);
   assert.equal(wrong.assignment_protocol,0);
   assert.equal(wrong.status,'queued');
-  db.sqlite.exec(migration);
+  for(const file of overlapMigrations) db.sqlite.exec(readFileSync(new URL('../../drizzle/'+file,import.meta.url),'utf8'));
   assert.deepEqual(rowFor(db,oldRace.id),[{...wrong,status:'cancelled'}]);
   const fresh=await create(db,'Mở trong lúc hai Worker giao nhau',true);
   const oldBook=await create(db,'Mở theo hợp đồng cũ');

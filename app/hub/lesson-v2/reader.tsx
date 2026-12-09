@@ -300,7 +300,7 @@ function LessonNotes({ lesson, formatText }: { lesson: Lesson; formatText: (text
     {lesson.diagram && <pre className="overflow-x-auto whitespace-pre text-sm">{lesson.diagram}</pre>}
     {lesson.sources.map((source, index) => <p key={index} className="text-sm text-muted-paper">
       <a href={source.url} target="_blank" rel="noreferrer" className={pencilLink}>{source.title}</a>
-      <span className="block">{sourceReadLabel(source.readScope)} · {shortDay(source.retrievedAt)}</span>
+      <span className="block">{lesson.notebookSources ? "Tài liệu của sổ · " : ""}{sourceReadLabel(source.readScope)} · {shortDay(source.retrievedAt)}</span>
     </p>)}
   </div>;
 }

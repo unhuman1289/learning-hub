@@ -7,6 +7,9 @@ import { applyPreparedDaily, applyResult } from '../lib/ai-jobs/result.ts';
 import { processJob } from '../lib/ai/job.mjs';
 import { insertLessonV2, readLessonV2 } from '../lib/lesson-v2/store.ts';
 import { readLanguageCoverage } from '../lib/ai-jobs/language-coverage.ts';
+import { dueGoalRecall, dueLanguageRecall } from '../lib/ai-jobs/language-recall.ts';
+import { hasLanguageExpression } from '../lib/ai-jobs/goal-language-evidence.ts';
+import { recoverAssessmentHandoff } from '../lib/ai-jobs/assessment-recovery.ts';
 import { sha256Hex } from '../lib/hash.ts';
 import { audioVariant } from '../lib/audio/hash.mjs';
 import { recordListeningPlay, revealListening } from '../lib/lesson-v2/actions.ts';
@@ -26,7 +29,7 @@ import { createRequest, parseRequest } from '../lib/requests/service.ts';
 import { readDailyNotebookPlan, requestGoalDailyPlan } from '../lib/ai-jobs/request-daily-plan.ts';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
 import { createBackup } from '../lib/backup-store.ts';
-import { clinicFacts, day, domainGoal, job, languageGoal, libraryFacts, learner, lesson, now, openingResult, otherLearner, outcomes, readCriterion, seedDomainSource, seedHistorical, seedLibrarySource, seedUnpublishedSourceNotes, subject, writer } from './fixtures/unified-assignment.mjs';
+import { clinicFacts, day, domainGoal, job, languageGoal, libraryFacts, learner, lesson, now, openingResult, otherLearner, outcomes, readCriterion, seedDomainSource, seedHistorical, seedLibrarySource, seedUnpublishedSourceNotes, subject, writer, writeCriterion } from './fixtures/unified-assignment.mjs';
 
 for (const through of ['0049', '0050']) {
   test(`frozen ${through} daily API and stored draft survive local export and restore`, async t => {
@@ -191,13 +194,23 @@ test('today, cron and management share one goal slot and verify the actual saved
     VALUES(?,?,'Tên cũ của sổ thử','skill','active',?,'AI',1,'language','de-DE',?,'t','t')`).run(target,learner,languageGoal,learner);
   db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
     VALUES(?,?,?,'appointment','Đổi giờ hẹn','active','user','t','t')`).run(targetSkill,target,learner);
-  const env = {...writer,OPENAI_ENABLED:'true'};
+  // The writer flag selects entire profiles, not individual notebooks. Seed a
+  // second synthetic learner with an otherwise eligible legacy notebook and
+  // drive the same scheduler; a saved receipt for the pilot cannot opt it in.
+  const excludedSubject = 'sub_05400000000000000999';
+  db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,learning_purpose,target_language,created_by,created_at,updated_at)
+    VALUES(?,?,'Đối chứng thử','skill','active',?,'AI',1,'language','de-DE',?,'t','t')`).run(excludedSubject,otherLearner,languageGoal,otherLearner);
+  const env = {GOAL_ASSIGNMENT_WRITER: JSON.stringify({fromDay:day,learnerIds:[learner]}),OPENAI_ENABLED:'true'};
   const manualId = 'c0d0e0f0-0102-4030-8040-111213141516';
   await beginDailyCron(db,env,now);
   const [daily,manual] = await Promise.all([
     requestGoalDailyPlan(db,env,learner,target,now),createManualPlan(db,env,learner,manualId,target,now,true),queueDaily(db,env,now),
   ]);
   assert.equal(daily.id,manual.id);
+  const outside = db.sqlite.prepare(`SELECT assignment_protocol,language_plan FROM ai_jobs
+    WHERE learner_id=? AND subject_id=? AND learning_day=? AND kind='plan' AND purpose='daily'`)
+    .all(otherLearner,excludedSubject,day).map(row=>({...row}));
+  assert.deepEqual(outside,[{assignment_protocol:0,language_plan:1}]);
   const [lease] = await leaseJobs(db,client,{...leaseInput,jobId:daily.id},'test',now);
   const context = JSON.parse((await readJob(db,daily.id)).context_snapshot);
   assert.equal(context.goalAssignment.cutoffPolicy,'completion');
@@ -300,6 +313,209 @@ function readingResult(context, skill, label) {
   result.goalAssignment.scenario.output=lesson.output;
   return result;
 }
+
+test('W2 writing floor handles normalized symbols and short multilingual answers', () => {
+  const numeric = [
+    '1 000 kg', '1.000 kg', 'x²', 'x² + 2x = 3', '3x + 2y = 7', '2xy = 6', '18 km/h', '22㎏!',
+    'sin(x) = 0,5', '20 °C', '12 μg ⋅ 2 = 24 μg', '3 m/s² − 2 m/s² = 1 m/s²', 'kg × kg',
+    'x/y', 'x = 12 kg', '5 min', '72', 'Ja.', '12 µg', 'sqrt(4) = 2', '20 mph',
+    'Wh', '10 kWh', '1 MWh / 1 kWh', '10 KWH', '10 kwh', '90 mmHg', '90 MMHG', '95 kPa',
+    '95 KPA', '2 mAh', '20 kVA', '4 kNm', '5 kg·m/s²', '3 mg/kg/min', '10 KWH + ABS(-3) J',
+    '1.5 kcal/mol', '5000 BTU/h', '2 mEq/L', '100 MCG/ML', 'SIN(x) + TAN(y)', '10 ＫＷＨ', 'MWH/KWH', '1e3 KWH',
+    'kcal', 'mcg', '500 kcal', '100 mcg', 'KCAL', 'MCG', 'kcal / mcg', 'kcal mcg', 'ppm', 'Torr',
+  ];
+  const writing = [
+    '8 passt.', '10/12 passt mir gut.', 'Es sind 22 kg.', 'Danke!', 'Vielen Dank!', '好', '谢谢',
+    'Es dauert 5 min.', '12 kilograms', 'Tôi đến lúc 8 giờ.', 'Es geht.', 'ハ', '한', 'Na du!',
+    'Es sind 10 kWh.', 'Der Druck liegt bei 95 kPa.', '用电 10 KWH。', '8 ça va.', 'Was?',
+    'Sie', 'das', 'Das.', 'Das sind 500 kcal.', 'Es enthält 100 mcg.',
+  ];
+  for (const answer of numeric) assert.equal(hasLanguageExpression(answer), false, answer);
+  for (const answer of writing) assert.equal(hasLanguageExpression(answer), true, answer);
+});
+
+for (const [symbolicAnswer, germanAnswer] of [
+  ['kcal','Sie'], ['mcg','das'], ['10 kWh','8 passt.'],
+]) test(`W2 authoring, grades and recall distinguish "${symbolicAnswer}" from writing, legacy and domain`, async t => {
+  const db = memoryDb();
+  t.after(() => db.sqlite.close());
+  seedHistorical(db);
+  const target = 'sub_05400000000000000006';
+  const skills = Array.from({length:6}, (_, i) => 'sk_fixtureWriting' + (i + 1));
+  db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,created_by,created_at,updated_at)
+    VALUES(?,?,'Lịch thử viết','skill','active',?,'AI',1,?,'t','t')`).run(target,learner,languageGoal,learner);
+  for (const [i, skill] of skills.entries()) db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+    VALUES(?,?,?,?,'Xác nhận lịch','active','user','t','t')`).run(skill,target,learner,'writing-' + i);
+  const env = {...writer, OPENAI_ENABLED:'true', OPENAI_API_KEY:'synthetic-no-provider', AI_QUEUE:{send:async()=>{}}};
+  const {id} = await requestGoalDailyPlan(db,env,learner,target,now);
+  const [lease] = await leaseJobs(db,client,{...leaseInput,jobId:id},'test',now);
+  const context = JSON.parse((await readJob(db,id)).context_snapshot);
+  const result = laterResult(context,skills[0],'Lịch thử viết');
+  const authored = result.subjects[0].primaryLesson;
+  const mappings = result.goalAssignment.scenario.steps.flatMap(step => step.items);
+  for (const [i,item] of authored.items.entries()) {
+    item.skills = [skills[i]];
+    for (const criterion of item.rubric) criterion.skill = skills[i];
+    mappings[i].skill = skills[i];
+  }
+  authored.targetSkills = skills.slice(0, 5);
+  const apply = (body,dry=false) => applyResult(db,client,id,lease.leaseToken,body,dry,now);
+  const [number,german,chinese,zero,domain] = authored.items;
+  for (const solution of [symbolicAnswer,'1 000 kg','12 kg + 10 kg = 22 kg','x² + 2x = 3','1 MWh / 1 kWh','90 MMHG']) {
+    number.solution = solution;
+    const invalid = await apply(result,true);
+    assert.equal(invalid.status,422,JSON.stringify(invalid));
+    assert.ok(invalid.errors.some(issue => issue.code==='goal_evidence' && issue.message.includes(number.id)));
+  }
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM goal_assignments').get().n,0);
+  german.solution = germanAnswer;
+  chinese.solution = '好';
+  number.solution = 'Es sind 10 kWh.';
+  domain.solution = symbolicAnswer;
+  mappings[4].modality = 'domain';
+  delete mappings[4].competency;
+  const applied = await apply(result);
+  assert.equal(applied.status,200,JSON.stringify(applied));
+  const {lessonId} = applied.outcome.goalAssignment.delivery;
+  assert.deepEqual((await apply(result)).outcome,applied.outcome);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM goal_assignments').get().n,1);
+
+  const grader = {...client,purposes:['submission','recheck'],scopes:['jobs:assess']};
+  async function assessment(jobId, date) {
+    const [lease] = await leaseJobs(db,grader,{...leaseInput,kinds:['assess'],jobId},'test',date);
+    const snapshot = JSON.parse((await readJob(db,jobId)).context_snapshot);
+    return {
+      snapshot,
+      body:{contract:'assess-result/1',contextHash:snapshot.contextHash,summary:'Nhận xét thử',grades:[],
+        diagnosis:[],masteryProposals:[],errorPatternUpdates:[],reviewProposals:[],recheckDecision:null,usage:result.usage},
+      apply:(body,dry=false) => applyResult(db,grader,jobId,lease.leaseToken,body,dry,date),
+    };
+  }
+  async function submit(id, answers, date) {
+    db.setSqlClock(date);
+    const sub = await submitLesson(db,learner,id,parseSubmission({clientSubmissionId:crypto.randomUUID(),draftRevision:0,
+      answers:Object.fromEntries(Object.entries(answers).map(([itemId,answer]) => [itemId,{answer}]))}),date);
+    await recoverAssessmentHandoff(db,env,date);
+    const {ai_job_id} = db.sqlite.prepare('SELECT ai_job_id FROM submissions WHERE id=?').get(sub.id);
+    assert.ok(ai_job_id, JSON.stringify(db.sqlite.prepare('SELECT * FROM assessment_work WHERE submission_id=?').get(sub.id)));
+    return assessment(ai_job_id,date);
+  }
+  function grade(attempt, points) {
+    const max = attempt.rubric.reduce((sum,rule) => sum + rule.points,0);
+    const total = points.reduce((sum,value) => sum + value,0);
+    return {attemptId:attempt.attemptId,result:total===max?'correct':total===0?'incorrect':'partial',score:total/max,
+      rubricScores:attempt.rubric.map((rule,i) => ({criterion:rule.criterion,points:points[i],max:rule.points})),
+      feedback:'Ví dụ trong lời phê: Danke!',correction:attempt.solution,errors:[],checkItem:null};
+  }
+  const submission = await submit(lessonId,{
+    [number.id]:symbolicAnswer,[german.id]:germanAnswer,[chinese.id]:'好',[zero.id]:'Danke!',[domain.id]:'Es sind 22 kg.',
+  },now);
+  const pointsByItem = {[chinese.id]:[0,0],[zero.id]:[0,1]};
+  submission.body.grades = submission.snapshot.attempts.map(a => grade(a,pointsByItem[a.itemId] ?? [2,1]));
+  const forged = structuredClone(submission.body);
+  const numericAttempt = submission.snapshot.attempts.find(a => a.itemId===number.id);
+  assert.equal(db.sqlite.prepare('SELECT answer FROM attempts WHERE id=?').get(numericAttempt.attemptId).answer,symbolicAnswer);
+  const numericGrade = forged.grades.find(g => g.attemptId===numericAttempt.attemptId);
+  numericGrade.rubricScores[0].languageExpression = true;
+  assert.equal((await submission.apply(forged,true)).status,422);
+  delete numericGrade.rubricScores[0].languageExpression;
+  numericGrade.errors.push({skillId:skills[0],label:'Bằng chứng giả',category:'extra',evidence:'Danke!'});
+  const inventedQuote = await submission.apply(forged,true);
+  assert.equal(inventedQuote.status,422);
+  assert.ok(inventedQuote.errors.some(issue => issue.path.endsWith('/errors')));
+  const saved = await submission.apply(submission.body);
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  const gradeRow = id => db.sqlite.prepare(`SELECT g.* FROM attempts a JOIN grades g ON g.id=a.current_grade_id
+    WHERE a.lesson_id=? AND a.item_id=?`).get(lessonId,id);
+  const marker = row => JSON.parse(row.rubric_scores).find(r => r.criterion===writeCriterion).languageExpression;
+  const originalGrades = authored.items.map(item => gradeRow(item.id));
+  assert.deepEqual(JSON.parse(originalGrades[0].rubric_scores),submission.body.grades[0].rubricScores);
+  assert.deepEqual(originalGrades.map(r => [r.result,r.score,marker(r)]),[
+    ['correct',1,undefined],['correct',1,true],['incorrect',0,undefined],['partial',1/3,undefined],['correct',1,undefined],
+  ]);
+  assert.deepEqual((await submission.apply(submission.body)).outcome,saved.outcome);
+  assert.deepEqual(authored.items.map(item => gradeRow(item.id)),originalGrades);
+  for (const row of originalGrades) {
+    const criterion = JSON.parse(row.rubric_scores).find(r => r.criterion!==writeCriterion);
+    assert.equal(criterion.languageExpression,undefined);
+  }
+  await completeLesson(db,learner,lessonId,true,(await readLessonV2(db,learner,lessonId)).updated,now);
+  const tomorrow = addDays(day,1);
+  const makeDue = () => db.sqlite.prepare('UPDATE skill_states SET next_review_day=? WHERE subject_id=?').run(tomorrow,target);
+  makeDue();
+  const recall = async skill => {
+    const row = await dueGoalRecall(db,learner,target,tomorrow,[skill],['write']);
+    return row && {...row};
+  };
+  const coverage = async skill => (await readLanguageCoverage(db,learner,target,tomorrow,[skill])).find(row => row.skill==='write');
+  for (const [i,skill] of skills.slice(0,5).entries()) {
+    const expected = i===1;
+    assert.equal((await coverage(skill)).offered,Number(i!==4));
+    assert.equal((await coverage(skill)).independent,Number(expected));
+    assert.deepEqual(await recall(skill),expected ? {skillId:skill,lane:'write'} : null);
+  }
+
+  for (const [item,revisedPoints,expectedMarker] of [[number,[2,0],undefined],[chinese,[2,1],true]]) {
+    const original = gradeRow(item.id);
+    const dispute = await createDispute(db,{},learner,learner,original.attempt_id,
+      {reason:'feedback_wrong',message:'Xin xem lại.',recheck:true},now);
+    assert.equal(dispute.status,'rechecking');
+    const recheck = await assessment(dispute.jobId,now);
+    recheck.body.grades = [grade(recheck.snapshot.attempts[0],revisedPoints)];
+    recheck.body.recheckDecision = {decision:'overturned',explanation:'Xem lại tiêu chí.'};
+    const revised = await recheck.apply(recheck.body);
+    assert.equal(revised.status,200,JSON.stringify(revised));
+    const current = gradeRow(item.id);
+    assert.equal(marker(current),expectedMarker);
+    assert.equal(current.score,recheck.body.grades[0].score);
+    assert.deepEqual((await recheck.apply(recheck.body)).outcome,revised.outcome);
+    assert.deepEqual({...db.sqlite.prepare('SELECT * FROM grades WHERE id=?').get(original.id)},
+      {...original,superseded_by:current.id});
+  }
+  makeDue();
+  assert.equal((await coverage(skills[0])).independent,0);
+  assert.deepEqual(await recall(skills[2]),{skillId:skills[2],lane:'write'});
+  assert.equal((await coverage(skills[2])).independent,1);
+
+  // An old Goal grade has no marker. No historical points are inferred from its answer.
+  const historic = originalGrades[1];
+  db.sqlite.prepare("UPDATE grades SET rubric_scores=json_remove(rubric_scores,'$[0].languageExpression') WHERE id=?").run(historic.id);
+  const historicRow = gradeRow(german.id);
+  assert.equal(historicRow.score,1);
+  assert.equal((await coverage(skills[1])).offered,1);
+  assert.equal((await coverage(skills[1])).independent,0);
+  assert.equal(await recall(skills[1]),null);
+  assert.deepEqual((await submission.apply(submission.body)).outcome,saved.outcome);
+  assert.deepEqual(gradeRow(german.id),historicRow);
+
+  // A prior legacy write lane in the same notebook retains its v1 recall eligibility.
+  const priorDay = addDays(day,-1), priorDate = new Date(priorDay + 'T08:00:00Z');
+  const legacySkill = skills[5];
+  const legacy = structuredClone(authored);
+  legacy.items = legacy.items.slice(0,3);
+  legacy.targetSkills = [legacySkill];
+  for (const item of legacy.items) {
+    item.skills = [legacySkill];
+    for (const criterion of item.rubric) criterion.skill = legacySkill;
+  }
+  legacy.stages.at(-1).itemIds = legacy.items.map(item => item.id);
+  const legacyId = await insertLessonV2(db,{lesson:legacy,learnerId:learner,subjectId:target,day:priorDay,now:priorDate});
+  db.sqlite.prepare("UPDATE learning_lessons SET language_skill='write' WHERE id=?").run(legacyId);
+  const legacySubmissionTime = new Date(+now + 15 * 60 * 1000);
+  const old = await submit(legacyId,Object.fromEntries(legacy.items.map(item => [item.id,symbolicAnswer])),legacySubmissionTime);
+  old.body.grades = old.snapshot.attempts.map(a => grade(a,[2,1]));
+  const oldApplied = await old.apply(old.body);
+  assert.equal(oldApplied.status,200,JSON.stringify(oldApplied));
+  for (const id of oldApplied.outcome.gradeIds) {
+    const row = db.sqlite.prepare('SELECT * FROM grades WHERE id=?').get(id);
+    assert.equal(row.score,1);
+    assert.equal(marker(row),undefined);
+  }
+  await completeLesson(db,learner,legacyId,true,(await readLessonV2(db,learner,legacyId)).updated,legacySubmissionTime);
+  makeDue();
+  assert.deepEqual(await recall(legacySkill),{skillId:legacySkill,lane:'write'});
+  assert.deepEqual({...await dueLanguageRecall(db,learner,target,tomorrow,['write'])},{skillId:legacySkill,lane:'write'});
+});
 
 test('seven actual prospective daily receipts rotate eligible text competencies despite repetitive author preference',async t=>{
   const db=memoryDb(); t.after(()=>db.sqlite.close()); seedHistorical(db);

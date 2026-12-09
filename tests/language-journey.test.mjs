@@ -40,7 +40,7 @@ const calls = {
 const noCall = async()=>null;
 const migration = readFileSync(new URL('../drizzle/0050_language_journeys.sql',import.meta.url),'utf8');
 
-function seed(t,{source=true,through='0052'}={}) {
+function seed(t,{source=true,through='0054'}={}) {
   const db = memoryDb({through});
   t.after(()=>db.sqlite.close());
   for (const id of [learner,other]) {

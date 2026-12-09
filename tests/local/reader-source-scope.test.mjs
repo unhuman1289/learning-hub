@@ -40,7 +40,7 @@ const base=JSON.parse(readFileSync(new URL('../../fixtures/contracts/lesson-v2/d
 const other='sub_05400000000000000009';
 
 async function setup(t, initialScope=subject, template='skill') {
-  const db=memoryDb({through:'0052'});
+  const db=memoryDb();
   t.after(()=>db.sqlite.close());
   t.mock.timers.enable({apis:['Date'],now});
   db.setSqlClock(now);

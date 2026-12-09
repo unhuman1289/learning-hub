@@ -801,7 +801,7 @@ test('more than two extra errors are rejected by the assessment dry run', async 
  assert.ok(checked.body.errors.some(e=>e.path==='/grades/0/errors'));
 });
 
-test('C7 the default writer schema only offers exact, unique and visible citation titles', async () => {
+test('C7 default OpenAI citations distinguish duplicate titles without exposing URLs', async () => {
   const subjectContext = {subjectId:subject,sensitivity:'normal',revision:1,slot:{openPrimaryLessonId:null},
     goal:'',instructions:'',progressSummary:'',skills:[],errorPatterns:[],recentLessons:[]};
   const base = {contract:'plan-context/1',purpose:'daily',subjects:[subjectContext],
@@ -825,11 +825,9 @@ test('C7 the default writer schema only offers exact, unique and visible citatio
   }
   const sources = schema => schema.properties.subjects.items.properties.primaryLesson.anyOf[0].properties.sources;
   const constrained = sources(await capture({...base,knowledge:{versionSeq:1,notes}}));
-  assert.deepEqual(constrained.items.properties.title,{enum:['Unique public source']});
-  assert.deepEqual(constrained.items.properties.url,{const:'https://example.invalid/'});
-  assert.deepEqual(constrained.items.properties.publishedAt,{const:null});
+  assert.deepEqual(constrained.items.properties,{ref:{enum:['source-1','source-2','source-3','source-4']}});
   assert.equal(sources(await capture(base)).maxItems,0);
-  assert.equal(sources(await capture({...base,knowledge:{versionSeq:1,notes:notes.slice(2,4)}})).maxItems,0);
+  assert.equal(sources(await capture({...base,knowledge:{versionSeq:1,notes:notes.slice(2,4)}})).maxItems,2);
 
   const goal = {...base,goalAssignment:{maxMinutes:30,openedSources:[{id:'first'}]}};
   const language = {...base,languagePlan:{protocol:1,subjectId:subject,lanes:[{skill:'read',available:true}],

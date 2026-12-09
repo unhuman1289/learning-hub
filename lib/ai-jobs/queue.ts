@@ -260,6 +260,25 @@ export function queueInitialPlan(db: EvidenceDb, bindings: QueueBindings, learne
 }
 
 export async function recoverInitialPlans(db: EvidenceDb, bindings: QueueBindings, now: Date) {
+  const {results:held = []} = await db.prepare(`UPDATE ai_jobs SET status='queued',context_snapshot=NULL,context_hash=NULL,
+      outcome=NULL,error=NULL,finished_at=NULL,updated_at=?,expires_at=?
+    WHERE id IN (SELECT j.id FROM ai_jobs j JOIN subjects s ON s.id=j.subject_id AND s.learner_id=j.learner_id
+      JOIN user u ON u.id=s.learner_id
+      WHERE ${initialSubjectEligibleSql} AND j.kind='plan' AND j.purpose='initial'
+        AND j.assignment_protocol=s.opening_protocol AND j.status='cancelled' AND j.openai_calls=0
+        AND json_extract(j.outcome,'$.reason')='notebook_source_hold'
+        AND (s.source_scope IS NOT 'notebook' OR json_extract(j.outcome,'$.sourceVersion')
+          IS NOT (SELECT seq FROM knowledge_versions WHERE status='active'))
+      ORDER BY j.updated_at,j.id LIMIT 5)
+    RETURNING id,subject_id,kind,purpose,priority`)
+    .bind(now.toISOString(),new Date(now.getTime()+36*3600000).toISOString())
+    .all<{id:string;subject_id:string;kind:string;purpose:string;priority:number}>();
+  for (const job of held) {
+    if (await aiSubjectEnabled(db,bindings,job.subject_id))
+      await bindings.AI_QUEUE?.send({jobId:job.id}).catch(() => console.error('OpenAI dispatch unavailable; queued job retained.'));
+    else
+      await dispatchJob(bindings,job).catch(() => console.error('Dispatch unavailable; queued job retained.'));
+  }
   const { results = [] } = await db.prepare(`SELECT s.id,s.learner_id FROM subjects s JOIN user u ON u.id=s.learner_id
     WHERE ${initialSubjectEligibleSql} AND NOT EXISTS(SELECT 1 FROM ai_jobs j
       WHERE j.learner_id=s.learner_id AND j.subject_id=s.id AND j.kind='plan' AND j.purpose='initial'

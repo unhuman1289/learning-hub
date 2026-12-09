@@ -1,4 +1,51 @@
 import { goalLanguageCriteria, type GoalLanguageModality } from '../contracts/goal-assignment.ts';
+import type { EvidenceDb } from '../evidence/submit.ts';
+
+const unitPrefix = '(?:da|[qryzafpnμmcdhkMGTPEZYRQ])?';
+const unitSymbol = 'm|g|s|A|K|mol|cd|rad|sr|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|t|eV';
+// Products written with separators already split into runs. Only join factors
+// in familiar compact notation, so ordinary words do not split into SI atoms.
+const compactUnit = `${unitPrefix}(?:[WAV]h|VA(?:r)?|[Ng]m)|mmHg`;
+const unit = new RegExp(`^(?:${unitPrefix}(?:${unitSymbol}|bar|cal|Eq)|${compactUnit}|BTU|IU|mcg|Torr|ppm|ppb)$`, 'iu');
+// Keep ordinary words with these spellings. VA and nA still match as units.
+const unitWordCollisions = new Set(['das', 'Das', 'va', 'Va', 'na', 'Na']);
+const otherSymbols = new Set([
+  'min', 'h', 'hr', 'd', 'wk', 'in', 'ft', 'yd', 'mi', 'nmi', 'oz', 'lb', 'lbs', 'st',
+  'fl', 'pt', 'qt', 'gal', 'mph', 'kph', 'rpm', 'psi',
+  'sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh',
+  'log', 'ln', 'exp', 'lim', 'max', 'mod', 'sqrt', 'abs', 'gcd', 'lcm',
+]);
+
+/** Pragmatic floor shared by model solutions and learner answers. The rubric still judges meaning and target language. */
+export function hasLanguageExpression(text: string) {
+  const normalized = text.normalize('NFKC');
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(normalized)) return true;
+  const runs = normalized.match(/[\p{L}\p{M}]+/gu) ?? [];
+  let shortRuns = 0;
+  for (const run of runs) {
+    if ((unit.test(run) && !unitWordCollisions.has(run)) || otherSymbols.has(run.toLowerCase())) continue;
+    const letters = run.match(/\p{L}/gu)?.length ?? 0;
+    if (letters >= 3 || (letters === 2 && ++shortRuns === 2)) return true;
+  }
+  return false;
+}
+
+export async function goalWriteItems(db: EvidenceDb, learner: string, subject: string, lesson: string) {
+  const {results = []} = await db.prepare(`SELECT json_extract(mapping.value,'$.id') AS id
+    FROM goal_assignments assignment
+    CROSS JOIN json_each(assignment.metadata,'$.steps') step
+    CROSS JOIN json_each(step.value,'$.items') mapping
+    WHERE assignment.lesson_id=? AND assignment.learner_id=? AND assignment.subject_id=?
+      AND json_extract(mapping.value,'$.modality')='write' AND json_extract(mapping.value,'$.competency')='write'`)
+    .bind(lesson,learner,subject).all<{id:string}>();
+  return new Set(results.map(row=>row.id));
+}
+
+export const storedWritingEvidenceSql = `EXISTS(SELECT 1 FROM json_each(g.rubric_scores) criterion
+  WHERE json_extract(criterion.value,'$.criterion')='${goalLanguageCriteria.write}'
+    AND json_type(criterion.value,'$.points') IN ('integer','real')
+    AND json_extract(criterion.value,'$.points')>0
+    AND json_type(criterion.value,'$.languageExpression')='true')`;
 
 /**
  * Only explicit language practice in the learner-authored goal can authorize

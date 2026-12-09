@@ -130,6 +130,14 @@
       ],
       "additionalProperties": false
     },
+    "ownedSourceIds": {
+      "minItems": 1,
+      "maxItems": 6,
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "learner": {
       "type": "object",
       "properties": {
@@ -1236,6 +1244,18 @@
       ],
       "additionalProperties": false
     },
+    "speechSourceVersion": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "tts": {
       "type": "object",
       "properties": {
@@ -1326,6 +1346,13 @@
         "properties": {
           "subjectId": {
             "type": "string"
+          },
+          "sourceScope": {
+            "type": "string",
+            "enum": [
+              "notebook",
+              "supplemental"
+            ]
           },
           "title": {
             "type": "string",

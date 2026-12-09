@@ -4,7 +4,8 @@ import { containsContactDetails, containsPossibleClinicalIdentifier } from '../.
 import type { Job } from '../context/common.ts';
 import type { ValidationIssue } from './plan.ts';
 import { checkGradeEvidence } from './evidence.ts';
-import { matchRubricScores, rubricIssues } from './rubric.ts';
+import { storedRubricScores, rubricIssues } from './rubric.ts';
+import { goalWriteItems } from '../goal-language-evidence.ts';
 
 /**
  * Applies an AI recheck (AI-API §8): upheld keeps the grade, overturned adds a new AI grade and
@@ -82,6 +83,7 @@ export async function prepareRecheck(db: EvidenceDb, job: Job, context: AssessCo
         issue('/grades/0/errors', 'privacy', 'Chẩn đoán lỗi có định danh.');
     }
     if (errors.length) return { errors, statements: [], gradeIds, skillIds: attempt?.skills ?? [], clipped: [], attemptGuards: [] };
+    const writeItems = await goalWriteItems(db, job.learner_id, context.subject.subjectId, dispute.lesson_id);
     resolutionGrade = id;
     gradeIds.push(id);
     statements.push(
@@ -95,7 +97,8 @@ export async function prepareRecheck(db: EvidenceDb, job: Job, context: AssessCo
           job.id,
           grade.result,
           grade.score,
-          JSON.stringify(attempt?.rubric ? matchRubricScores(grade, attempt)!.map(({score}) => score) : grade.rubricScores),
+          JSON.stringify(attempt?.rubric ?
+            storedRubricScores(grade, attempt, writeItems.has(dispute.item_id) ? dispute.answer : undefined) : grade.rubricScores),
           evidence.feedback,
           grade.correction,
           JSON.stringify(evidence.errors),

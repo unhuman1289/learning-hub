@@ -257,6 +257,7 @@ const request = z.object({ requestId: z.string(), kind: text(40), text: text(300
 const subject = z
   .object({
     subjectId: z.string(),
+    sourceScope: z.enum(['notebook','supplemental']).optional(),
     title: text(120),
     template: z.enum(['skill', 'reading']),
     sensitivity: z.enum(['normal', 'clinical', 'child_dev']),
@@ -302,6 +303,7 @@ export const planContext = z
     timezone: z.literal('Europe/Berlin'),
     contextHash: hash,
     knowledge,
+    ownedSourceIds: z.array(z.string()).min(1).max(6).optional(),
     learner: learner
       .extend({
         targetMinutes: z.number(),
@@ -323,6 +325,7 @@ export const planContext = z
     roadmapProtocol: z.literal(2).optional(),
     languagePlan: languagePlanContext.optional(),
     goalAssignment: goalAssignmentContext.optional(),
+    speechSourceVersion: z.number().int().positive().nullable().optional(),
     tts: z.object({ languages: z.array(audioLanguage).min(1).max(4), voices: ttsVoices }).strict().optional(),
     frameworks: z.array(z.object({key:z.string(),label:z.string(),levels:z.array(z.string())}).strict()).optional(),
     subjects: z.array(subject).max(30),

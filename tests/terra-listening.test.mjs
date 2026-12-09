@@ -297,35 +297,68 @@ test('Queue rechecks the global switch between model output and Speech', async t
   assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(job.job_id).speech_calls,0);
 });
 
+function speechLease(db,jobId) {
+  const hash = 'fixture-lease-hash';
+  db.sqlite.prepare(`UPDATE ai_jobs SET status='leased',lease_token_sha256=?,lease_expires_at='2099-01-01',
+    context_snapshot='{"contract":"plan-context/1","speechSourceVersion":null}' WHERE id=?`).run(hash,jobId);
+  return hash;
+}
+
+for (const change of ['scope','knowledge version','lease token','lease expiry']) {
+  test('Queue Speech reservation rejects a changed '+change+' after the writer response',async t=>{
+    const {db,subject,job,objects,run,counts,voicesByText} = await setupTerraFixture(t,{retry:()=>{}});
+    const batch = db.batch;
+    let injected = false;
+    t.mock.method(db,'batch',statements=>{
+      if (!injected && statements[0]?.sql.includes('UPDATE ai_jobs SET speech_calls=')) {
+        injected = true;
+        if (change==='scope') db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject.id);
+        else if (change==='knowledge version') db.sqlite.exec(`INSERT INTO knowledge_versions(seq,id,status,created_by,reason,created_at)
+          VALUES(1,'fixture-activation','active','fixture','fixture','t')`);
+        else if (change==='lease token') db.sqlite.prepare("UPDATE ai_jobs SET lease_token_sha256='different-token' WHERE id=?").run(job.job_id);
+        else db.sqlite.prepare("UPDATE ai_jobs SET lease_expires_at='2000-01-01' WHERE id=?").run(job.job_id);
+      }
+      return batch(statements);
+    });
+    await run();
+    assert.equal(injected,true);
+    assert.equal(counts().terraCalls,1);
+    assert.equal(voicesByText.size,0);
+    assert.equal(objects.size,0);
+    assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(job.job_id).speech_calls,0);
+    assert.equal(db.sqlite.prepare('SELECT coalesce(sum(openai_calls),0) n FROM ai_speech_calls').get().n,0);
+  });
+}
+
 test('the per-notebook TTS switch is rechecked before spending a Speech call', async t => {
   const {db,env,subject,job}=await setupTerraFixture(t);
-  db.sqlite.prepare("UPDATE ai_jobs SET status='leased' WHERE id=?").run(job.job_id);
+  const leaseHash = speechLease(db,job.job_id);
   await setAiControls(db,env,subject.id,{ttsEnabled:false},'admin');
   const audio={lang:'de-DE',rate:0.8,lines:[{speaker:'a',text:'Guten Tag'}]};
   await assert.rejects(speech(audio,audio.lines[0],OPENAI_VOICE_PREFIX+'marin','fake',async()=>assert.fail('TTS is off'),
-    AbortSignal.timeout(1000),{path:'/fixture',variant:'f'},db,job.job_id),error=>error.diagnostic?.code==='speech_job_limit');
+    AbortSignal.timeout(1000),{path:'/fixture',variant:'f'},db,job.job_id,12,leaseHash),error=>error.diagnostic?.code==='speech_job_limit');
   assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(job.job_id).speech_calls,0);
 });
 
 test('Speech permits at most two fetches for the same sentence and voice',async t=>{
   const {db,job}=await setupTerraFixture(t);
-  db.sqlite.prepare("UPDATE ai_jobs SET status='leased' WHERE id=?").run(job.job_id);
+  const leaseHash = speechLease(db,job.job_id);
   let calls=0;const fetcher=async()=>{calls++;return new Response(null,{status:503});};
   const audio={lang:'de-DE',rate:0.8,lines:[{speaker:'a',text:'Guten Tag'}]};
-  const call=()=>speech(audio,audio.lines[0],OPENAI_VOICE_PREFIX+'marin','fake',fetcher,AbortSignal.timeout(1000),{path:'/fixture',variant:'f'},db,job.job_id);
+  const call=()=>speech(audio,audio.lines[0],OPENAI_VOICE_PREFIX+'marin','fake',fetcher,AbortSignal.timeout(1000),{path:'/fixture',variant:'f'},db,job.job_id,12,leaseHash);
   await assert.rejects(call);await assert.rejects(call);await assert.rejects(call);
   assert.equal(calls,2);assert.equal(db.sqlite.prepare('SELECT openai_calls FROM ai_speech_calls').get().openai_calls,2);
 });
 
 test('concurrent Speech turns reserve at most the job budget across deliveries', async t => {
   const { db, job } = await setupTerraFixture(t);
-  db.sqlite.prepare("UPDATE ai_jobs SET status='leased' WHERE id=?").run(job.job_id);
+  const leaseHash = speechLease(db,job.job_id);
   let calls = 0;
   const fetcher = async () => { calls++; await new Promise(resolve => setTimeout(resolve, 5)); return new Response(aac); };
   const call = index => {
     const audio = { lang: 'de-DE', rate: 0.8, lines: [{ speaker: 'a', text: 'Fixture ' + index }] };
     return speech(audio, audio.lines[0], OPENAI_VOICE_PREFIX + 'marin', 'fake', fetcher,
-      AbortSignal.timeout(1000), { path: '/fixture', variant: 'f' }, db, job.job_id, 6);
+      AbortSignal.timeout(1000), { path: '/fixture', variant: 'f' }, db, job.job_id, 6, leaseHash);
   };
   const result = await Promise.allSettled(Array.from({ length: 20 }, (_, index) => call(index)));
   assert.equal(result.filter(entry => entry.status === 'fulfilled').length, 6);
@@ -358,12 +391,12 @@ test('Speech job limit defaults to 12 and rejects invalid configuration', async 
 
 test('concurrent attempts for the same sentence keep the per-file limit', async t => {
   const { db, job } = await setupTerraFixture(t);
-  db.sqlite.prepare("UPDATE ai_jobs SET status='leased' WHERE id=?").run(job.job_id);
+  const leaseHash = speechLease(db,job.job_id);
   const audio = { lang: 'de-DE', rate: 0.8, lines: [{ speaker: 'a', text: 'Guten Tag' }] };
   let calls = 0;
   const fetcher = async () => { calls++; return new Response(aac); };
   const call = () => speech(audio, audio.lines[0], OPENAI_VOICE_PREFIX + 'marin', 'fake', fetcher,
-    AbortSignal.timeout(1000), { path: '/fixture', variant: 'f' }, db, job.job_id, 12);
+    AbortSignal.timeout(1000), { path: '/fixture', variant: 'f' }, db, job.job_id, 12, leaseHash);
   const result = await Promise.allSettled(Array.from({ length: 10 }, call));
   assert.equal(result.filter(entry => entry.status === 'fulfilled').length, 2);
   assert.equal(calls, 2);

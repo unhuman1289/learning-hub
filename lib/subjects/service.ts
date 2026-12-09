@@ -1,3 +1,5 @@
+import { normalizeNotebookSourceScope } from './source-scope-store.ts';
+import { detectNotebookOnly, type SourceScope } from './source-scope.ts';
 import { itemPolicy } from './item-kinds.ts';
 import {frameworkFor,inferFramework} from '../roadmap/frameworks.ts';
 import {listSteps} from '../roadmap/store.ts';
@@ -19,6 +21,7 @@ export type SubjectView = {
   roadmap?: {title:string;objective:string;situation:string;skills:string[];mode:string}[];
   framework: ReturnType<typeof frameworkFor>;
   setupProtocol: 1 | 2; learningPurpose: NonNullable<SubjectRow['learning_purpose']> | null; targetLanguage: string | null;
+  sourceScope: SourceScope; sourceScopeExplicit: boolean;
   skillCount: number; createdAt: string; updatedAt: string;
 };
 
@@ -33,6 +36,7 @@ export function toView(row: SubjectRow & { skill_count?: number }): SubjectView 
     framework, setupProtocol: row.setup_protocol ?? 1, learningPurpose: row.learning_purpose ?? null, targetLanguage: row.target_language ?? null,
     aiEnabled: row.ai_enabled === 1, legacyTrack: row.legacy_track, progressSummary: row.progress_summary,
     progressUpdatedAt: row.progress_updated_at, revision: row.revision, skillCount: Number(row.skill_count ?? 0),
+    sourceScope: row.source_scope ?? 'supplemental', sourceScopeExplicit: row.source_scope != null,
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
@@ -41,12 +45,14 @@ const withSkillCount = (sql: string) => sql.replace('SELECT *', 'SELECT subjects
 
 export async function listSubjects(db: Db, learnerId: string) {
   const { results = [] } = await db.prepare(withSkillCount(listSubjectsSql)).bind(learnerId).all<SubjectRow & { skill_count: number }>();
-  return results.map(toView);
+  return Promise.all(results.map(async row => toView(row.source_scope_review_pending
+    ? {...row,source_scope:await normalizeNotebookSourceScope(db,learnerId,row)} : row)));
 }
 
 export async function getSubject(db: Db, learnerId: string, id: string) {
   const row = await db.prepare(withSkillCount(readSubjectSql)).bind(id, learnerId).first<SubjectRow & { skill_count: number }>();
   if (!row) throw new ApiError(404, 'Không tìm thấy sổ.');
+  if (row.source_scope_review_pending) row.source_scope = await normalizeNotebookSourceScope(db,learnerId,row);
   return row;
 }
 
@@ -68,7 +74,7 @@ export async function createSubject(db: Db, learnerId: string, createdBy: string
     throw new ApiError(400, 'Chuẩn học này cần ít nhất hai dạng câu.');
   try {
     await db.prepare(goal ? insertGoalSubjectSql : classify ? insertClassifiedSubjectSql : insertSubjectSql).bind(id, learnerId, input.title, input.template, input.sensitivity, input.goal, input.level, input.curriculum,
-      JSON.stringify(input.limits), input.weight, input.legacyTrack ? 'active' : 'setup', input.legacyTrack ?? null, createdBy, stamp, stamp, input.legacyTrack ? null : input.goal || null, ...(classify ? [input.title] : [])).run();
+      JSON.stringify(input.limits), input.weight, input.legacyTrack ? 'active' : 'setup', input.legacyTrack ?? null, createdBy, stamp, stamp, input.legacyTrack ? null : input.goal || null, input.sourceScope ?? (detectNotebookOnly(input.goal) ? 'notebook' : null), ...(classify ? [input.title] : [])).run();
   } catch (error) {
     if (String(error).includes('UNIQUE')) throw new ApiError(409, input.legacyTrack ? 'Sổ này đã có trên kệ.' : 'Đã có sổ cùng tên.');
     throw error;
@@ -89,7 +95,7 @@ export async function openNotebook(db: EvidenceDb, bindings: QueueBindings, lear
 
 const columns: Record<string, string> = {
   title: 'title', template: 'template', sensitivity: 'sensitivity', goal: 'goal', level: 'level', curriculum: 'curriculum', instructions: 'instructions',
-  limits: 'limits', weight: 'weight', status: 'status', aiEnabled: 'ai_enabled',
+  limits: 'limits', weight: 'weight', status: 'status', aiEnabled: 'ai_enabled', sourceScope: 'source_scope',
 };
 
 /** Optimistic concurrency: the patch applies only to the revision the editor saw. */
@@ -111,6 +117,8 @@ export async function updateSubject(db: Db, learnerId: string, id: string, patch
     if (current.status !== 'paused') throw new ApiError(409, 'Sổ cần có bài đầu tiên trước khi mở.');
     patch = { ...patch, status: 'setup' };
   }
+  if (!patch.sourceScope && !current.source_scope && detectNotebookOnly([patch.goal, patch.instructions].filter(Boolean).join('\n')))
+    patch = { ...patch, sourceScope: 'notebook' };
   const view = toView(current);
   const framework = patch.framework
     ? frameworkFor(patch.framework, current.title, current.opening_brief ?? current.goal, patch.curriculum ?? current.curriculum)

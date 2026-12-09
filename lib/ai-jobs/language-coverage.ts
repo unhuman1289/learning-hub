@@ -1,5 +1,6 @@
 import { languageSkill, type LanguageSkill } from '../contracts/language-plan.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
+import { storedWritingEvidenceSql } from './goal-language-evidence.ts';
 
 type CoverageRow = {
   skill: LanguageSkill; opportunities: number; offered: number; independent: number; supported: number;
@@ -61,9 +62,11 @@ export async function readLanguageCoverage(db: EvidenceDb, learner: string, subj
   ), tracked AS (
     SELECT job_id,learning_day,skill,1 AS eligible,1 AS offered,
       max(EXISTS(${gradedPractice} AND att.lesson_id=e.lesson_id AND att.item_id=e.item_id AND att.support='none'
-        AND (e.skill<>'listen' OR (item.stimulus='audio' AND att.stimulus='audio')))) AS demonstrated,
+        AND (e.skill<>'listen' OR (item.stimulus='audio' AND att.stimulus='audio'))
+        AND (e.skill<>'write' OR ${storedWritingEvidenceSql}))) AS demonstrated,
       max(EXISTS(${gradedPractice} AND att.lesson_id=e.lesson_id AND att.item_id=e.item_id AND att.support<>'none'
-        AND (e.skill<>'listen' OR (item.stimulus='audio' AND att.stimulus='audio')))) AS assisted,
+        AND (e.skill<>'listen' OR (item.stimulus='audio' AND att.stimulus='audio'))
+        AND (e.skill<>'write' OR ${storedWritingEvidenceSql}))) AS assisted,
       (e.completed_at IS NULL OR EXISTS(SELECT 1 FROM submissions sub WHERE sub.id=(SELECT latest.id FROM submissions latest
         WHERE latest.learner_id=?1 AND latest.lesson_id=e.lesson_id ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
         AND sub.status IN ('grading','deferred','failed'))) AS pending,

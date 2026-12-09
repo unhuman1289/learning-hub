@@ -1,4 +1,4 @@
-import { goalLanguageModalities, hasGoalLanguageCriterion } from '../goal-language-evidence.ts';
+import { goalLanguageModalities, hasGoalLanguageCriterion, hasLanguageExpression } from '../goal-language-evidence.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../../automation/privacy.ts';
 import type { PlanContext } from '../../contracts/ai-common.ts';
 import { type GoalAssignmentMetadata } from '../../contracts/goal-assignment.ts';
@@ -24,13 +24,18 @@ export async function goalLessonInput(db: EvidenceDb, context: PlanContext, job:
     issue(path,'privacy','Mô tả bài có thể chứa định danh.');
   const ids = new Set(meta.sourceIds);
   const sources = goal.openedSources.filter(source=>ids.has(source.id));
+  const owned = context.subjects[0].sourceScope==='notebook';
+  if ((owned && !ids.size) || (input.template==='reading' && !sources.some(source=>source.readScope!=='abstract'))) {
+    issue(path+'/sources',owned ? 'notebook_sources' : 'goal_sources',owned ? 'Bài cần nguồn gắn với sổ. Bài đọc cần nguồn đã mở toàn văn hoặc một phần.' : 'Bài đọc cần nguồn đã mở toàn văn hoặc một phần.');
+    return null;
+  }
   if (input.sources.length || ids.size !== meta.sourceIds.length || ids.size !== sources.length || (input.template==='reading' && !ids.size)) {
     issue(path+'/sources','goal_sources','Bài đọc cần chọn nguồn đã mở trong lượt soạn.');
     return null;
   }
   if (sources.length) {
     const excerpt = context.knowledge;
-    const current = excerpt && await readExcerptSources(db,excerpt,job.subject_id!);
+    const current = excerpt && await readExcerptSources(db,excerpt,job.subject_id!,owned);
     if (!current || sources.some(source=>!current.some(entry=>entry.id===source.id && entry.url===source.url &&
       entry.title===source.title && entry.readScope===source.readScope && entry.retrievedAt===source.retrievedAt && entry.publishedAt===source.publishedAt))) {
       issue(path+'/sources','goal_sources','Nguồn của bài vừa thay đổi.');
@@ -87,7 +92,7 @@ export async function goalLessonInput(db: EvidenceDb, context: PlanContext, job:
 }
 
 type SavedGoalLesson = Pick<LessonPackageV3,'template'|'sources'> & {
-  items: {id:string;skills:string[];input:string;audio?:unknown;rubric?:readonly unknown[]}[];
+  items: {id:string;skills:string[];input:string;solution:string;audio?:unknown;rubric?:readonly unknown[]}[];
 };
 export async function goalAssignmentWrites(db: EvidenceDb, job: Job, lessonId: string, lesson: SavedGoalLesson,
   meta: GoalAssignmentMetadata, resolve: (ref: string) => string | undefined, token: string, issue: Issue, path: string) {
@@ -105,6 +110,10 @@ export async function goalAssignmentWrites(db: EvidenceDb, job: Job, lessonId: s
       entry.modality==='read' && (lesson.template!=='reading' || !lesson.sources.length) ||
       entry.modality==='write' && (!['short','long'].includes(item.input) || !item.rubric?.length)) {
       issue(path,'goal_evidence','Bằng chứng trong từng bước phải khớp kỹ năng, dạng câu và ngữ liệu đã lưu.');
+      return [];
+    }
+    if (entry.modality==='write' && !hasLanguageExpression(item.solution)) {
+      issue(path,'goal_evidence',`Câu ${item.id} có lời giải thiếu diễn đạt bằng ngôn ngữ đích. Với câu chỉ yêu cầu số, đơn vị hoặc công thức, dùng modality domain và bỏ competency.`);
       return [];
     }
   }

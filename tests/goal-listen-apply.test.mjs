@@ -20,7 +20,7 @@ import { parseSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
 import { createRequest, parseRequest } from '../lib/requests/service.ts';
 import { memoryDb } from './d1-adapter.mjs';
-import { day, learner, now, openingResult, otherLearner, seedHistorical, writer } from './fixtures/unified-assignment.mjs';
+import { day, learner, now, openingResult, otherLearner, seedHistorical, seedLibrarySource, writer } from './fixtures/unified-assignment.mjs';
 
 const target = 'sub_05400000000000000072';
 const skill = 'sk_listeningfixture';
@@ -476,4 +476,91 @@ test('concurrent identical Goal audio submissions share the saved receipt',async
   assert.deepEqual(results[0].outcome,results[1].outcome);
   assertReceipt(db,results[0].outcome,hashes);
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,1);
+});
+
+test('fixed Goal bank is unavailable to notebook-only and undecided sources before R2, but respects an exact supplemental request', async t => {
+  const { db,id,refId,issue,reads } = await fixture(t,{locale:'zh-CN',purpose:'request'});
+  const book = db.sqlite.prepare('UPDATE subjects SET source_scope=?,source_scope_review_pending=? WHERE id=?');
+  const mode = db.sqlite.prepare("UPDATE learner_requests SET metadata=json_set(coalesce(metadata,'{}'),'$.sourceScope',?) WHERE id=?");
+  assert.ok(await issue());
+  book.run('notebook',0,target);
+  const atIssue = reads.length;
+  assert.equal(await issue(),undefined);
+  assert.equal(reads.length,atIssue);
+  mode.run('supplemental',refId);
+  assert.ok((await issue())?.listen);
+  book.run('supplemental',1,target);
+  const unresolved = reads.length;
+  assert.equal(await issue(),undefined);
+  book.run('supplemental',0,target);
+  mode.run('notebook',refId);
+  assert.equal(await issue(),undefined);
+  assert.equal(reads.length,unresolved);
+  assert.equal((await readJob(db,id)).status,'queued');
+});
+
+test('a change to notebook-only within a prepared save makes the fixed audio atomic gate fail', async t => {
+  const { db,id,lease,prior } = await fixture(t,{prepared:true});
+  const { apply,body } = await lease();
+  assert.equal((await apply(body)).status,200);
+  const prepare = db.prepare.bind(db);
+  let interrupted = false;
+  db.prepare = sql => {
+    const statement = prepare(sql);
+    if (!sql.includes('INSERT OR IGNORE INTO prepared_daily_plans')) return statement;
+    const run = statement.run.bind(statement);
+    statement.run = () => {
+      interrupted = true;
+      db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(target);
+      return run();
+    };
+    return statement;
+  };
+  await assert.rejects(apply(body,false),error=>error.status===409);
+  assert.equal(interrupted,true);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM prepared_daily_plans WHERE job_id=?').get(id).n,0);
+  assert.deepEqual(db.sqlite.prepare('SELECT id FROM learning_lessons WHERE subject_id=?').all(target).map(row=>row.id),[prior]);
+});
+
+test('a copied previously valid grant cannot put the fixed dialogue into a notebook-only lease', async t => {
+  const { db,id,env,issue } = await fixture(t);
+  const grant = await issue();
+  assert.ok(grant);
+  seedLibrarySource(db,target);
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(target);
+  const [active] = await leaseJobs(db,client,{ kinds: ['plan'], jobId: id, max: 1,
+    capabilities:[...capabilities,'source-scope-v1'], runner },'test',now,env,{goalListenGrant: grant});
+  assert.ok(active);
+  const context = JSON.parse((await readJob(db,id)).context_snapshot);
+  assert.equal(context.subjects[0].sourceScope,'notebook');
+  assert.deepEqual(context.ownedSourceIds,['fixture-library-source']);
+  assert.ok(!context.goalAssignment.listen);
+  assert.deepEqual(context.goalAssignment.listeningLanguages,[]);
+});
+
+test('actual built-in notebook-only planner sends its owned source but never the fixed bank, even with working assets', async t => {
+  const { db,id,env,entry,reads } = await fixture(t);
+  seedLibrarySource(db,target);
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(target);
+  t.mock.timers.enable({apis:['Date'],now});
+  db.setSqlClock(now);
+  let checked=0;
+  await consumeOpenAi({messages:[{body:{jobId:id},ack(){},retry(){}}]},
+    env,()=> 'Synthetic lesson prompt',async(url,request)=>{
+      checked++;
+      assert.equal(new URL(url).pathname,'/v1/responses');
+      const context=JSON.parse((await readJob(db,id)).context_snapshot);
+      assert.equal(context.subjects[0].sourceScope,'notebook');
+      assert.deepEqual(context.ownedSourceIds,['fixture-library-source']);
+      assert.equal(context.goalAssignment.listen,undefined);
+      assert.match(request.body,/Die Stadtbibliothek verschiebt den Termin/);
+      assert.ok(!request.body.includes(entry.audio.lines[0].text));
+      assert.ok(!request.body.includes(entry.id));
+      // Exit after inspecting the exact outbound fake request. Do not write a lesson.
+      return Response.json({error:{message:'fictional network fixture ended'}},{status:429});
+    });
+  assert.equal(checked,1);
+  assert.deepEqual(reads,[]);
+  assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(id).speech_calls,0);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE subject_id=?').get(target).n,0);
 });

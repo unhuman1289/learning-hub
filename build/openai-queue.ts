@@ -1,4 +1,6 @@
-import { assertJobKnowledgeScope, jobKnowledgeAllowedSql } from '../lib/knowledge/service.ts';
+import { isLegacyDailyGroup, splitLegacyDaily } from '../lib/ai-jobs/legacy-daily-sources.ts';
+import { sourceScopeCapability } from '../lib/subjects/source-scope.ts';
+import { assertJobKnowledgeScope, jobKnowledgeAllowedSql, planSourcesAllowedSql } from '../lib/knowledge/service.ts';
 import { Buffer } from 'node:buffer';
 import { consumeCalibration, recoverCalibrationJobs } from './calibration-queue.ts';
 import { answerTutor } from '../lib/tutor/openai.ts';
@@ -119,6 +121,16 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       continue;
     }
     const job = await readJob(db, id);
+    if (job && isLegacyDailyGroup(job) && job.status==='queued') {
+      const now = new Date();
+      try {
+        if (job.expires_at<=now.toISOString() || await splitLegacyDaily(db,env,job,now)) message.ack();
+        else message.retry({delaySeconds:60});
+      } catch {
+        message.retry({delaySeconds:60});
+      }
+      continue;
+    }
     if (!job?.subject_id || !['queued', 'leased'].includes(job.status)) {
       message.ack();
       continue;
@@ -150,7 +162,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const realtime = tts === 'realtime';
       const [lease] = await leaseJobs(db, client, {
         kinds: [job.kind], subjectIds: [job.subject_id], jobId: id, max: 1,
-        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, 'vision', ...(goalListenGrant ? [goalListenCapability] : []), ...(tts ? ['tts'] : [])],
+        capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, sourceScopeCapability, 'vision', ...(goalListenGrant ? [goalListenCapability] : []), ...(tts ? ['tts'] : [])],
         ...(tts ? { ttsVoices: realtime ? openAiRealtimeLanguageVoices : job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
         runner: { name: 'openai-staging', version: '1', model: 'openai' },
       }, 'staging', leaseAt, env, { goalListenGrant });
@@ -181,7 +193,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
           ${active.assignment_protocol===1 ? ',assignment_call_serial=openai_calls+1' : ''}
           WHERE id=? AND openai_calls<${openAiCallLimitSql('ai_jobs')}
           AND status='leased' AND lease_token_sha256=? AND ?=1
-          AND ${jobKnowledgeAllowedSql}
+          AND ${job.kind==='plan' ? planSourcesAllowedSql : jobKnowledgeAllowedSql}
           ${openingStillCurrent}
           ${planGuard ? 'AND ' + planGuard.sql : ''}`)
           .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...(planGuard?.bindings ?? [])).run();
@@ -266,7 +278,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
             fetcher, db, id, speechJobLimit(env.OPENAI_SPEECH_MAX_PER_JOB), async () => {
               if (env.OPENAI_ENABLED !== 'true') throw new Error('OpenAI hiện đã tắt.');
               await checkPlan?.();
-            }, bucket);
+            }, bucket,active.lease_token_sha256!);
           } catch (error) {
             if (error instanceof DailyContextChanged) throw error;
             if (error instanceof QueueAudioError && ['speech_call_limit', 'speech_job_limit'].includes(error.diagnostic.code)) speechLimit = true;
@@ -343,7 +355,8 @@ export async function redispatchOpenAi(env: Cloudflare.Env, now: Date) {
     if (!env.AI_QUEUE || !env.OPENAI_API_KEY || env.OPENAI_ENABLED !== 'true') return;
     const { results } = await env.DB.prepare(
       `SELECT id FROM ai_jobs
-        WHERE EXISTS(SELECT 1 FROM subjects WHERE id=ai_jobs.subject_id)
+        WHERE (EXISTS(SELECT 1 FROM subjects WHERE id=ai_jobs.subject_id)
+          OR (subject_id IS NULL AND kind='plan' AND purpose='daily' AND trigger='scheduled' AND status='queued'))
         AND NOT EXISTS(SELECT 1 FROM assessment_work w WHERE w.job_id=ai_jobs.id AND w.phase='linked')
         AND expires_at>? AND updated_at<=?
         AND (status='queued' OR (status='leased' AND lease_client_id=? AND lease_expires_at<=? AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)))
