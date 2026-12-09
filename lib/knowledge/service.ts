@@ -15,10 +15,10 @@ const lineage = lineageSql('seq=?');
 const visibleSource = `s.added_seq IN (SELECT seq FROM lineage)
   AND NOT EXISTS (SELECT 1 FROM knowledge_changes c JOIN lineage v ON v.seq=c.version_seq
     WHERE c.action IN ('deprecate','update_source') AND c.target_id=s.id)`;
-const visibleNote = `n.added_seq IN (SELECT seq FROM lineage)
-  AND (n.removed_seq IS NULL OR n.removed_seq NOT IN (SELECT seq FROM lineage))`;
-const visibleLink = `l.added_seq IN (SELECT seq FROM lineage)
-  AND (l.removed_seq IS NULL OR l.removed_seq NOT IN (SELECT seq FROM lineage))`;
+const visibleNote = (note:string) => `${note}.added_seq IN (SELECT seq FROM lineage)
+  AND (${note}.removed_seq IS NULL OR ${note}.removed_seq NOT IN (SELECT seq FROM lineage))`;
+const visibleLink = (link:string) => `${link}.added_seq IN (SELECT seq FROM lineage)
+  AND (${link}.removed_seq IS NULL OR ${link}.removed_seq NOT IN (SELECT seq FROM lineage))`;
 // A notebook link cannot grant topic-wide access. Explicit topic-only links are shared with normal notebooks.
 export const notebookLink = (subject:string, link:string) => `(${link}.subject_id=${subject}.id OR
   (${link}.subject_id IS NULL AND ${subject}.sensitivity='normal' AND ${link}.topic_key=${subject}.topic_key))`;
@@ -41,10 +41,10 @@ export const jobKnowledgeAllowedSql = `NOT EXISTS(
     WHERE subject.id=coalesce(ai_jobs.subject_id,
       CASE WHEN ai_jobs.kind='plan' AND json_array_length(ai_jobs.context_snapshot,'$.subjects')=1
            THEN json_extract(ai_jobs.context_snapshot,'$.subjects[0].subjectId') END)
-      AND subject.learner_id=ai_jobs.learner_id AND ${visibleNote} AND ${visibleSource}
+      AND subject.learner_id=ai_jobs.learner_id AND ${visibleNote('n')} AND ${visibleSource}
       AND (d.reading=0 OR (subject.id=json_extract(ai_jobs.context_snapshot,'$.languagePlan.subjectId')
         AND s.read_scope IN ('full','partial')))
-      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink} AND ${notebookLink('subject','l')})
+      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink('l')} AND ${notebookLink('subject','l')})
   ))`;
 
 export class JobKnowledgeChanged extends ApiError {
@@ -105,8 +105,8 @@ export async function scoreNotes(db: Db, query: string, subjectId: string|null, 
       sum(t.weight) AS score
     FROM knowledge_terms t JOIN knowledge_notes n ON n.id=t.note_id JOIN knowledge_sources s ON s.id=n.source_id
     ${learnerId ? 'JOIN subjects subject ON subject.id=? AND subject.learner_id=?' : ''}
-    WHERE ${visibleSource} AND ${visibleNote} AND t.term IN (SELECT value FROM json_each(?))
-      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink} AND ${learnerId ? notebookLink('subject','l') : '(l.subject_id=? OR l.topic_key=coalesce(?,(SELECT topic_key FROM subjects WHERE id=?)))'})
+    WHERE ${visibleSource} AND ${visibleNote('n')} AND t.term IN (SELECT value FROM json_each(?))
+      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink('l')} AND ${learnerId ? notebookLink('subject','l') : '(l.subject_id=? OR l.topic_key=coalesce(?,(SELECT topic_key FROM subjects WHERE id=?)))'})
     GROUP BY n.id ORDER BY score DESC,s.retrieved_at DESC,n.id LIMIT ?`)
     .bind(seq, ...(learnerId ? [subjectId,learnerId] : []), JSON.stringify(keys),
       ...(learnerId ? [] : [subjectId,topicKey??null,subjectId]), Math.max(1,Math.min(20,k))).all<{
@@ -137,7 +137,7 @@ export async function readExcerptSources(db:Db, excerpt:{versionSeq:number|null;
       AND EXISTS(SELECT 1 FROM knowledge_notes n JOIN knowledge_links l ON l.note_id=n.id
         JOIN subjects subject ON subject.id=? WHERE n.source_id=s.id AND n.id IN (SELECT value FROM json_each(?))
         AND ${notebookLink('subject','l')}
-        AND ${visibleNote} AND ${visibleLink})` : ''}
+        AND ${visibleNote('n')} AND ${visibleLink('l')})` : ''}
     AND s.id IN (SELECT value FROM json_each(?)) ORDER BY s.id`)
     .bind(excerpt.versionSeq,...(currentGoalSubject ? [excerpt.versionSeq,currentGoalSubject,JSON.stringify(excerpt.notes.map(note=>note.id))] : []),
       JSON.stringify([...new Set(excerpt.notes.map(note=>note.sourceId))])).all<{
@@ -259,8 +259,11 @@ export async function addProbe(db:Db, principal:KnowledgePrincipal, input:{versi
 export async function activate(db:Db, principal:KnowledgePrincipal, id:string) {
   const v=await ownedStage(db,principal,id);
   const snapshot=await db.prepare("SELECT count(*) AS n FROM knowledge_changes WHERE version_seq=?").bind(v.seq).first<{n:number}>();
-  const {results:probes=[]}=await db.prepare(`${lineage} SELECT * FROM knowledge_probes WHERE added_seq IN (SELECT seq FROM lineage)`)
-    .bind(v.seq).all<{id:string;subject_id:string;query:string;expect_source_id:string;top_k:number;topic_key:string|null}>();
+  const {results:probes=[]}=await db.prepare(`${lineage}
+    SELECT p.id,p.subject_id,p.query,p.expect_source_id,p.top_k,s.learner_id
+    FROM knowledge_probes p LEFT JOIN subjects s ON s.id=p.subject_id
+    WHERE p.added_seq IN (SELECT seq FROM lineage)`)
+    .bind(v.seq).all<{id:string;subject_id:string;query:string;expect_source_id:string;top_k:number;learner_id:string|null}>();
   const {results:replacements=[]}=await db.prepare(`${lineage} SELECT c.target_id AS sourceId,
     json_extract(c.reason,'$.supersededBy') AS replacement FROM knowledge_changes c
     WHERE c.action='deprecate' AND c.version_seq IN (SELECT seq FROM lineage) ORDER BY c.version_seq`)
@@ -268,7 +271,9 @@ export async function activate(db:Db, principal:KnowledgePrincipal, id:string) {
   const successors=new Map(replacements.map(row=>[row.sourceId,row.replacement]));
   const failed: string[]=[];
   for (const probe of probes) {
-    const matches=await scoreNotes(db,probe.query,probe.subject_id,v.seq,probe.top_k,probe.topic_key??undefined);
+    const matches=probe.learner_id
+      ? await scoreNotes(db,probe.query,probe.subject_id,v.seq,probe.top_k,undefined,probe.learner_id)
+      : [];
     let expected=probe.expect_source_id;
     const seen=new Set<string>();
     while (successors.has(expected) && !seen.has(expected)) {
@@ -386,10 +391,17 @@ export async function deprecateSource(db:Db,principal:KnowledgePrincipal,input:{
   await db.batch([db.prepare(`${lineage} INSERT OR IGNORE INTO knowledge_changes
     SELECT ?,?,'deprecate',?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM knowledge_versions WHERE seq=? AND status='staged')
     AND (SELECT count(*) FROM knowledge_sources s WHERE s.id IN (?,?) AND ${visibleSource})=2
-    AND NOT EXISTS(SELECT 1 FROM knowledge_links old_link JOIN knowledge_notes old_note ON old_note.id=old_link.note_id
-      WHERE old_note.source_id=? AND NOT EXISTS(
+    AND NOT EXISTS(
+      SELECT 1 FROM knowledge_links old_link JOIN knowledge_notes old_note ON old_note.id=old_link.note_id
+      LEFT JOIN subjects old_subject ON old_subject.id=old_link.subject_id
+      WHERE old_note.source_id=? AND ${visibleNote('old_note')} AND ${visibleLink('old_link')}
+      AND NOT EXISTS(
         SELECT 1 FROM knowledge_links new_link JOIN knowledge_notes new_note ON new_note.id=new_link.note_id
-        WHERE new_note.source_id=? AND (new_link.subject_id=old_link.subject_id OR (old_link.topic_key IS NOT NULL AND new_link.topic_key=old_link.topic_key))))`)
+        WHERE new_note.source_id=? AND ${visibleNote('new_note')} AND ${visibleLink('new_link')}
+        AND ((old_link.subject_id IS NOT NULL AND ${notebookLink('old_subject','new_link')})
+          OR (old_link.subject_id IS NULL AND new_link.subject_id IS NULL AND new_link.topic_key=old_link.topic_key))
+      )
+    )`)
     .bind(v.seq,change,v.seq,input.sourceId,JSON.stringify({reason,supersededBy:input.supersededBy}),
       principal.clientId,input.clientChangeId,checked.hash,stamp,v.seq,input.sourceId,input.supersededBy,input.sourceId,input.supersededBy)]);
   const saved=await replay(db,principal,input.clientChangeId,input);

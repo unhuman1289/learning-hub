@@ -87,3 +87,82 @@ test('knowledge backup restores active lineage and retrieval indexes without los
  assert.equal(await contextExcerpt(restored,{subjectId,query:'Nebensatz',maxBytes:32}),undefined);
  restored.sqlite.close();db.sqlite.close();
 });
+
+const otherNotebook='sub_bbbbbbbbbbbbbbbbbbbb';
+const topicKey='grammar';
+const clinicalMetadata={issuer:'Fixture institute',publishedAt:'2026-03-20',versionLabel:'1',
+  jurisdiction:'DE',appliesInGermany:'yes'};
+
+function scopedDatabase(t, sensitivity='normal') {
+  const db=database();
+  t.after(()=>db.sqlite.close());
+  db.sqlite.prepare('UPDATE subjects SET topic_key=?,sensitivity=? WHERE id=?').run(topicKey,sensitivity,subjectId);
+  db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,topic_key,created_by,created_at,updated_at)
+    VALUES(?,'ly','Other notebook','skill','active',?,'ly','t','t')`).run(otherNotebook,topicKey);
+  return db;
+}
+
+async function scopedSource(db,versionId,key,links) {
+  return upsertSource(db,client,{...input(versionId,key),links,
+    source:{...source,...clinicalMetadata,url:source.url+'/'+key}});
+}
+
+const supersede = (db,v,old,next) => deprecateSource(db,client,{versionId:v.id,sourceId:old.sourceId,
+  supersededBy:next.sourceId,reason:'Synthetic update',clientChangeId:'replace-scoped'});
+
+for (const [label,sensitivity,oldLink,nextLink,accepted] of [
+  ['K1 different notebook with the same topic','normal',{subjectId},{subjectId:otherNotebook},false],
+  ['K2 topic-only successor in a normal notebook','normal',{subjectId},{topicKey},true],
+  ['K3 topic-only successor in a clinical notebook','clinical',{subjectId},{topicKey},false],
+  ['topic-only coverage cannot shrink to one notebook','normal',{topicKey},{subjectId},false],
+]) test('replacement scope: '+label,async t=>{
+  const db=scopedDatabase(t,sensitivity);
+  const initial=await stage(db,client,'Initial fixture');
+  const old=await scopedSource(db,initial.id,'old',[oldLink]);
+  await addProbe(db,client,{versionId:initial.id,subjectId,query:'Nebensatz',expectSourceId:old.sourceId,clientChangeId:'old-probe'});
+  assert.equal((await activate(db,client,initial.id)).status,'active');
+  const update=await stage(db,client,'Staged fixture');
+  const next=await scopedSource(db,update.id,'next',[nextLink]);
+
+  if (accepted) {
+    await supersede(db,update,old,next);
+    assert.equal((await supersede(db,update,old,next)).replayed,true);
+    assert.equal((await activate(db,client,update.id)).status,'active');
+  } else {
+    await assert.rejects(supersede(db,update,old,next),{status:409});
+    assert.equal(db.sqlite.prepare("SELECT count(*) n FROM knowledge_changes WHERE action='deprecate'").get().n,0);
+  }
+  const runtime=await contextExcerpt(db,{subjectId,learnerId:'ech',query:'Nebensatz'});
+  assert.deepEqual(runtime.notes.map(note=>note.sourceId),[accepted?next.sourceId:old.sourceId]);
+});
+
+test('K4 a probe cannot activate using a different learner notebook on the same topic',async t=>{
+  const db=scopedDatabase(t);
+  const initial=await stage(db,client,'Initial fixture');
+  const owned=await scopedSource(db,initial.id,'owned',[{subjectId}]);
+  await addProbe(db,client,{versionId:initial.id,subjectId,query:'Nebensatz',expectSourceId:owned.sourceId,clientChangeId:'owned-probe'});
+  assert.equal((await activate(db,client,initial.id)).status,'active');
+  const update=await stage(db,client,'Staged fixture');
+  const foreign=await scopedSource(db,update.id,'foreign',[{subjectId:otherNotebook}]);
+  const probe=await addProbe(db,client,{versionId:update.id,subjectId,query:'Nebensatz',expectSourceId:foreign.sourceId,clientChangeId:'foreign-probe'});
+  const activated=await activate(db,client,update.id);
+  assert.equal(activated.status,'failed');
+  assert.deepEqual(activated.report.failed,[probe.id]);
+  assert.equal((await contextExcerpt(db,{subjectId,learnerId:'ech',query:'Nebensatz'})).versionSeq,initial.seq);
+});
+
+for (const removed of ['old link','old note','successor link','successor note']) test('replacement evaluates staged lineage visibility: '+removed,async t=>{
+  const db=scopedDatabase(t);
+  const v=await stage(db,client,'Staged fixture');
+  const old=await scopedSource(db,v.id,'old',removed.startsWith('old')?[{subjectId},{subjectId:otherNotebook}]:[{subjectId}]);
+  const next=await scopedSource(db,v.id,'next',[{subjectId}]);
+  const removing=removed.startsWith('old')?old:next;
+  if (removed.endsWith('link')) {
+    db.sqlite.prepare(`UPDATE knowledge_links SET removed_seq=? WHERE subject_id=? AND note_id IN
+      (SELECT id FROM knowledge_notes WHERE source_id=?)`).run(v.seq,removed==='old link'?otherNotebook:subjectId,removing.sourceId);
+  } else {
+    db.sqlite.prepare('UPDATE knowledge_notes SET removed_seq=? WHERE source_id=?').run(v.seq,removing.sourceId);
+  }
+  if (removed.startsWith('old')) assert.equal((await supersede(db,v,old,next)).sourceId,old.sourceId);
+  else await assert.rejects(supersede(db,v,old,next),{status:409});
+});
