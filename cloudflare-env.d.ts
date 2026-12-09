@@ -12,7 +12,6 @@ declare namespace Cloudflare {
     SPEAKING_ENABLED?: string;
     SPEAKING_PRIVACY_VERIFIED?: string;
     SPEAKING_ENDPOINT_ZDR_VERIFIED?: string;
-    LOCAL_SPEAKING_PROFILE_IDS?: string;
     SPEAKING_PER_LEARNER?: string;
     SPEAKING_PER_DAY?: string;
     SPEAKING_ROOM?: DurableObjectNamespace;
