@@ -323,12 +323,16 @@ test('W2 writing floor handles normalized symbols and short multilingual answers
     '95 KPA', '2 mAh', '20 kVA', '4 kNm', '5 kg·m/s²', '3 mg/kg/min', '10 KWH + ABS(-3) J',
     '1.5 kcal/mol', '5000 BTU/h', '2 mEq/L', '100 MCG/ML', 'SIN(x) + TAN(y)', '10 ＫＷＨ', 'MWH/KWH', '1e3 KWH',
     'kcal', 'mcg', '500 kcal', '100 mcg', 'KCAL', 'MCG', 'kcal / mcg', 'kcal mcg', 'ppm', 'Torr',
+    '120 bpm', 'SpO2 98%', 'HbA1c 7%', 'pH 7.4', '60 FPS', '100 µL/min', 'mmHg',
+    '120 qzx', 'abc 120', '120 bpm, SpO₂ 98%', '120 bpm / 60 FPS', 'SpO2: 98 %', 'ABC-12 98%', '120-bpm',
   ];
   const writing = [
     '8 passt.', '10/12 passt mir gut.', 'Es sind 22 kg.', 'Danke!', 'Vielen Dank!', '好', '谢谢',
     'Es dauert 5 min.', '12 kilograms', 'Tôi đến lúc 8 giờ.', 'Es geht.', 'ハ', '한', 'Na du!',
     'Es sind 10 kWh.', 'Der Druck liegt bei 95 kPa.', '用电 10 KWH。', '8 ça va.', 'Was?',
     'Sie', 'das', 'Das.', 'Das sind 500 kcal.', 'Es enthält 100 mcg.',
+    'Um 8 Uhr.', '8 Uhr.', '8 ist ok.', 'Bis 8:30!', 'At 8:30, please.', '8:30 — danke!',
+    'Yes, 8.', 'The screen runs at 60 FPS.', 'Gemessen wurden 120 bpm und 98 %.', '好，98%。',
   ];
   for (const answer of numeric) assert.equal(hasLanguageExpression(answer), false, answer);
   for (const answer of writing) assert.equal(hasLanguageExpression(answer), true, answer);
@@ -336,6 +340,7 @@ test('W2 writing floor handles normalized symbols and short multilingual answers
 
 for (const [symbolicAnswer, germanAnswer] of [
   ['kcal','Sie'], ['mcg','das'], ['10 kWh','8 passt.'],
+  ['120 bpm','Danke!'], ['SpO2 98%','Um 8 Uhr.'],
 ]) test(`W2 authoring, grades and recall distinguish "${symbolicAnswer}" from writing, legacy and domain`, async t => {
   const db = memoryDb();
   t.after(() => db.sqlite.close());
