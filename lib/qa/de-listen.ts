@@ -55,9 +55,33 @@ async function assetFor(voice: Voice) {
 function ready(object: R2Object | null) {
   if (!object || object.httpMetadata?.contentType !== 'audio/wav' ||
       !Number.isSafeInteger(object.size) || object.size <= PCM_WAV_HEADER_BYTES || object.size > MAX_PCM_WAV_BYTES) return false;
-  const duration = Math.max(1, Math.round((object.size - PCM_WAV_HEADER_BYTES) / 48));
+  // Match pcmWavDurationMs's operation order at half-millisecond boundaries.
+  const duration = Math.max(1, Math.round((object.size - PCM_WAV_HEADER_BYTES) / 48_000 * 1_000));
   return (object.size - PCM_WAV_HEADER_BYTES) % 2 === 0 && duration <= MAX_PCM_WAV_DURATION_MS &&
     object.customMetadata?.durationMs === String(duration);
+}
+
+async function hasEmptyBody(body: Request['body']) {
+  if (!body) return true;
+  if (body.locked) return false;
+  const reader = body.getReader();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 1_000); });
+    // Workerd can wrap an empty POST in a stream. Bound both the wait and empty chunks.
+    for (let reads = 0; reads < 8; reads++) {
+      const part = await Promise.race([reader.read(), timeout]);
+      if (!part || part.value?.byteLength) return false;
+      if (part.done) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 
 export async function prepareQaListening(
@@ -69,7 +93,7 @@ export async function prepareQaListening(
   const url = new URL(req.url);
   if (req.headers.get('Origin') !== url.origin) throw new ApiError(403, 'Nguồn yêu cầu không hợp lệ.');
   const length = req.headers.get('Content-Length');
-  if (req.body !== null || (length !== null && length !== '0') || req.url.includes('?'))
+  if ((length !== null && length !== '0') || req.url.includes('?') || !(await hasEmptyBody(req.body)))
     throw new ApiError(400, 'Yêu cầu xem thử phải để trống.');
   const grant = readGrant(env, clock());
   if (viewer.id !== grant.learnerId) throw missing();

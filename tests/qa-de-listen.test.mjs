@@ -79,7 +79,7 @@ class SyntheticSocket {
       }
       const stream = { response_id: 'r1', item_id: 'i1', output_index: 0, content_index: 0 };
       this.emit({ type: 'response.created', response: { id: stream.response_id } });
-      this.emit({ type: 'response.output_audio.delta', delta: Buffer.alloc(96_000, 1).toString('base64'), ...stream });
+      this.emit({ type: 'response.output_audio.delta', delta: Buffer.alloc(this.options.pcmBytes ?? 96_000, 1).toString('base64'), ...stream });
       this.emit({ type: 'response.output_audio.done', ...stream });
       this.emit({ type: 'response.output_audio_transcript.done', transcript: this.options.mismatch ? 'Falsch.' : LINE, ...stream });
       this.emit({ type: 'response.done', response: { id: stream.response_id, status: 'completed' } });
@@ -110,7 +110,7 @@ const keyFor = async voice => {
   return 'qa/' + QA_VERSION + '/' + hash + '.wav';
 };
 
-test('authorization rejects malformed or closed grants and out-of-scope requests before any provider or R2 work', async () => {
+test('authorization rejects malformed or closed grants and out-of-scope requests before any provider or R2 work', async t => {
   const { sqlite, db, statements } = setup();
   const bucket = new Proxy({}, { get: () => assert.fail('denied request touched R2') });
   const env = getEnv(bucket);
@@ -136,11 +136,20 @@ test('authorization rejects malformed or closed grants and out-of-scope requests
     [admin, prepareReq({ headers: {} }), status(403)],
     [admin, prepareReq({ headers: { Origin: 'https://elsewhere.invalid' } }), status(403)],
     [admin, prepareReq({ body: 'untrusted text' }), status(400)],
-    [admin, prepareReq({ body: '' }), status(400)],
+    [admin, prepareReq({ body: new Uint8Array([0xef, 0xbb, 0xbf]), headers: { Origin: 'https://hub.invalid', 'Content-Length': '0' } }), status(400)],
+    [admin, prepareReq({ headers: { Origin: 'https://hub.invalid', 'Content-Length': '00' } }), status(400)],
     [admin, prepareReq({ headers: { Origin: 'https://hub.invalid', 'Content-Length': '2' } }), status(400)],
     [admin, prepareReq({}, prepareUrl + '?text=unknown'), status(400)],
     [{ ...admin, id: 'foreign_admin' }, prepareReq(), denied],
   ]) await assert.rejects(prepare(db, env, fetcher, user, req), check);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let cancelled = false;
+  const stalled = new ReadableStream({ cancel() { cancelled = true; } });
+  const rejected = assert.rejects(prepare(db, env, fetcher, admin, prepareReq({ body: stalled, duplex: 'half' })), status(400));
+  t.mock.timers.tick(1_000);
+  await rejected;
+  assert.equal(cancelled, true);
+  t.mock.timers.reset();
   for (const user of [null, { id: 'foreign_admin', role: 'admin' }, { id: 'guardian' }, { id: 'another_profile' }]) {
     await assert.rejects(authorizeViewer(db, user, env, now), denied);
     await assert.rejects(media(db, env, 'f', {}, user), denied);
@@ -175,7 +184,7 @@ test('authorization rejects malformed or closed grants and out-of-scope requests
 test('real local R2 preconditions enforce the two-session cap through concurrent prepare and failed retries', async t => {
   const mf = new Miniflare({
     modules: true, script: 'export default { fetch: () => new Response() }',
-    r2Buckets: ['OK', 'MISMATCH', 'R2_FAIL', 'REVOKE', 'TRANSPORT', 'EXPIRE'],
+    r2Buckets: ['OK', 'MISMATCH', 'R2_FAIL', 'REVOKE', 'TRANSPORT', 'EXPIRE', 'HALF_MS'],
   });
   t.after(() => mf.dispose());
   const { sqlite, db, snapshot } = setup();
@@ -284,6 +293,22 @@ test('real local R2 preconditions enforce the two-session cap through concurrent
   });
   await assert.rejects(prepare(db, expireEnv, expired.fetcher, admin, prepareReq(), () => time), denied);
   assert.equal(expired.calls.length, 0);
+
+  await t.test('half-millisecond PCM length stays ready after R2 readback', async () => {
+    const halfMsEnv = getEnv(await mf.getR2Bucket('HALF_MS'));
+    const halfMs = provider({ pcmBytes: 192_024 });
+    const receipt = { ready: { f: true, m: true } };
+    assert.deepEqual(await prepare(db, halfMsEnv, halfMs.fetcher), receipt);
+    assert.deepEqual(await prepare(db, halfMsEnv, halfMs.fetcher), receipt);
+    assert.equal(halfMs.calls.length, 2);
+    for (const voice of ['f', 'm']) {
+      const response = await media(db, halfMsEnv, voice);
+      assert.equal(response.status, 200);
+      const wav = await response.arrayBuffer();
+      assert.equal(wav.byteLength, 192_068);
+      assert.equal(pcmWavDurationMs(wav), 4_000);
+    }
+  });
   assert.deepEqual(snapshot(), before);
 });
 
@@ -321,7 +346,7 @@ test('only the authorized admin preview mounts preparation, with an explicit emp
   let user = viewer;
   const notFound = { digest: 'NEXT_HTTP_ERROR_FALLBACK;404' };
   const runtime = {
-    env: { QA_DE_LISTEN_GRANT: grant },
+    env: { QA_DE_LISTEN_GRANT: grant, OPENAI_ENABLED: 'false' },
     storage: db,
     getHubUser: async () => user,
     notFound: () => { throw Object.assign(new Error('Not found'), notFound); },
@@ -370,6 +395,15 @@ test('only the authorized admin preview mounts preparation, with an explicit emp
   user = { ...admin, id: 'foreign_admin' };
   await assert.rejects(page, notFound);
   user = admin;
+  for (const headers of [{ Origin: 'https://hub.invalid' }, { Origin: 'https://hub.invalid', 'Content-Length': '0' }]) {
+    const body = new ReadableStream({ start(controller) {
+      controller.enqueue(new Uint8Array(0));
+      controller.close();
+    } });
+    const request = prepareReq({ body, duplex: 'half', headers });
+    assert.ok(request.body);
+    assert.equal((await POST(request)).status, 503);
+  }
   delete runtime.env.QA_DE_LISTEN_GRANT;
   await assert.rejects(page, notFound);
   runtime.env.QA_DE_LISTEN_GRANT = grant;
