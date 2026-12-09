@@ -1,12 +1,19 @@
 'use client';
 
 import { useReducer, useRef, useState } from 'react';
-import { initialPreview, previewReducer, type fixture } from '../../../lib/qa/de-listen-fixture';
+import { initialPreview, previewReducer, type PreviewFixture } from '../../../lib/qa/de-listen-fixture';
 
 const button = 'notebook-button notebook-choice focus-visible:outline-2 focus-visible:outline-offset-2';
 
-export function Preview({ item }: { item: typeof fixture }) {
-  const [state, dispatch] = useReducer(previewReducer, initialPreview);
+export type AudioPath = '/api/qa/de-listen/audio/' | '/api/qa/zh-listen/audio/';
+
+export function Preview({
+  item, audioPath = '/api/qa/de-listen/audio/', lang = 'de',
+}: { item: PreviewFixture; audioPath?: AudioPath; lang?: 'de' | 'zh-CN' }) {
+  const [state, dispatch] = useReducer(
+    (state: typeof initialPreview, action: Parameters<typeof previewReducer>[1]) => previewReducer(state, action, item),
+    initialPreview,
+  );
   const [voice, setVoice] = useState<'f' | 'm'>('f');
   const [error, setError] = useState(false);
   const audio = useRef<HTMLAudioElement>(null);
@@ -31,7 +38,7 @@ export function Preview({ item }: { item: typeof fixture }) {
         {v === 'f' ? 'Giọng nữ' : 'Giọng nam'}
       </button>)}
     </div>
-    <audio key={voice} ref={audio} src={'/api/qa/de-listen/audio/' + voice} preload="none" controls
+    <audio key={voice} ref={audio} src={audioPath + voice} preload="none" controls
       className="w-full" aria-label="Âm thanh câu nghe" onEnded={() => dispatch({ type: 'played' })}
       onError={() => setError(true)} />
     <div className="flex flex-wrap items-center gap-2">
@@ -42,8 +49,8 @@ export function Preview({ item }: { item: typeof fixture }) {
     {error && <p role="status">Chưa phát được âm thanh.</p>}
     <fieldset className="grid gap-1">
       <legend>{item.prompt}</legend>
-      {item.choices.map(choice => <label key={choice.id} className="flex min-h-11 items-center gap-2" lang="de">
-        <input type="radio" name="qa-de-listen-choice" checked={state.choice === choice.id}
+      {item.choices.map(choice => <label key={choice.id} className="flex min-h-11 items-center gap-2" lang={lang}>
+        <input type="radio" name={lang === 'de' ? 'qa-de-listen-choice' : 'qa-zh-listen-choice'} checked={state.choice === choice.id}
           onChange={() => dispatch({ type: 'choose', choice: choice.id })} />
         {choice.text}
       </label>)}
@@ -58,7 +65,7 @@ export function Preview({ item }: { item: typeof fixture }) {
       <p role="status">{state.choice === item.key ? 'Đúng rồi.' : 'Chưa đúng.'} {item.solution}</p>
       <details>
         <summary className="cursor-pointer">Lời thoại</summary>
-        <p lang="de">{item.line}</p>
+        <p lang={lang}>{item.line}</p>
       </details>
     </>}
   </>;

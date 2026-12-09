@@ -5,10 +5,15 @@ import { openAiRealtimeLanguageVoices } from '../audio/openai-voices.ts';
 import { MAX_PCM_WAV_BYTES, MAX_PCM_WAV_DURATION_MS, PCM_WAV_HEADER_BYTES, pcmWavDurationMs } from '../audio/wav.ts';
 import { householdMode, manageActive, profileFromCookie, type HouseholdBindings } from '../household.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
-import { audioSpec, LINE, QA_VERSION, SUNSET } from './de-listen-fixture.ts';
+import * as de from './de-listen-fixture.ts';
+import * as zh from './zh-listen-fixture.ts';
+
+const DE_LISTEN = { grant: 'QA_DE_LISTEN_GRANT', spec: de.audioSpec, version: de.QA_VERSION, line: de.LINE } as const;
+export const ZH_LISTEN = { grant: 'QA_ZH_LISTEN_GRANT', spec: zh.audioSpec, version: zh.QA_VERSION, line: zh.LINE } as const;
+export type ListeningCanary = typeof DE_LISTEN | typeof ZH_LISTEN;
 
 export type QaEnv = Pick<Cloudflare.Env, 'OPENAI_ENABLED' | 'OPENAI_API_KEY' | 'UPLOADS'> &
-  HouseholdBindings & { QA_DE_LISTEN_GRANT?: string };
+  HouseholdBindings & Partial<Record<ListeningCanary['grant'], string>>;
 type Viewer = { id: string; role?: string | null };
 type Grant = { learnerId: string; subjectId: string; expires: number };
 type AuthDb = Pick<D1Database, 'prepare'>;
@@ -18,35 +23,39 @@ const privateHeaders = { 'Cache-Control': 'private, no-store', Vary: 'Cookie' };
 const missing = () => new ApiError(404, 'Không tìm thấy bản xem thử.');
 const unavailable = () => new ApiError(503, 'Âm thanh chưa sẵn sàng.');
 
-export function readGrant(env: QaEnv, now: number): Grant {
+export function readGrant(env: QaEnv, now: number, canary: ListeningCanary = DE_LISTEN): Grant {
+  const value = env[canary.grant];
   const match = /^([A-Za-z0-9_-]{1,128}):(sub_[a-f0-9]{20}):(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)$/
-    .exec(env.QA_DE_LISTEN_GRANT ?? '');
-  if (!match || match[0] !== env.QA_DE_LISTEN_GRANT || !Number.isFinite(now)) throw missing();
+    .exec(value ?? '');
+  if (!match || match[0] !== value || !Number.isFinite(now)) throw missing();
   const [, learnerId, subjectId, iso] = match;
   const expires = Date.parse(iso);
   const canonical = iso.includes('.') ? iso : iso.replace('Z', '.000Z');
   if (!Number.isFinite(expires) || new Date(expires).toISOString() !== canonical ||
-      now >= expires || expires > Date.parse(SUNSET) || expires - now > 72 * 60 * 60 * 1000) throw missing();
+      now >= expires || expires > Date.parse(de.SUNSET) || expires - now > 72 * 60 * 60 * 1000) throw missing();
   return { learnerId, subjectId, expires };
 }
 
-async function authorizeTarget(db: AuthDb, grant: Grant) {
+async function authorizeTarget(db: AuthDb, grant: Grant, canary: ListeningCanary) {
   // The owner's grant attests to adulthood. The database role is an additional deny check.
   const row = await db.prepare(`SELECT s.title FROM subjects s JOIN user u ON u.id=s.learner_id
     JOIN learner_settings ls ON ls.user_id=u.id
     WHERE s.id=? AND s.learner_id=? AND s.status='active' AND s.sensitivity='normal'
-      AND (${notebookLanguageSql('s')})='de-DE'
+      AND (${notebookLanguageSql('s')})=?
       AND u.status='active' AND ls.role='adult'
       AND NOT EXISTS (SELECT 1 FROM guardians g WHERE g.learner_id=u.id)`)
-    .bind(grant.subjectId, grant.learnerId).first<{ title: string }>();
+    .bind(grant.subjectId, grant.learnerId, canary.spec.lang).first<{ title: string }>();
   if (!row) throw missing();
   return row;
 }
 
-export async function authorizeViewer(db: () => AuthDb, viewer: Viewer | null, env: QaEnv, now = Date.now()) {
-  const grant = readGrant(env, now);
+export async function authorizeViewer(
+  db: () => AuthDb, viewer: Viewer | null, env: QaEnv, now = Date.now(),
+  canary: ListeningCanary = DE_LISTEN,
+) {
+  const grant = readGrant(env, now, canary);
   if (viewer?.id !== grant.learnerId) throw missing();
-  return authorizeTarget(db(), grant);
+  return authorizeTarget(db(), grant, canary);
 }
 
 export async function canPrepareInHousehold(
@@ -57,14 +66,21 @@ export async function canPrepareInHousehold(
   return Boolean(await db().prepare("SELECT 1 FROM household_settings WHERE id=1 AND manage_pin_sha256 <> ''").bind().first());
 }
 
-export async function authorizeManageOnlyPreview(db: () => AuthDb, cookies: string | null, env: QaEnv, now = Date.now()) {
+export async function authorizeManageOnlyPreview(
+  db: () => AuthDb, cookies: string | null, env: QaEnv, now = Date.now(),
+  canary: ListeningCanary = DE_LISTEN,
+) {
   if (!householdMode(env) || !(await canPrepareInHousehold(db, null, cookies, env, now))) throw missing();
-  await authorizeTarget(db(), readGrant(env, now));
+  await authorizeTarget(db(), readGrant(env, now, canary), canary);
 }
 
-async function assetFor(voice: Voice) {
-  const { hash } = await audioVariant(audioSpec, openAiRealtimeLanguageVoices['de-DE'], voice);
-  return { hash, key: 'qa/' + QA_VERSION + '/' + hash + '.wav' };
+async function assetFor(voice: Voice, canary: ListeningCanary) {
+  const { hash } = await audioVariant(canary.spec, openAiRealtimeLanguageVoices[canary.spec.lang], voice);
+  const prefix = 'qa/' + canary.version + '/';
+  const key = prefix + hash + '.wav';
+  // Keep the existing German markers. Mandarin's cap is fixed per voice for this version.
+  const reservationKey = canary.version === de.QA_VERSION ? key + '.reserve' : prefix + voice + '.reserve';
+  return { hash, key, reservationKey };
 }
 
 function ready(object: R2Object | null) {
@@ -102,6 +118,7 @@ async function hasEmptyBody(body: Request['body']) {
 export async function prepareQaListening(
   db: () => AuthDb, viewer: Viewer | null, req: Request, env: QaEnv,
   fetcher: typeof fetch = fetch, clock: () => number = Date.now,
+  canary: ListeningCanary = DE_LISTEN,
 ) {
   const household = householdMode(env);
   if (!household) {
@@ -114,28 +131,28 @@ export async function prepareQaListening(
   if ((length !== null && length !== '0') || req.url.includes('?') || !(await hasEmptyBody(req.body)))
     throw new ApiError(400, 'Yêu cầu xem thử phải để trống.');
   const now = clock();
-  const grant = readGrant(env, now);
+  const grant = readGrant(env, now, canary);
   if (viewer && viewer.id !== grant.learnerId) throw missing();
   if (household && !(await canPrepareInHousehold(db, viewer, req.headers.get('cookie'), env, now)))
     throw new ApiError(403, 'Cần quyền quản lý.');
-  await authorizeTarget(db(), grant);
+  await authorizeTarget(db(), grant, canary);
   const { OPENAI_API_KEY: key, UPLOADS: bucket } = env;
   if (env.OPENAI_ENABLED !== 'true' || !key || !bucket) throw unavailable();
 
   try {
     for (const voice of ['f', 'm'] as const) {
       if (clock() >= grant.expires) throw missing();
-      const asset = await assetFor(voice);
+      const asset = await assetFor(voice, canary);
       if (ready(await bucket.head(asset.key))) continue;
       // The marker is written before the dial and retained on every failure.
       const onlyIf = { etagDoesNotMatch: '*' };
-      const reservation = await bucket.put(asset.key + '.reserve', '1', { onlyIf });
+      const reservation = await bucket.put(asset.reservationKey, '1', { onlyIf });
       if (!reservation) {
         if (ready(await bucket.head(asset.key))) continue;
         throw new ApiError(409, 'Đã dùng lượt tạo âm thanh.');
       }
       if (clock() >= grant.expires) throw missing();
-      await authorizeTarget(db(), grant);
+      await authorizeTarget(db(), grant, canary);
       if (clock() >= grant.expires) throw missing();
       const signal = AbortSignal.timeout(45_000);
       const socket = await dialRealtimeTts(key, fetcher, signal);
@@ -144,7 +161,7 @@ export async function prepareQaListening(
         throw unavailable();
       }
       const wav = await realtimeTts({
-        text: LINE, voice: voices[voice], locale: audioSpec.lang, rate: audioSpec.rate,
+        text: canary.line, voice: voices[voice], locale: canary.spec.lang, rate: canary.spec.rate,
         signal, timeoutMs: 45_000, dial: () => socket,
       });
       const duration = pcmWavDurationMs(wav);
@@ -175,13 +192,14 @@ function rangeOf(header: string, size: number) {
 
 export async function serveAudio(
   db: () => AuthDb, viewer: Viewer | null, env: QaEnv, req: Request, voice: string, now = Date.now(),
+  canary: ListeningCanary = DE_LISTEN,
 ) {
   if ((voice !== 'f' && voice !== 'm') || req.url.includes('?')) throw missing();
-  await authorizeViewer(db, viewer, env, now);
+  await authorizeViewer(db, viewer, env, now, canary);
   const bucket = env.UPLOADS;
   if (!bucket) throw missing();
-  const asset = await assetFor(voice);
-  const other = await assetFor(voice === 'f' ? 'm' : 'f');
+  const asset = await assetFor(voice, canary);
+  const other = await assetFor(voice === 'f' ? 'm' : 'f', canary);
   const [selected, paired] = await Promise.all([bucket.head(asset.key), bucket.head(other.key)]);
   if (!selected || !ready(selected) || !ready(paired)) throw missing();
 

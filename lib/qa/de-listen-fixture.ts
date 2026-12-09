@@ -17,17 +17,27 @@ export const fixture = {
   maxPlays: audioSpec.maxPlays,
 } as const;
 
+export type PreviewFixture = {
+  line: string;
+  prompt: string;
+  choices: readonly { id: string; text: string }[];
+  key: string;
+  hints: readonly string[];
+  solution: string;
+  maxPlays: number;
+};
+
 export const initialPreview = { choice: '', checked: false, plays: 0, hints: 0 };
 type PreviewAction = { type: 'choose'; choice: string } | { type: 'check' | 'hint' | 'played' | 'slow' };
 
-export function previewReducer(state: typeof initialPreview, action: PreviewAction) {
+export function previewReducer(state: typeof initialPreview, action: PreviewAction, item: Pick<PreviewFixture, 'hints' | 'maxPlays'> = fixture) {
   switch (action.type) {
     case 'choose': return { ...state, choice: action.choice, checked: false };
     case 'check': return state.choice ? { ...state, checked: true } : state;
-    case 'hint': return { ...state, hints: Math.min(fixture.hints.length, state.hints + 1) };
+    case 'hint': return { ...state, hints: Math.min(item.hints.length, state.hints + 1) };
     case 'played': {
       const plays = state.plays + 1;
-      return { ...state, plays, hints: plays >= fixture.maxPlays ? Math.max(1, state.hints) : state.hints };
+      return { ...state, plays, hints: plays >= item.maxPlays ? Math.max(1, state.hints) : state.hints };
     }
     case 'slow': return { ...state, hints: Math.max(1, state.hints) };
   }

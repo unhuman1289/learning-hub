@@ -11,7 +11,11 @@ const messages = {
   unavailable: 'Chưa xác nhận được âm thanh. Vui lòng kiểm tra lại sau.',
 };
 
-export function PrepareControl({ manageOnly = false }: { manageOnly?: boolean }) {
+export type PreparePath = '/api/admin/qa/de-listen/prepare' | '/api/admin/qa/zh-listen/prepare';
+
+export function PrepareControl({
+  manageOnly = false, preparePath = '/api/admin/qa/de-listen/prepare',
+}: { manageOnly?: boolean; preparePath?: PreparePath }) {
   const [state, setState] = useState<keyof typeof messages>('idle');
   const manageOnlyReady = manageOnly && state === 'ready';
   const canReload = (state === 'ready' && !manageOnly) || state === 'conflict';
@@ -19,7 +23,7 @@ export function PrepareControl({ manageOnly = false }: { manageOnly?: boolean })
   async function prepare() {
     setState('loading');
     try {
-      const response = await fetch('/api/admin/qa/de-listen/prepare', {
+      const response = await fetch(preparePath, {
         method: 'POST',
         credentials: 'same-origin',
         redirect: 'error',

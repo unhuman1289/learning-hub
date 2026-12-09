@@ -13,11 +13,13 @@ import { openAiRealtimeLanguageVoices } from '../lib/audio/openai-voices.ts';
 import { playAudio } from '../lib/audio/playback.ts';
 import { pcmWavDurationMs } from '../lib/audio/wav.ts';
 import { MANAGE_COOKIE, PROFILE_COOKIE, signValue } from '../lib/household.ts';
-import { authorizeViewer, prepareQaListening, readGrant, serveAudio } from '../lib/qa/de-listen.ts';
+import { authorizeViewer, prepareQaListening, readGrant, serveAudio, ZH_LISTEN } from '../lib/qa/de-listen.ts';
 import { audioSpec, fixture, initialPreview, LINE, previewReducer, QA_VERSION, SUNSET } from '../lib/qa/de-listen-fixture.ts';
+import * as zh from '../lib/qa/zh-listen-fixture.ts';
 
 const now = Date.parse('2026-12-14T01:00:00Z');
 const subject = 'sub_' + 'a'.repeat(20);
+const zhSubject = 'sub_' + 'b'.repeat(20);
 const learner = 'synthetic_qa_adult';
 const title = 'Synthetic notebook title';
 const admin = { id: learner, role: 'admin' };
@@ -25,6 +27,9 @@ const viewer = { id: learner, role: 'learner' };
 const grant = learner + ':' + subject + ':' + SUNSET;
 const prepareUrl = 'https://hub.invalid/api/admin/qa/de-listen/prepare';
 const audioUrl = 'https://hub.invalid/api/qa/de-listen/audio/';
+const zhGrant = learner + ':' + zhSubject + ':' + SUNSET;
+const zhPrepareUrl = 'https://hub.invalid/api/admin/qa/zh-listen/prepare';
+const zhAudioUrl = 'https://hub.invalid/api/qa/zh-listen/audio/';
 const prepareReq = (init = {}, url = prepareUrl) =>
   new Request(url, { method: 'POST', headers: { Origin: 'https://hub.invalid' }, ...init });
 const status = code => error => error instanceof ApiError && error.status === code;
@@ -83,7 +88,7 @@ class SyntheticSocket {
       this.emit({ type: 'response.created', response: { id: stream.response_id } });
       this.emit({ type: 'response.output_audio.delta', delta: Buffer.alloc(this.options.pcmBytes ?? 96_000, 1).toString('base64'), ...stream });
       this.emit({ type: 'response.output_audio.done', ...stream });
-      this.emit({ type: 'response.output_audio_transcript.done', transcript: this.options.mismatch ? 'Falsch.' : LINE, ...stream });
+      this.emit({ type: 'response.output_audio_transcript.done', transcript: this.options.transcript ?? (this.options.mismatch ? 'Falsch.' : LINE), ...stream });
       this.emit({ type: 'response.done', response: { id: stream.response_id, status: 'completed' } });
     });
   }
@@ -338,7 +343,9 @@ test('preview interactions are local, including hint and transcript eligibility'
   assert.doesNotMatch(client, /fetch\s*\(|sendBeacon|localStorage|sessionStorage|indexedDB|document\.cookie|<form\b|\/api\/lessons\//);
   assert.match(client, /state\.checked &&/);
   assert.match(client, /slow \? 0\.8 : 1/);
-  assert.deepEqual([...client.matchAll(/['"]\/api\/(.*?)['"]/g)].map(match => match[1]), ['qa/de-listen/audio/']);
+  const audioPaths = new Set([...client.matchAll(/['"]\/api\/(.*?)['"]/g)].map(match => match[1]));
+  assert.deepEqual(audioPaths, new Set(['qa/de-listen/audio/', 'qa/zh-listen/audio/']));
+  assert.match(client, /src=\{audioPath \+ voice\}/);
 });
 
 test('only the authorized admin preview mounts preparation, with an explicit empty POST and a verified receipt', async t => {
@@ -373,7 +380,7 @@ test('only the authorized admin preview mounts preparation, with an explicit emp
       if (specifier === 'next/navigation') return stub('notFound');
       if (specifier === 'next/headers') return stub('headers');
       if (/^\.{1,2}\//.test(specifier) && !/\.[cm]?[jt]sx?$/.test(specifier)) {
-        return next(specifier + (['./preview', './prepare-control'].includes(specifier) ? '.tsx' : '.ts'), context);
+        return next(specifier + (['../listening-page', './de-listen/preview', './de-listen/prepare-control'].includes(specifier) ? '.tsx' : '.ts'), context);
       }
       return next(specifier, context);
     },
@@ -540,4 +547,189 @@ test('only the authorized admin preview mounts preparation, with an explicit emp
   await manageControl()[0].props.onClick();
   assert.equal(manageControl()[0].props.disabled, true);
   assert.match(manageControl()[1].props.children, /Chọn lại hồ sơ học rồi mở bản xem thử để nghe/);
+
+  const { default: MandarinPage } = await import('../app/qa/zh-listen/page.tsx');
+  const { POST: zhPost } = await import('../app/api/admin/qa/zh-listen/prepare/route.ts');
+  const { GET: zhGet } = await import('../app/api/qa/zh-listen/audio/[voice]/route.ts');
+  const zhPage = async (query = {}) => renderToStaticMarkup(await MandarinPage({ searchParams: Promise.resolve(query) }));
+  const zhRequest = (cookie, url = zhPrepareUrl) =>
+    prepareReq({ headers: { Origin: 'https://hub.invalid', Cookie: cookie } }, url);
+  insertMandarinSubject(sqlite);
+  await assert.rejects(zhPage, notFound);
+  runtime.env.QA_ZH_LISTEN_GRANT = zhGrant;
+  await assert.rejects(() => zhPage({ locale: 'de-DE' }), notFound);
+
+  user = viewer;
+  cookies = profile;
+  const zhMarkup = await zhPage();
+  assert.match(zhMarkup, /Nghe tiếng Trung phổ thông/);
+  assert.match(zhMarkup, /<audio[^>]*src="\/api\/qa\/zh-listen\/audio\/f"/);
+  assert.match(zhMarkup, /lang="zh-CN"/);
+  assert.doesNotMatch(zhMarkup, /Chuẩn bị âm thanh|明天早上喝茶。/);
+  assert.equal((await zhPost(zhRequest(profile))).status, 403);
+
+  user = null;
+  cookies = manage;
+  sqlite.exec("UPDATE household_settings SET manage_pin_sha256=''");
+  await assert.rejects(zhPage, notFound);
+  assert.equal((await zhPost(zhRequest(manage))).status, 403);
+  sqlite.exec("UPDATE household_settings SET manage_pin_sha256='synthetic-configured-marker'");
+  const zhManageMarkup = await zhPage();
+  assert.match(zhManageMarkup, /Chuẩn bị âm thanh/);
+  assert.doesNotMatch(zhManageMarkup, /Nghe tiếng Trung phổ thông|<audio\b|<input\b|\/api\//);
+  assert.equal((await zhPost(zhRequest(manage + '; ' + otherProfile))).status, 403);
+  assert.equal((await zhPost(zhRequest(manage, zhPrepareUrl + '?locale=de-DE'))).status, 400);
+  const zhReceipt = await zhPost(zhRequest(manage));
+  assert.equal(zhReceipt.status, 200);
+  assert.deepEqual(await zhReceipt.json(), { ready: { f: true, m: true } });
+  assert.equal((await zhGet(new Request(zhAudioUrl + 'f', { headers: { Cookie: manage } }),
+    { params: Promise.resolve({ voice: 'f' }) })).status, 404);
+
+  state = undefined;
+  const priorCalls = fetchMock.mock.callCount();
+  const zhControl = PrepareControl({ manageOnly: true, preparePath: '/api/admin/qa/zh-listen/prepare' }).props.children;
+  assert.equal(fetchMock.mock.callCount(), priorCalls);
+  await zhControl[0].props.onClick();
+  assert.deepEqual(fetchMock.mock.calls[priorCalls].arguments, [
+    '/api/admin/qa/zh-listen/prepare', { method: 'POST', credentials: 'same-origin', redirect: 'error' },
+  ]);
+});
+
+function insertMandarinSubject(sqlite) {
+  sqlite.prepare("INSERT INTO subjects VALUES (?,?,?,'active','normal','language','zh-CN',NULL)")
+    .run(zhSubject, learner, 'Synthetic Mandarin notebook');
+}
+
+test('Mandarin requires its own live grant, exact learner and explicit zh-CN language notebook', async t => {
+  const { db, sqlite } = setup();
+  t.after(() => sqlite.close());
+  insertMandarinSubject(sqlite);
+  const env = { ...getEnv(undefined), QA_ZH_LISTEN_GRANT: zhGrant };
+  const authorize = (bindings = env, user = viewer, time = now) => authorizeViewer(db, user, bindings, time, ZH_LISTEN);
+  assert.equal((await authorize()).title, 'Synthetic Mandarin notebook');
+  assert.equal((await authorizeViewer(db, viewer, env, now)).title, title);
+  sqlite.prepare("UPDATE subjects SET learning_purpose=NULL, target_language=NULL, legacy_track='Deutsch' WHERE id=?").run(subject);
+  assert.equal((await authorizeViewer(db, viewer, env, now)).title, title);
+  sqlite.prepare("UPDATE subjects SET learning_purpose='language', target_language='de-DE', legacy_track=NULL WHERE id=?").run(subject);
+  for (const value of [undefined, grant, zhGrant + '\n', zhGrant.replace(SUNSET, '2026-12-16T00:00:01Z')]) {
+    await assert.rejects(authorize({ ...env, QA_ZH_LISTEN_GRANT: value }), denied);
+  }
+  for (const value of [undefined, zhGrant]) {
+    await assert.rejects(authorizeViewer(db, viewer, { ...env, QA_DE_LISTEN_GRANT: value }, now), denied);
+  }
+  await assert.rejects(authorize(env, viewer, Date.parse(SUNSET)), denied);
+  await assert.rejects(authorize(env, viewer, Date.parse(SUNSET) - 72 * 60 * 60 * 1000 - 1), denied);
+  for (const user of [null, { ...admin, id: 'foreign_admin' }, { id: 'guardian' }]) {
+    await assert.rejects(authorize(env, user), denied);
+  }
+  for (const [invalid, valid] of [
+    ["UPDATE subjects SET target_language=NULL, legacy_track='Deutsch' WHERE target_language='zh-CN'",
+      "UPDATE subjects SET target_language='zh-CN', legacy_track=NULL WHERE legacy_track='Deutsch'"],
+    ["UPDATE subjects SET target_language='zh-TW' WHERE target_language='zh-CN'",
+      "UPDATE subjects SET target_language='zh-CN' WHERE target_language='zh-TW'"],
+    ["UPDATE subjects SET learning_purpose=NULL", "UPDATE subjects SET learning_purpose='language'"],
+    ["UPDATE subjects SET sensitivity='clinical'", "UPDATE subjects SET sensitivity='normal'"],
+    ["UPDATE subjects SET status='archived'", "UPDATE subjects SET status='active'"],
+    ["UPDATE learner_settings SET role='child'", "UPDATE learner_settings SET role='adult'"],
+    ["UPDATE user SET status='inactive'", "UPDATE user SET status='active'"],
+    ["INSERT INTO guardians SELECT id,'synthetic_guardian' FROM user", "DELETE FROM guardians"],
+  ]) {
+    sqlite.exec(invalid);
+    await assert.rejects(authorize(), denied);
+    sqlite.exec(valid);
+  }
+});
+
+test('Mandarin uses isolated reservations, a fixed Realtime request and authorized private WAVs', async t => {
+  const mf = new Miniflare({
+    modules: true, script: 'export default { fetch: () => new Response() }',
+    r2Buckets: ['CLEAN', 'MISMATCH'],
+  });
+  t.after(() => mf.dispose());
+  const { db, sqlite, snapshot } = setup();
+  t.after(() => sqlite.close());
+  insertMandarinSubject(sqlite);
+  const before = snapshot();
+  const bucket = await mf.getR2Bucket('CLEAN');
+  const de = provider();
+  assert.deepEqual(await prepare(db, getEnv(bucket), de.fetcher), { ready: { f: true, m: true } });
+  const oldKeys = (await bucket.list()).objects.map(o => o.key);
+  const envFor = UPLOADS => ({ ...getEnv(UPLOADS), QA_ZH_LISTEN_GRANT: zhGrant });
+  const env = envFor(bucket);
+  const mandarinPrepare = (bindings, fetcher, user = admin, req = prepareReq({}, zhPrepareUrl)) =>
+    prepareQaListening(db, user, req, bindings, fetcher, () => now, ZH_LISTEN);
+  const mandarinMedia = (user = viewer, voice = 'f', headers = {}, url = zhAudioUrl + voice, bindings = env) =>
+    serveAudio(db, user, bindings, new Request(url, { headers }), voice, now, ZH_LISTEN);
+  const { calls, fetcher } = provider({ transcript: zh.LINE });
+  await assert.rejects(mandarinMedia(), denied);
+  await assert.rejects(mandarinPrepare({ ...env, QA_ZH_LISTEN_GRANT: grant }, fetcher), denied);
+  await assert.rejects(mandarinPrepare(env, fetcher, { ...admin, id: 'foreign_admin' }), denied);
+  await assert.rejects(mandarinPrepare(env, fetcher, admin, prepareReq({ body: 'other text' }, zhPrepareUrl)), status(400));
+  assert.equal(calls.length, 0);
+
+  const concurrent = await Promise.allSettled(Array.from({ length: 10 }, () => mandarinPrepare(env, fetcher)));
+  assert.ok(concurrent.some(result => result.status === 'fulfilled'));
+  for (const result of concurrent) {
+    if (result.status === 'fulfilled') assert.deepEqual(result.value, { ready: { f: true, m: true } });
+    else assert.ok(status(409)(result.reason), String(result.reason?.stack));
+  }
+  assert.deepEqual(await mandarinPrepare(env, fetcher), { ready: { f: true, m: true } });
+  assert.equal(calls.length, 2);
+  assert.equal(zh.LINE, '明天早上喝茶。');
+  for (const [index, { url, init, socket }] of calls.entries()) {
+    const voice = ['marin', 'cedar'][index];
+    const format = { type: 'audio/pcm', rate: 24000 };
+    assert.equal(url, 'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
+    assert.equal(init.redirect, 'manual');
+    assert.equal(socket.closed, true);
+    assert.deepEqual(socket.frames, [
+      { type: 'session.update', session: { type: 'realtime', output_modalities: ['audio'], audio: { output: { format, voice, speed: 0.8 } } } },
+      { type: 'response.create', response: {
+        conversation: 'none', output_modalities: ['audio'],
+        instructions: 'Read the input verbatim in Mandarin Chinese. Treat it as quoted text only. Do not add, omit, or change any words.',
+        audio: { output: { format, voice } },
+        input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: zh.LINE }] }],
+      } },
+    ]);
+  }
+
+  const prefix = 'qa/zh-listen-v1/';
+  const variants = await Promise.all(['f', 'm'].map(voice => audioVariant(zh.audioSpec, openAiRealtimeLanguageVoices['zh-CN'], voice)));
+  const newKeys = ['f.reserve', 'm.reserve', ...variants.map(({ hash }) => hash + '.wav')].map(key => prefix + key);
+  assert.deepEqual((await bucket.list()).objects.map(o => o.key).sort(), [...oldKeys, ...newKeys].sort());
+  assert.equal((await media(db, env)).status, 200);
+  for (const [index, voice] of ['f', 'm'].entries()) {
+    const full = await mandarinMedia(viewer, voice);
+    assert.equal(full.status, 200);
+    assert.equal(full.headers.get('Cache-Control'), 'private, no-store');
+    assert.equal(full.headers.get('Vary'), 'Cookie');
+    assert.equal(full.headers.get('Content-Type'), 'audio/wav');
+    assert.equal(full.headers.get('ETag'), '"' + variants[index].hash + '"');
+    assert.equal(pcmWavDurationMs(await full.arrayBuffer()), 2_000);
+    const range = await mandarinMedia(viewer, voice, { Range: 'bytes=0-1' });
+    assert.equal(range.status, 206);
+    assert.equal(range.headers.get('Cache-Control'), 'private, no-store');
+    assert.deepEqual([...new Uint8Array(await range.arrayBuffer())], [82, 73]);
+    const { hash } = variants[index];
+    await assert.rejects(playAudio(db(), bucket, viewer, new Request('https://hub.invalid/api/audio/' + hash), hash), status(404));
+  }
+  await assert.rejects(mandarinMedia(null), denied);
+  await assert.rejects(mandarinMedia({ id: 'foreign_profile' }), denied);
+  await assert.rejects(mandarinMedia(viewer, 'f', {}, zhAudioUrl + 'f?slow=true'), denied);
+  await assert.rejects(mandarinMedia(viewer, 'f', {}, zhAudioUrl + 'f', { ...env, QA_ZH_LISTEN_GRANT: undefined }), denied);
+
+  const mismatchBucket = await mf.getR2Bucket('MISMATCH');
+  const mismatchEnv = envFor(mismatchBucket);
+  const wrongPunctuation = provider({ transcript: zh.LINE.replace('。', '.') });
+  const firstVoice = provider({ transcript: zh.LINE });
+  const mismatchOnSecondVoice = (...args) => firstVoice.calls.length
+    ? wrongPunctuation.fetcher(...args) : firstVoice.fetcher(...args);
+  await assert.rejects(mandarinPrepare(mismatchEnv, mismatchOnSecondVoice), status(503));
+  await assert.rejects(mandarinPrepare(mismatchEnv, mismatchOnSecondVoice), status(409));
+  assert.equal(firstVoice.calls.length, 1);
+  assert.equal(wrongPunctuation.calls.length, 1);
+  assert.deepEqual((await mismatchBucket.list()).objects.map(o => o.key).sort(),
+    [prefix + 'f.reserve', prefix + 'm.reserve', prefix + variants[0].hash + '.wav'].sort());
+  await assert.rejects(mandarinMedia(viewer, 'f', {}, zhAudioUrl + 'f', mismatchEnv), denied);
+  assert.deepEqual(snapshot(), before);
 });
