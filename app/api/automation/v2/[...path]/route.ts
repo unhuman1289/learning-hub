@@ -11,7 +11,7 @@ import { sendAlertDigest } from '../../../../../lib/alerts';
 import { env } from 'cloudflare:workers';
 import { z } from 'zod/v4';
 import { storage } from '../../../../../db/storage';
-import { authorizeAutomation } from '../../../../../lib/auth/automation';
+import { authorizeAutomation, authorizeKnowledgePreview } from '../../../../../lib/auth/automation';
 import { apiFailure, ApiError } from '../../../../../lib/api-error';
 import { leaseJobs, leasedJob, readJob, heartbeat, permits, failLeasedJob } from '../../../../../lib/ai-jobs/lease';
 import { applyResult } from '../../../../../lib/ai-jobs/result';
@@ -67,7 +67,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
     const { path } = await context.params;
     if (path.length === 2 && path[0] === 'knowledge' && path[1] === 'preview' && new URL(req.url).pathname === previewPath) {
       if (req.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, Allow: 'GET' } });
-      const auth = await authorizeAutomation(req, env, 'knowledge:read');
+      const auth = await authorizeKnowledgePreview(req, env);
       if ('response' in auth) return auth.response;
       const { scopes, learnerIds, purposes, triggers } = auth.client;
       if (scopes.length !== 1 || learnerIds || purposes || triggers) throw new ApiError(403, 'Cần kết nối riêng chỉ có quyền đọc bản xem trước.');

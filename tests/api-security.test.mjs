@@ -36,11 +36,30 @@ test('every standalone API route is authenticated or explicitly public/disabled'
       continue;
     }
     if (serviceRoutes.has(name)) {
+      assert.equal((source.match(/authorizeKnowledgePreview\(req,\s*env\)/g) ?? []).length, 1);
       assert.match(source, /authorizeAutomation\(req,\s*env,\s*'jobs:plan'\)/);
       assert.match(source, /leasedJob\(db,\s*client,\s*id,\s*token\)/);
       continue;
     }
     assert.match(source, /getHubUser\s*\(/, `${name} must derive identity from an active Hub session`);
+  }
+});
+
+test('only preview auth reads the independent Knowledge reader binding', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const sourceRoots = ['app', 'build', 'components', 'db', 'examples', 'integrations', 'lib', 'public', 'scripts', 'vendor'];
+  const files = [
+    ...readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name),
+    ...sourceRoots.flatMap((directory) => readdirSync(join(root, directory), { recursive: true })
+      .map((file) => join(directory, file))),
+  ];
+  for (const file of files.filter((name) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(name))) {
+    if (['lib/auth/automation.ts', 'cloudflare-env.d.ts'].includes(file)) continue;
+    const source = readFileSync(join(root, file), 'utf8');
+    assert.doesNotMatch(source, /\bKNOWLEDGE_READER_CLIENT\b/, file);
+    if (file !== join('app', 'api', 'automation', 'v2', '[...path]', 'route.ts')) {
+      assert.doesNotMatch(source, /\bauthorizeKnowledgePreview\b/, file);
+    }
   }
 });
 

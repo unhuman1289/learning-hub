@@ -16,4 +16,6 @@ Thực hiện riêng từng bước đã được duyệt trong plan. Endpoint p
 
 ## Thứ tự triển khai pilot chỉ đọc
 
-Triển khai Worker Hub có hỗ trợ `knowledge:read` trước khi thêm mục client pilot vào `AUTOMATION_CLIENTS`. Trước khi quay lại bản Worker chưa biết scope này, gỡ mục client pilot khỏi `AUTOMATION_CLIENTS` trước. Một scope chưa được nhận diện làm toàn bộ cấu hình client automation bị từ chối, kể cả client job hiện có.
+Triển khai Worker hỗ trợ reader riêng lên staging rồi kiểm tra bằng tài khoản demo. Sau khi staging đạt và bản phát hành production được duyệt, triển khai từ tag trước khi đặt secret riêng `KNOWLEDGE_READER_CLIENT` qua lời nhắc ẩn của Wrangler. Giữ nguyên `AUTOMATION_CLIENTS`. Kiểm tra reader nhận bản tổng hợp qua GET preview và nhận 401 ở các tuyến khác khi cấu hình automation cũ hợp lệ.
+
+Để tắt reader, xoá secret riêng và thu hồi service token của nó. Có thể quay lại phiên bản Worker trước mà không cần gỡ mục nào của reader này khỏi `AUTOMATION_CLIENTS`. Xem [hướng dẫn cấu hình và xoay vòng reader](AUTOMATION-CREDENTIALS.md#independent-knowledge-preview-reader).

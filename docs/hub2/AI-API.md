@@ -561,6 +561,8 @@ MCP dùng scope OAuth `hub:knowledge` và kiểm tra tài khoản admin, app và
 
 Pilot dùng đúng `GET /api/automation/v2/knowledge/preview`, không có query hay body. Client cần JWT dịch vụ Cloudflare Access và bearer `lhk` khớp cấu hình, với duy nhất scope `knowledge:read` và không khai báo `learnerIds`, `purposes` hay `triggers`.
 
+Đặt client pilot trong secret riêng `KNOWLEDGE_READER_CLIENT` sau khi Worker hỗ trợ đã được triển khai. Giữ nguyên `AUTOMATION_CLIENTS`. Khi xoá secret, preview dùng lại cơ chế xác thực cũ. Việc quay lại phiên bản Worker trước không cần gỡ mục nào của reader này khỏi `AUTOMATION_CLIENTS`.
+
 Phản hồi có dạng `{"topics":[{"topic":"de-cefr","notebooks":2,"open_gaps":3,"high_gaps":1}]}`. Mảng có tối đa ba dòng, mỗi dòng ứng với một chủ đề có sổ đủ điều kiện trong `de-cefr`, `en-cefr`, `zh-hsk`. Chỉ tính sổ `active`, `normal` của người học không có giám hộ và không có vai trò `child`. `open_gaps` tính cả `open` và `in_progress`. `high_gaps` là số gap ưu tiên cao trong nhóm đó.
 
 | MCP | REST | Ví dụ đầu vào MCP |

@@ -15,6 +15,7 @@ export type AutomationBindings = {
   ACCESS_TEAM_DOMAIN?: string;
   AUTOMATION_ACCESS_AUD?: string;
   AUTOMATION_CLIENTS?: string;
+  KNOWLEDGE_READER_CLIENT?: string;
   APP_ENV?: string;
   ENVIRONMENT?: string;
 };
@@ -22,6 +23,7 @@ export type AutomationBindings = {
 const scopeSet = new Set<AutomationScope>(['runs:create', 'context:read', 'result:write','jobs:plan','jobs:assess','attachments:read','history:read','knowledge:write','knowledge:read']);
 const jwksByIssuer = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 const noStore = { 'Cache-Control': 'no-store' };
+const bearerPattern = /^Bearer lhk_([A-Za-z0-9-]{3,64})_([A-Za-z0-9._~-]{32,256})$/;
 
 function failure(status: number, error: string) {
   return Response.json({ error }, { status, headers: noStore });
@@ -129,7 +131,7 @@ export async function authorizeAutomation(
   if ((!local && (!issuer || !audience)) || !clients) return { response: failure(503, 'Automation authorization is not configured.') };
 
   const auth = request.headers.get('authorization') ?? '';
-  const match = /^Bearer lhk_([A-Za-z0-9-]{3,64})_([A-Za-z0-9._~-]{32,256})$/.exec(auth);
+  const match = bearerPattern.exec(auth);
   const assertion = request.headers.get('cf-access-jwt-assertion');
   if (!match || (!local && !assertion)) return { response: failure(401, 'Automation credentials are required.') };
 
@@ -140,4 +142,45 @@ export async function authorizeAutomation(
   }
   if (!client.scopes.includes(scope)) return { response: failure(403, 'Automation client lacks the required permission.') };
   return { client };
+}
+
+function parseKnowledgeReader(value: string): AutomationClient | null {
+  try {
+    const row: unknown = JSON.parse(value);
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+    const { id, keySha256, accessClientId } = row as Record<string, unknown>;
+    if (Object.keys(row).sort().join() !== 'accessClientId,id,keySha256') return null;
+    if (typeof id !== 'string' || !/^knowledge-reader(?:-[a-z0-9]{1,16})?$/.test(id)) return null;
+    if (typeof keySha256 !== 'string' || !/^[a-f0-9]{64}$/.test(keySha256)) return null;
+    if (typeof accessClientId !== 'string' || !/^[A-Za-z0-9.-]{8,128}$/.test(accessClientId)) return null;
+    return { id, keySha256, accessClientId, scopes: ['knowledge:read'] };
+  } catch {
+    return null;
+  }
+}
+
+// The dispatcher calls this only for the exact GET preview route.
+export async function authorizeKnowledgePreview(
+  request: Request,
+  bindings: AutomationBindings,
+  keyResolver?: JWTVerifyGetKey,
+): Promise<AutomationAuthorization> {
+  const raw = bindings.KNOWLEDGE_READER_CLIENT;
+  if (raw === undefined) return authorizeAutomation(request, bindings, 'knowledge:read', keyResolver);
+
+  const reader = parseKnowledgeReader(raw);
+  const issuer = parseIssuer(bindings.ACCESS_TEAM_DOMAIN);
+  const audience = bindings.AUTOMATION_ACCESS_AUD?.trim();
+  if (!reader || !issuer || !audience) return { response: failure(503, 'Automation authorization is not configured.') };
+
+  const match = bearerPattern.exec(request.headers.get('authorization') ?? '');
+  if (match?.[1] !== reader.id) return authorizeAutomation(request, bindings, 'knowledge:read', keyResolver);
+
+  const assertion = request.headers.get('cf-access-jwt-assertion');
+  if (!assertion) return { response: failure(401, 'Automation credentials are required.') };
+  if (!equalHash(reader.keySha256, await sha256Hex(match[2]))
+    || !await verifyAccessAssertion(assertion, { issuer, audience, clientId: reader.accessClientId }, keyResolver)) {
+    return { response: failure(401, 'Automation credentials are invalid.') };
+  }
+  return { client: reader };
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { authorizeAutomation, sha256Hex, verifyAccessAssertion } from '../lib/auth/automation.ts';
+import { authorizeAutomation, configuredAutomationClients, sha256Hex, verifyAccessAssertion } from '../lib/auth/automation.ts';
 
 const issuer = 'https://unhuman-lab.cloudflareaccess.com';
 const audience = 'test-app-audience';
@@ -69,9 +69,35 @@ test('automation credentials require both the scoped bearer key and matching Acc
   assert.equal('response' in unconfigured && unconfigured.response.status, 503);
 });
 
-import {configuredAutomationClients} from '../lib/auth/automation.ts';
 test('automation clients use the configured list',()=>{
  const planner={id:'planner',keySha256:'a'.repeat(64),accessClientId:'token-1234.access',scopes:['jobs:plan']};
  const bindings={AUTOMATION_CLIENTS:JSON.stringify([planner])};
  assert.deepEqual(configuredAutomationClients(bindings)[0].scopes,['jobs:plan']);assert.equal(configuredAutomationClients(bindings).length,1);
+});
+
+test('the independent Knowledge reader is absent from legacy automation auth for every scope', async () => {
+  const { keyResolver, sign } = await setup();
+  const secret = 'synthetic-knowledge-reader-secret-0123456789';
+  const reader = { id: 'knowledge-reader', keySha256: await sha256Hex(secret), accessClientId };
+  const planner = { ...reader, id: 'fixture-planner', scopes: ['jobs:plan'] };
+  const bindings = {
+    ACCESS_TEAM_DOMAIN: issuer,
+    AUTOMATION_ACCESS_AUD: audience,
+    AUTOMATION_CLIENTS: JSON.stringify([planner]),
+    KNOWLEDGE_READER_CLIENT: JSON.stringify(reader),
+  };
+  assert.deepEqual(configuredAutomationClients(bindings).map(({ id, scopes }) => ({ id, scopes })), [
+    { id: planner.id, scopes: planner.scopes },
+  ]);
+  const request = new Request('https://fixture.invalid/api/automation/v2/schema', {
+    headers: {
+      authorization: `Bearer lhk_${reader.id}_${secret}`,
+      'cf-access-jwt-assertion': await sign(),
+    },
+  });
+  for (const scope of ['runs:create', 'context:read', 'result:write', 'jobs:plan', 'jobs:assess',
+    'attachments:read', 'history:read', 'knowledge:write', 'knowledge:read']) {
+    const result = await authorizeAutomation(request, bindings, scope, keyResolver);
+    assert.equal('response' in result && result.response.status, 401, scope);
+  }
 });
