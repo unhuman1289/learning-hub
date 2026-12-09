@@ -970,6 +970,125 @@
             ]
           }
         },
+        "listen": {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "type": "number",
+              "const": 1
+            },
+            "locale": {
+              "type": "string",
+              "enum": [
+                "de-DE",
+                "zh-CN"
+              ]
+            },
+            "maxItems": {
+              "type": "number",
+              "const": 1
+            },
+            "optional": {
+              "type": "boolean",
+              "const": true
+            },
+            "voices": {
+              "type": "object",
+              "properties": {
+                "f": {
+                  "type": "string",
+                  "const": "openai:gpt-realtime-2.1-mini:marin"
+                },
+                "m": {
+                  "type": "string",
+                  "const": "openai:gpt-realtime-2.1-mini:cedar"
+                }
+              },
+              "required": [
+                "f",
+                "m"
+              ],
+              "additionalProperties": false
+            },
+            "basis": {
+              "type": "object",
+              "properties": {
+                "subjectRevision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "goalHash": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "required": [
+                "subjectRevision",
+                "goalHash"
+              ],
+              "additionalProperties": false
+            },
+            "bankVersion": {
+              "type": "number",
+              "const": 1
+            },
+            "renderManifestVersion": {
+              "type": "number",
+              "const": 1
+            },
+            "renderManifestSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "entryId": {
+              "type": "string",
+              "enum": [
+                "de-bakery-v1",
+                "de-bus-stop-v1",
+                "zh-cafe-v1",
+                "zh-library-v1"
+              ]
+            },
+            "entryDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "byteDigests": {
+              "type": "object",
+              "properties": {
+                "f": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "m": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "required": [
+                "f",
+                "m"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "protocol",
+            "locale",
+            "maxItems",
+            "optional",
+            "voices",
+            "basis",
+            "bankVersion",
+            "renderManifestVersion",
+            "renderManifestSha256",
+            "entryId",
+            "entryDigest",
+            "byteDigests"
+          ],
+          "additionalProperties": false
+        },
         "openedSources": {
           "maxItems": 6,
           "type": "array",

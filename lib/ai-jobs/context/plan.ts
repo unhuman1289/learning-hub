@@ -20,9 +20,48 @@ import { contextHash, learnerContext, skillContext, slots, safeText, type Job } 
 import { findPendingSpeakingCall, readySpeakingLocale, type SpeakingBindings } from '../../speaking/store.ts';
 import { learningPreferences } from '../../learners/settings.ts';
 import { goalDailyEligible, goalPreparedEvidenceSql } from '../goal-policy.ts';
+import { goalAssignmentCapability, goalListenDifficulty, goalListenEntry, goalListenSnapshot, type VerifiedGoalListenGrant } from '../../contracts/goal-assignment.ts';
+import { goalListenCapability, goalListenIssuance } from '../../audio/goal-listen-policy.ts';
 const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
-export async function buildPlanContext(db: EvidenceDb, job: Job, environment: string, roadmapV2=false, tts?: PlanContext['tts'], authorsSpeaking = false, speaking: SpeakingBindings = {}, allowRecall = true): Promise<PlanContext> {
+export type GoalListenBindings = SpeakingBindings & {
+  OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
+  OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
+  UPLOADS?: unknown;
+};
+
+async function issuedGoalListen(db: EvidenceDb, job: Job, subject: Record<string, unknown>, bindings: GoalListenBindings,
+  grant: VerifiedGoalListenGrant, maxDifficulty: number) {
+  if (job.kind !== 'plan' || job.assignment_protocol !== 1 || (job.purpose !== 'daily' && job.purpose !== 'request') ||
+      !job.dedupe_key || job.dedupe_key.endsWith(':r1') || grant.jobId !== job.id ||
+      grant.learnerId !== job.learner_id || grant.subjectId !== job.subject_id || subject.id !== grant.subjectId) return;
+  const pinned = goalListenSnapshot.safeParse(grant.listen);
+  if (!pinned.success) return;
+  const entry = goalListenEntry(pinned.data);
+  if (!entry || !goalListenDifficulty(entry.audio.rate).some(band => band <= maxDifficulty)) return;
+  const current = await db.prepare(`SELECT s.goal,s.revision,s.status,s.sensitivity,u.status AS user_status,l.role,
+    coalesce(c.tts_enabled,1) AS tts, EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=u.id) AS has_guardian
+    FROM subjects s JOIN user u ON u.id=s.learner_id JOIN learner_settings l ON l.user_id=u.id
+    LEFT JOIN ai_subject_controls c ON c.subject_id=s.id WHERE s.id=? AND s.learner_id=? AND s.system_kind IS NOT 'explore'`)
+    .bind(grant.subjectId, grant.learnerId)
+    .first<{goal:string;revision:number;status:string;sensitivity:string;user_status:string;role:string;tts:number;has_guardian:number}>();
+  if (!current || current.revision !== subject.revision || current.goal !== subject.goal) return;
+  const eligible = await goalListenIssuance({
+    capabilities: [goalAssignmentCapability, goalListenCapability],
+    job: { kind:job.kind, assignmentProtocol:job.assignment_protocol, purpose:job.purpose, dedupeKey:job.dedupe_key,
+      learnerId:job.learner_id, subjectId:job.subject_id },
+    subject: { id:grant.subjectId, learnerId:grant.learnerId, status:current.status, sensitivity:current.sensitivity,
+      ttsEnabled:current.tts === 1, revision:current.revision, goal:current.goal },
+    learner: { id:grant.learnerId, active:current.user_status === 'active', settings:{role:current.role},
+      hasGuardian:current.has_guardian !== 0 },
+    openAiEnabled:bindings.OPENAI_ENABLED, hasOpenAiKey:!!bindings.OPENAI_API_KEY, hasUploadsBucket:!!bindings.UPLOADS,
+    learnerAllowlist:bindings.OPENAI_GOAL_LISTEN_LEARNER_IDS, subjectAllowlist:bindings.OPENAI_GOAL_LISTEN_SUBJECT_IDS,
+  });
+  if (eligible && eligible.locale === pinned.data.locale && eligible.basis.goalHash === pinned.data.basis.goalHash &&
+      eligible.basis.subjectRevision === pinned.data.basis.subjectRevision) return pinned.data;
+}
+
+export async function buildPlanContext(db: EvidenceDb, job: Job, environment: string, roadmapV2=false, tts?: PlanContext['tts'], authorsSpeaking = false, speaking: GoalListenBindings = {}, allowRecall = true, goalListenGrant?: VerifiedGoalListenGrant): Promise<PlanContext> {
   const learner = await learnerContext(db, job.learner_id, environment);
   const { results: subjects = [] } = await db
     .prepare(
@@ -394,6 +433,21 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
         } else i++;
     }
   if (bytesOf(safe) > hardCap) throw new Error('Plan context exceeds safe size after documented truncation.');
+  const goal = safe.goalAssignment as PlanContext['goalAssignment'];
+  if (goalListenGrant && goal && targetSubject && safeSubjects.length === 1 &&
+      (job.purpose === 'daily' && (safeSubjects[0].slot as PlanContext['subjects'][number]['slot']).eligibleForPrimary ||
+        job.purpose === 'request' && (safe.explorations as PlanContext['explorations']).length > 0)) {
+    const limits = safeSubjects[0].limits as PlanContext['subjects'][number]['limits'];
+    const listen = await issuedGoalListen(db, job, targetSubject, speaking, goalListenGrant, limits.maxDifficulty);
+    if (listen) {
+      const withListen = { ...safe, goalAssignment: { ...goal, listen, listeningLanguages: [listen.locale] } };
+      if (bytesOf(withListen) <= hardCap) {
+        const parsed = planContext.parse(withListen);
+        parsed.contextHash = await contextHash({ ...parsed, contextHash: undefined });
+        return parsed;
+      }
+    }
+  }
   safe.contextHash = await contextHash({ ...safe, contextHash: undefined });
   return planContext.parse(safe);
 }

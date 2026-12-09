@@ -1,13 +1,12 @@
 import type { TtsVoices } from '../contracts/lesson-package-v3.ts';
-import { goalAssignmentCapability } from '../contracts/goal-assignment.ts';
+import { goalAssignmentCapability, type VerifiedGoalListenGrant } from '../contracts/goal-assignment.ts';
 import { languageJourneyCapability, languageScenarioCapability, languagePlanCapability } from '../contracts/language-plan.ts';
 import type { PlanContext } from '../contracts/ai-common.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { ApiError } from '../api-error.ts';
 import { sha256Hex, type AutomationClient } from '../auth/automation.ts';
-import { buildPlanContext } from './context/plan.ts';
-import type { SpeakingBindings } from '../speaking/store.ts';
+import { buildPlanContext, type GoalListenBindings } from './context/plan.ts';
 import { AssessmentContextTooLarge, buildAssessContext } from './context/assess.ts';
 import type { Job } from './context/common.ts';
 import { classifiedOpeningSql, isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../subjects/intent.ts';
@@ -56,7 +55,8 @@ export async function leaseJobs(
   input: { kinds: string[]; subjectIds?: string[]; excludeSubjectIds?: string[]; jobId?: string; textOnly?: boolean; purposes?: string[]; triggers?: string[]; max: number; runner: { name: string; version: string; model: string }; capabilities?: string[]; ttsVoices?: TtsVoices },
   environment: string,
   now = new Date(),
-  bindings: SpeakingBindings & { LANGUAGE_RECALL_PAUSED?: string } = {},
+  bindings: GoalListenBindings & { LANGUAGE_RECALL_PAUSED?: string } = {},
+  internal: { goalListenGrant?: VerifiedGoalListenGrant } = {},
 ) {
   if(input.subjectIds && !input.subjectIds.length) return [];
   await maintainJobs(db, now);
@@ -135,7 +135,8 @@ export async function leaseJobs(
     if (!job) break;
     try {
       const context = job.kind === 'plan'
-        ? await buildPlanContext(db, job, environment, roadmapV2, tts, supportsLanguageScenario, bindings, bindings.LANGUAGE_RECALL_PAUSED !== 'true')
+        ? await buildPlanContext(db, job, environment, roadmapV2, tts, supportsLanguageScenario, bindings,
+          bindings.LANGUAGE_RECALL_PAUSED !== 'true', supportsGoalAssignment && !input.textOnly ? internal.goalListenGrant : undefined)
         : await buildAssessContext(db, job, environment, now);
       if (job.assignment_protocol === 1 && (!('goalAssignment' in context) || !context.goalAssignment || context.subjects.length !== 1)) {
         await failLeasedJob(db, job, false, now, 'Sổ không còn đủ điều kiện soạn bài.');
