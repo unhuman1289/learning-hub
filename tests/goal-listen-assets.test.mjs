@@ -81,7 +81,7 @@ test('verifies a single canonical option per eligible locale with exact read pro
       const { row, byteSha256, etag, version } = pair[variant];
       const { metadata, hash, duration } = assets[id][variant];
       assert.deepEqual(row, {
-        hash, r2_key: metadata.key, lang: locale, rate: 1, bytes: metadata.size, duration_ms: duration,
+        hash, r2_key: metadata.key, lang: locale, rate: pair.entry.audio.rate, bytes: metadata.size, duration_ms: duration,
         voices: JSON.stringify(variant === 'f' ? [voices.f, voices.m] : [voices.m, voices.f]),
       });
       assert.equal(byteSha256, manifest.entries[id][variant]);
@@ -130,7 +130,7 @@ test('rejects unpinned or changed raw audio and changed manifest before D1', asy
   const target = { locale: 'de-DE', pin: proof.pin, audio: proof.entry.audio };
   const unreadable = { prepare() { assert.fail('pin should fail before D1'); } };
   for (const audio of [
-    { ...target.audio, rate: 0.9 },
+    { ...target.audio, rate: target.audio.rate === 0.8 ? 0.9 : 0.8 },
     { ...target.audio, maxPlays: 3 },
     { ...target.audio, transcript: 'never' },
     { ...target.audio, extra: 'x' },
@@ -153,7 +153,7 @@ test('rejects unpinned or changed raw audio and changed manifest before D1', asy
 
 test('rejects a missing or inconsistent D1 row before R2', async t => {
   for (const [field, value] of [
-    ['r2_key', 'qa/de-listen/other.wav'], ['lang', 'zh-CN'], ['rate', 0.8],
+    ['r2_key', 'qa/de-listen/other.wav'], ['lang', 'zh-CN'], ['rate', 0.7],
     ['voices', JSON.stringify([voices.m, voices.f])], ['voices', 'invalid'],
     ['bytes', MAX_PCM_WAV_BYTES + 2], ['duration_ms', 0], ['hash', 'a'.repeat(64)],
   ]) {
