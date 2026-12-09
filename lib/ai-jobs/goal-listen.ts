@@ -25,6 +25,9 @@ const subjectFactsSql = `FROM subjects s JOIN user u ON u.id=s.learner_id
   LEFT JOIN learner_settings ls ON ls.user_id=s.learner_id
   LEFT JOIN ai_subject_controls c ON c.subject_id=s.id`;
 const noGuardianSql = 'NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=s.learner_id)';
+const extraPracticeTargetSql = `EXISTS(SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id
+  AND r.job_id=ai_jobs.id AND r.learner_id=ai_jobs.learner_id AND r.subject_id=ai_jobs.subject_id
+  AND r.kind='extra_practice' AND r.status IN ('queued','in_job'))`;
 
 async function readGoalListenEligibility(db: EvidenceDb, job: Job, env?: GoalListenBindings) {
   if (!env?.OPENAI_GOAL_LISTEN_LEARNER_IDS || !env.OPENAI_GOAL_LISTEN_SUBJECT_IDS || !job.subject_id ||
@@ -122,6 +125,7 @@ type GoalListenProof = Readonly<{
   goal: string;
   revision: number;
   manifest: string | undefined;
+  inheritedRequestTarget: boolean;
   path: string;
 }>;
 
@@ -146,9 +150,10 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
     return { issue: invalidAudio(path) };
 
   const { item, slot, scope, lessonPath } = audio[0];
+  const inheritedRequestTarget = slot === 'extra' && scope?.subjectId === null;
   const expectedSlot = job.purpose === 'daily' && slot === 'primary' && scope?.subjectId === job.subject_id ||
     job.purpose === 'request' && slot === 'extra' && !!job.ref_id && scope?.requestId === job.ref_id &&
-    scope.subjectId === job.subject_id;
+    (scope.subjectId === job.subject_id || inheritedRequestTarget);
   if (!expectedSlot || scope?.action !== 'assign') return { issue: invalidAudio(path) };
 
   const snapshot = JSON.parse(job.context_snapshot ?? 'null') as unknown;
@@ -166,6 +171,14 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
       job.lease_client_id !== openAiLeaseClientId || !env ||
       await contextHash({ ...context, contextHash: undefined }) !== job.context_hash)
     return { issue: goalAudioMissing(path) };
+
+  if (inheritedRequestTarget) {
+    const request = context.explorations.find(entry => entry.requestId === job.ref_id);
+    if (request?.kind !== 'extra_practice' || request.subjectId !== job.subject_id ||
+        !await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND ref_id=? AND subject_id=? AND learner_id=? AND ${extraPracticeTargetSql}`)
+          .bind(job.id, job.ref_id, job.subject_id, job.learner_id).first())
+      return { issue: invalidAudio(path) };
+  }
 
   const eligible = await readGoalListenEligibility(db, job, env);
   const entry = goalListenEntry(listen);
@@ -195,7 +208,7 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
     reference: { lessonPath, itemId: item.id, locale: listen.locale, audio: {
       hashF: witness.f.row.hash, hashM: witness.m.row.hash, durationMs: witness.durationMs,
     } },
-    witness, goal: eligible.row.goal, revision: eligible.row.revision, manifest, path,
+    witness, goal: eligible.row.goal, revision: eligible.row.revision, manifest, inheritedRequestTarget, path,
   };
   return { proof };
 }
@@ -222,7 +235,8 @@ export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalLis
         AND s.revision=? AND s.goal=? AND s.status='active' AND s.system_kind IS NOT 'explore'
         AND s.sensitivity='normal' AND coalesce(c.tts_enabled,1)=1
         AND u.status='active' AND ls.role='adult' AND ${noGuardianSql})
-      AND ${asset} AND ${asset}`,
+      AND ${asset} AND ${asset}
+      ${proof.inheritedRequestTarget ? 'AND ' + extraPracticeTargetSql : ''}`,
     bindings: [Number(Boolean(configured)), job.purpose, job.learning_day, job.dedupe_key, job.learner_id, job.subject_id, job.ref_id, openAiLeaseClientId,
       job.context_hash, job.context_snapshot, proof.revision, proof.goal, ...assetBindings(witness.f), ...assetBindings(witness.m)],
   };

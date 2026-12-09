@@ -343,41 +343,70 @@ for (const state of ['available', 'missing', 'changed during claim']) {
   });
 }
 
-test('built-in Queue receives one optional bank entry and makes only the plan-model call', async t => {
-  const { db,id,env,entry,hashes,reads } = await fixture(t);
-  t.mock.timers.enable({apis:['Date'],now});
-  db.setSqlClock(now);
-  let ack = 0;
-  const calls = [];
-  await consumeOpenAi({messages:[{body:{jobId:id},ack:()=>ack++,retry:()=>assert.fail('unexpected queue retry')}]},
-    env,()=> 'Synthetic lesson prompt',async(url,request)=>{
-      calls.push(new URL(url).pathname);
-      assert.equal(new URL(url).pathname,'/v1/responses');
-      const context = JSON.parse((await readJob(db,id)).context_snapshot);
-      assert.equal(context.tts,undefined);
-      assert.equal(context.goalAssignment.listen.entryId,entry.id);
-      const modelInput = JSON.parse(request.body);
-      assert.ok(JSON.stringify(modelInput).includes(entry.audio.lines[0].text));
-      const result = draft(context,entry);
-      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
-    });
-  const saved = await readJob(db,id);
-  assert.equal(saved.status,'succeeded',JSON.stringify(saved.outcome));
-  assert.deepEqual(calls,['/v1/responses']);
-  assert.equal(ack,1);
-  assert.equal(db.sqlite.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').get(id).openai_calls,1);
-  assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(id).speech_calls,0);
-  assert.equal(reads.filter(([operation]) => operation === 'get').length,6);
-  assertReceipt(db,JSON.parse(saved.outcome),hashes);
-});
+for (const variant of ['daily', 'request with null subject', 'request with foreign subject']) {
+  test(`built-in Queue checks Goal Listening scope for ${variant}`, async t => {
+    const isRequest = variant !== 'daily';
+    const foreign = variant === 'request with foreign subject';
+    const { db,id,env,entry,hashes,reads,refId } = await fixture(t, isRequest ? {locale:'zh-CN',purpose:'request'} : {});
+    t.mock.timers.enable({apis:['Date'],now});
+    db.setSqlClock(now);
+    let ack = 0;
+    const calls = [];
+    await consumeOpenAi({messages:[{body:{jobId:id},ack:()=>ack++,retry:()=>assert.fail('unexpected queue retry')}]},
+      env,()=> 'Synthetic lesson prompt',async(url,request)=>{
+        calls.push(new URL(url).pathname);
+        assert.equal(new URL(url).pathname,'/v1/responses');
+        const context = JSON.parse((await readJob(db,id)).context_snapshot);
+        assert.equal(context.tts,undefined);
+        assert.equal(context.goalAssignment.listen.entryId,entry.id);
+        const modelInput = JSON.parse(request.body);
+        assert.ok(JSON.stringify(modelInput).includes(entry.audio.lines[0].text));
+        const result = draft(context,entry,refId);
+        if (isRequest) result.explorations[0].subjectId = foreign ? 'sub_00000000000000000000' : null;
+        return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+      });
+    const saved = await readJob(db,id);
+    assert.ok(calls.length);
+    assert.ok(calls.every(path => path === '/v1/responses'));
+    assert.equal(ack,1);
+    assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(id).speech_calls,0);
+    if (foreign) {
+      assert.equal(saved.status,'failed');
+      assert.equal(reads.filter(([operation]) => operation === 'get').length,2);
+      assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
+      return;
+    }
+    assert.equal(saved.status,'succeeded',JSON.stringify(saved.outcome));
+    assert.deepEqual(calls,['/v1/responses']);
+    assert.equal(db.sqlite.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').get(id).openai_calls,1);
+    assert.equal(reads.filter(([operation]) => operation === 'get').length,6);
+    const lessonId = assertReceipt(db,JSON.parse(saved.outcome),hashes);
+    if (isRequest) assert.deepEqual(
+      {...db.sqlite.prepare('SELECT subject_id, result_lesson_id FROM learner_requests WHERE id=?').get(refId)},
+      {subject_id:target,result_lesson_id:lessonId},
+    );
+  });
+}
 
 test('request audio with a different request ID fails before R2 and cannot use a generic TTS lease', async t => {
-  const { db,id,env,lease,reads,issue } = await fixture(t,{locale:'zh-CN',purpose:'request'});
+  const { db,id,env,lease,reads,issue,refId } = await fixture(t,{locale:'zh-CN',purpose:'request'});
   const { apply,body,context } = await lease();
   const readCount = reads.length;
   const foreign = structuredClone(body);
   foreign.explorations[0].requestId = 'req_00000000000000000000';
+  foreign.explorations[0].subjectId = null;
   assert422(await apply(foreign),'goal_audio');
+  foreign.explorations[0].requestId = refId;
+  const changeRequestTarget = db.sqlite.prepare('UPDATE learner_requests SET subject_id=? WHERE id=?');
+  changeRequestTarget.run(null, refId);
+  assert422(await apply(foreign),'goal_audio');
+  changeRequestTarget.run(target, refId);
+  const nonPractice = structuredClone(context);
+  nonPractice.explorations[0].kind = 'explore';
+  nonPractice.contextHash = await contextHash({...nonPractice,contextHash:undefined});
+  db.sqlite.prepare('UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=?')
+    .run(JSON.stringify(nonPractice),nonPractice.contextHash,id);
+  assert422(await apply({...foreign,contextHash:nonPractice.contextHash}),'goal_audio');
   const noGrantContext = structuredClone(context);
   delete noGrantContext.goalAssignment.listen;
   noGrantContext.goalAssignment.listeningLanguages = [];
@@ -387,6 +416,24 @@ test('request audio with a different request ID fails before R2 and cannot use a
   assert422(await apply({...body,contextHash:noGrantContext.contextHash}),'goal_audio');
   assert.equal(await issue({ ...env,OPENAI_GOAL_LISTEN_LEARNER_IDS:learner+'suffix' }),undefined);
   assert.equal(reads.length,readCount);
+});
+
+test('final claim rechecks the stored notebook for an inherited Listening request target', async t => {
+  const { db,id,lease,refId } = await fixture(t,{locale:'zh-CN',purpose:'request'});
+  const { apply,body } = await lease();
+  body.explorations[0].subjectId = null;
+  const batch = db.batch.bind(db);
+  let interrupted = false;
+  db.batch = statements => {
+    if (statements.some(statement => statement.sql.includes('UPDATE ai_jobs SET apply_token='))) {
+      interrupted = true;
+      db.sqlite.prepare('UPDATE learner_requests SET subject_id=NULL WHERE id=?').run(refId);
+    }
+    return batch(statements);
+  };
+  assert422(await apply(body,false),'goal_audio_missing');
+  assert.equal(interrupted,true);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
 });
 
 for (const state of ['prepared INSERT', 'final claim']) {
