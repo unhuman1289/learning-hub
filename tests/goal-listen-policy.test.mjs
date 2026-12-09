@@ -5,6 +5,8 @@ import { canonical } from '../lib/ai-jobs/context/common.ts';
 import { goalListenBank } from '../lib/audio/goal-listen-bank.ts';
 import { goalListenCapability, goalListenIssuance, matchGoalListenAudio, validateGoalListenPlacement } from '../lib/audio/goal-listen-policy.ts';
 import { audioSpec } from '../lib/contracts/lesson-package-v3.ts';
+import { itemIssues } from '../lib/lesson-v2/validate.ts';
+import { DEFAULT_LIMITS } from '../lib/subjects/sql.ts';
 
 const hash = value => createHash('sha256').update(canonical(value)).digest('hex');
 const fixture = () => ({
@@ -174,6 +176,36 @@ test('bank entries have two speakers and unique, pinned canonical digests', () =
   }
 });
 
+test('default notebooks can issue and validate both listening bands in each locale', async () => {
+  for (const [goal, questions] of [
+    ['Luyện nghe tiếng Đức', [
+      { id: 'de-bakery-v1', prompt: 'Cửa hàng còn mấy chiếc bánh?', answer: 'zwei' },
+      { id: 'de-bus-stop-v1', prompt: 'Tuyến xe buýt nào đến ga?', answer: 'zwölf' },
+    ]],
+    ['Luyện nghe tiếng Trung', [
+      { id: 'zh-cafe-v1', prompt: 'Nhà vệ sinh ở đâu?', answer: '楼梯旁边' },
+      { id: 'zh-library-v1', prompt: 'Có thể mượn sách trong bao lâu?', answer: '两个星期' },
+    ]],
+  ]) {
+    const input = fixture();
+    input.subject.goal = goal;
+    const capability = await goalListenIssuance(input);
+    for (const [index, { id, prompt, answer }] of questions.entries()) {
+      const difficulty = index + 1;
+      const entry = capability.catalog.find(candidate => candidate.id === id);
+      assert.ok(entry, id);
+      assert.equal(entry.audio.rate, difficulty === 1 ? 0.8 : 0.9, id);
+      const item = {
+        id, prompt, input: 'short', difficulty,
+        key: { type: 'text', accepted: [answer] },
+        audio: audioSpec.parse(entry.audio),
+      };
+      assert.deepEqual(itemIssues(item, '/items/0', DEFAULT_LIMITS.maxDifficulty), [], id);
+      assert.equal(await matchGoalListenAudio(capability, item.audio), entry);
+    }
+  }
+});
+
 test('audio matching checks raw values and every authored field', async t => {
   const capability = await goalListenIssuance(fixture());
   const [entry, secondEntry] = capability.catalog;
@@ -185,7 +217,7 @@ test('audio matching checks raw values and every authored field', async t => {
     ['trailing whitespace stripped by the shared parser', audio => audio.lines[0].text += ' '],
     ['Unicode decomposition', audio => audio.lines[0].text = audio.lines[0].text.normalize('NFD')],
     ['language', audio => audio.lang = 'zh-CN'],
-    ['rate', audio => audio.rate = 0.8],
+    ['rate', audio => audio.rate = 0.9],
     ['maxPlays', audio => audio.maxPlays = 3],
     ['transcript', audio => audio.transcript = 'never'],
     ['speaker', audio => audio.lines[1].speaker = 'a'],
