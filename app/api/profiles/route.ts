@@ -11,6 +11,7 @@ import {
   profileFromCookie,
   signValue,
 } from '../../../lib/household';
+import { changeDeclarationContext } from '../../../lib/speaking/self-declaration-context';
 import { activeProfile, archiveProfile, checkManagePin, createProfile, listProfiles, setManagePin, updateProfileAvatar } from '../../../lib/profiles';
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -45,6 +46,10 @@ export async function POST(req: Request) {
       body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body.action !== 'string') throw new ApiError(400, 'Yêu cầu không hợp lệ.');
     const manage = await manageActive(cookies, env.PROFILE_COOKIE_SECRET);
+    const localLoopback = env.APP_ENV === 'local' && env.ENVIRONMENT === 'local'
+      && ['127.0.0.1', 'localhost'].includes(new URL(req.url).hostname);
+    const formCookie = (target: string | null) =>
+      changeDeclarationContext(db, cookies, env.PROFILE_COOKIE_SECRET, target, secure || !localLoopback);
     const reply = (value: unknown, ...setCookies: string[]) => {
       const h = new Headers(headers);
       for (const c of setCookies) h.append('Set-Cookie', c);
@@ -58,18 +63,21 @@ export async function POST(req: Request) {
           { current: id },
           cookie(PROFILE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, id), 365 * 86400, secure),
           cookie(MANAGE_COOKIE, '', 0, secure),
+          await formCookie(id),
         );
       }
       case 'leave':
         return reply({ current: null }, cookie(PROFILE_COOKIE, '', 0, secure),
-          cookie(MANAGE_COOKIE, '', 0, secure));
+          cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(null));
       case 'manage': {
         if (!(await checkManagePin(db, body.pin))) throw new ApiError(403, 'PIN chưa đúng.');
         const until = String(Math.floor(Date.now() / 1000) + MANAGE_HOURS * 3600);
-        return reply({ manage: true }, cookie(MANAGE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, until), MANAGE_HOURS * 3600, secure));
+        return reply({ manage: true }, cookie(MANAGE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, until), MANAGE_HOURS * 3600, secure), await formCookie(null));
       }
-      case 'unmanage':
-        return reply({ manage: false }, cookie(MANAGE_COOKIE, '', 0, secure));
+      case 'unmanage': {
+        const current = await profileFromCookie(cookies, env.PROFILE_COOKIE_SECRET);
+        return reply({ manage: false }, cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(current));
+      }
       case 'create':
         if (!manage) throw new ApiError(403, 'Bật chế độ quản lý để thêm hồ sơ.');
         return reply({ profile: await createProfile(db, body) });

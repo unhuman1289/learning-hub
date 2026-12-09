@@ -11,16 +11,16 @@ export type HubUser = { id: string; name: string; email: string; role: string | 
  * The person using the app. With a household gate (docs/plan/LOCAL-GRADER.md L5) this is the profile chosen on this
  * device; "Chế độ quản lý" gives it admin powers. Without one it is the signed-in Better Auth account.
  */
-export async function getHubUser(db?: D1Database): Promise<HubUser | null> {
-  if (householdMode(env)) return getProfileUser(db);
-  const session = await getHubAuth().api.getSession({ headers: await headers() });
+export async function getHubUser(db?: D1Database, requestHeaders?: Headers): Promise<HubUser | null> {
+  if (householdMode(env)) return getProfileUser(db, requestHeaders);
+  const session = await getHubAuth().api.getSession({ headers: requestHeaders ?? await headers() });
   const user = session?.user;
   if (!user || user.status !== "active") return null;
   return user;
 }
 
-async function getProfileUser(db?: D1Database): Promise<HubUser | null> {
-  const cookieHeader = (await headers()).get("cookie");
+async function getProfileUser(db?: D1Database, requestHeaders?: Headers): Promise<HubUser | null> {
+  const cookieHeader = (requestHeaders ?? await headers()).get("cookie");
   const id = await profileFromCookie(cookieHeader, env.PROFILE_COOKIE_SECRET);
   if (!id) return null;
   const row = await (db ?? storage())
