@@ -280,6 +280,15 @@ export function LessonReader({
   </Book>;
 }
 
+function sourceReadLabel(scope: string) {
+  switch (scope) {
+    case "full": return "Đã đọc toàn văn";
+    case "partial": return "Đã đọc một phần";
+    case "abstract": return "Chỉ đọc tóm tắt (abstract)";
+    default: return scope ? `Nguồn · ${scope}` : "Nguồn";
+  }
+}
+
 function LessonNotes({ lesson, formatText }: { lesson: Lesson; formatText: (text: string) => string }) {
   const blocks = [...(lesson.sheet ? sheetBlocks(lesson.sheet, formatText) : []), ...knowledgeBlocks(lesson.knowledge ?? [])];
   return <div className="mt-4 grid gap-3">
@@ -290,8 +299,8 @@ function LessonNotes({ lesson, formatText }: { lesson: Lesson; formatText: (text
     </section>)}
     {lesson.diagram && <pre className="overflow-x-auto whitespace-pre text-sm">{lesson.diagram}</pre>}
     {lesson.sources.map((source, index) => <p key={index} className="text-sm text-muted-paper">
-      <a href={source.url} target="_blank" rel="noreferrer" className={pencilLink}>{source.title}</a> · Đã đọc · {shortDay(source.retrievedAt)}
-      <span className="block">{source.readScope}</span>
+      <a href={source.url} target="_blank" rel="noreferrer" className={pencilLink}>{source.title}</a>
+      <span className="block">{sourceReadLabel(source.readScope)} · {shortDay(source.retrievedAt)}</span>
     </p>)}
   </div>;
 }

@@ -271,3 +271,33 @@ test('listening quotas follow the roadmap mode and the target skills’ listenin
   assert.deepEqual(decideNext({ ...practice, skills: [{ ...skill('time'), nextReviewDay: '2026-11-01' }] }).listening, { min: 1, max: 2 });
   assert.deepEqual(decideNext(state([practising])).listening, { min: 0, max: 0 });
 });
+
+test('Nguồn học only lists saved citations from the ten latest lessons in the requested notebook',async t=>{
+  const db=memoryDb(); t.after(()=>db.sqlite.close());
+  const {id}=await newSubject(db,'reader','Tài liệu học thử');
+  const other=await newSubject(db,'other','Sổ của người khác');
+  seedStep(db,'reader',id,'cited-step','Đọc tài liệu','cited-skill');
+  const readSource = (title,slug) => ({title,url:'https://fixture.example.test/'+slug});
+  const candidate=readSource('Unused candidate','unused');
+  const sharedLatest=readSource('Latest saved title','duplicate');
+  const sharedOlder=readSource('Older saved title','duplicate');
+  const legacy=readSource('Legacy citation','legacy');
+  const oldest=readSource('Outside the ten newest','outside');
+  const foreign=readSource('Other notebook citation','foreign');
+  db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,
+    dedupe_key,created_at,updated_at,expires_at,context_snapshot)
+    VALUES('citation-report-job','plan','daily','scheduled','reader',?,'2026-11-12',10,'succeeded','citation-report','t','t','2099',?)`)
+    .run(id,JSON.stringify({knowledge:{notes:[candidate]}}));
+  const insert=db.sqlite.prepare(`INSERT INTO learning_lessons
+    (id,user_id,subject_id,payload,assigned_date,updated,package_version,slot,origin_job_id)
+    VALUES(?,?,?,?,?,?,'3','primary',?)`);
+  insert.run('newest','reader',id,JSON.stringify({sources:[sharedLatest]}),'2026-11-12',stamp,'citation-report-job');
+  insert.run('older','reader',id,JSON.stringify({sources:[sharedOlder,legacy,null,{title:'Invalid URL',url:'javascript:void(0)'}]}),
+    '2026-11-11',stamp,null);
+  for (let day=3;day<=10;day++) insert.run('blank-'+day,'reader',id,'{}','2026-11-'+String(day).padStart(2,'0'),stamp,null);
+  insert.run('oldest','reader',id,JSON.stringify({sources:[oldest]}),'2026-11-02',stamp,null);
+  insert.run('foreign','other',other.id,JSON.stringify({sources:[foreign]}),'2026-11-12',stamp,null);
+
+  assert.deepEqual((await readRoadmapProgress(db,'reader',id)).sources,[sharedLatest,legacy]);
+  assert.equal(await readRoadmapProgress(db,'other',id),null);
+});

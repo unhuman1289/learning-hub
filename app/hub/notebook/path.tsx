@@ -70,7 +70,7 @@ function RoadmapProgressView({ progress, subjectId, learner, canEdit, onChange, 
     </ol>
     {progress.whyNext && <p className="mt-3 border-l border-accent pl-3 text-sm text-ink-paper">{progress.whyNext}</p>}
     {!!progress.sources.length && <details className="mt-2"><summary className={pencilLink + " cursor-pointer"}>Nguồn học</summary>
-      <ul>{progress.sources.map(source => <li key={source.url}><a href={source.url} className={pencilLink}>{source.title}</a> · {source.publisher}</li>)}</ul>
+      <ul>{progress.sources.map(source => <li key={source.url}><a href={source.url} className={pencilLink}>{source.title}</a></li>)}</ul>
     </details>}
     {error && <p role="alert" className="text-brick">{error}</p>}
     <PaperConfirm open={!!skip} message={skip ? "Bỏ qua “" + skip.title + "”?" : ""}

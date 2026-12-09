@@ -17,6 +17,23 @@ runLocalD1(['execute', 'learning-hub', '--command', `
  SELECT id,1,0,'e2e-fixture','2026-01-01T00:00:00Z' FROM subjects WHERE id='sub_55555555555555555555';
  INSERT OR IGNORE INTO ai_control_initialization(id,initialized_at) VALUES(1,'2026-01-01T00:00:00Z');
 `]);
+if (process.env.E2E_GOAL_ASSIGNMENT === '1') {
+  // Isolated reader fixture for source labels and the notebook's saved citations.
+  runLocalD1(['execute','learning-hub','--command',`
+    UPDATE learning_lessons SET payload=json_insert(payload,
+      '$.sources[#]',json_object('title','Nguồn toàn văn thử','url','https://fixture.example.test/full',
+        'readScope','full','retrievedAt','2026-10-13T08:00:00Z','publishedAt',NULL),
+      '$.sources[#]',json_object('title','Nguồn một phần thử','url','https://fixture.example.test/partial',
+        'readScope','partial','retrievedAt','2026-10-13T08:00:00Z','publishedAt',NULL),
+      '$.sources[#]',json_object('title','Nguồn tóm tắt thử','url','https://fixture.example.test/abstract',
+        'readScope','abstract','retrievedAt','2026-10-13T08:00:00Z','publishedAt',NULL)
+    ) WHERE id='les_00000000000000000007' AND user_id='demo-adult';
+    INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,situation,skill_ids,requires,band,kind,status,origin,created_at,updated_at)
+      SELECT 'citation-fixture-step',learner_id,subject_id,1,'Đọc nguồn thử','Đối chiếu nguồn','',json_array(id),'[]',1,
+        'new','planned','migration','2026-10-13T08:00:00Z','2026-10-13T08:00:00Z'
+      FROM skills WHERE subject_id='sub_77777777777777777777' AND learner_id='demo-adult' LIMIT 1;
+  `]);
+}
 if (process.env.E2E_TUTOR === '1') process.env.E2E_AI_CONTROLS='1';
 if (process.env.E2E_SPEAKING === '1') {
   const day=berlinDay();

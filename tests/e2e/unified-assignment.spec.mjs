@@ -119,4 +119,18 @@ for (const domain of [false,true]) test(`one notebook and saved reader for the $
     await signIn(other,'Ếch thử');
     expect((await another.request.get('/api/lessons/'+id)).status()).toBe(404);
   } finally {await another.close();}
+  if (domain) {
+    await page.goto('/?sach=sub_77777777777777777777');
+    await page.getByRole('link',{name:'Đường học',exact:true}).tap();
+    const roadmap = page.getByRole('dialog',{name:'Đường học'});
+    await roadmap.getByText('Nguồn học',{exact:true}).tap();
+    await expect(roadmap.getByRole('link',{name:'Nguồn tóm tắt thử'})).toHaveAttribute('href','https://fixture.example.test/abstract');
+    await expect(roadmap.getByRole('link',{name:'Cloudflare D1 — Overview'})).toBeVisible();
+    await page.goto('/?bai2=les_00000000000000000007');
+    const pageNotes = activeSheet(page);
+    for (const label of ['Đã đọc toàn văn','Đã đọc một phần','Chỉ đọc tóm tắt (abstract)','Nguồn · Trang tổng quan']) {
+      await expect(pageNotes.getByText(label,{exact:false})).toBeVisible();
+    }
+  }
+
 });
