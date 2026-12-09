@@ -18,29 +18,24 @@ const otherSymbols = new Set([
 
 const number = /\p{N}/u;
 const measurementGap = /^[\s%°():=+−-]*$/u;
-
-function isMeasurementCode(run: string, onlyWord: boolean) {
-  // Keep the ordinary German clock label, including short replies like "8 Uhr."
-  if (run === 'Uhr' || run.length > 6 || !/^[a-z]+$/i.test(run)) return false;
-  return (onlyWord && run.length <= 3) || /[A-Z]/.test(run.slice(1)) || /^[b-df-hj-np-tv-z]{2,}$/i.test(run);
-}
+const measurementCode = /^(?:pH|[b-df-hj-np-tvxz]{3,6})$/i;
 
 /** Pragmatic floor shared by model solutions and learner answers. The rubric still judges meaning and target language. */
 export function hasLanguageExpression(text: string) {
   const normalized = text.normalize('NFKC');
   if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(normalized)) return true;
   // Keep alphanumeric identifiers intact so their letters cannot earn writing credit.
-  const tokens = [...normalized.matchAll(/[\p{L}\p{M}\p{N}]+/gu)];
+  const tokens = [...normalized.matchAll(/[A-Z]{2,6}-\p{N}+|[\p{L}\p{M}\p{N}]+/gu)];
   const words = tokens.flatMap((token, index) => {
     const [run] = token;
     return !number.test(run) && (!unit.test(run) || unitWordCollisions.has(run)) &&
       !otherSymbols.has(run.toLowerCase()) ? [{token, index}] : [];
   });
-  const singleCodeCandidate = words.length === 1 && !/\b(?:[01]?\d|2[0-3]):[0-5]\d\b/u.test(normalized);
   let shortRuns = 0;
   for (const {token, index} of words) {
     const [run] = token;
-    if (isMeasurementCode(run, singleCodeCandidate)) {
+    // Let pronounceable words beside numbers reach the semantic rubric.
+    if (measurementCode.test(run)) {
       const previous = tokens[index - 1], next = tokens[index + 1];
       // A neighbouring quantity can have measurement punctuation, but a comma
       // separating a reply from a number (e.g. "Yes, 8.") is a word boundary.

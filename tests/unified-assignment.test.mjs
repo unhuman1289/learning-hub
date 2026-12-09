@@ -324,7 +324,7 @@ test('W2 writing floor handles normalized symbols and short multilingual answers
     '1.5 kcal/mol', '5000 BTU/h', '2 mEq/L', '100 MCG/ML', 'SIN(x) + TAN(y)', '10 ＫＷＨ', 'MWH/KWH', '1e3 KWH',
     'kcal', 'mcg', '500 kcal', '100 mcg', 'KCAL', 'MCG', 'kcal / mcg', 'kcal mcg', 'ppm', 'Torr',
     '120 bpm', 'SpO2 98%', 'HbA1c 7%', 'pH 7.4', '60 FPS', '100 µL/min', 'mmHg',
-    '120 qzx', 'abc 120', '120 bpm, SpO₂ 98%', '120 bpm / 60 FPS', 'SpO2: 98 %', 'ABC-12 98%', '120-bpm',
+    '120 qzx', '120 bpm, SpO₂ 98%', '120 bpm / 60 FPS', 'SpO2: 98 %', 'ABC-12 98%', '120-bpm',
   ];
   const writing = [
     '8 passt.', '10/12 passt mir gut.', 'Es sind 22 kg.', 'Danke!', 'Vielen Dank!', '好', '谢谢',
@@ -333,15 +333,17 @@ test('W2 writing floor handles normalized symbols and short multilingual answers
     'Sie', 'das', 'Das.', 'Das sind 500 kcal.', 'Es enthält 100 mcg.',
     'Um 8 Uhr.', '8 Uhr.', '8 ist ok.', 'Bis 8:30!', 'At 8:30, please.', '8:30 — danke!',
     'Yes, 8.', 'The screen runs at 60 FPS.', 'Gemessen wurden 120 bpm und 98 %.', '好，98%。',
+    'Bis 8!', 'Bus 8.', 'May 5.', 'Day 3.', 'BUS 8.', 'Dry 8.', 'abc 120',
   ];
   for (const answer of numeric) assert.equal(hasLanguageExpression(answer), false, answer);
   for (const answer of writing) assert.equal(hasLanguageExpression(answer), true, answer);
 });
 
-for (const [symbolicAnswer, germanAnswer] of [
+for (const [symbolicAnswer, writtenAnswer] of [
   ['kcal','Sie'], ['mcg','das'], ['10 kWh','8 passt.'],
   ['120 bpm','Danke!'], ['SpO2 98%','Um 8 Uhr.'],
-]) test(`W2 authoring, grades and recall distinguish "${symbolicAnswer}" from writing, legacy and domain`, async t => {
+  ['120 bpm','Bis 8!'], ['SpO2 98%','Bus 8.'], ['60 FPS','May 5.'], ['120 qzx','Day 3.'],
+]) test(`W2 authoring, grades and recall distinguish "${symbolicAnswer}" from "${writtenAnswer}"`, async t => {
   const db = memoryDb();
   t.after(() => db.sqlite.close());
   seedHistorical(db);
@@ -358,6 +360,24 @@ for (const [symbolicAnswer, germanAnswer] of [
   const result = laterResult(context,skills[0],'Lịch thử viết');
   const authored = result.subjects[0].primaryLesson;
   const mappings = result.goalAssignment.scenario.steps.flatMap(step => step.items);
+  async function runModelFixture(lease, snapshot, apply, body) {
+    let committed;
+    const processed = await processJob({
+      context:async()=>snapshot, heartbeat:async()=>({}),
+      state:async jobId=>{
+        const row = await readJob(db,jobId);
+        return {status:row.status,outcome:row.outcome&&JSON.parse(row.outcome),resultHash:row.result_hash};
+      },
+      async result(_lease, payload, dry) {
+        const response = await apply(payload,dry);
+        if (!dry) committed = response;
+        return {status:response.status,body:response};
+      },
+      fail:async(_lease,reason)=>assert.fail(reason),
+    },lease,{name:'openai',queueVision:true,run:async()=>({json:body,usage:body.usage})});
+    assert.equal(processed.status,'succeeded',JSON.stringify(processed));
+    return committed;
+  }
   for (const [i,item] of authored.items.entries()) {
     item.skills = [skills[i]];
     for (const criterion of item.rubric) criterion.skill = skills[i];
@@ -373,13 +393,13 @@ for (const [symbolicAnswer, germanAnswer] of [
     assert.ok(invalid.errors.some(issue => issue.code==='goal_evidence' && issue.message.includes(number.id)));
   }
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM goal_assignments').get().n,0);
-  german.solution = germanAnswer;
+  german.solution = writtenAnswer;
   chinese.solution = '好';
   number.solution = 'Es sind 10 kWh.';
   domain.solution = symbolicAnswer;
   mappings[4].modality = 'domain';
   delete mappings[4].competency;
-  const applied = await apply(result);
+  const applied = await runModelFixture(lease,context,apply,result);
   assert.equal(applied.status,200,JSON.stringify(applied));
   const {lessonId} = applied.outcome.goalAssignment.delivery;
   assert.deepEqual((await apply(result)).outcome,applied.outcome);
@@ -390,7 +410,7 @@ for (const [symbolicAnswer, germanAnswer] of [
     const [lease] = await leaseJobs(db,grader,{...leaseInput,kinds:['assess'],jobId},'test',date);
     const snapshot = JSON.parse((await readJob(db,jobId)).context_snapshot);
     return {
-      snapshot,
+      snapshot, lease,
       body:{contract:'assess-result/1',contextHash:snapshot.contextHash,summary:'Nhận xét thử',grades:[],
         diagnosis:[],masteryProposals:[],errorPatternUpdates:[],reviewProposals:[],recheckDecision:null,usage:result.usage},
       apply:(body,dry=false) => applyResult(db,grader,jobId,lease.leaseToken,body,dry,date),
@@ -413,7 +433,7 @@ for (const [symbolicAnswer, germanAnswer] of [
       feedback:'Ví dụ trong lời phê: Danke!',correction:attempt.solution,errors:[],checkItem:null};
   }
   const submission = await submit(lessonId,{
-    [number.id]:symbolicAnswer,[german.id]:germanAnswer,[chinese.id]:'好',[zero.id]:'Danke!',[domain.id]:'Es sind 22 kg.',
+    [number.id]:symbolicAnswer,[german.id]:writtenAnswer,[chinese.id]:'好',[zero.id]:'abc 120',[domain.id]:'Es sind 22 kg.',
   },now);
   const pointsByItem = {[chinese.id]:[0,0],[zero.id]:[0,1]};
   submission.body.grades = submission.snapshot.attempts.map(a => grade(a,pointsByItem[a.itemId] ?? [2,1]));
@@ -428,7 +448,7 @@ for (const [symbolicAnswer, germanAnswer] of [
   const inventedQuote = await submission.apply(forged,true);
   assert.equal(inventedQuote.status,422);
   assert.ok(inventedQuote.errors.some(issue => issue.path.endsWith('/errors')));
-  const saved = await submission.apply(submission.body);
+  const saved = await runModelFixture(submission.lease,submission.snapshot,submission.apply,submission.body);
   assert.equal(saved.status,200,JSON.stringify(saved));
   const gradeRow = id => db.sqlite.prepare(`SELECT g.* FROM attempts a JOIN grades g ON g.id=a.current_grade_id
     WHERE a.lesson_id=? AND a.item_id=?`).get(lessonId,id);
