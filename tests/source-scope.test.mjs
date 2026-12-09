@@ -45,6 +45,7 @@ const args = id => ({params:Promise.resolve({id})});
 const englishPermission = 'Use external sources too, not only my notebook documents.';
 const germanPermission = 'Nutze auch externe Quellen, nicht nur meine Dokumente.';
 const vietnamesePermission = 'Bạn có thể tham khảo thêm nguồn bên ngoài, không chỉ tài liệu của sổ.';
+const assessmentOnly = 'Write a report and assess only the accuracy of its conclusions.';
 const rolloutCases = [
   'Please do not use only my notebook documents. Other sources are welcome.',
   'Đừng chỉ dùng tài liệu của sổ. Có thể thêm nguồn ngoài.',
@@ -116,7 +117,9 @@ test('multilingual detection prompts only for material restrictions',()=>{
   for (const text of ['Practise writing a report.','Only practise arithmetic using invented examples.','',
     englishPermission,germanPermission,vietnamesePermission,
     ...rolloutCases,
-    'Write a report and assess only the accuracy of its conclusions.',
+    assessmentOnly,
+    'Write only about the methodology in my two documents.',
+    'Discuss only the accuracy of the report.',
     'Read only books.', 'Only read the report.', 'Nur Bücher lesen.', 'Chỉ đọc sách.',
     'Only for the first week use my documents.',
     'Use only my notebook documents for the first lesson.',
@@ -158,13 +161,14 @@ async function completeClassifiedOpening(db, jobId) {
     .get(job.subject_id,sourceHoldMessage).count,0);
 }
 
-test('permission in new notebook goals opens through the legacy writer while explicit scope wins',async t=>{
+test('supplemental goals open through the legacy writer while explicit scope wins',async t=>{
   const db = await setup(t);
   for (const [goal,sourceScope,expected] of [
     [englishPermission,undefined,'supplemental'],
     [germanPermission,undefined,'supplemental'],
     [vietnamesePermission,undefined,'supplemental'],
     ...rolloutCases.map(goal=>[goal,undefined,'supplemental']),
+    [assessmentOnly,undefined,'supplemental'],
     [englishPermission,'notebook','notebook'],
     ['Use only my notebook documents.','supplemental','supplemental'],
   ]) {
@@ -264,7 +268,7 @@ for (const [name,brief,goal] of [
   ['English permission',rolloutCases[0],'Read a report'],
   ['Vietnamese permission',rolloutCases[1],'Tóm tắt nội dung'],
   ['German introduction',rolloutCases[2],'Einführung'],
-  ['incidental restriction','Write a report and assess only the accuracy of its conclusions.','Read a report'],
+  ['incidental restriction',assessmentOnly,'Read a report'],
 ]) test('0054 delivers the pending supplemental opening: '+name,async t=>{
   const db = await setup(t,{through:'0052'});
   const id = 'sub_pre_migration_opening';
