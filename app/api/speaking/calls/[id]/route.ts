@@ -3,6 +3,7 @@ import { storage } from '../../../../../db/storage';
 import { getHubUser } from '../../../../../lib/auth/session';
 import { ApiError, apiFailure } from '../../../../../lib/api-error';
 import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
+import { maxSpeakingConnections } from '../../../../../lib/speaking/control';
 import { speakingAction, speakingCallId } from '../../../../../lib/speaking/contracts';
 import { canReconnectSpeaking,readCall } from '../../../../../lib/speaking/store';
 import { readSpeakingResult, saveSpeakingResult } from '../../../../../lib/speaking/results';
@@ -31,9 +32,23 @@ export async function GET(request:Request,context:Context) {
   try {
     const owner=await callOwner(context);
     const {id,db,user}=owner;
-    if (new URL(request.url).searchParams.get('preflight')==='1') {
+    const query=new URL(request.url).searchParams;
+    if (query.get('preflight')==='1') {
       const {call}=await ownedCall(owner);
-      return Response.json({callAvailable:await canReconnectSpeaking(db,env,call,Date.now())},{headers:privateHeaders});
+      const generations=query.getAll('generation');
+      let callAvailable=false;
+      if (await canReconnectSpeaking(db,env,call,Date.now())) {
+        const status=await speakRoom(user.id,call.id,'status');
+        if (status.ok) {
+          const current=await status.json() as {phase:string;generation:number;deadlineAt:number};
+          // Already-loaded clients omit the query generation. The reconnect POST still checks theirs.
+          callAvailable=current.phase==='active' && Number.isInteger(current.generation) &&
+            current.generation>0 && current.generation<maxSpeakingConnections &&
+            current.deadlineAt>Date.now() &&
+            (generations.length===0 || (generations.length===1 && generations[0]===String(current.generation)));
+        }
+      }
+      return Response.json({callAvailable},{headers:privateHeaders});
     }
     const saved=await readSpeakingResult(db,user.id,id);
     if (saved) return Response.json({id,phase:'closed',result:saved},{headers:privateHeaders});

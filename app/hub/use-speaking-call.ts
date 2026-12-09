@@ -62,9 +62,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
   const linkTimers=useRef({connect:0,grace:0});
   const clock=useRef({remaining:300_000,started:0});
   const operation=useRef(0);
+  const opening=useRef(false);
   const intent=useRef<string>(undefined);
 
   const dispose=useCallback(()=>{
+    opening.current=false;
     remoteLevel.current=0;
     clearTimeout(linkTimers.current.connect);
     clearTimeout(linkTimers.current.grace);
@@ -245,19 +247,22 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     intent.current ??= crypto.randomUUID();
     if (operation.current!==turn) return;
     if (document.hidden) {setPhase(reconnect ? "network" : "ready");return;}
-    const preflightUrl = reconnect ? last && callUrl+"/"+last.id+"?preflight=1"
+    opening.current=true;
+    const preflightUrl = reconnect ? last && callUrl+"/"+last.id+"?preflight=1&generation="+last.generation
       : assignmentId ? "/api/speaking/"+assignmentId+"?preflight=1"
       : "/api/speaking/topic?subject="+subjectId+"&preflight=1";
     try {
       const brief = preflightUrl ? await apiJson<{callAvailable:boolean}>(preflightUrl) : null;
       if (operation.current!==turn) return;
       if (!brief?.callAvailable || document.hidden) {
+        opening.current=false;
         setPhase(reconnect ? "network" : "ready");
         if (!brief?.callAvailable) setError(speakingUnavailable + ".");
         return;
       }
     } catch (cause) {
       if (operation.current!==turn) return;
+      opening.current=false;
       setPhase(reconnect ? "network" : "ready");
       setError((cause as Error).message);
       return;
@@ -267,6 +272,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       media=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
     } catch {
       if (operation.current===turn) {
+        opening.current=false;
         setPhase(reconnect ? "network" : "ready");
         setError("Chưa mở được mic. Hãy cho phép mic trong cài đặt trình duyệt rồi thử lại.");
       }
@@ -274,7 +280,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
     }
     if (operation.current!==turn || document.hidden) {
       media.getTracks().forEach(track=>track.stop());
-      if (operation.current===turn) setPhase(reconnect ? "network" : "ready");
+      if (operation.current===turn) {
+        opening.current=false;
+        setPhase(reconnect ? "network" : "ready");
+      }
       return;
     }
     mic.current=media;
@@ -293,6 +302,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       const promote=()=>{
         if (!current() || !answered || live || !remoteAudio || connection.connectionState!=="connected") return;
         live=true;
+        opening.current=false;
         clearTimeout(linkTimers.current.connect);
         setPhase("active");
       };
@@ -336,9 +346,13 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
         } else if (state==="failed" || state==="closed") lost();
       };
       media.getAudioTracks().forEach(track=>connection.addTrack(track,media));
-      await connection.setLocalDescription(await connection.createOffer());
+      const description=await connection.createOffer();
+      if (!current()) return;
+      await connection.setLocalDescription(description);
+      if (!current()) return;
       await gatherOffer(connection);
-      if (operation.current!==turn) return;
+      if (!current()) return;
+      if (document.hidden) {await close(false);return;}
       const offer=connection.localDescription?.sdp;
       if (!offer) throw new Error("Chưa tạo được kết nối âm thanh.");
       const requestedAt=performance.now();
@@ -421,7 +435,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
         playback.current?.resume();
         return;
       }
-      if (peer.current) void close(false);
+      if (peer.current || opening.current) void close(false);
       else clearCaptions();
     };
     const leave=()=>{
@@ -431,12 +445,16 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       if (id) void apiJson(callUrl+"/"+id,{method:"POST",json:{action:"end"},keepalive:true}).catch(()=>{});
       clearCaptions();
     };
+    const pageHide=()=>{
+      if (opening.current) void close(false);
+      else leave();
+    };
     document.addEventListener("visibilitychange",hide);
-    window.addEventListener("pagehide",leave);
+    window.addEventListener("pagehide",pageHide);
     window.addEventListener("lh:profile-change",leave);
     return ()=>{
       document.removeEventListener("visibilitychange",hide);
-      window.removeEventListener("pagehide",leave);
+      window.removeEventListener("pagehide",pageHide);
       window.removeEventListener("lh:profile-change",leave);
       leave();
     };
