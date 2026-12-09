@@ -5,11 +5,12 @@ import { goalListenBank } from '../lib/audio/goal-listen-bank.ts';
 import { goalListenDifficulty } from '../lib/contracts/goal-assignment.ts';
 import { planContext, planResult } from '../lib/contracts/ai-common.ts';
 import { buildPlanContext } from '../lib/ai-jobs/context/plan.ts';
-import { contextHash } from '../lib/ai-jobs/context/common.ts';
+import { canonical, contextHash } from '../lib/ai-jobs/context/common.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { enqueue } from '../lib/ai-jobs/queue.ts';
 import { createRequest } from '../lib/requests/service.ts';
-import { compactOpenAiContext, PLAN_CONTEXT_BYTES, processJob } from '../lib/ai/job.mjs';
+import { compactOpenAiContext, PLAN_CONTEXT_BYTES, processJob, systemPrompt } from '../lib/ai/job.mjs';
+import { openAiEngine } from '../lib/ai/openai.mjs';
 import { sha256Hex } from '../lib/hash.ts';
 import { memoryDb } from './d1-adapter.mjs';
 
@@ -26,7 +27,8 @@ const bindings = {
 };
 const sample = JSON.parse(readFileSync(new URL('../fixtures/lessons/deutsch-modalverb.json', import.meta.url), 'utf8'));
 
-async function seed(t, { purpose = 'daily', locale = 'de-DE', entryId, maxDifficulty = 5 } = {}) {
+async function seed(t, { purpose = 'daily', locale = 'de-DE', entryId, maxDifficulty = 5,
+  requestKind = 'explore', adaptiveBand } = {}) {
   const db = memoryDb();
   t.after(() => db.sqlite.close());
   const goal = locale === 'de-DE' ? 'Luyện nghe tiếng Đức' : 'Luyện nghe tiếng Trung';
@@ -39,13 +41,22 @@ async function seed(t, { purpose = 'daily', locale = 'de-DE', entryId, maxDiffic
     .run(subjectId, learnerId, status, goal, learnerId, Number(purpose === 'initial'), 1,
       JSON.stringify({ maxDifficulty, allowNewTopics: true, maxNewSkillsPerWeek: 3 }), purpose === 'initial' ? null : 'Deutsch');
   let jobId;
+  const env = { ...bindings };
+  if (adaptiveBand) {
+    env.ADAPTIVE_PILOT_SUBJECT_ID = subjectId;
+    db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,path_order,prerequisites,status,origin,created_at,updated_at)
+      VALUES('sk_focuscap',?,?,'focus-cap','Kỹ năng thử',1,'[]','active','ai','t','t')`).run(subjectId, learnerId);
+    db.sqlite.prepare(`INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,situation,skill_ids,requires,band,kind,status,origin,created_at,updated_at)
+      VALUES('step-cap',?,?,1,'Luyện thử','Mục tiêu','Bối cảnh','["sk_focuscap"]','[]',?,'new','planned','migration','t','t')`)
+      .run(learnerId, subjectId, adaptiveBand);
+  }
   if (purpose === 'request') {
-    const request = await createRequest(db, bindings, learnerId, learnerId, {
-      kind: 'explore', subjectId, text: 'Luyện tình huống thực tế', urgency: 'now',
+    const request = await createRequest(db, env, learnerId, learnerId, {
+      kind: requestKind, subjectId, text: 'Luyện tình huống thực tế', urgency: 'now',
     }, now);
     jobId = db.sqlite.prepare('SELECT job_id FROM learner_requests WHERE id=?').get(request.id).job_id;
   } else {
-    jobId = (await enqueue(db, bindings, { learnerId, subjectId, kind: 'plan', purpose }, now)).id;
+    jobId = (await enqueue(db, env, { learnerId, subjectId, kind: 'plan', purpose }, now)).id;
   }
   assert.ok(jobId);
   const job = await readJob(db, jobId);
@@ -195,32 +206,44 @@ function draftFor(context, entry) {
   return { draft, lesson };
 }
 
-async function runWriter(data, mutate, validate, { maxRounds, tamperContext } = {}) {
+async function runWriter(data, mutate, validate, { maxRounds, tamperContext, save, state, useOpenAiAdapter = false } = {}) {
   const { lease, context } = await claim(data, { goalListenGrant: data.grant });
   const { draft, lesson } = draftFor(context, data.entry);
   const calls = { engine: [], dry: [], submitted: [], failed: [] };
   const never = () => assert.fail('Goal writer invoked speech or upload');
   await tamperContext?.(context);
   const before = structuredClone(context);
+  const makeReply = () => {
+    const output = structuredClone({ draft, lesson });
+    mutate?.(output, calls.engine.length);
+    return output.draft;
+  };
+  const engine = useOpenAiAdapter ? openAiEngine({
+    apiKey: 'fixture', kind: 'plan', purpose: lease.purpose,
+    fetcher: async (url, init) => {
+      assert.equal(url, 'https://api.openai.com/v1/responses');
+      calls.engine.push(JSON.parse(init.body));
+      return Response.json({ status: 'completed', usage: { input_tokens: 0, output_tokens: 0 },
+        output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(makeReply()) }] }] });
+    },
+  }) : {
+    name: 'openai',
+    async run(prompt) {
+      calls.engine.push(prompt);
+      return { json: makeReply(), usage: { model: 'fixture', inputTokens: 0, outputTokens: 0, ms: 0 } };
+    },
+  };
   const outcome = await processJob({
     async context() { return context; },
     async fail(_, reason, retryable) { calls.failed.push({ reason, retryable }); },
     async result(_, result, dryRun) {
       (dryRun ? calls.dry : calls.submitted).push(result);
       assert.ok(planResult.safeParse(result).success);
-      return dryRun && validate ? validate(result, calls.dry.length) : { status: 200 };
+      return (dryRun ? validate?.(result, calls.dry.length) : save?.(result, calls.submitted.length)) ?? { status: 200 };
     },
-    async state() { return { status: 'succeeded' }; },
+    async state() { return state?.(calls) ?? { status: 'succeeded' }; },
     putBinary: never, uploadSpeech: never,
-  }, lease, {
-    name: 'openai',
-    async run(prompt) {
-      calls.engine.push(prompt);
-      const output = structuredClone({ draft, lesson });
-      mutate?.(output, calls.engine.length);
-      return { json: output.draft, usage: { model: 'fixture', inputTokens: 0, outputTokens: 0, ms: 0 } };
-    },
-  }, { getPrompt: () => 'Fixture', maxRounds, prepareAudio: never, renderAudio: never });
+  }, lease, engine, { getPrompt: useOpenAiAdapter ? systemPrompt : () => 'Fixture', maxRounds, prepareAudio: never, renderAudio: never });
   assert.deepEqual(context, before);
   return { ...calls, outcome };
 }
@@ -331,4 +354,115 @@ test('failed omission allows one text-only repair in the existing budget', async
   assert.ok(repaired.properties.items.items.anyOf.every(branch => !('audio' in branch.properties)));
   assert.equal(run.submitted.length, 0);
   assert.equal(run.failed[0].retryable, false);
+});
+
+test('Responses adapter preserves raw Goal audio while cleaning other optional nulls', async t => {
+  for (const extraNull of [false, true]) {
+    const data = await seed(t);
+    const run = await runWriter(data, ({ lesson }) => {
+      lesson.items[0].instructions = null;
+      if (extraNull) lesson.items[3].audio.lines[0].extra = null;
+    }, undefined, { useOpenAiAdapter: true, maxRounds: 1 });
+    const [request] = run.engine;
+    assert.match(request.instructions, /Với `goalAssignment`, chỉ dùng một câu nghe tùy chọn/);
+    assert.match(request.instructions, /Với lượt `adaptive` không có `goalAssignment` hoặc `languagePlan`/);
+    assert.match(request.instructions, /Khi soạn lời thoại mới cho lượt không có `goalAssignment`.*maxPlays: 3/u);
+    assert.ok(request.input.includes('"maxPlays":2'));
+    if (extraNull) {
+      assert.equal(run.outcome.status, 'failed');
+      assert.equal(run.dry.length, 0);
+    } else {
+      assert.equal(run.outcome.status, 'succeeded');
+      assert.ok(!('instructions' in run.submitted[0].subjects[0].primaryLesson.items[0]));
+    }
+  }
+});
+
+test('Goal extra_practice accepts a null result recipient only for the saved target notebook', async t => {
+  for (const [resultId, savedId, expected] of [[null, subjectId, 'succeeded'],
+    ['other-notebook', subjectId, 'failed'], [null, 'other-notebook', 'failed']]) {
+    const data = await seed(t, { purpose: 'request', requestKind: 'extra_practice' });
+    const run = await runWriter(data, ({ draft }) => { draft.explorations[0].subjectId = resultId; }, undefined, {
+      maxRounds: 1,
+      async tamperContext(context) {
+        context.explorations[0].subjectId = savedId;
+        context.contextHash = await contextHash({ ...context, contextHash: undefined });
+      },
+    });
+    assert.equal(run.outcome.status, expected);
+    assert.equal(run.dry.length, expected === 'succeeded' ? 1 : 0);
+  }
+});
+
+test('issuer omits an audio rate outside the adaptive range', async t => {
+  const rate = goalListenBank.find(item => item.id === 'de-bakery-v1').audio.rate;
+  const data = await seed(t, { adaptiveBand: rate === 0.8 ? 5 : 1 });
+  assert.equal(data.job.adaptive, 1);
+  const { context } = await claim(data, { goalListenGrant: data.grant });
+  assert.ok(context.adaptive?.difficulty);
+  assert.deepEqual(goalListenDifficulty(rate, 5, context.adaptive.difficulty), []);
+  assert.ok(!('listen' in context.goalAssignment));
+});
+
+test('writer schema offers only the audio difficulty bands within the adaptive range', async t => {
+  const rate = goalListenBank.find(item => item.id === 'de-bakery-v1').audio.rate;
+  const run = await runWriter(await seed(t, { adaptiveBand: rate === 0.8 ? 2 : 3 }));
+  assert.equal(run.outcome.status, 'succeeded');
+  const lesson = run.engine[0].schema.properties.subjects.items.properties.primaryLesson.anyOf[0];
+  assert.deepEqual(lesson.properties.items.items.anyOf[0].allOf[0].then.properties.difficulty.enum,
+    rate === 0.8 ? [1] : [4]);
+});
+
+test('final missing-audio refusal rereads the uncommitted lease before sending revalidated text', async t => {
+  let checkedBeforeSecondWrite = false;
+  const run = await runWriter(await seed(t), undefined, (_, attempt) => {
+    if (attempt === 2) assert.ok(checkedBeforeSecondWrite);
+    return { status: 200 };
+  }, {
+    save: (_, attempt) => attempt === 1 ? missing : { status: 200 },
+    state: calls => {
+      if (calls.submitted.length === 1) {
+        checkedBeforeSecondWrite = true;
+        return { status: 'leased', resultHash: null };
+      }
+      return { status: 'succeeded' };
+    },
+  });
+  assert.equal(run.outcome.status, 'succeeded');
+  assert.equal(run.engine.length, 1);
+  assert.equal(run.dry.length, 2);
+  assert.equal(run.submitted.length, 2);
+  assert.deepEqual(run.submitted[1], run.dry[1]);
+  assert.ok(run.submitted[1].subjects[0].primaryLesson.items.every(item => !item.audio));
+});
+
+test('final missing-audio refusal with a matching saved hash acknowledges the original result', async t => {
+  const run = await runWriter(await seed(t), undefined, undefined, {
+    save: () => missing,
+    state: async calls => ({ status: 'prepared', resultHash: await sha256Hex(canonical(calls.submitted[0])) }),
+  });
+  assert.equal(run.outcome.status, 'prepared');
+  assert.equal(run.dry.length, 1);
+  assert.equal(run.submitted.length, 1);
+});
+
+test('finalization neither overwrites a different saved hash nor resends after an uncertain audio submission', async t => {
+  for (const [known, state] of [[true, { status: 'succeeded', resultHash: 'f'.repeat(64) }],
+    [false, { status: 'leased', resultHash: null }]]) {
+    let saveCalls = 0;
+    let stateCalls = 0;
+    await assert.rejects(runWriter(await seed(t), undefined, undefined, {
+      save: () => {
+        saveCalls++;
+        if (known) return missing;
+        throw new Error('simulated connection loss');
+      },
+      state: () => {
+        stateCalls++;
+        return state;
+      },
+    }), known ? /goal_audio_missing/ : /simulated connection loss/);
+    assert.equal(saveCalls, 1);
+    assert.equal(stateCalls, 1);
+  }
 });

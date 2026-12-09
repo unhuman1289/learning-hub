@@ -49,10 +49,9 @@ export function goalListenEntry(snapshot: { locale: GoalListenLocale; entryId: s
 }
 
 // Keep the reviewed rate within the existing lesson validator's difficulty bands.
-export function goalListenDifficulty(rate: number): readonly number[] {
-  if (rate === 0.8) return [1];
-  if (rate === 0.9) return [2, 3];
-  return [4, 5];
+export function goalListenDifficulty(rate: number, maxDifficulty = 5, adaptive?: {min:number; max:number}): readonly number[] {
+  const bands = rate === 0.8 ? [1] : rate === 0.9 ? [2, 3] : [4, 5];
+  return bands.filter(band => band >= (adaptive?.min ?? 1) && band <= Math.min(maxDifficulty, adaptive?.max ?? 5));
 }
 
 export const goalAssignmentMetadata = z.strictObject({

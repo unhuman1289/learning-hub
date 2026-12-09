@@ -31,14 +31,14 @@ export type GoalListenBindings = SpeakingBindings & {
 };
 
 async function issuedGoalListen(db: EvidenceDb, job: Job, subject: Record<string, unknown>, bindings: GoalListenBindings,
-  grant: VerifiedGoalListenGrant, maxDifficulty: number) {
+  grant: VerifiedGoalListenGrant, maxDifficulty: number, difficulty?: NonNullable<PlanContext['adaptive']>['difficulty']) {
   if (job.kind !== 'plan' || job.assignment_protocol !== 1 || (job.purpose !== 'daily' && job.purpose !== 'request') ||
       !job.dedupe_key || job.dedupe_key.endsWith(':r1') || grant.jobId !== job.id ||
       grant.learnerId !== job.learner_id || grant.subjectId !== job.subject_id || subject.id !== grant.subjectId) return;
   const pinned = goalListenSnapshot.safeParse(grant.listen);
   if (!pinned.success) return;
   const entry = goalListenEntry(pinned.data);
-  if (!entry || !goalListenDifficulty(entry.audio.rate).some(band => band <= maxDifficulty)) return;
+  if (!entry || !goalListenDifficulty(entry.audio.rate, maxDifficulty, difficulty).length) return;
   const current = await db.prepare(`SELECT s.goal,s.revision,s.status,s.sensitivity,u.status AS user_status,l.role,
     coalesce(c.tts_enabled,1) AS tts, EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=u.id) AS has_guardian
     FROM subjects s JOIN user u ON u.id=s.learner_id JOIN learner_settings l ON l.user_id=u.id
@@ -438,7 +438,8 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       (job.purpose === 'daily' && (safeSubjects[0].slot as PlanContext['subjects'][number]['slot']).eligibleForPrimary ||
         job.purpose === 'request' && (safe.explorations as PlanContext['explorations']).length > 0)) {
     const limits = safeSubjects[0].limits as PlanContext['subjects'][number]['limits'];
-    const listen = await issuedGoalListen(db, job, targetSubject, speaking, goalListenGrant, limits.maxDifficulty);
+    const listen = await issuedGoalListen(db, job, targetSubject, speaking, goalListenGrant, limits.maxDifficulty,
+      (safe.adaptive as PlanContext['adaptive'])?.difficulty);
     if (listen) {
       const withListen = { ...safe, goalAssignment: { ...goal, listen, listeningLanguages: [listen.locale] } };
       if (bytesOf(withListen) <= hardCap) {
