@@ -5,6 +5,7 @@ import { notebookIntentCapability } from '../../../../../lib/subjects/intent';
 import { aiSubjects } from '../../../../../lib/ai-controls';
 import { uploadAudio } from '../../../../../lib/audio/upload';
 import { callKnowledgeTool,routeKnowledge } from '../../../../../lib/knowledge/tools';
+import { knowledgePreview } from '../../../../../lib/knowledge/preview';
 import {readBoundedText} from '../../../../../lib/mcp/body';
 import { sendAlertDigest } from '../../../../../lib/alerts';
 import { env } from 'cloudflare:workers';
@@ -21,6 +22,7 @@ import { historyMarkdown, readHistory } from '../../../../../lib/history';
 import { learnerStatus } from '../../../../../lib/status';
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'no-store' };
+const previewPath = '/api/automation/v2/knowledge/preview';
 const leaseBody = z
   .object({
     kinds: z
@@ -63,6 +65,18 @@ function contractSchemas() {
 async function route(req: Request, context: { params: Promise<{ path: string[] }> }) {
   try {
     const { path } = await context.params;
+    if (path.length === 2 && path[0] === 'knowledge' && path[1] === 'preview' && new URL(req.url).pathname === previewPath) {
+      if (req.method !== 'GET') return new Response(null, { status: 405, headers: { ...headers, Allow: 'GET' } });
+      const auth = await authorizeAutomation(req, env, 'knowledge:read');
+      if ('response' in auth) return auth.response;
+      const { scopes, learnerIds, purposes, triggers } = auth.client;
+      if (scopes.length !== 1 || learnerIds || purposes || triggers) throw new ApiError(403, 'Cần kết nối riêng chỉ có quyền đọc bản xem trước.');
+      const contentLength = req.headers.get('Content-Length');
+      if (req.url.split('#', 1)[0].includes('?') || req.body || req.headers.has('Transfer-Encoding') || (contentLength !== null && contentLength !== '0')) {
+        throw new ApiError(400, 'Bản xem trước không nhận tham số hoặc nội dung yêu cầu.');
+      }
+      return Response.json(await knowledgePreview(storage()), { headers });
+    }
     if(path[0]==='knowledge'){
       const auth=await authorizeAutomation(req,env,'knowledge:write');
       if('response' in auth)return auth.response;

@@ -13,3 +13,7 @@ Nếu K0 đạt, dùng prompt trong `integrations/runner-prompts/knowledge-maint
 ## Production
 
 Thực hiện riêng từng bước đã được duyệt trong plan. Endpoint production là `https://learn.unhuman.cc/mcp`. Cấu hình OAuth production chỉ công bố scope tác vụ `hub:knowledge`. Dùng một kết nối ChatGPT Work riêng cho production và kiểm tra đủ 11 công cụ Knowledge trước khi tạo lịch.
+
+## Thứ tự triển khai pilot chỉ đọc
+
+Triển khai Worker Hub có hỗ trợ `knowledge:read` trước khi thêm mục client pilot vào `AUTOMATION_CLIENTS`. Trước khi quay lại bản Worker chưa biết scope này, gỡ mục client pilot khỏi `AUTOMATION_CLIENTS` trước. Một scope chưa được nhận diện làm toàn bộ cấu hình client automation bị từ chối, kể cả client job hiện có.

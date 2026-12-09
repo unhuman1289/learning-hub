@@ -557,7 +557,11 @@ Không dùng Anthropic/OpenAI API. Các mô tả Worker gọi model/key/chi phí
 
 ## Knowledge
 
-MCP dùng scope OAuth `hub:knowledge` và kiểm tra tài khoản admin, app và consent còn hoạt động. REST dưới `/api/automation/v2/knowledge` dùng client chỉ có scope `knowledge:write`. Kết nối Knowledge độc lập với quyền xử lý bài.
+MCP dùng scope OAuth `hub:knowledge` và kiểm tra tài khoản admin, app và consent còn hoạt động. Các thao tác REST trong bảng dùng client chỉ có scope `knowledge:write`. Kết nối Knowledge độc lập với quyền xử lý bài.
+
+Pilot dùng đúng `GET /api/automation/v2/knowledge/preview`, không có query hay body. Client cần JWT dịch vụ Cloudflare Access và bearer `lhk` khớp cấu hình, với duy nhất scope `knowledge:read` và không khai báo `learnerIds`, `purposes` hay `triggers`.
+
+Phản hồi có dạng `{"topics":[{"topic":"de-cefr","notebooks":2,"open_gaps":3,"high_gaps":1}]}`. Mảng có tối đa ba dòng, mỗi dòng ứng với một chủ đề có sổ đủ điều kiện trong `de-cefr`, `en-cefr`, `zh-hsk`. Chỉ tính sổ `active`, `normal` của người học không có giám hộ và không có vai trò `child`. `open_gaps` tính cả `open` và `in_progress`. `high_gaps` là số gap ưu tiên cao trong nhóm đó.
 
 | MCP | REST | Ví dụ đầu vào MCP |
 |---|---|---|
