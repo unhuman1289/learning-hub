@@ -89,7 +89,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
       onClose={closePath} onChange={refresh} onPractice={() => { closeSettings(); requestAnimationFrame(practice); }} />}
     {page === "cai-dat" && <Suspense fallback={<p role="status">Đang mở cài đặt…</p>}>
       <Settings subject={subject} shelf={shelf} canEdit={editable} canDelete={canDelete}
-        canManage={canManage} onSaved={acceptSubject} onClose={() => { void refresh(); closeSettings(); }} onDeleted={() => go({ view: "desk" })} />
+        canManage={canManage} onSaved={acceptSubject} onRefresh={refresh} onClose={() => { void refresh(); closeSettings(); }} onDeleted={() => go({ view: "desk" })} />
     </Suspense>}
   </Book>;
 }

@@ -54,10 +54,12 @@ const itemLabels: Record<ItemKind, string> = {
   order: "Sắp xếp", code: "Viết mã", table: "Điền bảng", label: "Gắn nhãn", match: "Nối cặp",
 };
 
-export function SubjectForm({ subject, shelf, canManage = false, onSaved }: {
-  subject: ShelfSubject; shelf: ShelfApi; canManage?: boolean; onSaved: (subject: ShelfSubject) => void;
+type Draft = Partial<Pick<ShelfSubject, "goal" | "level" | "curriculum" | "instructions" | "sourceScope">>;
+const draftFields = ["goal", "level", "curriculum", "instructions", "sourceScope"] as const;
+
+export function SubjectForm({ subject, shelf, canManage = false, onSaved, onRefresh }: {
+  subject: ShelfSubject; shelf: ShelfApi; canManage?: boolean; onSaved: (subject: ShelfSubject) => void; onRefresh: () => Promise<void>;
 }) {
-  type Draft = Partial<Pick<ShelfSubject, "goal" | "level" | "curriculum" | "instructions" | "sourceScope">>;
   const [draft, setDraft] = useState<Draft>({});
   const [editedFramework, setEditedFramework] = useState<{ key: ShelfSubject["framework"]["key"]; custom: string } | null>(null);
   const framework = editedFramework?.key ?? subject.framework.key;
@@ -70,19 +72,20 @@ export function SubjectForm({ subject, shelf, canManage = false, onSaved }: {
   const kindsInvalid = canManage && kinds.length < policy.minimum;
   const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState("");
+  const [reviewRevision, setReviewRevision] = useState<number | null>(null);
   const suggested = !subject.sourceScopeExplicit && detectNotebookOnly([draft.goal, draft.instructions].filter(Boolean).join("\n"));
   const sourceScope = draft.sourceScope ?? (suggested ? "notebook" : subject.sourceScope);
   const scopeChanged = (draft.sourceScope !== undefined && !subject.sourceScopeExplicit) || sourceScope !== subject.sourceScope;
-  const changed = scopeChanged || editedKinds !== null || frameworkChanged || Object.entries(draft).some(([field, value]) => value !== subject[field as keyof Draft]);
-
-  const edits = useRef<{ revision: number | null; count: number }>({ revision: null, count: 0 });
+  const dirty = { ...draft };
+  for (const field of draftFields) if (dirty[field] === subject[field]) delete dirty[field];
+  const changed = scopeChanged || editedKinds !== null || frameworkChanged || Object.keys(dirty).length > 0;
+  const draftRevision = useRef<number | null>(null);
   const saving = useRef(false);
 
   function beginEdit() {
     // A background read must not silently rebase a draft onto another editor's revision.
-    if (!changed && !saving.current) edits.current.revision = subject.revision;
-    else edits.current.revision ??= subject.revision;
-    edits.current.count++;
+    if (!changed && !saving.current) draftRevision.current = subject.revision;
+    else draftRevision.current ??= subject.revision;
     setState(current => current === "saving" ? current : "idle");
   }
 
@@ -91,20 +94,49 @@ export function SubjectForm({ subject, shelf, canManage = false, onSaved }: {
     setDraft(current => ({ ...current, ...fields }));
   }
 
+  function acknowledgeRevision() {
+    if (reviewRevision === null || subject.revision < reviewRevision) return;
+    draftRevision.current = subject.revision;
+    setReviewRevision(null);
+  }
+
   async function save() {
-    if (saving.current || !changed || kindsInvalid) return;
+    if (saving.current || !changed || kindsInvalid || reviewRevision !== null) return;
     saving.current = true;
-    const { revision, count } = edits.current;
+    const revision = draftRevision.current ?? subject.revision;
+    const submitted = {
+      goal: draft.goal ?? subject.goal,
+      level: draft.level ?? subject.level,
+      curriculum: draft.curriculum ?? subject.curriculum,
+      instructions: draft.instructions ?? subject.instructions,
+      sourceScope,
+    };
     setState("saving");
     setError("");
     try {
-      const saved = await shelf.update(subject.id, { revision: revision ?? subject.revision, ...draft, ...(scopeChanged ? {sourceScope} : {}), ...(editedKinds ? { limits: { ...subject.limits, itemKinds: editedKinds } } : {}), ...(frameworkChanged ? { framework: { key: framework, ...(framework === "custom" ? { custom: custom.trim() } : {}) } } : {}) });
+      const saved = await shelf.update(subject.id, {
+        revision, ...dirty, ...(scopeChanged ? {sourceScope} : {}),
+        ...(editedKinds ? { limits: { ...subject.limits, itemKinds: editedKinds } } : {}),
+        ...(frameworkChanged ? { framework: { key: framework, ...(framework === "custom" ? { custom: custom.trim() } : {}) } } : {}),
+      });
+      if (saved.id !== subject.id) throw new Error("Chưa xác nhận được thay đổi của sổ.");
       onSaved(saved);
-      edits.current.revision = edits.current.count === count ? null : saved.revision;
-      setEditedKinds(current => current === editedKinds ? null : current);
-      setDraft(current => current === draft ? {} : current);
-      setEditedFramework(current => current === editedFramework ? null : current);
-      setState("saved");
+      setDraft(current => {
+        const remaining = { ...current };
+        for (const field of draftFields) if (remaining[field] === submitted[field]) delete remaining[field];
+        return remaining;
+      });
+      setEditedFramework(current =>
+        current?.key === framework && current.custom === custom ? null : current);
+      setEditedKinds(current =>
+        current?.length === kinds.length && current.every((kind, index) => kind === kinds[index]) ? null : current);
+      if (saved.revision !== revision + 1) {
+        setReviewRevision(Math.max(saved.revision, revision + 1));
+        setState("idle");
+      } else {
+        draftRevision.current = saved.revision;
+        setState("saved");
+      }
     } catch (cause) {
       setError((cause as Error).message);
       setState("idle");
@@ -154,10 +186,16 @@ export function SubjectForm({ subject, shelf, canManage = false, onSaved }: {
         <PaperSummary>Nội dung lúc mở sổ</PaperSummary>
         <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-7 text-muted">{subject.openingBrief}</p>
       </details>}
+      {reviewRevision !== null && <div role="alert" className="rounded-md bg-rose-soft px-3 py-2 text-sm leading-6 text-accent-hover">
+        <p>Sổ đã thay đổi ở nơi khác trong lúc lưu. Xem lại bản mới và phần bạn vừa sửa trước khi lưu tiếp.</p>
+        {subject.revision < reviewRevision
+          ? <button type="button" className="lh-text-button" onClick={() => void onRefresh()}>Tải bản mới</button>
+          : <button type="button" className="lh-text-button" onClick={acknowledgeRevision}>Đã xem, tiếp tục sửa</button>}
+      </div>}
       {error && <p role="alert" className="rounded-md bg-rose-soft px-3 py-2 text-sm leading-6 text-accent-hover">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-3">
         <span role="status" className="text-sm text-muted">{state === "saved" && !changed ? "Đã lưu." : ""}</span>
-        <button type="submit" disabled={!changed || kindsInvalid || state === "saving"} className={paperAction}>{state === "saving" ? "Đang lưu…" : "Lưu"}</button>
+        <button type="submit" disabled={!changed || kindsInvalid || state === "saving" || reviewRevision !== null} className={paperAction}>{state === "saving" ? "Đang lưu…" : "Lưu"}</button>
       </div>
     </form>
   );
