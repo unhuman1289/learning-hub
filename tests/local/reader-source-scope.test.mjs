@@ -12,6 +12,7 @@ import {createDispute} from '../../lib/disputes/service.ts';
 import {enqueue,queuePreparedDaily} from '../../lib/ai-jobs/queue.ts';
 import {leaseJobs,readJob} from '../../lib/ai-jobs/lease.ts';
 import {applyPreparedDaily,applyResult} from '../../lib/ai-jobs/result.ts';
+import {contextExcerpt} from '../../lib/knowledge/service.ts';
 import {sha256Hex} from '../../lib/hash.ts';
 import {consumeOpenAi} from '../../build/openai-queue.ts';
 
@@ -38,7 +39,7 @@ const config={runner:{name:'scope-fixture',version:'1',model:'synthetic'},capabi
 const base=JSON.parse(readFileSync(new URL('../../fixtures/contracts/lesson-v2/deutsch-modalverb.json',import.meta.url)));
 const other='sub_05400000000000000009';
 
-async function setup(t, initialScope=subject) {
+async function setup(t, initialScope=subject, template='skill') {
   const db=memoryDb({through:'0052'});
   t.after(()=>db.sqlite.close());
   t.mock.timers.enable({apis:['Date'],now});
@@ -55,7 +56,7 @@ async function setup(t, initialScope=subject) {
     INSERT INTO knowledge_terms(note_id,term,weight) VALUES('fixture-domain-note','deutsch',10),('fixture-public-note','deutsch',1);`);
   const skill='sk_scopeFixture';
   db.sqlite.prepare("INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at) VALUES(?,?,?,'infinitiv','Infinitiv','active','user','t','t')").run(skill,subject,learner);
-  const pkg=structuredClone(base);
+  const pkg=structuredClone(template==='reading'?readingPackage:base);
   pkg.kind='exploration';
   pkg.targetSkills=[skill];
   for(const item of pkg.items) {
@@ -63,11 +64,14 @@ async function setup(t, initialScope=subject) {
     for(const criterion of item.rubric??[]) if(criterion.skill) criterion.skill=skill;
   }
   const lesson=await insertLessonV2(db,{learnerId:learner,subjectId:subject,day,lesson:pkg,now});
-  await saveDraft(db,learner,lesson,{revision:0,answers:{i3:{answer:'Paul mag Bücher.'}}},now);
-  const submission=await submitLesson(db,learner,lesson,{clientSubmissionId:crypto.randomUUID(),draftRevision:1,stage:'guided',itemIds:['i3']},now);
+  const itemId=template==='reading'?'i1':'i3';
+  const answer=template==='reading'?'Git lưu mã, D1 lưu bài làm.':'Paul mag Bücher.';
+  await saveDraft(db,learner,lesson,{revision:0,answers:{[itemId]:{answer}}},now);
+  const submission=await submitLesson(db,learner,lesson,{clientSubmissionId:crypto.randomUUID(),draftRevision:1,
+    stage:template==='reading'?'analyze':'guided',itemIds:[itemId]},now);
   const job=await queueSubmission(db,{},learner,submission.id,now);
   Object.assign(runtime,{DB:db,APP_ENV:'local',ENVIRONMENT:'local',AUTOMATION_CLIENTS:JSON.stringify([client])});
-  return {db,job};
+  return {db,job,lesson,frozenItem:pkg.items.find(item=>item.id===itemId),answer};
 }
 const notes=context=>context.knowledge?.notes.map(note=>note.body)??[];
 const jobRoute=(lease,action,body)=>automation[body?'POST':'GET'](new Request('http://localhost/api/automation/v2/jobs/'+lease.jobId+'/'+action,{
@@ -93,27 +97,26 @@ function revoke(db) {
   db.sqlite.prepare("UPDATE knowledge_links SET removed_seq=1 WHERE note_id='fixture-domain-note'").run();
 }
 
-for(const destination of ['owned','foreign']) test(`fresh grading receives only notebook and global notes (${destination})`,async t=>{
-  const {db,job}=await setup(t,destination==='owned'?subject:other);
+for(const destination of ['owned','foreign']) test(`fresh grading uses the frozen item without source notes (${destination})`,async t=>{
+  const {db,job,frozenItem,answer}=await setup(t,destination==='owned'?subject:other);
   const lease=await leaseFor(db,job);
   const response=await contextRoute(lease);
   assert.equal(response.status,200,await response.clone().text());
   const context=await response.json();
-  assert.deepEqual(notes(context),destination==='owned'?['NOTE_SCOPED','NOTE_GLOBAL']:['NOTE_GLOBAL']);
+  assert.equal(context.knowledge,undefined);
+  assert.deepEqual(context.attempts.map(({prompt,rubric,solution,answer})=>({prompt,rubric,solution,answer})),
+    [{prompt:frozenItem.prompt,rubric:frozenItem.rubric,solution:frozenItem.solution,answer}]);
   assert.equal((await applyResult(db,client,job.id,lease.leaseToken,result(context),false,now)).status,200);
 });
 
-for (const kind of ['plan','assess']) test(`direct ${kind} context fails closed if a formerly owned link becomes foreign`,async t=>{
-  const {db,job}=await setup(t);
-  let target=job;
-  if(kind==='plan') {
-    const old=db.sqlite.prepare("SELECT id,updated FROM learning_lessons WHERE slot='primary'").get();
-    const yesterday=new Date(now.getTime()-86400000);
-    db.sqlite.prepare("UPDATE learning_lessons SET assigned_date=? WHERE id=?").run(yesterday.toISOString().slice(0,10),old.id);
-    await completeLesson(db,learner,old.id,true,old.updated,yesterday);
-    target=await enqueue(db,{}, {kind:'plan',purpose:'daily',learnerId:learner,subjectId:subject},now);
-  }
-  const lease=await leaseFor(db,target,[kind]);
+test('direct plan context fails closed if a formerly owned link becomes foreign',async t=>{
+  const {db}=await setup(t);
+  const old=db.sqlite.prepare("SELECT id,updated FROM learning_lessons WHERE slot='primary'").get();
+  const yesterday=new Date(now.getTime()-86400000);
+  db.sqlite.prepare("UPDATE learning_lessons SET assigned_date=? WHERE id=?").run(yesterday.toISOString().slice(0,10),old.id);
+  await completeLesson(db,learner,old.id,true,old.updated,yesterday);
+  const target=await enqueue(db,{}, {kind:'plan',purpose:'daily',learnerId:learner,subjectId:subject},now);
+  const lease=await leaseFor(db,target,['plan']);
   let response=await contextRoute(lease);
   assert.equal(response.status,200,await response.clone().text());
   assert.deepEqual(notes(await response.json()),['NOTE_SCOPED','NOTE_GLOBAL']);
@@ -123,7 +126,7 @@ for (const kind of ['plan','assess']) test(`direct ${kind} context fails closed 
   assert.doesNotMatch(await response.text(),/NOTE_SCOPED/);
 });
 
-for (const moment of ['valid','before model','before grade commit']) test(`built-in grading source gate ${moment}`,async t=>{
+for (const moment of ['valid','before model','before grade commit']) test(`built-in grading keeps frozen evidence after source changes (${moment})`,async t=>{
   const {db,job}=await setup(t);
   const env={DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-no-provider'};
   db.sqlite.prepare("INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at) VALUES(?,1,0,'synthetic','t')").run(subject);
@@ -140,25 +143,32 @@ for (const moment of ['valid','before model','before grade commit']) test(`built
   await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>{}}]},env,()=> 'Synthetic grading',async (_url,request)=>{
     calls++;
     const frozen=JSON.parse((await readJob(db,job.id)).context_snapshot);
-    assert.deepEqual(notes(frozen),['NOTE_SCOPED','NOTE_GLOBAL']);
-    assert.match(request.body,/NOTE_GLOBAL/);
+    assert.equal(frozen.knowledge,undefined);
+    assert.doesNotMatch(request.body,/NOTE_GLOBAL|NOTE_SCOPED/);
     return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(frozen))}]}]});
   });
   assert.equal(injected,moment!=='valid');
-  assert.equal(calls,moment==='before model'?0:1);
+  assert.equal(calls,1);
   assert.equal((await readJob(db,job.id)).openai_calls,calls);
-  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM grades WHERE job_id=?').get(job.id).n,moment==='valid'?1:0);
-  assert.equal((await readJob(db,job.id)).outcome===null,moment!=='valid');
+  const grade=db.sqlite.prepare('SELECT id FROM grades WHERE job_id=?').get(job.id);
+  assert.ok(grade);
+  assert.deepEqual(JSON.parse((await readJob(db,job.id)).outcome).gradeIds,[grade.id]);
 });
 
-test('direct grading blocks cached results after revocation and preserves committed replay',async t=>{
+test('a pre-change grading snapshot still blocks revoked context and results and preserves committed replay',async t=>{
   const {db,job}=await setup(t);
   const lease=await leaseFor(db,job);
+  const preChange=JSON.parse((await readJob(db,job.id)).context_snapshot);
+  preChange.knowledge=await contextExcerpt(db,{subjectId:subject,learnerId:learner,query:'Deutsch'});
+  db.sqlite.prepare('UPDATE ai_jobs SET context_snapshot=? WHERE id=?').run(JSON.stringify(preChange),job.id);
   const authorized=await contextRoute(lease);
   assert.equal(authorized.status,200);
-  const body=result(await authorized.json());
+  const authorizedContext=await authorized.json();
+  assert.deepEqual(notes(authorizedContext),['NOTE_SCOPED','NOTE_GLOBAL']);
+  const body=result(authorizedContext);
   const grades=()=>db.sqlite.prepare('SELECT count(*) n FROM grades WHERE job_id=?').get(job.id).n;
   revoke(db);
+  assert.equal((await contextRoute(lease)).status,409);
   await assert.rejects(applyResult(db,client,job.id,lease.leaseToken,body,false,now),{status:409});
   assert.equal(grades(),0);
   assert.equal((await readJob(db,job.id)).outcome,null);
@@ -170,7 +180,7 @@ test('direct grading blocks cached results after revocation and preserves commit
   assert.equal(grades(),1);
 });
 
-test('recheck blocks a revoked source and preserves the original grade and dispute',async t=>{
+test('a skill recheck resolves after source revocation and preserves the original grade',async t=>{
   const {db,job}=await setup(t);
   const initial=await leaseFor(db,job);
   const frozen=await (await contextRoute(initial)).json();
@@ -182,15 +192,41 @@ test('recheck blocks a revoked source and preserves the original grade and dispu
   const lease=await leaseFor(db,{id:dispute.jobId});
   const response=await contextRoute(lease);
   assert.equal(response.status,200);
-  const body=result(await response.json(),true);
+  const recheckContext=await response.json();
+  assert.equal(recheckContext.knowledge,undefined);
+  assert.equal(recheckContext.attempts[0].prompt,frozen.attempts[0].prompt);
+  const body=result(recheckContext,true);
   db.sqlite.exec(`INSERT INTO knowledge_changes(id,version_seq,action,target_id,reason,client_id,client_change_id,request_hash,created_at)
     VALUES('fixture-revoke',1,'deprecate','fixture-domain-source','Synthetic revocation','fixture','revoke-1','fixture','t')`);
-  await assert.rejects(applyResult(db,client,dispute.jobId,lease.leaseToken,body,false,now),{status:409});
-  const current=db.sqlite.prepare('SELECT grade_id,status,resolved_by FROM disputes WHERE id=?').get(dispute.id);
-  assert.deepEqual({...current},{grade_id:saved.outcome.gradeIds[0],status:'rechecking',resolved_by:null});
-  assert.equal((await readJob(db,dispute.jobId)).outcome,null);
-  db.sqlite.prepare("DELETE FROM knowledge_changes WHERE id='fixture-revoke'").run();
   assert.equal((await applyResult(db,client,dispute.jobId,lease.leaseToken,body,false,now)).status,200);
+  const current=db.sqlite.prepare('SELECT grade_id,status,resolved_by FROM disputes WHERE id=?').get(dispute.id);
+  assert.deepEqual({...current},{grade_id:saved.outcome.gradeIds[0],status:'upheld',resolved_by:'ai'});
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM grades WHERE attempt_id=?').get(frozen.attempts[0].attemptId).n,1);
+});
+
+test('a learner-requested reading recheck uses the original item and preserves the grade when upheld',async t=>{
+  const {db,job,lesson,frozenItem,answer}=await setup(t,subject,'reading');
+  const submission=await leaseFor(db,job);
+  const context=await (await contextRoute(submission)).json();
+  assert.equal(context.lesson.template,'reading');
+  assert.equal(context.knowledge,undefined);
+  const saved=await applyResult(db,client,job.id,submission.leaseToken,result(context),false,now);
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  const dispute=await createDispute(db,{},learner,learner,context.attempts[0].attemptId,
+    {reason:'answer_correct',message:'Xin xem lại theo đề bài.',recheck:true},now);
+  assert.equal(dispute.status,'rechecking');
+  revoke(db);
+  const recheck=await leaseFor(db,{id:dispute.jobId});
+  const response=await contextRoute(recheck);
+  assert.equal(response.status,200);
+  const frozen=await response.json();
+  assert.equal(frozen.knowledge,undefined);
+  assert.equal(frozen.lesson.sections,undefined);
+  assert.deepEqual(frozen.attempts.map(({prompt,rubric,solution,answer})=>({prompt,rubric,solution,answer})),
+    [{prompt:frozenItem.prompt,rubric:frozenItem.rubric,solution:frozenItem.solution,answer}]);
+  assert.equal((await applyResult(db,client,dispute.jobId,recheck.leaseToken,result(frozen,true),false,now)).status,200);
+  const current=db.sqlite.prepare('SELECT current_grade_id,status FROM attempts WHERE lesson_id=?').get(lesson);
+  assert.deepEqual({...current},{current_grade_id:saved.outcome.gradeIds[0],status:'graded'});
 });
 
 const readingPackage=JSON.parse(readFileSync(new URL('../../fixtures/lessons/reading-d1.json',import.meta.url)));
