@@ -21,6 +21,8 @@ test('new notebook suggests the scope, holds without sources and keeps the edita
   await page.getByLabel('Tên sổ').fill('Sổ tài liệu thử');
   const scope = page.getByRole('checkbox',{name:scopeLabel});
   await expect(scope).not.toBeChecked();
+  await page.getByLabel('Bạn muốn học gì?').fill('Use external sources too, not only my notebook documents.');
+  await expect(scope).not.toBeChecked();
   await page.getByLabel('Bạn muốn học gì?').fill('Summarize only my two documents.');
   await expect(scope).toBeChecked();
   await page.getByRole('button',{name:'Mở sổ',exact:true}).tap();
@@ -73,7 +75,10 @@ test('personal request suggests notebook-only and sends an explicit override whe
   await page.goto('/?sach='+subject.id);
   await page.getByRole('button',{name:'Tự chọn',exact:true}).tap();
   const scope = page.getByRole('checkbox',{name:scopeLabel});
-  await page.getByRole('textbox',{name:'Hôm nay bạn muốn luyện gì?'}).fill('Chỉ tóm tắt hai tài liệu của tôi.');
+  const note=page.getByRole('textbox',{name:'Hôm nay bạn muốn luyện gì?'});
+  await note.fill('Không chỉ dùng tài liệu của tôi, có thể thêm nguồn ngoài.');
+  await expect(scope).not.toBeChecked();
+  await note.fill('Chỉ tóm tắt hai tài liệu của tôi.');
   await expect(scope).toBeChecked();
   await scope.uncheck();
   const saved = page.waitForResponse(response=>response.url().endsWith('/api/requests') && response.request().method()==='POST');
