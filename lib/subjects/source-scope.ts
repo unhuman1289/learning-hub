@@ -51,6 +51,13 @@ const excludeOutside = [
   whole(`(?:bitte )?(?:(?:(?:nutze[n]?|verwende[n]?|benutze[n]?) )?(?:keine|ohne) ${germanOutside}|${germanUse} ${germanOutside} nicht)`),
   whole(`(?:không|đừng) (?:được )?${vietnameseUse} ${vietnameseOutside}`),
 ];
+// A complete style command can sit next to a source command. An unknown
+// clause could qualify its scope, so a comma alone proves no independence.
+const styleCommands = [
+  /^(?:please )?(?:keep (?:it|the explanation) (?:simple|short|brief)|explain (?:simply|in plain language)|write in short sentences)$/iu,
+  /^(?:bitte )?(?:halte es (?:einfach|kurz)|erkläre es (?:einfach|kurz|verständlich)|schreibe in kurzen sätzen)$/iu,
+  /^(?:hãy )?(?:giải thích (?:đơn giản|ngắn gọn|dễ hiểu)|(?:viết|trình bày) ngắn gọn)$/iu,
+];
 
 // An outside-source mention without a clear prohibition can qualify an apparent
 // restriction elsewhere in the input. Leave such cases to the checkbox.
@@ -65,13 +72,17 @@ function matches(patterns: RegExp[], input: string): boolean {
   return patterns.some(pattern => pattern.test(input));
 }
 
+function restrictsSources(clause: string): boolean {
+  return matches(directOnly, clause) || matches(excludeOutside, clause);
+}
+
 /** A suggestion on input. Persisted choices, never prompt contents, authorize a job. */
 export function detectNotebookOnly(text: string): boolean {
   const sentences = text.normalize('NFC').replaceAll('’', "'").split(/[.!?;\n]+/u)
     .map(sentence => sentence.trim().replace(/\s+/gu, ' ')).filter(Boolean);
   const clauses = sentences.map(sentence => sentence.split(/[,—]/u).map(clause => clause.trim()));
   const restricted = clauses.some((parts, index) =>
-    parts.every(clause => matches(directOnly, clause) || matches(excludeOutside, clause)) ||
+    (parts.some(restrictsSources) && parts.every(clause => restrictsSources(clause) || matches(styleCommands, clause))) ||
     (onlyThese.test(sentences[index + 1] ?? '') && matches(directUse, sentences[index])),
   );
   return restricted && !clauses.flat().some(clause =>

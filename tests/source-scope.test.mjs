@@ -46,6 +46,8 @@ const englishPermission = 'Use external sources too, not only my notebook docume
 const germanPermission = 'Nutze auch externe Quellen, nicht nur meine Dokumente.';
 const vietnamesePermission = 'Bạn có thể tham khảo thêm nguồn bên ngoài, không chỉ tài liệu của sổ.';
 const assessmentOnly = 'Write a report and assess only the accuracy of its conclusions.';
+const simpleNotebookOnly = 'Keep it simple, use only my notebook documents.';
+const exerciseOnly = 'For the first exercise only, use my notebook documents.';
 const rolloutCases = [
   'Please do not use only my notebook documents. Other sources are welcome.',
   'Đừng chỉ dùng tài liệu của sổ. Có thể thêm nguồn ngoài.',
@@ -109,6 +111,9 @@ test('multilingual detection prompts only for material restrictions',()=>{
     'Use the report. Nothing else.', 'Only use the sources in this notebook.',
     'Use solely the notes attached to this notebook.', 'Nur meine Dokumente verwenden.',
     'Chỉ dùng tài liệu đã gắn với sổ này.',
+    simpleNotebookOnly, 'Use only my notebook documents, keep it simple.',
+    'Erkläre es einfach, nutze nur meine Dokumente.',
+    'Giải thích ngắn gọn, chỉ dùng tài liệu của sổ.',
     'Do not use external sources, use only my notebook documents.',
     'Verwende keine externen Quellen, nutze nur meine Dokumente.',
     'Verwende externe Quellen nicht, nutze nur meine Dokumente.',
@@ -122,6 +127,16 @@ test('multilingual detection prompts only for material restrictions',()=>{
     'Discuss only the accuracy of the report.',
     'Read only books.', 'Only read the report.', 'Nur Bücher lesen.', 'Chỉ đọc sách.',
     'Only for the first week use my documents.',
+    exerciseOnly,
+    'For the first exercise, use only my notebook documents.',
+    'Use only my notebook documents, for the first exercise.',
+    'In chapter one, use only my notebook documents.',
+    'Keep it simple, write in short sentences.',
+    'Keep it simple, use my notebook documents.',
+    'Keep it simple, for the first exercise, use only my notebook documents.',
+    'Keep it simple, use only my notebook documents, other sources are welcome.',
+    'Für die erste Aufgabe, nutze nur meine Dokumente.',
+    'Ở bài đầu tiên, chỉ dùng tài liệu của sổ.',
     'Use only my notebook documents for the first lesson.',
     'For the introduction, use only my notebook documents.',
     'Chỉ tuần đầu dùng tài liệu của sổ.',
@@ -169,6 +184,8 @@ test('supplemental goals open through the legacy writer while explicit scope win
     [vietnamesePermission,undefined,'supplemental'],
     ...rolloutCases.map(goal=>[goal,undefined,'supplemental']),
     [assessmentOnly,undefined,'supplemental'],
+    [exerciseOnly,undefined,'supplemental'],
+    [exerciseOnly,'notebook','notebook'],
     [englishPermission,'notebook','notebook'],
     ['Use only my notebook documents.','supplemental','supplemental'],
   ]) {
@@ -188,7 +205,7 @@ test('supplemental goals open through the legacy writer while explicit scope win
 for (const goal of [false,true]) test(`opening entry holds without an owned source and can resume (${goal?'goal':'classified'})`,async t=>{
   const db = await setup(t,{goal});
   const result = await ok(await subjects.POST(request('/api/subjects','POST',
-    {title:'Bibliothek Test',goal:'Summarize only my two documents.'})),201);
+    {title:'Bibliothek Test',goal:simpleNotebookOnly})),201);
   const id = result.subject.id;
   assert.equal(result.subject.sourceScope,'notebook');
   const job = db.sqlite.prepare("SELECT * FROM ai_jobs WHERE subject_id=? AND purpose='initial'").get(id);
@@ -269,6 +286,7 @@ for (const [name,brief,goal] of [
   ['Vietnamese permission',rolloutCases[1],'Tóm tắt nội dung'],
   ['German introduction',rolloutCases[2],'Einführung'],
   ['incidental restriction',assessmentOnly,'Read a report'],
+  ['exercise qualifier',exerciseOnly,'Read a report'],
 ]) test('0054 delivers the pending supplemental opening: '+name,async t=>{
   const db = await setup(t,{through:'0052'});
   const id = 'sub_pre_migration_opening';
