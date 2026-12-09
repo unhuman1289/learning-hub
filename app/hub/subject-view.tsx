@@ -24,7 +24,7 @@ export function SubjectView(props: { id: string; ownerId: string; drafts: Record
 }
 
 function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, canDelete = false, canManage, go, returnTo }: Parameters<typeof SubjectView>[0]) {
-  const { data, error, refresh, plan, acceptPlan, slow } = useBook(id, shelf.learner);
+  const { data, error, refresh, plan, acceptPlan, acceptSubject, slow } = useBook(id, shelf.learner);
   const cachedSubject = error && shelf.offline ? shelf.subjects?.find(item => item.id === id) : undefined;
   const subject = data?.subject ?? cachedSubject;
   const editable = !shelf.learner || canEdit;
@@ -89,7 +89,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
       onClose={closePath} onChange={refresh} onPractice={() => { closeSettings(); requestAnimationFrame(practice); }} />}
     {page === "cai-dat" && <Suspense fallback={<p role="status">Đang mở cài đặt…</p>}>
       <Settings subject={subject} shelf={shelf} canEdit={editable} canDelete={canDelete}
-        canManage={canManage} onClose={() => { void refresh(); closeSettings(); }} onDeleted={() => go({ view: "desk" })} />
+        canManage={canManage} onSaved={acceptSubject} onClose={() => { void refresh(); closeSettings(); }} onDeleted={() => go({ view: "desk" })} />
     </Suspense>}
   </Book>;
 }

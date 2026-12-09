@@ -31,7 +31,9 @@ export type PlanStatus = { plan: Plan | null; learningDay: string; nextCutoff: s
 const isPending = (status?: string) => status === "queued" || status === "leased" || status === "prepared";
 
 export function useBook(subjectId: string, learner: string | null) {
+  // SubjectBook remounts this hook when the viewer, learner or notebook changes.
   const [data, setData] = useState<BookData | null>(null);
+  const subjectRevision = useRef(-1);
   const book = data?.book;
   const [submitted, setSubmitted] = useState<PlanStatus | null>(null);
   const [expiredDay, setExpiredDay] = useState("");
@@ -52,7 +54,8 @@ export function useBook(subjectId: string, learner: string | null) {
     inFlight.current = request;
     try {
       const next = await apiJson<BookData>(subjectUrl + "?view=book" + params, { signal: request.signal });
-      if (request.signal.aborted) return;
+      if (request.signal.aborted || next.subject.id !== subjectId || next.subject.revision < subjectRevision.current) return;
+      subjectRevision.current = next.subject.revision;
       setData(next);
       // Receipts fetched with the notebook supersede a prior POST or poll, including
       // any nightly storage failure recorded after a lesson initially appeared ready.
@@ -62,7 +65,12 @@ export function useBook(subjectId: string, learner: string | null) {
     } catch {
       if (!request.signal.aborted) setError(true);
     }
-  }, [params, subjectUrl]);
+  }, [params, subjectId, subjectUrl]);
+  const acceptSubject = useCallback((saved: SubjectView) => {
+    if (saved.id !== subjectId || saved.revision <= subjectRevision.current) return;
+    subjectRevision.current = saved.revision;
+    setData(current => current ? { ...current, subject: saved } : current);
+  }, [subjectId]);
 
   useEffect(() => {
     const lessonChanged = (event: Event) => {
@@ -184,5 +192,5 @@ export function useBook(subjectId: string, learner: string | null) {
     setSlow(false);
     if (!isPending(status.plan?.status)) void refresh();
   },[refresh]);
-  return { data, error, refresh, plan, acceptPlan, slow: slow && pending };
+  return { data, error, refresh, plan, acceptPlan, acceptSubject, slow: slow && pending };
 }

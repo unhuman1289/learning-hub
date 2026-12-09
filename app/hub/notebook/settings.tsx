@@ -54,13 +54,14 @@ const itemLabels: Record<ItemKind, string> = {
   order: "Sắp xếp", code: "Viết mã", table: "Điền bảng", label: "Gắn nhãn", match: "Nối cặp",
 };
 
-export function SubjectForm({ subject, shelf, canManage = false }: {
-  subject: ShelfSubject; shelf: ShelfApi; canManage?: boolean;
+export function SubjectForm({ subject, shelf, canManage = false, onSaved }: {
+  subject: ShelfSubject; shelf: ShelfApi; canManage?: boolean; onSaved: (subject: ShelfSubject) => void;
 }) {
   type Draft = Partial<Pick<ShelfSubject, "goal" | "level" | "curriculum" | "instructions" | "sourceScope">>;
   const [draft, setDraft] = useState<Draft>({});
-  const [framework, setFramework] = useState(subject.framework.key);
-  const [custom, setCustom] = useState(subject.framework.custom ?? "");
+  const [editedFramework, setEditedFramework] = useState<{ key: ShelfSubject["framework"]["key"]; custom: string } | null>(null);
+  const framework = editedFramework?.key ?? subject.framework.key;
+  const custom = editedFramework?.custom ?? subject.framework.custom ?? "";
   const frameworkChanged = framework !== subject.framework.key || (framework === "custom" && custom.trim() !== subject.framework.custom);
   const [editedKinds, setEditedKinds] = useState<ItemKind[] | null>(null);
   const policy = itemPolicy(framework);
@@ -74,24 +75,41 @@ export function SubjectForm({ subject, shelf, canManage = false }: {
   const scopeChanged = (draft.sourceScope !== undefined && !subject.sourceScopeExplicit) || sourceScope !== subject.sourceScope;
   const changed = scopeChanged || editedKinds !== null || frameworkChanged || Object.entries(draft).some(([field, value]) => value !== subject[field as keyof Draft]);
 
+  const edits = useRef<{ revision: number | null; count: number }>({ revision: null, count: 0 });
+  const saving = useRef(false);
+
+  function beginEdit() {
+    // A background read must not silently rebase a draft onto another editor's revision.
+    if (!changed && !saving.current) edits.current.revision = subject.revision;
+    else edits.current.revision ??= subject.revision;
+    edits.current.count++;
+    setState(current => current === "saving" ? current : "idle");
+  }
+
   function edit(fields: Draft) {
+    beginEdit();
     setDraft(current => ({ ...current, ...fields }));
-    setState("idle");
   }
 
   async function save() {
+    if (saving.current || !changed || kindsInvalid) return;
+    saving.current = true;
+    const { revision, count } = edits.current;
     setState("saving");
     setError("");
     try {
-      const saved = await shelf.update(subject.id, { revision: subject.revision, ...draft, ...(scopeChanged ? {sourceScope} : {}), ...(editedKinds ? { limits: { ...subject.limits, itemKinds: editedKinds } } : {}), ...(frameworkChanged ? { framework: { key: framework, ...(framework === "custom" ? { custom: custom.trim() } : {}) } } : {}) });
+      const saved = await shelf.update(subject.id, { revision: revision ?? subject.revision, ...draft, ...(scopeChanged ? {sourceScope} : {}), ...(editedKinds ? { limits: { ...subject.limits, itemKinds: editedKinds } } : {}), ...(frameworkChanged ? { framework: { key: framework, ...(framework === "custom" ? { custom: custom.trim() } : {}) } } : {}) });
+      onSaved(saved);
+      edits.current.revision = edits.current.count === count ? null : saved.revision;
       setEditedKinds(current => current === editedKinds ? null : current);
       setDraft(current => current === draft ? {} : current);
-      setFramework(current => current === framework ? saved.framework.key : current);
-      setCustom(current => current === custom ? saved.framework.custom ?? "" : current);
+      setEditedFramework(current => current === editedFramework ? null : current);
       setState("saved");
     } catch (cause) {
       setError((cause as Error).message);
       setState("idle");
+    } finally {
+      saving.current = false;
     }
   }
 
@@ -107,14 +125,14 @@ export function SubjectForm({ subject, shelf, canManage = false }: {
         <input value={draft.curriculum ?? subject.curriculum} maxLength={500} onChange={(event) => edit({ curriculum: event.target.value })} className={fieldClass} />
       </label>
       <label className={labelClass}>Chuẩn học
-        <select value={framework} className={fieldClass} onChange={event => { setFramework(event.target.value as typeof framework); setState("idle"); }}>
+        <select value={framework} className={fieldClass} onChange={event => { beginEdit(); setEditedFramework({ key: event.target.value as typeof framework, custom }); }}>
           {frameworks.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
           <option value="custom">Yêu cầu riêng</option>
         </select>
         {frameworkChanged && <span className="text-sm font-normal text-muted">Các bước chưa học sẽ được soạn lại ở lượt kế tiếp.</span>}
       </label>
       {framework === "custom" && <label className={labelClass}>Tên chuẩn học
-        <input required value={custom} maxLength={80} className={fieldClass} onChange={event => { setCustom(event.target.value); setState("idle"); }} />
+        <input required value={custom} maxLength={80} className={fieldClass} onChange={event => { beginEdit(); setEditedFramework({ key: framework, custom: event.target.value }); }} />
       </label>}
       <label className={labelClass}>Lời dặn
         <span className="block text-sm font-normal text-muted">Điều bạn muốn cô soạn và sửa bài lưu ý.</span>
@@ -125,8 +143,8 @@ export function SubjectForm({ subject, shelf, canManage = false }: {
         <legend className={labelClass}>Dạng câu trong bài mới</legend>
         {availableKinds.map(kind => <label key={kind} className="flex min-h-9 items-center gap-3 text-sm">
           <input type="checkbox" checked={kinds.includes(kind)} onChange={event => {
+            beginEdit();
             setEditedKinds(event.target.checked ? [...kinds, kind] : kinds.filter(value => value !== kind));
-            setState("idle");
           }} />
           {itemLabels[kind]}
         </label>)}
