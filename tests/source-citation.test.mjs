@@ -13,7 +13,7 @@ import {createRequest,parseRequest} from '../lib/requests/service.ts';
 import {canonical} from '../lib/ai-jobs/context/common.ts';
 import {speech} from '../build/openai-tts.ts';
 import {OPENAI_REALTIME_VOICE_PREFIX} from '../lib/audio/openai-voices.ts';
-import {consumeOpenAi} from '../build/openai-queue.ts';
+import {consumeOpenAi,redispatchOpenAi} from '../build/openai-queue.ts';
 import {systemPrompt} from '../lib/ai/job.mjs';
 import {sha256Hex} from '../lib/hash.ts';
 
@@ -609,29 +609,25 @@ test('W1 grouped daily counts the parent at cap two and reconciles only actual c
     await reconcileDailyCron(db,now);
     return JSON.parse(journal().outcome).subjects.map(({subjectId,status})=>({subjectId,status}));
   };
-  let retries=0;
-  const pendingDelivery = ()=>consumeOpenAi({messages:[{body:{jobId:parent.id},
-    ack:()=>assert.fail('capacity cannot acknowledge a complete group'),retry:()=>retries++}]},
-    {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic',...env,AI_QUEUE:{send:async body=>queue.push(body.jobId)}},
-    systemPrompt,()=>assert.fail('a group must not call the writer'));
-  await pendingDelivery();
-  await pendingDelivery();
-  assert.equal(retries,2);
-  assert.equal(jobCount(),1);
+  const delivered=[];
+  const fetcher=sourceTransport(db,delivered);
+  await workerDelivery(db,env,parent.id,fetcher,queue);
+  await workerDelivery(db,env,parent.id,fetcher,queue);
+  assert.equal(jobCount(),2);
   assert.equal((await readJob(db,parent.id)).status,'queued');
-  assert.deepEqual(queue,[]);
+  assert.equal(queue.length,1);
+  assert.deepEqual(JSON.parse((await readJob(db,parent.id)).outcome),{
+    reason:'scheduled_group_capacity',pendingSubjectIds:[second],
+  });
   await finishDailyCron(db,now,false);
   assert.deepEqual(await reconcile(),[{subjectId:subject,status:'missing'},{subjectId:second,status:'missing'}]);
   assert.equal(journal().status,'pending');
 
-  // A normal single-notebook sweep may spend the one remaining slot.
-  await queueDaily(db,env,now,[subject]);
-  const first = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE subject_id=? AND learning_day='2026-03-29'").get(subject);
-  const delivered=[];
-  const fetcher=sourceTransport(db,delivered);
-  await workerDelivery(db,env,first.id,fetcher,queue);
-  await pendingDelivery();
+  const first = queue.shift();
+  await workerDelivery(db,env,first,fetcher,queue);
+  await workerDelivery(db,env,parent.id,fetcher,queue);
   assert.equal(jobCount(),2);
+  assert.deepEqual(queue,[]);
   assert.deepEqual(await reconcile(),[{subjectId:subject,status:'assigned'},{subjectId:second,status:'missing'}]);
   assert.equal(journal().status,'pending');
   assert.equal((await readJob(db,parent.id)).status,'queued');
@@ -661,4 +657,109 @@ test('W1 result replay is bound to the exact selected edition identity',async t=
   body.subjects[0].primarySourceIds=['extra-1'];
   await assert.rejects(apply(db,lease,body),{status:409});
   assert.equal(JSON.parse(saved(db,lease.jobId)[0].payload).sources[0].readScope,'abstract');
+});
+
+for (const goal of [false,true]) for (const exhausted of [false,true]) {
+  test(`W1 group follows ${goal?'Goal':'default'} failed-child policy (${exhausted?'retry spent':'retry available'})`,async t=>{
+    const db = setup(t,{knowledge:true});
+    t.mock.timers.enable({apis:['Date'],now});
+    db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+    const second = 'sub_05400000000000000047';
+    db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,created_by,created_at,updated_at)
+      VALUES(?,?,'Sổ thay thế thử','skill','active','So sánh','AI',1,?,'t','t')`).run(second,learner,learner);
+    db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+      VALUES('sk_secondaryRetry',?,?,'scope-second','Vergleichen','active','user','t','t')`).run(second,learner);
+    const env = goal ? {GOAL_ASSIGNMENT_WRITER:JSON.stringify({fromDay:'2026-03-01',learnerIds:[learner]})} : {};
+    const scopeJobs = () => db.sqlite.prepare("SELECT id,status,dedupe_key,assignment_protocol FROM ai_jobs WHERE subject_id=? AND learning_day='2026-03-29' ORDER BY rowid").all(subject);
+    await beginDailyCron(db,env,now);
+    await queueDaily(db,env,now,[subject]);
+    const [original] = scopeJobs();
+    db.sqlite.prepare("UPDATE ai_jobs SET status='failed' WHERE id=?").run(original.id);
+    if (exhausted) {
+      await queueDaily(db,env,now,[subject]);
+      const [,retry] = scopeJobs();
+      assert.equal(retry.dedupe_key,original.dedupe_key+':r1');
+      db.sqlite.prepare("UPDATE ai_jobs SET status='failed' WHERE id=?").run(retry.id);
+    }
+    const parent = await enqueue(db,env,{kind:'plan',purpose:'daily',learnerId:learner},now);
+    const delivered=[];
+    const queue=[];
+    const provider=sourceTransport(db,delivered);
+    if (!exhausted) {
+      await workerDelivery(db,{...env,AI_JOBS_DAILY_CAP:'2'},parent.id,provider,queue);
+      const waiting = await readJob(db,parent.id);
+      assert.equal(waiting.status,'queued');
+      assert.deepEqual(new Set(JSON.parse(waiting.outcome).pendingSubjectIds),new Set([subject,second]));
+      assert.deepEqual(queue,[]);
+      assert.equal(scopeJobs().length,1);
+    }
+    await workerDelivery(db,env,parent.id,provider,queue);
+    await workerDelivery(db,env,parent.id,provider,queue);
+    assert.equal((await readJob(db,parent.id)).status,'cancelled');
+    const [failed,retry] = scopeJobs();
+    assert.equal(scopeJobs().length,2);
+    assert.equal(failed.status,'failed');
+    assert.equal(retry.dedupe_key,original.dedupe_key+':r1');
+    assert.equal(retry.assignment_protocol,Number(goal));
+    assert.equal(retry.status,exhausted?'failed':'queued');
+    assert.equal(queue.includes(retry.id),!exhausted);
+    assert.equal(queue.length,exhausted?1:2);
+    assert.deepEqual(await queueDaily(db,env,now),{subjects:0,failed:0});
+    for (const id of queue) await workerDelivery(db,env,id,provider);
+    await finishDailyCron(db,now,false);
+    await reconcileDailyCron(db,now);
+    const journal = db.sqlite.prepare('SELECT status,outcome FROM daily_cron_runs').get();
+    assert.equal(journal.status,exhausted?'pending':'verified');
+    const [receipt] = JSON.parse(journal.outcome).subjects;
+    assert.equal(receipt.subjectId,subject);
+    assert.equal(receipt.status,exhausted?'missing':'assigned');
+    assert.deepEqual(saved(db,original.id),[]);
+  });
+}
+
+for (const recovers of [false,true]) test(`W1 cap one stops automatic redispatch and ${recovers?'resumes when capacity fits':'expires at the cutoff'}`,async t=>{
+  const db = setup(t,{knowledge:true});
+  t.mock.timers.enable({apis:['Date'],now});
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+  const sent=[];
+  const env = {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic',AI_JOBS_DAILY_CAP:'1',
+    AI_QUEUE:{send:async ({jobId})=>sent.push(jobId)}};
+  await beginDailyCron(db,env,now);
+  const parent = await enqueue(db,env,{kind:'plan',purpose:'daily',learnerId:learner},now);
+  await workerDelivery(db,env,parent.id,()=>assert.fail('capacity cannot call the provider'));
+  await workerDelivery(db,env,parent.id,()=>assert.fail('duplicate delivery cannot call the provider'));
+  const waiting = await readJob(db,parent.id);
+  assert.equal(waiting.status,'queued');
+  assert.deepEqual(JSON.parse(waiting.outcome),{reason:'scheduled_group_capacity',pendingSubjectIds:[subject]});
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE learning_day='2026-03-29'").get().n,1);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM knowledge_gaps').get().n,0);
+  await finishDailyCron(db,now,false);
+  await reconcileDailyCron(db,now);
+  assert.equal(db.sqlite.prepare('SELECT status FROM daily_cron_runs').get().status,'pending');
+  const next = new Date(now.getTime()+5*60000);
+  await redispatchOpenAi(env,next);
+  assert.deepEqual(sent,[]);
+  assert.deepEqual(await leaseJobs(db,client,{...config,jobId:parent.id},'local',next,env),[]);
+  assert.deepEqual(JSON.parse((await readJob(db,parent.id)).outcome),JSON.parse(waiting.outcome));
+  if (!recovers) {
+    await redispatchOpenAi(env,new Date(waiting.expires_at));
+    const expired = await readJob(db,parent.id);
+    assert.equal(expired.status,'expired');
+    assert.equal(expired.outcome,waiting.outcome);
+    assert.deepEqual(sent,[]);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM knowledge_gaps').get().n,0);
+    return;
+  }
+  const resumed = {...env,AI_JOBS_DAILY_CAP:'2'};
+  await redispatchOpenAi(resumed,next);
+  assert.deepEqual(sent,[parent.id]);
+  t.mock.timers.setTime(next.getTime());
+  db.setSqlClock(next);
+  const queue=[];
+  await workerDelivery(db,resumed,parent.id,()=>assert.fail('group just routes'),queue);
+  assert.equal(queue.length,1);
+  assert.equal((await readJob(db,parent.id)).status,'cancelled');
+  await workerDelivery(db,resumed,queue[0],sourceTransport(db,[]));
+  await reconcileDailyCron(db,next);
+  assert.equal(db.sqlite.prepare('SELECT status FROM daily_cron_runs').get().status,'verified');
 });

@@ -1,4 +1,5 @@
-import { isLegacyDailyGroup, splitLegacyDaily } from '../lib/ai-jobs/legacy-daily-sources.ts';
+import { dailyJobCap } from '../lib/ai-jobs/queue.ts';
+import { groupedCapacityAvailableSql, groupedCapacityPendingSql, isLegacyDailyGroup, splitLegacyDaily } from '../lib/ai-jobs/legacy-daily-sources.ts';
 import { sourceScopeCapability } from '../lib/subjects/source-scope.ts';
 import { assertJobKnowledgeScope, jobKnowledgeAllowedSql, planSourcesAllowedSql } from '../lib/knowledge/service.ts';
 import { Buffer } from 'node:buffer';
@@ -89,6 +90,9 @@ export async function failExpiredOpenAiJobs(db: NonNullable<Cloudflare.Env['DB']
       WHERE status='leased' AND lease_client_id=? AND lease_expires_at<=?
         AND openai_calls>=${openAiCallLimitSql('ai_jobs')} AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`)
       .bind(stamp, stamp, client.id, stamp),
+    db.prepare(`UPDATE ai_jobs SET status='expired',finished_at=?,updated_at=?
+      WHERE status='queued' AND expires_at<=? AND ${groupedCapacityPendingSql}`)
+      .bind(stamp,stamp,stamp),
   ]);
 }
 
@@ -124,7 +128,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
     if (job && isLegacyDailyGroup(job) && job.status==='queued') {
       const now = new Date();
       try {
-        if (job.expires_at<=now.toISOString() || await splitLegacyDaily(db,env,job,now)) message.ack();
+        if (job.expires_at<=now.toISOString() || await splitLegacyDaily(db,env,job,now) !== 'retry') message.ack();
         else message.retry({delaySeconds:60});
       } catch {
         message.retry({delaySeconds:60});
@@ -357,12 +361,13 @@ export async function redispatchOpenAi(env: Cloudflare.Env, now: Date) {
       `SELECT id FROM ai_jobs
         WHERE (EXISTS(SELECT 1 FROM subjects WHERE id=ai_jobs.subject_id)
           OR (subject_id IS NULL AND kind='plan' AND purpose='daily' AND trigger='scheduled' AND status='queued'))
+        AND ${groupedCapacityAvailableSql('?')}
         AND NOT EXISTS(SELECT 1 FROM assessment_work w WHERE w.job_id=ai_jobs.id AND w.phase='linked')
         AND expires_at>? AND updated_at<=?
         AND (status='queued' OR (status='leased' AND lease_client_id=? AND lease_expires_at<=? AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)))
         AND (trigger<>'deferred' OR purpose IN ('initial','submission','recheck'))
         ORDER BY priority DESC, created_at, id LIMIT 10`,
-    ).bind(now.toISOString(), new Date(now.getTime() - 120000).toISOString(),
+    ).bind(dailyJobCap(env), now.toISOString(), new Date(now.getTime() - 120000).toISOString(),
       client.id, now.toISOString()).all<{ id: string }>();
     for (const job of results) await env.AI_QUEUE.send({ jobId: job.id });
     const {results:turns}=await env.DB.prepare(`SELECT t.id FROM tutor_turns t JOIN learning_lessons l ON l.id=t.lesson_id

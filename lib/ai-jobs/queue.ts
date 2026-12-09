@@ -11,13 +11,26 @@ import { goalDailyEligibilitySql, goalWriterCohort, type GoalWriterBindings } fr
 const initialSubjectEligibleSql = `s.status='setup' AND s.legacy_track IS NULL AND s.system_kind IS NULL AND u.status='active'
   AND NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.subject_id=s.id AND l.user_id=s.learner_id AND l.slot='primary')`;
 
-const scheduledPlanSql = "j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'";
+export const scheduledPlanSql = "j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'";
 // Keep both the original job and its saved outcome as evidence. A replacement never gets its own replacement.
 const replaceableDailySql = `j.status IN ('failed','expired') AND j.dedupe_key NOT LIKE '%:r1'
   AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=j.id)
   AND NOT EXISTS(SELECT 1 FROM learning_lessons WHERE origin_job_id=j.id)
   AND coalesce(json_array_length(j.outcome,'$.extraLessonIds'),0)=0
   AND NOT EXISTS(SELECT 1 FROM json_each(j.outcome,'$.subjects') WHERE json_array_length(value,'$.lessonIds')>0)`;
+
+// Callers join the current scheduled job as j and the notebook as s.
+export const scheduledDailyCandidateSql = (goalWriter: string) => `(j.id IS NULL OR
+  ((s.learning_purpose IS NOT 'language' OR (${goalWriter})) AND ${replaceableDailySql}
+    AND NOT EXISTS(SELECT 1 FROM ai_jobs other WHERE other.learner_id=j.learner_id
+      AND other.subject_id=j.subject_id AND other.learning_day=j.learning_day
+      AND other.kind='plan' AND other.purpose='daily' AND other.trigger='scheduled' AND other.id<>j.id)))`;
+
+export function dailyJobCap(bindings: QueueBindings) {
+  const cap = Number(bindings.AI_JOBS_DAILY_CAP ?? 300);
+  if (!Number.isInteger(cap) || cap < 1 || cap > 10000) throw new Error('Invalid job daily cap.');
+  return cap;
+}
 
 export type QueueBindings = GoalWriterBindings & {
   ENVIRONMENT?: string;
@@ -107,8 +120,7 @@ export async function enqueue(
     .bind(input.learnerId)
     .first<{ ai_budget: string | null }>();
   const budget = JSON.parse(setting?.ai_budget ?? '{}');
-  const cap = Number(bindings.AI_JOBS_DAILY_CAP ?? 300);
-  if (!Number.isInteger(cap) || cap < 1 || cap > 10000) throw new Error('Invalid job daily cap.');
+  const cap = dailyJobCap(bindings);
   let trigger = input.purpose === 'daily' ? 'scheduled' : input.tonight ? 'deferred' : 'on_demand';
   let priority =
     input.purpose === 'recheck' ? 90 : input.purpose === 'submission' ? 80 : input.purpose === 'request' ? 60 : input.purpose === 'initial' ? 50 : 40;
@@ -315,10 +327,7 @@ export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: D
       `SELECT s.id,s.learner_id,j.id AS prior_id,j.dedupe_key AS prior_key
        FROM subjects s JOIN user u ON u.id=s.learner_id
        LEFT JOIN ai_jobs j ON j.learner_id=s.learner_id AND j.subject_id=s.id AND j.learning_day=? AND ${scheduledPlanSql}
-       WHERE ${eligible.sql} AND (j.id IS NULL OR ((s.learning_purpose IS NOT 'language' OR s.learner_id IN (SELECT value FROM json_each(?))) AND ${replaceableDailySql}
-         AND NOT EXISTS(SELECT 1 FROM ai_jobs other WHERE other.learner_id=j.learner_id
-           AND other.subject_id=j.subject_id AND other.learning_day=j.learning_day
-           AND other.kind='plan' AND other.purpose='daily' AND other.trigger='scheduled' AND other.id<>j.id)))
+       WHERE ${eligible.sql} AND ${scheduledDailyCandidateSql('s.learner_id IN (SELECT value FROM json_each(?))')}
        ORDER BY s.learner_id,s.weight DESC,s.id`,
     )
     .bind(day, ...eligible.bindings, JSON.stringify(cohort))
