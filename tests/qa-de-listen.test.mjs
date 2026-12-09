@@ -12,6 +12,7 @@ import { audioVariant } from '../lib/audio/hash.mjs';
 import { openAiRealtimeLanguageVoices } from '../lib/audio/openai-voices.ts';
 import { playAudio } from '../lib/audio/playback.ts';
 import { pcmWavDurationMs } from '../lib/audio/wav.ts';
+import { MANAGE_COOKIE, PROFILE_COOKIE, signValue } from '../lib/household.ts';
 import { authorizeViewer, prepareQaListening, readGrant, serveAudio } from '../lib/qa/de-listen.ts';
 import { audioSpec, fixture, initialPreview, LINE, previewReducer, QA_VERSION, SUNSET } from '../lib/qa/de-listen-fixture.ts';
 
@@ -42,6 +43,7 @@ function setup() {
     CREATE TABLE attempts(id TEXT);
     CREATE TABLE learning_lessons(id TEXT);
     CREATE TABLE ai_speech_calls(hash TEXT);
+    CREATE TABLE household_settings(id INTEGER PRIMARY KEY, manage_pin_sha256 TEXT);
   `);
   sqlite.prepare("INSERT INTO user VALUES (?,'active')").run(learner);
   sqlite.prepare("INSERT INTO learner_settings VALUES (?,'adult')").run(learner);
@@ -340,15 +342,17 @@ test('preview interactions are local, including hint and transcript eligibility'
 });
 
 test('only the authorized admin preview mounts preparation, with an explicit empty POST and a verified receipt', async t => {
-  const { sqlite, db, snapshot } = setup();
+  const { sqlite, db, statements, snapshot } = setup();
   t.after(() => sqlite.close());
   t.mock.timers.enable({ apis: ['Date'], now });
   let user = viewer;
+  let cookies = '';
   const notFound = { digest: 'NEXT_HTTP_ERROR_FALLBACK;404' };
   const runtime = {
     env: { QA_DE_LISTEN_GRANT: grant, OPENAI_ENABLED: 'false' },
     storage: db,
     getHubUser: async () => user,
+    headers: async () => new Headers({ Cookie: cookies }),
     notFound: () => { throw Object.assign(new Error('Not found'), notFound); },
     useState,
   };
@@ -367,6 +371,7 @@ test('only the authorized admin preview mounts preparation, with an explicit emp
       if (specifier.endsWith('/lib/auth/session')) return stub('getHubUser');
       if (specifier === 'react' && context.parentURL?.endsWith('/prepare-control.tsx')) return stub('useState');
       if (specifier === 'next/navigation') return stub('notFound');
+      if (specifier === 'next/headers') return stub('headers');
       if (/^\.{1,2}\//.test(specifier) && !/\.[cm]?[jt]sx?$/.test(specifier)) {
         return next(specifier + (['./preview', './prepare-control'].includes(specifier) ? '.tsx' : '.ts'), context);
       }
@@ -384,6 +389,7 @@ test('only the authorized admin preview mounts preparation, with an explicit emp
   const { default: Page } = await import('../app/qa/de-listen/page.tsx');
   const { PrepareControl } = await import('../app/qa/de-listen/prepare-control.tsx');
   const { POST } = await import('../app/api/admin/qa/de-listen/prepare/route.ts');
+  const { GET } = await import('../app/api/qa/de-listen/audio/[voice]/route.ts');
   const page = async () => renderToStaticMarkup(await Page({ searchParams: Promise.resolve({}) }));
   let respond;
   const fetchMock = t.mock.method(globalThis, 'fetch', () => respond());
@@ -415,10 +421,92 @@ test('only the authorized admin preview mounts preparation, with an explicit emp
   assert.doesNotMatch(markup, /<form\b|<input\b(?![^>]*type="radio")|\/api\/admin\//);
   assert.deepEqual(snapshot(), before);
 
+  const secret = 'synthetic-household-signing-secret';
+  const future = String(now / 1000 + 300);
+  const signed = await signValue(secret, future);
+  const manage = MANAGE_COOKIE + '=' + signed;
+  const profile = PROFILE_COOKIE + '=' + await signValue(secret, learner);
+  const otherProfile = PROFILE_COOKIE + '=' + await signValue(secret, 'another_profile');
+  const householdPost = (cookie = cookies, origin = 'https://hub.invalid', body) =>
+    POST(prepareReq({ headers: { Origin: origin, Cookie: cookie }, body }));
+  Object.assign(runtime.env, {
+    HOUSEHOLD_GATE: 'passphrase',
+    PROFILE_COOKIE_SECRET: secret,
+    OPENAI_ENABLED: 'true',
+    OPENAI_API_KEY: 'synthetic-not-a-credential',
+    UPLOADS: {
+      head: async () => ({ size: 96_044, httpMetadata: { contentType: 'audio/wav' }, customMetadata: { durationMs: '2000' } }),
+      get: () => assert.fail('manager without a profile read audio'),
+    },
+  });
+  user = null;
+  cookies = manage;
+  for (const pin of [null, '']) {
+    await assert.rejects(page, notFound);
+    assert.equal((await householdPost()).status, 403);
+    sqlite.prepare('INSERT OR REPLACE INTO household_settings VALUES (1, ?)').run(pin);
+  }
+  await assert.rejects(page, notFound);
+  assert.equal((await householdPost()).status, 403);
+  sqlite.prepare('UPDATE household_settings SET manage_pin_sha256=?').run('synthetic-configured-marker');
+  const householdBefore = snapshot();
+  for (const invalid of [
+    '',
+    profile,
+    MANAGE_COOKIE + '=' + await signValue(secret + '-wrong', future),
+    MANAGE_COOKIE + '=' + (Number(future) + 60) + signed.slice(signed.indexOf('.')),
+    MANAGE_COOKIE + '=' + await signValue(secret, String(now / 1000)),
+    manage + '; ' + otherProfile,
+  ]) {
+    cookies = invalid;
+    await assert.rejects(page, notFound);
+    assert.equal((await householdPost()).status, 403);
+  }
+  cookies = manage;
+  const manageMarkup = await page();
+  assert.match(manageMarkup, /Chuẩn bị âm thanh/);
+  assert.doesNotMatch(manageMarkup, /Nghe tiếng Đức|Bản xem thử|Synthetic notebook title|synthetic_qa_adult|Kiểm tra|<audio\b|<input\b|<form\b|\/api\//);
+  assert.equal((await householdPost('')).status, 403);
+  assert.equal((await householdPost(manage, 'https://elsewhere.invalid')).status, 403);
+  assert.equal((await householdPost(manage, 'https://hub.invalid', '{}')).status, 400);
+  const audio = await GET(new Request(audioUrl + 'f', { headers: { Cookie: manage } }), { params: Promise.resolve({ voice: 'f' }) });
+  assert.equal(audio.status, 404);
+  const receipt = await householdPost();
+  assert.equal(receipt.status, 200);
+  assert.deepEqual(await receipt.json(), { ready: { f: true, m: true } });
+  delete runtime.env.QA_DE_LISTEN_GRANT;
+  await assert.rejects(page, notFound);
+  assert.equal((await householdPost()).status, 404);
+  runtime.env.QA_DE_LISTEN_GRANT = grant;
+  sqlite.exec("UPDATE subjects SET sensitivity='clinical'");
+  await assert.rejects(page, notFound);
+  assert.equal((await householdPost()).status, 404);
+  sqlite.exec("UPDATE subjects SET sensitivity='normal'");
+
+  user = { ...admin, id: 'another_profile' };
+  cookies = manage + '; ' + otherProfile;
+  await assert.rejects(page, notFound);
+  assert.equal((await householdPost()).status, 404);
+  user = admin;
+  for (const invalid of [manage, profile, manage + '; ' + otherProfile]) {
+    cookies = invalid;
+    const regularMarkup = await page();
+    assert.match(regularMarkup, /Kiểm tra/);
+    assert.doesNotMatch(regularMarkup, /Chuẩn bị âm thanh/);
+    assert.equal((await householdPost()).status, 403);
+  }
+  cookies = manage + '; ' + profile;
+  assert.match(await page(), /Chuẩn bị âm thanh/);
+  assert.equal((await householdPost()).status, 200);
+  assert.deepEqual(snapshot(), householdBefore);
+  assert.deepEqual([...new Set(statements.filter(sql => sql.includes('household_settings')))], [
+    "SELECT 1 FROM household_settings WHERE id=1 AND manage_pin_sha256 <> ''",
+  ]);
+
   // Drive the real click handler without a browser or a live transport.
   let state;
   runtime.useState = initial => [state ?? initial, value => { state = value; }];
-  const control = () => PrepareControl().props.children;
+  const control = () => PrepareControl({}).props.children;
   assert.equal(control()[0].props.children, 'Chuẩn bị âm thanh');
   assert.equal(fetchMock.mock.callCount(), 0);
   for (const [response, expected] of [
@@ -446,4 +534,10 @@ test('only the authorized admin preview mounts preparation, with an explicit emp
       '/api/admin/qa/de-listen/prepare', { method: 'POST', credentials: 'same-origin', redirect: 'error' },
     ]);
   }
+  state = undefined;
+  respond = () => Response.json({ ready: { f: true, m: true } });
+  const manageControl = () => PrepareControl({ manageOnly: true }).props.children;
+  await manageControl()[0].props.onClick();
+  assert.equal(manageControl()[0].props.disabled, true);
+  assert.match(manageControl()[1].props.children, /Chọn lại hồ sơ học rồi mở bản xem thử để nghe/);
 });

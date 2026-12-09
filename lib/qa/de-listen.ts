@@ -3,10 +3,12 @@ import { ApiError } from '../api-error.ts';
 import { audioVariant } from '../audio/hash.mjs';
 import { openAiRealtimeLanguageVoices } from '../audio/openai-voices.ts';
 import { MAX_PCM_WAV_BYTES, MAX_PCM_WAV_DURATION_MS, PCM_WAV_HEADER_BYTES, pcmWavDurationMs } from '../audio/wav.ts';
+import { householdMode, manageActive, profileFromCookie, type HouseholdBindings } from '../household.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
 import { audioSpec, LINE, QA_VERSION, SUNSET } from './de-listen-fixture.ts';
 
-export type QaEnv = Pick<Cloudflare.Env, 'OPENAI_ENABLED' | 'OPENAI_API_KEY' | 'UPLOADS'> & { QA_DE_LISTEN_GRANT?: string };
+export type QaEnv = Pick<Cloudflare.Env, 'OPENAI_ENABLED' | 'OPENAI_API_KEY' | 'UPLOADS'> &
+  HouseholdBindings & { QA_DE_LISTEN_GRANT?: string };
 type Viewer = { id: string; role?: string | null };
 type Grant = { learnerId: string; subjectId: string; expires: number };
 type AuthDb = Pick<D1Database, 'prepare'>;
@@ -45,6 +47,19 @@ export async function authorizeViewer(db: () => AuthDb, viewer: Viewer | null, e
   const grant = readGrant(env, now);
   if (viewer?.id !== grant.learnerId) throw missing();
   return authorizeTarget(db(), grant);
+}
+
+export async function canPrepareInHousehold(
+  db: () => AuthDb, viewer: Viewer | null, cookies: string | null, env: QaEnv, now = Date.now(),
+) {
+  if (!(await manageActive(cookies, env.PROFILE_COOKIE_SECRET, now))) return false;
+  if ((await profileFromCookie(cookies, env.PROFILE_COOKIE_SECRET)) !== (viewer?.id ?? null)) return false;
+  return Boolean(await db().prepare("SELECT 1 FROM household_settings WHERE id=1 AND manage_pin_sha256 <> ''").bind().first());
+}
+
+export async function authorizeManageOnlyPreview(db: () => AuthDb, cookies: string | null, env: QaEnv, now = Date.now()) {
+  if (!householdMode(env) || !(await canPrepareInHousehold(db, null, cookies, env, now))) throw missing();
+  await authorizeTarget(db(), readGrant(env, now));
 }
 
 async function assetFor(voice: Voice) {
@@ -88,15 +103,21 @@ export async function prepareQaListening(
   db: () => AuthDb, viewer: Viewer | null, req: Request, env: QaEnv,
   fetcher: typeof fetch = fetch, clock: () => number = Date.now,
 ) {
-  if (!viewer) throw new ApiError(401, 'Cần đăng nhập.');
-  if (viewer.role !== 'admin') throw new ApiError(403, 'Cần quyền quản lý.');
+  const household = householdMode(env);
+  if (!household) {
+    if (!viewer) throw new ApiError(401, 'Cần đăng nhập.');
+    if (viewer.role !== 'admin') throw new ApiError(403, 'Cần quyền quản lý.');
+  }
   const url = new URL(req.url);
   if (req.headers.get('Origin') !== url.origin) throw new ApiError(403, 'Nguồn yêu cầu không hợp lệ.');
   const length = req.headers.get('Content-Length');
   if ((length !== null && length !== '0') || req.url.includes('?') || !(await hasEmptyBody(req.body)))
     throw new ApiError(400, 'Yêu cầu xem thử phải để trống.');
-  const grant = readGrant(env, clock());
-  if (viewer.id !== grant.learnerId) throw missing();
+  const now = clock();
+  const grant = readGrant(env, now);
+  if (viewer && viewer.id !== grant.learnerId) throw missing();
+  if (household && !(await canPrepareInHousehold(db, viewer, req.headers.get('cookie'), env, now)))
+    throw new ApiError(403, 'Cần quyền quản lý.');
   await authorizeTarget(db(), grant);
   const { OPENAI_API_KEY: key, UPLOADS: bucket } = env;
   if (env.OPENAI_ENABLED !== 'true' || !key || !bucket) throw unavailable();

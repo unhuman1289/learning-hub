@@ -11,9 +11,10 @@ const messages = {
   unavailable: 'Chưa xác nhận được âm thanh. Vui lòng kiểm tra lại sau.',
 };
 
-export function PrepareControl() {
+export function PrepareControl({ manageOnly = false }: { manageOnly?: boolean }) {
   const [state, setState] = useState<keyof typeof messages>('idle');
-  const canReload = state === 'ready' || state === 'conflict';
+  const manageOnlyReady = manageOnly && state === 'ready';
+  const canReload = (state === 'ready' && !manageOnly) || state === 'conflict';
 
   async function prepare() {
     setState('loading');
@@ -37,10 +38,12 @@ export function PrepareControl() {
   }
 
   return <div>
-    <button type="button" className="notebook-button notebook-choice" disabled={state === 'loading'}
+    <button type="button" className="notebook-button notebook-choice" disabled={state === 'loading' || manageOnlyReady}
       onClick={canReload ? () => window.location.reload() : prepare}>
       {canReload ? 'Tải lại trang' : 'Chuẩn bị âm thanh'}
     </button>
-    <p role="status">{messages[state]}</p>
+    <p role="status">{manageOnlyReady
+      ? 'Cả hai giọng đã sẵn sàng. Chọn lại hồ sơ học rồi mở bản xem thử để nghe.'
+      : messages[state]}</p>
   </div>;
 }
