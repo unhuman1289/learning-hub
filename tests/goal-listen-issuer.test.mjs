@@ -9,7 +9,7 @@ import { contextHash } from '../lib/ai-jobs/context/common.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { enqueue } from '../lib/ai-jobs/queue.ts';
 import { createRequest } from '../lib/requests/service.ts';
-import { processJob } from '../lib/ai/job.mjs';
+import { compactOpenAiContext, PLAN_CONTEXT_BYTES, processJob } from '../lib/ai/job.mjs';
 import { sha256Hex } from '../lib/hash.ts';
 import { memoryDb } from './d1-adapter.mjs';
 
@@ -200,7 +200,8 @@ async function runWriter(data, mutate, validate, { maxRounds, tamperContext } = 
   const { draft, lesson } = draftFor(context, data.entry);
   const calls = { engine: [], dry: [], submitted: [], failed: [] };
   const never = () => assert.fail('Goal writer invoked speech or upload');
-  tamperContext?.(context);
+  await tamperContext?.(context);
+  const before = structuredClone(context);
   const outcome = await processJob({
     async context() { return context; },
     async fail(_, reason, retryable) { calls.failed.push({ reason, retryable }); },
@@ -220,6 +221,7 @@ async function runWriter(data, mutate, validate, { maxRounds, tamperContext } = 
       return { json: output.draft, usage: { model: 'fixture', inputTokens: 0, outputTokens: 0, ms: 0 } };
     },
   }, { getPrompt: () => 'Fixture', maxRounds, prepareAudio: never, renderAudio: never });
+  assert.deepEqual(context, before);
   return { ...calls, outcome };
 }
 
@@ -240,6 +242,48 @@ test('writer schema and prompt pin one AudioSpec and never call speech or upload
     assert.ok(user.includes(data.entry.audio.lines[0].text));
     assert.ok(!user.includes(data.grant.listen.renderManifestSha256));
     assert.equal(run.submitted.length, 1);
+  }
+});
+
+test('provider context budget excludes the internal pin and omits the dialogue if it cannot fit', async t => {
+  for (const offerAudio of [true, false]) {
+    const data = await seed(t);
+    let originalHash;
+    const run = await runWriter(data, ({ draft, lesson }) => {
+      if (!offerAudio) {
+        delete lesson.items[3].audio;
+        draft.goalAssignment.scenario.steps[3].items[0].modality = 'domain';
+      }
+    }, undefined, {
+      tamperContext: async context => {
+        context.subjects[0].roadmap = [{ title: 'Thử', objective: 'Thử', situation: 'Thử',
+          mode: 'new', skills: ['key:test'], requires: [''] }];
+        const prompt = compactOpenAiContext({ ...context, goalAssignment: {
+          ...context.goalAssignment, listen: undefined, listeningLanguages: [],
+        } });
+        prompt.learner = { ...prompt.learner, displayName: 'Người học', personalPrompt: '' };
+        const bytes = value => Buffer.byteLength(JSON.stringify(value));
+        const textBytes = bytes(prompt);
+        const withAudio = bytes({ ...prompt, goalAssignment: {
+          ...prompt.goalAssignment, listen: { audio: data.entry.audio }, listeningLanguages: [data.entry.audio.lang],
+        } });
+        const withPin = bytes({ ...prompt, goalAssignment: context.goalAssignment });
+        assert.ok(withPin > withAudio);
+        const limit = offerAudio ? Math.floor((withPin + withAudio) / 2) : withAudio - 20;
+        context.subjects[0].roadmap[0].requires[0] = 'x'.repeat(PLAN_CONTEXT_BYTES - limit);
+        assert.ok(textBytes + context.subjects[0].roadmap[0].requires[0].length <= PLAN_CONTEXT_BYTES);
+        context.contextHash = await contextHash({ ...context, contextHash: undefined });
+        originalHash = context.contextHash;
+      },
+    });
+    assert.equal(run.outcome.status, 'succeeded');
+    const payload = JSON.parse(run.engine[0].user.match(/<context>\n(.*)\n<\/context>/u)[1]);
+    assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= PLAN_CONTEXT_BYTES);
+    assert.deepEqual(payload.goalAssignment.listen, offerAudio ? { audio: data.entry.audio } : undefined);
+    assert.equal(payload.contextHash, originalHash);
+    assert.equal(run.submitted[0].contextHash, originalHash);
+    const stored = JSON.parse((await readJob(data.db, data.job.id)).context_snapshot);
+    assert.deepEqual(stored.goalAssignment.listen, data.grant.listen);
   }
 });
 
