@@ -297,7 +297,7 @@ function dailyWriterResult(context, refs) {
   return body;
 }
 
-function sourceTransport(db, delivered, verify) {
+function sourceTransport(db, delivered, verify, choose = (_, notes) => notes.map(note=>note.citationRef)) {
   return async (url,init)=>{
     assert.equal(url,'https://api.openai.com/v1/responses');
     const wire = JSON.parse(init.body);
@@ -308,8 +308,10 @@ function sourceTransport(db, delivered, verify) {
     const refs = [...new Set((prompt.knowledge?.notes ?? []).map(note=>note.citationRef).filter(Boolean))];
     verify?.(frozen,schema,refs);
     delivered.push(prompt.subjects[0].subjectId);
+    const notes = prompt.knowledge?.notes ?? [];
+    const selected = [...new Set(choose(frozen,notes).filter(Boolean))];
     return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',
-      text:JSON.stringify(dailyWriterResult(frozen,refs))}]}]});
+      text:JSON.stringify(dailyWriterResult(frozen,selected))}]}]});
   };
 }
 
@@ -525,4 +527,138 @@ test('W1 Workerd D1 splits a scheduled group and dispatches a six-source lesson'
   const counted = await db.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').bind(audioJob.id).first();
   assert.equal(counted.speech_calls,1);
   assert.equal((await db.prepare('SELECT sum(openai_calls) n FROM ai_speech_calls').first()).n,1);
+});
+
+function sameUrlVersions(db) {
+  addSource(db,subject,1);
+  db.sqlite.exec(`UPDATE knowledge_versions SET status='superseded' WHERE seq=1;
+    INSERT INTO knowledge_versions(seq,id,status,parent_seq,created_by,reason,created_at)
+      VALUES(2,'fixture-newer-edition','active',1,'fixture','Two visible editions','t');
+    UPDATE knowledge_sources SET read_scope='abstract',version_label='Abstract edition'
+      WHERE id='fixture-library-source';`);
+  db.sqlite.prepare(`UPDATE knowledge_sources SET added_seq=2,url=?,title=?,version_label='Full edition'
+    WHERE id='extra-1'`).run(canonicalSource.url,canonicalSource.title);
+  db.sqlite.exec("UPDATE knowledge_notes SET added_seq=2 WHERE source_id='extra-1'; UPDATE knowledge_links SET added_seq=2 WHERE note_id='extra-1-0';");
+}
+
+for (const scopes of [['abstract'],['abstract','full']]) {
+  test(`W1 default Worker saves the selected same-URL editions (${scopes.join(', ')}) and replays once`,async t=>{
+    const db = setup(t,{knowledge:true});
+    t.mock.timers.enable({apis:['Date'],now});
+    db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+    sameUrlVersions(db);
+    await queueDaily(db,{},now);
+    const job=await daily(db);
+    const delivered=[];
+    const provider=sourceTransport(db,delivered,(frozen,schema,refs)=>{
+      assert.equal(frozen.knowledge.versionSeq,2);
+      assert.equal(frozen.knowledge.notes.length,2);
+      assert.equal(new Set(frozen.knowledge.notes.map(note=>note.url)).size,1);
+      assert.equal(new Set(frozen.knowledge.notes.map(note=>note.title)).size,1);
+      assert.equal(refs.length,2);
+      assert.equal(schema.properties.subjects.items.properties.primarySourceIds,undefined);
+    },(_frozen,notes)=>{
+      assert.ok(notes.every(note=>!('url' in note) && !('sourceId' in note)));
+      return scopes.map(scope=>notes.find(note=>note.read_scope===scope).citationRef);
+    });
+    await workerDelivery(db,{},job.id,provider);
+    const first = await readJob(db,job.id);
+    assert.equal(first.status,'succeeded',first.error);
+    await workerDelivery(db,{},job.id,provider);
+    assert.equal((await readJob(db,job.id)).result_hash,first.result_hash);
+    assert.deepEqual(delivered,[subject]);
+    const rows = saved(db,job.id);
+    assert.equal(rows.length,1);
+    const choices = {abstract:{...canonicalSource,readScope:'abstract'},full:{...canonicalSource,publishedAt:'2026-03-11'}};
+    assert.deepEqual(JSON.parse(rows[0].payload).sources,scopes.map(scope=>choices[scope]));
+  });
+}
+
+test('W1 ambiguous legacy citation fails closed and an exact abstract ID cannot satisfy reading',async t=>{
+  const db = setup(t,{knowledge:true});
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+  sameUrlVersions(db);
+  const {lease,context} = await leaseFor(db,await daily(db));
+  const body = result(context,lesson(context,[{...canonicalSource,readScope:'abstract'}]));
+  const ambiguous = await apply(db,lease,body);
+  assert.equal(ambiguous.status,422);
+  assert.equal(ambiguous.errors[0].path,'/subjects/0/primaryLesson/sources/0');
+  body.subjects[0].primarySourceIds=['fixture-library-source'];
+  const abstractOnly = await apply(db,lease,body);
+  assert.equal(abstractOnly.status,422);
+  assert.equal(abstractOnly.errors[0].path,'/subjects/0/primaryLesson/sources');
+  assert.deepEqual(saved(db,lease.jobId),[]);
+});
+
+test('W1 grouped daily counts the parent at cap two and reconciles only actual child deliveries',async t=>{
+  const db = setup(t,{knowledge:true});
+  t.mock.timers.enable({apis:['Date'],now});
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+  const second = 'sub_05400000000000000046';
+  db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,created_by,created_at,updated_at)
+    VALUES(?,?,'Sổ thứ hai','skill','active','So sánh','AI',1,?,'t','t')`).run(second,learner,learner);
+  db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+    VALUES('sk_secondaryCap',?,?,'scope-second','Vergleichen','active','user','t','t')`).run(second,learner);
+  const env = {AI_JOBS_DAILY_CAP:'2'};
+  await beginDailyCron(db,env,now);
+  const parent = await enqueue(db,env,{kind:'plan',purpose:'daily',learnerId:learner},now);
+  const queue=[];
+  const jobCount = ()=>db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE learning_day='2026-03-29'").get().n;
+  const journal = ()=>db.sqlite.prepare('SELECT status,outcome FROM daily_cron_runs').get();
+  const reconcile = async()=>{
+    await reconcileDailyCron(db,now);
+    return JSON.parse(journal().outcome).subjects.map(({subjectId,status})=>({subjectId,status}));
+  };
+  let retries=0;
+  const pendingDelivery = ()=>consumeOpenAi({messages:[{body:{jobId:parent.id},
+    ack:()=>assert.fail('capacity cannot acknowledge a complete group'),retry:()=>retries++}]},
+    {DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic',...env,AI_QUEUE:{send:async body=>queue.push(body.jobId)}},
+    systemPrompt,()=>assert.fail('a group must not call the writer'));
+  await pendingDelivery();
+  await pendingDelivery();
+  assert.equal(retries,2);
+  assert.equal(jobCount(),1);
+  assert.equal((await readJob(db,parent.id)).status,'queued');
+  assert.deepEqual(queue,[]);
+  await finishDailyCron(db,now,false);
+  assert.deepEqual(await reconcile(),[{subjectId:subject,status:'missing'},{subjectId:second,status:'missing'}]);
+  assert.equal(journal().status,'pending');
+
+  // A normal single-notebook sweep may spend the one remaining slot.
+  await queueDaily(db,env,now,[subject]);
+  const first = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE subject_id=? AND learning_day='2026-03-29'").get(subject);
+  const delivered=[];
+  const fetcher=sourceTransport(db,delivered);
+  await workerDelivery(db,env,first.id,fetcher,queue);
+  await pendingDelivery();
+  assert.equal(jobCount(),2);
+  assert.deepEqual(await reconcile(),[{subjectId:subject,status:'assigned'},{subjectId:second,status:'missing'}]);
+  assert.equal(journal().status,'pending');
+  assert.equal((await readJob(db,parent.id)).status,'queued');
+
+  // Any later admission still counts the parent, including after cancellation.
+  const available = {AI_JOBS_DAILY_CAP:'3'};
+  await workerDelivery(db,available,parent.id,fetcher,queue);
+  await workerDelivery(db,available,parent.id,fetcher,queue);
+  assert.equal(jobCount(),3);
+  assert.equal(queue.length,1);
+  await workerDelivery(db,available,queue[0],fetcher);
+  assert.deepEqual(await reconcile(),[{subjectId:subject,status:'assigned'},{subjectId:second,status:'assigned'}]);
+  assert.equal(journal().status,'verified');
+  assert.deepEqual(delivered,[subject,second]);
+});
+
+test('W1 result replay is bound to the exact selected edition identity',async t=>{
+  const db = setup(t,{knowledge:true});
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+  sameUrlVersions(db);
+  const {lease,context} = await leaseFor(db,await daily(db));
+  const body = result(context,lesson(context,[{...canonicalSource,readScope:'abstract'}],{template:'skill'}));
+  body.subjects[0].primarySourceIds=['fixture-library-source'];
+  const first = await apply(db,lease,body);
+  assert.equal(first.status,200,JSON.stringify(first));
+  assert.deepEqual(await apply(db,lease,body),{...first,replayed:true});
+  body.subjects[0].primarySourceIds=['extra-1'];
+  await assert.rejects(apply(db,lease,body),{status:409});
+  assert.equal(JSON.parse(saved(db,lease.jobId)[0].payload).sources[0].readScope,'abstract');
 });

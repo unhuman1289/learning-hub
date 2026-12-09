@@ -89,7 +89,7 @@ export async function prepareExplorations(
     }
     const lessonPath = path + '/lesson';
     const lessonListen = goalListen?.lessonPath === lessonPath ? goalListen : undefined;
-    const preparedInput = context.goalAssignment && scenario ? await goalLessonInput(db,context,job,e.lesson,scenario,token,issue,lessonPath,guards,lessonListen) : await bindPlanLessonSources(db,job,context,targetId,e.lesson,path+'/lesson',issue);
+    const preparedInput = context.goalAssignment && scenario ? await goalLessonInput(db,context,job,e.lesson,scenario,token,issue,lessonPath,guards,lessonListen) : await bindPlanLessonSources(db,job,context,targetId,e.lesson,lessonPath,issue,e.sourceIds);
     if (!preparedInput) continue;
     const listening = context.goalAssignment ? { min: 0, max: lessonListen ? 1 : 0 } : context.adaptive?.listening;
     const draftIssues = listeningIssues(e.lesson.items, listening, known?.framework?.key, lessonListen?.locale);

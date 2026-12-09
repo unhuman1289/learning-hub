@@ -47,7 +47,7 @@ export async function splitLegacyDaily(db: EvidenceDb, bindings: QueueBindings, 
       SELECT 'job_'||lower(hex(randomblob(10))),'plan','daily','scheduled',learner_id,id,day,40,'queued',
         'plan:daily:'||learner_id||':'||id||':'||CASE WHEN adaptive OR goal OR language_plan THEN day ELSE created_at END,
         stamp,stamp,expires_at,adaptive,language_plan,goal
-      FROM missing WHERE (SELECT count(*) FROM missing)+(SELECT count(*)-1 FROM ai_jobs WHERE learning_day=?)<=?
+      FROM missing WHERE (SELECT count(*) FROM missing)+(SELECT count(*) FROM ai_jobs WHERE learning_day=?)<=?
       RETURNING id`).bind(...values,day,cap),
     db.prepare(`${ctes} UPDATE ai_jobs SET status='cancelled',finished_at=?,updated_at=?,
       lease_token_sha256=NULL,lease_expires_at=NULL,lease_count=lease_count-CASE WHEN status='leased' THEN 1 ELSE 0 END,

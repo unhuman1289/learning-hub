@@ -86,6 +86,8 @@ const knowledge = z.object({
   }).strict()).max(6),
 }).strict().optional();
 
+const citationSourceIds = z.array(z.string().min(1).max(128)).max(8).optional();
+
 export const planResult = z
   .object({
     contract: z.literal('plan-result/1'),
@@ -105,7 +107,9 @@ export const planResult = z
             reason: text(1000),
             skillChanges: z.array(skillChanges).max(40),
             primaryLesson: lessonPackageV3.nullable(),
+            primarySourceIds: citationSourceIds,
             reviewSet: lessonPackageV3.nullable(),
+            reviewSourceIds: citationSourceIds,
             masteryProposals: z.array(proposal).max(40),
             progressSummary: text(3000),
             roadmap: roadmap.optional(),
@@ -133,6 +137,7 @@ export const planResult = z
             action: z.enum(['assign', 'decline']),
             subjectId: z.string().nullable(),
             lesson: lessonPackageV3.nullable(),
+            sourceIds: citationSourceIds,
             reason: text(1000),
           })
           .strict(),

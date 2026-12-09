@@ -8205,6 +8205,15 @@
               }
             ]
           },
+          "primarySourceIds": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
           "reviewSet": {
             "anyOf": [
               {
@@ -10710,6 +10719,15 @@
                 "type": "null"
               }
             ]
+          },
+          "reviewSourceIds": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
           },
           "masteryProposals": {
             "maxItems": 40,
@@ -13857,6 +13875,15 @@
                 "type": "null"
               }
             ]
+          },
+          "sourceIds": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
           },
           "reason": {
             "type": "string",

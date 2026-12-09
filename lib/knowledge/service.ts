@@ -225,20 +225,25 @@ export async function bindLessonSources(
   subjectId:string,
   cited:readonly Omit<Awaited<ReturnType<typeof readExcerptSources>>[number],'id'>[],
   owned = false,
+  sourceIds?: readonly string[],
 ) {
   const candidates = excerpt ? await readExcerptSources(db,excerpt,subjectId,owned) : [];
   const sources = new Map<string,typeof cited[number]>();
   const unmatched: {index:number;source:typeof cited[number]}[] = [];
   for (const [index, source] of cited.entries()) {
-    const titleMatches = candidates.filter(candidate => candidate.title === source.title);
-    const match = candidates.find(candidate => candidate.url === source.url) ??
-      (titleMatches.length === 1 ? titleMatches[0] : undefined);
-    if (!match) {
+    // Older writers can bind only when their URL (or, if absent from the
+    // excerpt, title) identifies a single row. Never guess among versions.
+    const urlMatches = sourceIds ? [] : candidates.filter(candidate => candidate.url === source.url);
+    const matches = sourceIds
+      ? candidates.filter(candidate => candidate.id === sourceIds[index] && candidate.url === source.url
+        && candidate.title === source.title && candidate.readScope === source.readScope)
+      : urlMatches.length ? urlMatches : candidates.filter(candidate => candidate.title === source.title);
+    if (matches.length !== 1) {
       unmatched.push({index,source});
       continue;
     }
-    const {title,url,readScope,retrievedAt,publishedAt} = match;
-    sources.set(url,{title,url,readScope,retrievedAt,publishedAt});
+    const {id,title,url,readScope,retrievedAt,publishedAt} = matches[0];
+    sources.set(id,{title,url,readScope,retrievedAt,publishedAt});
   }
   return {sources:[...sources.values()],unmatched};
 }

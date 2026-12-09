@@ -347,7 +347,8 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       if (!packageInput) continue;
       const lessonPath = path + '/' + field;
       const lessonListen = goalListen?.lessonPath === lessonPath ? goalListen : undefined;
-      const preparedInput = goalAssignment && scenario ? await goalLessonInput(db,context,job,packageInput,scenario,token,issue,lessonPath,applyGuards,lessonListen) : await bindPlanLessonSources(db,job,context,s.subjectId,packageInput,path+'/'+field,issue);
+      const preparedInput = goalAssignment && scenario ? await goalLessonInput(db,context,job,packageInput,scenario,token,issue,lessonPath,applyGuards,lessonListen) : await bindPlanLessonSources(db,job,context,s.subjectId,packageInput,lessonPath,issue,
+        field==='primaryLesson' ? s.primarySourceIds : s.reviewSourceIds);
       if (!preparedInput) continue;
       const listening = goalAssignment ? { min: 0, max: lessonListen ? 1 : 0 } : context.adaptive?.listening;
       const validationFramework = classifiedOpening ? stepFramework : c.framework?.key;
