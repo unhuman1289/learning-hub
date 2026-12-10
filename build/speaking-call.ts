@@ -367,7 +367,7 @@ export class SpeakingCallRoom {
     const controllable=socket && (!call.owner_permit_hash || await confirmLiveSideband(socket,AbortSignal.timeout(2200)));
     const authorizedNow=await allowed();
     const current=await this.room(call);
-    if (!controllable || !authorizedNow || current.control.phase!=='active' || current.control.generation!==create.generation ||
+    if (!controllable || !authorizedNow || (call.owner_permit_hash && this.socketById.get(answer.id)!==socket) || current.control.phase!=='active' || current.control.generation!==create.generation ||
         current.control.providerId!==answer.id || this.now()>=current.control.deadlineAt) {
       console.warn('Speaking call rejected after create',{
         kind:socket ? 'state_changed' : 'sideband_unavailable',phase:current.control.phase,

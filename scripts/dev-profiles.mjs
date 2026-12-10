@@ -120,7 +120,13 @@ class FixtureSocket extends EventTarget {
     emitText(output,'ack',750,900,mandarin ? '好的' : 'Einverstanden.');
   }
   close() { this.dispatchEvent(new Event('close')); }
-  send() {}
+  send(raw) {
+    const command=JSON.parse(raw);
+    if (command.type==='session.input_audio.mute' || command.type==='session.input_audio.unmute')
+      this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({
+        type:command.type+'d',client_event_id:command.event_id,event_id:'fixture-control-'+crypto.randomUUID()
+      })}));
+  }
 }
 export class SpeakingCallRoom extends RealRoom {
   constructor(state, env) {
