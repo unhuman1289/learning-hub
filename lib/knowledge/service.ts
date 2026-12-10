@@ -6,7 +6,7 @@ import type { EvidenceDb as Db } from '../evidence/submit.ts';
 import { parse, requirePublicText, sourceInput, sourceSchema, text, validateSource } from './policy.ts';
 import { terms } from './terms.ts';
 import { lessonSource } from '../contracts/lesson-items.ts';
-import { bundleForPrincipal, bundlePrincipal, publicBundleAllowedSql, publicBundleTopicSql, publicBundles, type PublicBundleId } from './public-bundles.ts';
+import { bundleForPrincipal, bundlePrincipal, publicBundleAllowedSql, publicBundleQueryMatches, publicBundleTopicSql, publicBundles, type PublicBundleId } from './public-bundles.ts';
 
 export type KnowledgePrincipal = { clientId: string };
 type Version = { seq: number; id: string; status: string; parent_seq: number | null; created_by: string; created_at: string; check_report: string|null };
@@ -128,16 +128,20 @@ async function replay(db: Db, principal: KnowledgePrincipal, key: string, value:
 
 export async function scoreNotes(db: Db, query: string, subjectId: string|null, seq: number, k: number, topicKey?:string, learnerId?:string) {
   const keys = terms(query, 32);
-  if (!keys.length) return [];
+  const focus = learnerId ? publicBundleQueryMatches(query) : [];
+  if (!keys.length && !focus.length) return [];
   const { results = [] } = await db.prepare(`${lineage}
     SELECT n.id,n.heading,n.body,s.id AS sourceId,s.url,s.title,s.publisher,s.published_at,s.read_scope,
       sum(t.weight) AS score
     FROM knowledge_terms t JOIN knowledge_notes n ON n.id=t.note_id JOIN knowledge_sources s ON s.id=n.source_id
     ${learnerId ? 'JOIN subjects subject ON subject.id=? AND subject.learner_id=?' : ''}
-    WHERE ${visibleSource} AND ${visibleNote('n')} AND t.term IN (SELECT value FROM json_each(?))
+    WHERE ${visibleSource} AND ${visibleNote('n')}
+      AND ((s.created_by NOT LIKE 'reviewed-public:%' AND t.term IN (SELECT value FROM json_each(?)))
+        OR EXISTS(SELECT 1 FROM json_each(?) focus WHERE json_extract(focus.value,'$.principal')=s.created_by
+          AND json_extract(focus.value,'$.heading')=n.heading AND json_extract(focus.value,'$.anchor')=t.term))
       AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink('l')} AND ${learnerId ? notebookLink('subject','l','s') : '(l.subject_id=? OR l.topic_key=coalesce(?,(SELECT topic_key FROM subjects WHERE id=?)))'})
     GROUP BY n.id ORDER BY score DESC,s.retrieved_at DESC,n.id LIMIT ?`)
-    .bind(seq, ...(learnerId ? [subjectId,learnerId] : []), JSON.stringify(keys),
+    .bind(seq, ...(learnerId ? [subjectId,learnerId] : []), JSON.stringify(keys), JSON.stringify(focus),
       ...(learnerId ? [] : [subjectId,topicKey??null,subjectId]), Math.max(1,Math.min(20,k))).all<{
       id: string; heading: string; body: string; sourceId: string; url: string; title: string;
       publisher: string; published_at: string | null; read_scope: string; score: number;
@@ -411,16 +415,22 @@ export async function rollback(db:Db, principal:KnowledgePrincipal, toSeq:number
   requirePublicText([message]);
   const before=await active(db);
   const stamp=crypto.randomUUID();
-  await db.batch([
-    db.prepare(`INSERT INTO knowledge_changes
-      SELECT ?,?,'rollback',?,?,?,?,?,? WHERE (SELECT seq FROM knowledge_versions WHERE status='active')=?
-      AND EXISTS(SELECT 1 FROM knowledge_versions WHERE seq=? AND status IN ('superseded','rolled_back'))`)
-      .bind(stamp,toSeq,String(toSeq),message,principal.clientId,stamp,'',new Date().toISOString(),before?.seq??null,toSeq),
-    db.prepare("UPDATE knowledge_versions SET status='active' WHERE seq=? AND EXISTS(SELECT 1 FROM knowledge_changes WHERE id=?)").bind(toSeq,stamp),
-    db.prepare(`${lineage} UPDATE knowledge_gaps SET status='open',resolved_seq=NULL,resolution_note=NULL,resolved_at=NULL
-      WHERE status='resolved' AND resolved_seq NOT IN (SELECT seq FROM lineage)
-      AND EXISTS(SELECT 1 FROM knowledge_changes WHERE id=?)`).bind(toSeq,stamp),
-  ]);
+  try {
+    await db.batch([
+      db.prepare(`INSERT INTO knowledge_changes
+        SELECT ?,?,'rollback',?,?,?,?,?,? WHERE (SELECT seq FROM knowledge_versions WHERE status='active')=?
+        AND EXISTS(SELECT 1 FROM knowledge_versions WHERE seq=? AND status IN ('superseded','rolled_back'))`)
+        .bind(stamp,toSeq,String(toSeq),message,principal.clientId,stamp,'',new Date().toISOString(),before?.seq??null,toSeq),
+      db.prepare("UPDATE knowledge_versions SET status='active' WHERE seq=? AND EXISTS(SELECT 1 FROM knowledge_changes WHERE id=?)").bind(toSeq,stamp),
+      db.prepare(`${lineage} UPDATE knowledge_gaps SET status='open',resolved_seq=NULL,resolution_note=NULL,resolved_at=NULL
+        WHERE status='resolved' AND resolved_seq NOT IN (SELECT seq FROM lineage)
+        AND EXISTS(SELECT 1 FROM knowledge_changes WHERE id=?)`).bind(toSeq,stamp),
+    ]);
+  } catch(error) {
+    if(error instanceof Error && error.message.includes('owner-approval-required-for-reviewed-public-source'))
+      throw conflict('Cần chủ Learn xác nhận lại từng gói nguồn công khai trước khi dùng lại.');
+    throw error;
+  }
   if (!(await db.prepare("SELECT id FROM knowledge_changes WHERE id=?").bind(stamp).first()))
     throw conflict('Bản khôi phục chưa từng kích hoạt hoặc bản đang dùng vừa đổi.');
   return {seq:toSeq};

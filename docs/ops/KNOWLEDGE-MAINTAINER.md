@@ -39,3 +39,5 @@ Trong **Tri thức → Ai được dùng gói công khai?**, chỉ xác nhận �
 Không có bộ quét URL hay đặt lại lịch. Sau lần xác nhận gói, việc soạn bài sử dụng kho đã duyệt tự động khi tìm thấy ghi chú cần thiết. Khi có ấn bản mới, cần xem nguồn công khai, chốt mã gói mới và xác nhận riêng; không tự đưa bản sửa chưa duyệt lên live.
 
 Trước khi gỡ binding điều khiển, tạm dừng danh mục nếu muốn dừng dùng các gói đang có hiệu lực. Gỡ binding chỉ ngăn hành động quản trị mới, không phải lệnh thu hồi.
+
+Gói đã bỏ bằng khôi phục phiên bản không thể được đưa trở lại qua thao tác khôi phục chung của quản trị/API. Chủ Learn cần xác nhận thêm lại đúng gói; lịch sử vẫn được giữ. Gói chỉ được chọn khi nội dung truy vấn khớp cụm từ chuyên biệt đã rà của ghi chú, không chỉ vì cùng chủ đề hoặc có từ nối phổ biến. Ví dụ, bài gọi món không tự nhận ghi chú cấu trúc đề HSK; bài tìm hiểu cấu trúc đề mới có thể dùng ghi chú đó.

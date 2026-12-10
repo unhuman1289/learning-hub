@@ -125,6 +125,10 @@ test('rollback removes the bundle from retrieval and explicit re-approval makes 
   await setBundleGrant(db,'owner-admin','member-a',true);
   assert.ok(await contextExcerpt(db,{subjectId:'roll-back',learnerId:'member-a',query}));
   await rollback(db,{clientId:'admin:owner-admin'},previous.seq,'Demo rollback');
+  const logSize=sql.prepare("SELECT count(*) n FROM knowledge_changes WHERE action='rollback'").get().n;
+  await assert.rejects(rollback(db,{clientId:'admin:unrelated'},current.seq,'Legacy admin restore'),error=>error.status===409);
+  assert.equal(sql.prepare("SELECT seq FROM knowledge_versions WHERE status='active'").get().seq,previous.seq);
+  assert.equal(sql.prepare("SELECT count(*) n FROM knowledge_changes WHERE action='rollback'").get().n,logSize);
   assert.equal(await contextExcerpt(db,{subjectId:'roll-back',learnerId:'member-a',query}),undefined);
   assert.equal((await publishPublicBundle(db,catalog,'owner-admin')).status,'active');
   const excerpt=await contextExcerpt(db,{subjectId:'roll-back',learnerId:'member-a',query});
@@ -156,8 +160,12 @@ test('same-topic catalog availability is not reported as question-level relevanc
   await publishPublicBundle(db,'mandarin-hsk-one-r1','owner-admin');
   assert.equal(await notebookKnowledgeCoverage(db,'member-a','family-mandarin'),'shared-topic-linked');
   const get=(query)=>contextExcerpt(db,{subjectId:'family-mandarin',learnerId:'member-a',query});
-  assert.equal(await get('Tiếng Trung Giao tiếp với người nhà'),undefined,'never force unrelated notes');
-  assert.ok((await get('HSK nghe đọc'))?.notes.length);
+  for(const query of ['Tiếng Trung Giao tiếp với người nhà','Tiếng Trung: gọi cơm và đặt bàn tại nhà hàng',
+    'HSK 1: gọi cơm và đặt bàn tại nhà hàng','在餐馆点菜和订座','HSK 12 exam format'])
+    assert.equal(await get(query),undefined,query);
+  for(const query of ['HSK nghe đọc','Cấu trúc đề HSK 1','ôn cau truc de HSK 1',
+    'HSK 1 exam format','我想了解汉语水平考试一级题型','想練習漢語水平考試一級題型','了解 HSK一级题型'])
+    assert.ok((await get(query))?.notes.length,query);
 });
 
 test('owner proof fails closed with no binding, wrong account, learner, missing household PIN or wrong proof',async t=>{
@@ -228,7 +236,9 @@ test('actual Workerd D1 activates fixed sources, scopes current/future books, bl
       ('member','Demo','member@example.test','learner','active',1),('other','Demo','other@example.test','learner','active',1)`),
     db.prepare(`INSERT INTO learner_settings(user_id,updated,role) VALUES('member','t','adult'),('other','t','adult')`),
   ]);
-  assert.equal((await publishPublicBundle(db,catalog,'owner-admin')).status,'active');
+  const previous=await publishPublicBundle(db,'rust-control-flow-r1','owner-admin');
+  const pack=await publishPublicBundle(db,catalog,'owner-admin');
+  assert.equal(pack.status,'active');
   await setBundleGrant(db,'owner-admin','member',true);
   await db.prepare(`INSERT INTO subjects(id,learner_id,title,goal,template,status,sensitivity,topic_key,source_scope,
     source_scope_review_pending,created_by,created_at,updated_at) VALUES
@@ -248,4 +258,50 @@ test('actual Workerd D1 activates fixed sources, scopes current/future books, bl
   await setBundleUsePaused(db,'owner-admin',true);
   assert.equal((await guard()).allowed,0);
   assert.equal(await contextExcerpt(db,{subjectId:'future',learnerId:'member',query}),undefined);
+  await rollback(db,{clientId:'admin:owner-admin'},previous.seq,'Demo rollback');
+  await assert.rejects(rollback(db,{clientId:'admin:unrelated'},pack.seq,'Restore from old admin'),error=>error.status===409);
+  assert.equal((await db.prepare("SELECT seq FROM knowledge_versions WHERE status='active'").bind().first()).seq,previous.seq);
+});
+
+
+test('managed relevance matches focused German, English and programming notes without changing legacy ranking',async t=>{
+  const {db,book,sql}=fixtures(t);
+  book('german','member-a',{topic:'de-cefr'});
+  book('english','member-a',{topic:'en-cefr'});
+  book('python','member-a',{topic:'python'});
+  await setBundleGrant(db,'owner-admin','member-a',true);
+  for(const id of ['german-daily-practice-r1','english-present-simple-r1',catalog])
+    await publishPublicBundle(db,id,'owner-admin');
+  const get=(subjectId,query)=>contextExcerpt(db,{subjectId,learnerId:'member-a',query});
+  const headings=async (subject,query)=>(await get(subject,query))?.notes.map(note=>note.heading)??[];
+  assert.deepEqual(await headings('german','Deutsch hören und nacherzählen'),['Deutsch hören und nacherzählen']);
+  assert.deepEqual(await headings('german','Driving: Bus fahren'),['Deutsch für Alltag und Beruf']);
+  assert.deepEqual(await headings('german','Das und der Beruf Fußball'),[]);
+  assert.deepEqual(await headings('english','Ôn thì hiện tại đơn'),['Present simple: routines and general facts']);
+  assert.deepEqual(await headings('english','The gift is present, and I want to order lunch'),[]);
+  assert.deepEqual(await headings('english','simple preschool games'),[]);
+  assert.deepEqual(await headings('python','Vòng lặp và range'),['Python: for, range và break']);
+  assert.deepEqual(await headings('python','Python: elif'),['Python: if và elif']);
+  assert.deepEqual(await headings('python','Python: arrange a list'),[]);
+  const principal={clientId:'legacy-catalog'};
+  const draft=await stage(db,principal,'Demo legacy note');
+  const source={...publicBundles[catalog].source,url:'https://example.test/legacy',title:'Demo legacy note'};
+  await upsertSource(db,principal,{versionId:draft.id,clientChangeId:'legacy',source,
+    notes:[{heading:'Và',body:'Một ví dụ đơn giản.'}],links:[{subjectId:'python'}]});
+  // A deliberately weak existing note must keep its exact legacy ranking.
+  sql.prepare("UPDATE knowledge_versions SET status='active' WHERE id=?").run(draft.id);
+  const legacy=await get('python','Python và cách gọi món');
+  assert.deepEqual(legacy.notes.map(row=>[row.heading,row.score]),[['Và',3]]);
+});
+
+test('ordinary admin rollback with the same managed sources remains allowed',async t=>{
+  const {db,sql,book}=fixtures(t);
+  book('ordinary-rollback','member-a');
+  await setBundleGrant(db,'owner-admin','member-a',true);
+  const pack=await publishPublicBundle(db,catalog,'owner-admin');
+  const draft=await stage(db,{clientId:'legacy'},'Later routine version');
+  sql.prepare("UPDATE knowledge_versions SET status='active' WHERE id=?").run(draft.id);
+  await rollback(db,{clientId:'admin:unrelated'},pack.seq,'Routine rollback leaves approved sources as-is');
+  assert.equal(sql.prepare("SELECT seq FROM knowledge_versions WHERE status='active'").get().seq,pack.seq);
+  assert.ok((await contextExcerpt(db,{subjectId:'ordinary-rollback',learnerId:'member-a',query}))?.notes.length);
 });
