@@ -22,7 +22,7 @@ import { resolveLearner } from '../../../../lib/access';
 import { parseSubjectPatch } from '../../../../lib/subjects/policy';
 import { usesAdaptivePlan } from '../../../../lib/subjects/sql';
 import { getSubject, subjectWithRoadmap, toView, updateSubject } from '../../../../lib/subjects/service';
-import { resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
+import { readySpeakingLocale, resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -52,7 +52,11 @@ export async function GET(req: Request, context: Context) {
       const goalWriter = await usesGoalDailyRequest(db,env,learnerId,id,day);
       const speaking = (user.id === learnerId || active && language)
         ? resolveSpeakingNotebook(db, learnerId, id, { includePaused: true }).catch(() => null) : Promise.resolve(null);
-      const callLocale = speaking.then(notebook => active && speakingReady(env) ? notebook?.locale ?? null : null);
+      // The learner's own notebook uses the same call check as Today, the briefing and the planner, so a
+      // scoped pilot's routine Speak exercise opens from this list. Other viewers keep the household-only answer.
+      const callLocale = !active ? Promise.resolve(null) : user.id === learnerId
+        ? readySpeakingLocale(db, env, learnerId, id).catch(() => null)
+        : speaking.then(notebook => speakingReady(env) ? notebook?.locale ?? null : null);
       const [book, requests, today, speakingNotebook, speakingLocale, counts, scope, languagePlan, archiveRevision, assignmentPlan, knowledgeCoverage] = await Promise.all([
         readNotebookBook(db, learnerId, id, row, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
         user.id === learnerId && active ? listRequests(db, learnerId, id) : [],
