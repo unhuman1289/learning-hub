@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { consumeOpenAi } from '../build/openai-queue.ts';
 import { openAiLeaseClientId } from '../lib/ai-jobs/assessment-recovery.ts';
 import { contextHash } from '../lib/ai-jobs/context/common.ts';
-import { goalListenLessonAudio, issueGoalListen } from '../lib/ai-jobs/goal-listen.ts';
+import { goalListenGuard, goalListenGuardCurrent, goalListenLessonAudio, issueGoalListen, readGoalListenProof } from '../lib/ai-jobs/goal-listen.ts';
 import { readGoalDailyPlan } from '../lib/ai-jobs/goal-receipt.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { queuePreparedDaily } from '../lib/ai-jobs/queue.ts';
@@ -29,11 +29,12 @@ const client = { id: openAiLeaseClientId, scopes: ['jobs:plan'], purposes: ['dai
 const runner = { name: 'local-fixture', version: '1', model: 'fixture' };
 const capabilities = ['lesson-v3', 'roadmap-v2', 'adaptive-plan', 'goal-assignment-v1', goalListenCapability];
 
-async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false } = {}) {
+async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false } = {}) {
   const db = memoryDb();
   t.after(() => db.sqlite.close());
   seedHistorical(db);
-  const goal = locale === 'de-DE' ? 'Luyện nghe tiếng Đức' : 'Luyện nghe tiếng Trung Quốc';
+  const goal = (locale === 'de-DE' ? 'Luyện nghe tiếng Đức' : 'Luyện nghe tiếng Trung Quốc') +
+    (mixed ? ' và viết câu trả lời trong các tình huống quen thuộc' : '');
   db.sqlite.prepare("INSERT INTO learner_settings(user_id,role,updated) VALUES(?,'adult','t')").run(learner);
   db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,created_by,created_at,updated_at)
     VALUES(?,?,'Sổ luyện nghe thử','skill','active',?,?,1,?,'t','t')`).run(target, learner, goal, prepared || purpose === 'request' ? null : 'AI', learner);
@@ -74,6 +75,9 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
     OPENAI_GOAL_LISTEN_LEARNER_IDS: learner, OPENAI_GOAL_LISTEN_SUBJECT_IDS: target,
     GOAL_LISTEN_AUDIO_MANIFEST: JSON.stringify({ version: 1, entries: { [entry.id]: digests } }),
   };
+  if (mixed) env.OPENAI_GOAL_LISTEN_BOOK_PINS = JSON.stringify({version:1,books:[{
+    learnerId:learner,subjectId:target,locale,revision:0,goalHash:createHash('sha256').update(JSON.stringify(goal.normalize('NFC'))).digest('hex'),
+  }]});
   let id, refId, prior;
   if (prepared) {
     const lesson = openingResult({ subjects: [{ subjectId: target, goal, revision: 0, slot: { openPrimaryLessonId: null } }] },false).subjects[0].primaryLesson;
@@ -343,11 +347,14 @@ for (const state of ['available', 'missing', 'changed during claim']) {
   });
 }
 
-for (const variant of ['daily', 'request with null subject', 'request with foreign subject']) {
+for (const variant of ['daily','mixed daily','request with null subject','mixed request','request with foreign subject']) {
   test(`built-in Queue checks Goal Listening scope for ${variant}`, async t => {
-    const isRequest = variant !== 'daily';
+    const isRequest = variant.includes('request');
     const foreign = variant === 'request with foreign subject';
-    const { db,id,env,entry,hashes,reads,refId } = await fixture(t, isRequest ? {locale:'zh-CN',purpose:'request'} : {});
+    const mixed = variant.startsWith('mixed');
+    const { db,id,env,entry,hashes,reads,refId } = await fixture(t, {
+      mixed,...(isRequest ? {locale:'zh-CN',purpose:'request'} : {}),
+    });
     t.mock.timers.enable({apis:['Date'],now});
     db.setSqlClock(now);
     let ack = 0;
@@ -563,4 +570,48 @@ test('actual built-in notebook-only planner sends its owned source but never the
   assert.deepEqual(reads,[]);
   assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(id).speech_calls,0);
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE subject_id=?').get(target).n,0);
+});
+
+test('mixed Goal grant is denied before reading media with absent/mismatched bindings or notebook-only authority', async t => {
+  const { db,id,env,issue,reads } = await fixture(t,{mixed:true});
+  const config = JSON.parse(env.OPENAI_GOAL_LISTEN_BOOK_PINS);
+  const revoked = { ...env, OPENAI_GOAL_LISTEN_BOOK_PINS: undefined };
+  assert.equal(await issue(revoked),undefined);
+  assert.equal(await issue({ ...env, OPENAI_GOAL_LISTEN_BOOK_PINS: JSON.stringify({ ...config, books: [
+    { ...config.books[0], learnerId:otherLearner },
+  ] }) }),undefined);
+  const revise = db.sqlite.prepare('UPDATE subjects SET revision=? WHERE id=?');
+  revise.run(1,target);
+  assert.equal(await issue(),undefined);
+  revise.run(0,target);
+  const book = db.sqlite.prepare('UPDATE subjects SET source_scope=? WHERE id=?');
+  book.run('notebook',target);
+  assert.equal(await issue(),undefined);
+  assert.deepEqual(reads,[]);
+  book.run('supplemental',target);
+  const grant = await issue();
+  assert.ok(grant);
+  const [active] = await leaseJobs(db,client,{ kinds: ['plan'], jobId: id, max: 1, capabilities, runner },
+    'test',now,revoked,{goalListenGrant:grant});
+  assert.ok(active);
+  const context = JSON.parse((await readJob(db,id)).context_snapshot);
+  assert.equal(context.goalAssignment.listen,undefined);
+});
+
+test('mixed Goal apply and final guard recheck the same current pin and database goal', async t => {
+  const { db,id,env,lease,reads } = await fixture(t,{locale:'zh-CN',purpose:'request',mixed:true});
+  const { apply,body } = await lease();
+  const originalCount = reads.length;
+  const revoked = { ...env, OPENAI_GOAL_LISTEN_BOOK_PINS: undefined };
+  assert422(await apply(body,true,revoked),'goal_audio_missing');
+  assert.equal(reads.length,originalCount);
+  const job = await readJob(db,id);
+  const { proof } = await readGoalListenProof(db,job,body,env);
+  assert.ok(proof);
+  assert.equal(await goalListenGuardCurrent(db,job,goalListenGuard(job,proof,env)),true);
+  assert.equal(await goalListenGuardCurrent(db,job,goalListenGuard(job,proof,revoked)),false);
+  db.sqlite.prepare("UPDATE subjects SET goal=goal || ' (changed)' WHERE id=?").run(target);
+  assert.equal(await goalListenGuardCurrent(db,job,goalListenGuard(job,proof,env)),false);
+  assert422(await apply(body,true),'goal_audio_missing');
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
 });

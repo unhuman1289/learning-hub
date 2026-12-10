@@ -1,7 +1,7 @@
 import { isLegacyDailyGroup, LegacyDailySourceSplit } from '../legacy-daily-sources.ts';
 import { normalizeNotebookSourceScope } from '../../subjects/source-scope-store.ts';
 import type { SubjectRow } from '../../subjects/sql.ts';
-import { NotebookSourceHold, sourceLimitMessage, sourceReadMessage } from '../source-authority.ts';
+import { NotebookSourceHold, sourceLimitMessage, sourceReadMessage, supplementalGoalAudioSql } from '../source-authority.ts';
 import { sourceHoldMessage } from '../../subjects/source-scope.ts';
 import { goalLanguageModalities } from '../goal-language-evidence.ts';
 import { legacyGermanWithoutIntent } from '../../subjects/intent.ts';
@@ -32,6 +32,7 @@ const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 export type GoalListenBindings = SpeakingBindings & {
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
+  OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
   UPLOADS?: unknown;
 };
 
@@ -47,8 +48,11 @@ async function issuedGoalListen(db: EvidenceDb, job: Job, subject: Record<string
   const current = await db.prepare(`SELECT s.goal,s.revision,s.status,s.sensitivity,u.status AS user_status,l.role,
     coalesce(c.tts_enabled,1) AS tts, EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=u.id) AS has_guardian
     FROM subjects s JOIN user u ON u.id=s.learner_id JOIN learner_settings l ON l.user_id=u.id
-    LEFT JOIN ai_subject_controls c ON c.subject_id=s.id WHERE s.id=? AND s.learner_id=? AND s.system_kind IS NOT 'explore'`)
-    .bind(grant.subjectId, grant.learnerId)
+    LEFT JOIN ai_subject_controls c ON c.subject_id=s.id
+    JOIN ai_jobs j ON j.subject_id=s.id AND j.learner_id=s.learner_id
+    WHERE j.id=? AND s.id=? AND s.learner_id=? AND s.system_kind IS NOT 'explore'
+    AND ${supplementalGoalAudioSql('j','s')}`)
+    .bind(job.id, grant.subjectId, grant.learnerId)
     .first<{goal:string;revision:number;status:string;sensitivity:string;user_status:string;role:string;tts:number;has_guardian:number}>();
   if (!current || current.revision !== subject.revision || current.goal !== subject.goal) return;
   const eligible = await goalListenIssuance({
@@ -61,6 +65,7 @@ async function issuedGoalListen(db: EvidenceDb, job: Job, subject: Record<string
       hasGuardian:current.has_guardian !== 0 },
     openAiEnabled:bindings.OPENAI_ENABLED, hasOpenAiKey:!!bindings.OPENAI_API_KEY, hasUploadsBucket:!!bindings.UPLOADS,
     learnerAllowlist:bindings.OPENAI_GOAL_LISTEN_LEARNER_IDS, subjectAllowlist:bindings.OPENAI_GOAL_LISTEN_SUBJECT_IDS,
+    bookPins:bindings.OPENAI_GOAL_LISTEN_BOOK_PINS,
   });
   if (eligible && eligible.locale === pinned.data.locale && eligible.basis.goalHash === pinned.data.basis.goalHash &&
       eligible.basis.subjectRevision === pinned.data.basis.subjectRevision) return pinned.data;

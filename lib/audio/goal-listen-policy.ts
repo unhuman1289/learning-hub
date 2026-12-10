@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { GoalAssignmentMetadata } from '../contracts/goal-assignment.ts';
 import { audioSpec, type AudioSpec } from '../contracts/lesson-package-v3.ts';
 import { sha256Hex } from '../hash.ts';
@@ -58,9 +59,10 @@ export type GoalListenIssuanceInput = {
   /** Owner-configured IDs for synthetic QA or explicitly opted-in adults attested outside code. */
   learnerAllowlist?: string;
   subjectAllowlist?: string;
+  bookPins?: string;
 };
 
-function allowlisted(ids: string | undefined, id: string): boolean {
+export function goalListenAllowlisted(ids: string | undefined, id: string): boolean {
   return id.length > 0 && (ids?.split(',').some(entry => entry.trim() === id) ?? false);
 }
 
@@ -74,6 +76,39 @@ function goalListenLocale(goal: string): GoalListenLocale | null {
   return language === 'đức' ? 'de-DE' : 'zh-CN';
 }
 
+const bookId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const bookPins = z.object({
+  version: z.literal(1),
+  books: z.array(z.object({
+    learnerId: bookId, subjectId: bookId, locale: z.enum(['de-DE', 'zh-CN']),
+    revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    goalHash: z.string().regex(/^[a-f0-9]{64}$/),
+  }).strict()).min(1).max(2),
+}).strict();
+
+/** Exact server-held exception to the intent grammar, never authority to bypass any eligibility gate. */
+export function resolveGoalListenLocale(config: string | undefined, current: {
+  learnerId: string; subjectId: string; goal: string; revision: number; goalHash: string;
+}): GoalListenLocale | null {
+  const strict = goalListenLocale(current.goal);
+  if (config === undefined) return strict;
+  if (config.length > 1024) return null;
+  let decoded: unknown;
+  try { decoded = JSON.parse(config); } catch { return null; }
+  const parsed = bookPins.safeParse(decoded);
+  // All fields have whitespace-free ASCII values. Accept whitespace between tokens,
+  // but reject duplicate JSON keys/escapes that JSON.parse would otherwise collapse.
+  if (!parsed.success || config.replace(/[ \t\r\n]+/g, '') !== JSON.stringify(decoded) ||
+      new Set(parsed.data.books.map(book => book.subjectId)).size !== parsed.data.books.length) return null;
+  const book = parsed.data.books.find(book => book.subjectId === current.subjectId);
+  if (!book) return strict;
+
+  // A stale/revoked pin must not silently fall back to grammar for that book.
+  if (book.learnerId !== current.learnerId || book.revision !== current.revision || book.goalHash !== current.goalHash ||
+      (strict !== null && strict !== book.locale)) return null;
+  return book.locale;
+}
+
 export async function goalListenIssuance(
   input: GoalListenIssuanceInput,
   onDiagnostic?: (code: GoalListenDiagnostic) => void,
@@ -81,7 +116,7 @@ export async function goalListenIssuance(
   const { capabilities, job, subject, learner } = input;
   const { goal, revision } = subject;
   const configuredPair = job.learnerId === learner.id && job.subjectId === subject.id && subject.learnerId === learner.id &&
-    allowlisted(input.learnerAllowlist, learner.id) && allowlisted(input.subjectAllowlist, subject.id);
+    goalListenAllowlisted(input.learnerAllowlist, learner.id) && goalListenAllowlisted(input.subjectAllowlist, subject.id);
   if (configuredPair && learner.settings?.role === 'child') onDiagnostic?.('goal_listen_child_allowlisted');
 
   if (!capabilities.includes('goal-assignment-v1') || !capabilities.includes(goalListenCapability) ||
@@ -93,9 +128,11 @@ export async function goalListenIssuance(
       subject.status !== 'active' || subject.sensitivity !== 'normal' || subject.ttsEnabled !== true ||
       !Number.isSafeInteger(revision) || revision < 0) return undefined;
 
-  const locale = goalListenLocale(goal);
-  if (!locale) return undefined;
   const goalHash = await sha256Hex(JSON.stringify(goal.normalize('NFC')));
+  const locale = resolveGoalListenLocale(input.bookPins, {
+    learnerId: learner.id, subjectId: subject.id, goal, revision, goalHash,
+  });
+  if (!locale) return undefined;
   return Object.freeze({
     capability: goalListenCapability,
     protocol: 1,

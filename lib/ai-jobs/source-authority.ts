@@ -27,6 +27,9 @@ export const requestSourceScopeSql = (job: string, subject: string) => `(
 export const effectiveSourceScopeSql = (job: string, subject: string) =>
   `coalesce(${requestSourceScopeSql(job,subject)},${subject}.source_scope,'supplemental')`;
 
+export const supplementalGoalAudioSql = (job: string, subject: string) =>
+  `${subject}.source_scope_review_pending=0 AND ${effectiveSourceScopeSql(job, subject)}='supplemental'`;
+
 export const jobSubjectScopeSql = (job: string, subject: string) => `
   ${subject}.learner_id=${job}.learner_id AND
   (${subject}.id=${job}.subject_id OR (${job}.subject_id IS NULL AND ${job}.purpose='daily'

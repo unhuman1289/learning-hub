@@ -27,3 +27,15 @@ Job theo mục tiêu chỉ soạn bằng văn bản. Không bật thêm sổ và
 Bỏ `GOAL_ASSIGNMENT_WRITER` và giữ bản Worker tương thích cùng các migration 0050–0054. Lịch giữ sổ đã dùng hợp đồng mới ở trạng thái chờ giao bài. Người học vẫn có thể mở, sửa, nộp bài và nhận điểm. Job đã xếp hoặc soạn tiếp tục theo hợp đồng đã lưu. Khi trạng thái ghi chưa rõ, đọc `GET /jobs/{id}` rồi đối chiếu ID bài và biên nhận trước khi thử lại.
 
 Sau khi đã tạo sổ hoặc ghi job theo mục tiêu, bản Worker trước migration chỉ được dùng để kiểm tra trong môi trường cô lập. Bản dùng để quay lại phải tiếp tục đọc, chấm và xử lý các hợp đồng cùng dữ liệu đã lưu. Với khôi phục toàn bộ D1, cần chủ dự án phê duyệt và tạm dừng tất cả lượt ghi. Lấy bản sao cứu hộ riêng, khôi phục trên D1 cô lập, rồi đối chiếu và nối lại lượt nộp, điểm, yêu cầu và trạng thái hoãn phát sinh từ sau mốc sao lưu. Chuyển binding sau khi dữ liệu và R2 đã được đối chiếu và có đường quay lại bản cứu hộ.
+
+## Nghe có sẵn cho sổ có mục tiêu kết hợp
+
+`OPENAI_GOAL_LISTEN_BOOK_PINS` là cấu hình Worker riêng, mặc định không đặt. Nó chỉ cho phép nhận diện ngôn ngữ ngân hàng Nghe trong tối đa hai sổ đã được chủ hồ sơ duyệt, ngay cả khi mục tiêu kết hợp Nghe với kỹ năng khác. Không đưa tên, nội dung mục tiêu hay ID thật vào Git. Ví dụ minh họa (không nhúng vào hình thức gọi từ trình duyệt):
+
+```json
+{"version":1,"books":[{"learnerId":"synthetic-adult","subjectId":"synthetic-book","locale":"de-DE","revision":1,"goalHash":"d66c0436251b3099ec2e196ee6796ff59f9d1745eb34fdcc73814089fa5c9daaa"}]}
+```
+
+Đọc đúng cặp ID, phiên bản và dấu vân tay của mục tiêu hiện tại trong công cụ quản trị đã được phê duyệt. Tạo SHA-256 chữ thường từ UTF-8 của `JSON.stringify(goal.normalize('NFC'))`; không in mục tiêu ra log và không tự sửa mục tiêu hay phiên bản để khớp. Chỉ dùng `de-DE` hoặc `zh-CN`, một bản ghi cho mỗi ID sổ, JSON chuẩn có thể định dạng qua `JSON.stringify`. Nếu quyền duyệt, nội dung hoặc phiên bản thay đổi, bỏ pin cũ. Thiếu pin chỉ giữ ngữ pháp nhận diện cũ; pin sai/cũ/trùng không cấp quyền cho sổ được ghim. JSON sai cấu trúc tắt việc cấp Nghe mới cho mọi sổ cho tới khi sửa hoặc bỏ cấu hình.
+
+Pin không bật writer, không thay thế hai allowlist, không vượt kiểm tra người lớn/giám hộ, TTS, quyền dùng tài liệu ngoài sổ hoặc kiểm tra đủ hai bản âm thanh riêng. Bài cũ không bị sửa. Nghe vẫn là bước tùy chọn: chỉ xác nhận giao Nghe khi bài lưu có mục `listen` và hai tham chiếu âm thanh xác minh; không suy ra từ trạng thái job thành công. Quyết định mở writer và giới hạn phạm vi là bước riêng.

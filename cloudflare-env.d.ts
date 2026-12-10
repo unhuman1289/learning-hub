@@ -11,6 +11,7 @@ declare namespace Cloudflare {
     OPENAI_API_KEY?: string;
     /** Encrypted Worker secret for the one-time synthetic QA render. */
     GOAL_LISTEN_RENDER_GRANT?: string;
+    OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
     SPEAKING_ENABLED?: string;
     SPEAKING_PRIVACY_VERIFIED?: string;
     SPEAKING_ENDPOINT_ZDR_VERIFIED?: string;

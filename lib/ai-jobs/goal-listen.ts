@@ -1,4 +1,4 @@
-import { goalListenCapability, goalListenIssuance, validateGoalListenPlacement } from '../audio/goal-listen-policy.ts';
+import { goalListenAllowlisted, goalListenCapability, goalListenIssuance, resolveGoalListenLocale, validateGoalListenPlacement } from '../audio/goal-listen-policy.ts';
 import { resolveGoalListenAssets, selectGoalListenAssets, type GoalListenAssetBindings, type VerifiedGoalListenAssets } from '../audio/goal-listen-assets.ts';
 import type { LessonAudio } from '../audio/lesson.ts';
 import type { LessonPackage } from '../contracts/lesson-package-v3.ts';
@@ -8,13 +8,14 @@ import { goalAssignmentCapability, goalAssignmentMetadata, goalListenEntry, type
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { contextHash, type Job } from './context/common.ts';
-import { effectiveSourceScopeSql } from './source-authority.ts';
+import { supplementalGoalAudioSql } from './source-authority.ts';
 
 export type GoalListenBindings = GoalListenAssetBindings & {
   OPENAI_ENABLED?: string;
   OPENAI_API_KEY?: string;
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
+  OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
 };
 
 type SubjectFacts = {
@@ -25,8 +26,6 @@ type SubjectFacts = {
 const subjectFactsSql = `FROM subjects s JOIN user u ON u.id=s.learner_id
   LEFT JOIN learner_settings ls ON ls.user_id=s.learner_id
   LEFT JOIN ai_subject_controls c ON c.subject_id=s.id`;
-const bankSourceSql = (job: string) =>
-  `s.source_scope_review_pending=0 AND ${effectiveSourceScopeSql(job, 's')}='supplemental'`;
 const noGuardianSql = 'NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=s.learner_id)';
 const extraPracticeTargetSql = `EXISTS(SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id
   AND r.job_id=ai_jobs.id AND r.learner_id=ai_jobs.learner_id AND r.subject_id=ai_jobs.subject_id
@@ -39,7 +38,7 @@ async function readGoalListenEligibility(db: EvidenceDb, job: Job, env?: GoalLis
   const row = await db.prepare(`SELECT s.status,s.sensitivity,s.revision,s.goal,coalesce(c.tts_enabled,1) AS tts,
     u.status AS learner_status,u.name,ls.role,ls.display_name,NOT (${noGuardianSql}) AS has_guardian
     ${subjectFactsSql} JOIN ai_jobs j ON j.subject_id=s.id AND j.learner_id=s.learner_id
-    WHERE j.id=? AND s.id=? AND s.learner_id=? AND s.system_kind IS NOT 'explore' AND ${bankSourceSql('j')}`)
+    WHERE j.id=? AND s.id=? AND s.learner_id=? AND s.system_kind IS NOT 'explore' AND ${supplementalGoalAudioSql('j','s')}`)
     .bind(job.id, job.subject_id, job.learner_id).first<SubjectFacts>();
   if (!row) return null;
   const capability = await goalListenIssuance({
@@ -52,6 +51,7 @@ async function readGoalListenEligibility(db: EvidenceDb, job: Job, env?: GoalLis
       settings: row.role === null ? null : { role: row.role }, hasGuardian: row.has_guardian !== 0 },
     openAiEnabled: env.OPENAI_ENABLED, hasOpenAiKey: !!env.OPENAI_API_KEY, hasUploadsBucket: !!env.UPLOADS,
     learnerAllowlist: env.OPENAI_GOAL_LISTEN_LEARNER_IDS, subjectAllowlist: env.OPENAI_GOAL_LISTEN_SUBJECT_IDS,
+    bookPins: env.OPENAI_GOAL_LISTEN_BOOK_PINS,
   }, code => console.info(JSON.stringify({ component: 'goal-listen', code })));
   return capability ? { capability, row, subjectId: job.subject_id } : null;
 }
@@ -128,6 +128,7 @@ type GoalListenProof = Readonly<{
   reference: GoalListenReference;
   witness: VerifiedGoalListenAssets;
   goal: string;
+  goalHash: string;
   revision: number;
   manifest: string | undefined;
   inheritedRequestTarget: boolean;
@@ -213,7 +214,7 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
     reference: { lessonPath, itemId: item.id, locale: listen.locale, audio: {
       hashF: witness.f.row.hash, hashM: witness.m.row.hash, durationMs: witness.durationMs,
     } },
-    witness, goal: eligible.row.goal, revision: eligible.row.revision, manifest, inheritedRequestTarget, path,
+    witness, goal: eligible.row.goal, goalHash: eligible.capability.basis.goalHash, revision: eligible.row.revision, manifest, inheritedRequestTarget, path,
   };
   return { proof };
 }
@@ -221,11 +222,13 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
 export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalListenBindings) {
   if (!proof) return { sql: '1=1', bindings: [] };
   const { witness } = proof;
-  const allowlisted = (list: string | undefined, id: string | null) => !!id && list?.split(',').some(entry => entry.trim() === id);
   const configured = env?.OPENAI_ENABLED === 'true' && !!env.OPENAI_API_KEY && !!env.UPLOADS &&
     env.GOAL_LISTEN_AUDIO_MANIFEST === proof.manifest &&
-    allowlisted(env.OPENAI_GOAL_LISTEN_LEARNER_IDS, job.learner_id) &&
-    allowlisted(env.OPENAI_GOAL_LISTEN_SUBJECT_IDS, job.subject_id);
+    goalListenAllowlisted(env.OPENAI_GOAL_LISTEN_LEARNER_IDS, job.learner_id) && !!job.subject_id &&
+    goalListenAllowlisted(env.OPENAI_GOAL_LISTEN_SUBJECT_IDS, job.subject_id) &&
+    resolveGoalListenLocale(env.OPENAI_GOAL_LISTEN_BOOK_PINS, {
+      learnerId: job.learner_id, subjectId: job.subject_id, goal: proof.goal, revision: proof.revision, goalHash: proof.goalHash,
+    }) === proof.reference.locale;
   const asset = `EXISTS(SELECT 1 FROM audio_assets
     WHERE hash=? AND r2_key=? AND lang=? AND rate=? AND voices=? AND bytes=? AND duration_ms=?)`;
   const assetBindings = ({ row }: VerifiedGoalListenAssets['f']) =>
@@ -239,7 +242,7 @@ export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalLis
       AND EXISTS(SELECT 1 ${subjectFactsSql} WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id
         AND s.revision=? AND s.goal=? AND s.status='active' AND s.system_kind IS NOT 'explore'
         AND s.sensitivity='normal' AND coalesce(c.tts_enabled,1)=1
-        AND u.status='active' AND ls.role='adult' AND ${noGuardianSql} AND ${bankSourceSql('ai_jobs')})
+        AND u.status='active' AND ls.role='adult' AND ${noGuardianSql} AND ${supplementalGoalAudioSql('ai_jobs','s')})
       AND ${asset} AND ${asset}
       ${proof.inheritedRequestTarget ? 'AND ' + extraPracticeTargetSql : ''}`,
     bindings: [Number(Boolean(configured)), job.purpose, job.learning_day, job.dedupe_key, job.learner_id, job.subject_id, job.ref_id, openAiLeaseClientId,

@@ -308,3 +308,34 @@ test('placement no-go matrix', async t => {
     });
   }
 });
+
+test('only an exact server-held pin admits an otherwise ambiguous mixed goal', async () => {
+  const input = fixture();
+  input.subject.goal = 'Luyện nghe và viết tiếng Đức trong hội thoại';
+  const base = { learnerId:input.learner.id, subjectId:input.subject.id, locale:'de-DE',
+    revision:input.subject.revision, goalHash:hash(input.subject.goal.normalize('NFC')) };
+  const make = (...books) => JSON.stringify({version:1,books});
+  assert.equal(await goalListenIssuance(input),undefined);
+  input.bookPins = make(base);
+  assert.equal((await goalListenIssuance(input)).locale,'de-DE');
+  const second = {...base,subjectId:'qa-other-subject',locale:'zh-CN'};
+  assert.equal((await goalListenIssuance({...input,bookPins:JSON.stringify({version:1,books:[second,base]},null,2)})).locale,'de-DE');
+  for (const bookPins of ['broken', '', JSON.stringify({version:2, books:[base]}),
+    make(base,base), make({...base,revision:0}), make({...base,goalHash:'0'.repeat(64)}),
+    make(base).replace('"locale":','"locale":"zh-CN","locale":'),
+    make({...base,locale:'fr-FR'}), make({...base,learnerId:'qa-other'}),
+    make({...base,subjectId:'qa-other-subject'}), make({...base,grant:true})]) {
+    assert.equal(await goalListenIssuance({...input,bookPins}),undefined);
+  }
+  assert.equal(await goalListenIssuance({...input,learner:{...input.learner,hasGuardian:true}}),undefined);
+  assert.equal(await goalListenIssuance({...input,learner:{...input.learner,settings:{role:'child'}}}),undefined);
+  assert.equal(await goalListenIssuance({...input,subject:{...input.subject,sensitivity:'private'}}),undefined);
+  assert.equal(await goalListenIssuance({...input,subject:{...input.subject,ttsEnabled:false}}),undefined);
+  assert.equal(await goalListenIssuance({...input,learnerAllowlist:'qa-other'}),undefined);
+  assert.equal(await goalListenIssuance({...input,subjectAllowlist:'qa-other-subject'}),undefined);
+  input.subject.goal = 'Luyện nghe tiếng Trung Quốc';
+  const strict = {...base,goalHash:hash(input.subject.goal)};
+  assert.equal(await goalListenIssuance({...input,bookPins:make(strict)}),undefined,'contradictory admitted language');
+  assert.equal(await goalListenIssuance(input),undefined,'bound stale strict book cannot fall back');
+  assert.equal((await goalListenIssuance({...input,bookPins:make({...base,subjectId:'qa-other-subject'})})).locale,'zh-CN','unrelated strict books keep the grammar');
+});
