@@ -19,7 +19,7 @@ const startAt=Date.parse('2026-12-10T09:00:00Z');
 const consent={microphone:true,retention:'openai-standard-30d'};
 const pilotEnv={
   HOUSEHOLD_GATE:'passphrase',HOUSEHOLD_LEGACY_PROFILE_IDS:owner,PROFILE_COOKIE_SECRET:secret,
-  OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-shared-fixture',SPEAKING_OWNER_API_KEY_V1:'synthetic-owner-fixture',SPEAKING_ENABLED:'false',
+  OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-shared-fixture',SPEAKING_ENABLED:'false',
   SPEAKING_OWNER_PILOT:'true',SPEAKING_OWNER_PROFILE_ID:owner,SPEAKING_OWNER_ACCOUNT_ID:owner,
   SPEAKING_OWNER_OPENAI_PROJECT:'proj_SyntheticFixture01',SPEAKING_OWNER_RETENTION:'openai-standard-30d',SPEAKING_OWNER_PER_DAY:'2',
   SPEAKING_ROOM:{},
@@ -50,7 +50,7 @@ test('owner pilot fails closed for every missing, unsupported or malformed bindi
   assert.deepEqual(ownerPilot({...pilotEnv,SPEAKING_OWNER_PER_DAY:'50'}).quota,{owner:3,total:3});
   for (const [key,value] of [
     ['SPEAKING_OWNER_PILOT','1'],['SPEAKING_OWNER_PILOT',undefined],['HOUSEHOLD_GATE',undefined],['OPENAI_ENABLED','false'],
-    ['SPEAKING_OWNER_API_KEY_V1',''],['SPEAKING_OWNER_API_KEY_V1',pilotEnv.OPENAI_API_KEY],['PROFILE_COOKIE_SECRET','short'],['SPEAKING_OWNER_RETENTION','zero-data-retention'],
+    ['OPENAI_API_KEY',''],['PROFILE_COOKIE_SECRET','short'],['SPEAKING_OWNER_RETENTION','zero-data-retention'],
     ['SPEAKING_OWNER_RETENTION',undefined],['SPEAKING_OWNER_PROFILE_ID',''],['SPEAKING_OWNER_PROFILE_ID','owner;drop'],
     ['SPEAKING_OWNER_ACCOUNT_ID',undefined],['SPEAKING_OWNER_OPENAI_PROJECT','project-1'],['SPEAKING_OWNER_OPENAI_PROJECT',undefined],
     ['SPEAKING_OWNER_PER_DAY','0'],['SPEAKING_OWNER_PER_DAY','1.5'],['SPEAKING_OWNER_PER_DAY',undefined],
@@ -295,16 +295,16 @@ test('fresh sideband control ignores a replay and does not rely on session.start
   assert.equal(await confirmLiveSideband(stillOnlyReplays,limit.signal),false);
 });
 
-test('scoped create and cleanup cannot fall back, including key rotation within the same project',async t=>{
+test('scoped create and cleanup intentionally use the existing production key and reject rotation or a different project',async t=>{
   const db=await setup(t);
   const permit=await makePermit(db);
   const {call}=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{permit});
   const {scopedCallCredential}=await import('../lib/speaking/store.ts');
-  assert.equal(await scopedCallCredential(pilotEnv,call),pilotEnv.SPEAKING_OWNER_API_KEY_V1);
-  assert.equal(await scopedCallCredential({...pilotEnv,SPEAKING_OWNER_PILOT:'false'},call),pilotEnv.SPEAKING_OWNER_API_KEY_V1,'keep cleanup after kill');
+  assert.equal(await scopedCallCredential(pilotEnv,call),pilotEnv.OPENAI_API_KEY);
+  assert.equal(await scopedCallCredential({...pilotEnv,SPEAKING_OWNER_PILOT:'false'},call),pilotEnv.OPENAI_API_KEY,'keep cleanup after kill');
   for(const rotated of [
-    {...pilotEnv,SPEAKING_OWNER_API_KEY_V1:undefined},
-    {...pilotEnv,SPEAKING_OWNER_API_KEY_V1:'synthetic-rotated-key'},
+    {...pilotEnv,OPENAI_API_KEY:undefined},
+    {...pilotEnv,OPENAI_API_KEY:'synthetic-rotated-key'},
     {...pilotEnv,SPEAKING_OWNER_OPENAI_PROJECT:'proj_DifferentProject01'},
   ]) {
     assert.equal(await scopedCallCredential(rotated,call),null);
@@ -325,7 +325,7 @@ test('scoped create and cleanup cannot fall back, including key rotation within 
   assert.equal((await send('connect',permit)).status,200);
   assert.equal((await send('end')).status,200);
   assert.ok(credentials.length>=3);
-  assert.ok(credentials.every(v=>v.key===pilotEnv.SPEAKING_OWNER_API_KEY_V1 && v.strict));
+  assert.ok(credentials.every(v=>v.key===pilotEnv.OPENAI_API_KEY && v.strict));
 });
 
 test('unproven scoped transport does not release SDP and retains known handle for closing',async t=>{

@@ -71,8 +71,8 @@ export async function callScopeAllowed(db:EvidenceDb,env:SpeakingBindings,call:S
 
 /** Cleanup may continue when the pilot kill switch is off, but never with a rotated key or other project. */
 export async function scopedCallCredential(env:SpeakingBindings,call:StoredCall) {
-  const key=env.SPEAKING_OWNER_API_KEY_V1;
-  return call.owner_permit_hash && key && key!==env.OPENAI_API_KEY && call.owner_project_id &&
+  const key=env.OPENAI_API_KEY;
+  return call.owner_permit_hash && key && call.owner_project_id &&
     call.owner_project_id===env.SPEAKING_OWNER_OPENAI_PROJECT && call.owner_key_hash===await sha256Hex(key) ? key : null;
 }
 
@@ -140,7 +140,7 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
       throw new ApiError(400,'Cần đồng ý bật mic và với thời hạn lưu giữ của OpenAI.');
   }
   const permit = access.owner ? owner.permit ?? null : null;
-  const keyHash=pilot && env.SPEAKING_OWNER_API_KEY_V1 ? await sha256Hex(env.SPEAKING_OWNER_API_KEY_V1) : null;
+  const keyHash=pilot && env.OPENAI_API_KEY ? await sha256Hex(env.OPENAI_API_KEY) : null;
   const notebook=await resolveSpeakingNotebook(db,learner,input.subjectId);
   const requestHash=await sha256Hex(JSON.stringify([input.subjectId,input.assignmentId,input.consentVersion]));
   const findReplay=async()=>{

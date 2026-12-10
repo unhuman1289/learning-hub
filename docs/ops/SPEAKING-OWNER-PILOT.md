@@ -34,8 +34,8 @@
 | `SPEAKING_OWNER_PILOT` | `true` | Owner duyệt bật thử. |
 | `SPEAKING_OWNER_PROFILE_ID` | `user.id` của hồ sơ Vũ | Truy vấn D1 chỉ đọc cho thấy hồ sơ đó `active` và hiển thị trong nhà (có trong `HOUSEHOLD_LEGACY_PROFILE_IDS` hoặc là `prf_…`), `learner_settings.role='adult'`, và không có dòng `guardians` nào. |
 | `SPEAKING_OWNER_ACCOUNT_ID` | `user.id` của tài khoản Hub có mật khẩu | Truy vấn chỉ đọc cho thấy tài khoản có `account.provider_id='credential'`, `email_verified=1`, `status='active'`. Nếu hồ sơ Vũ chính là tài khoản cũ thì hai ID trùng nhau. Owner phải nhớ mật khẩu này (đặt lại qua email nếu quên). |
-| `SPEAKING_OWNER_OPENAI_PROJECT` | `proj_…` | Dashboard OpenAI cho thấy key riêng của pilot thuộc project này và project dùng đúng chế độ lưu giữ. Worker không suy ra project từ key, không ghi key vào dữ liệu, và không dùng credential chia sẻ cho pilot. |
-| `SPEAKING_OWNER_API_KEY_V1` | Key riêng từ service account của project trên | Không được trùng key soạn bài. Tạo, nối điều khiển và đóng đều dùng cùng key đã ghim lúc đặt cuộc gọi. Không thay hoặc gỡ key cùng lúc tắt pilot: dừng mở cuộc gọi mới trước, xác nhận các phiên cũ đã đóng, rồi mới thay/xóa key. Không thay key khi phiên còn chưa rõ. |
+| `SPEAKING_OWNER_OPENAI_PROJECT` | `proj_…` | Dashboard OpenAI cho thấy khóa production thuộc project này, có quyền Live và project dùng đúng chế độ lưu giữ. Worker không suy ra project từ key và không ghi key vào dữ liệu. |
+| `OPENAI_API_KEY` | Giữ nguyên khóa production hiện có | Không tạo hoặc sao chép khóa. Tạo, nối và đóng đều dùng cùng khóa đã ghim lúc đặt cuộc gọi. Tắt pilot bằng công tắc riêng, không thu hồi khóa dùng chung với bài Nghe và soạn bài. Không thay khóa khi phiên còn chưa rõ. |
 | `SPEAKING_OWNER_RETENTION` | `openai-standard-30d` | Dashboard cho thấy project dùng lưu giữ mặc định, hoặc chặt hơn. Lời đồng ý dựa trên mức mặc định. **Không** đặt `SPEAKING_ENDPOINT_ZDR_VERIFIED` hay `SPEAKING_PRIVACY_VERIFIED` cho thử nghiệm này. |
 | `SPEAKING_OWNER_PER_DAY` | `1`–`3` | Owner chọn. |
 
