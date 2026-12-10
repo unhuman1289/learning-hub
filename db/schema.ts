@@ -83,6 +83,7 @@ export const subjects = sqliteTable('subjects', {
  openingProtocol:integer('opening_protocol').notNull().default(0),
  learningPurpose:text('learning_purpose',{enum:['knowledge','language']}),targetLanguage:text('target_language'),
  status:text('status').notNull().default('setup'),aiEnabled:integer('ai_enabled').notNull().default(0),legacyTrack:text('legacy_track'),
+ goalListenEpoch:integer('goal_listen_epoch').notNull().default(0),
  progressSummary:text('progress_summary').notNull().default(''),progressUpdatedAt:text('progress_updated_at'),revision:integer('revision').notNull().default(0),
  createdBy:text('created_by').notNull(),createdAt:text('created_at').notNull(),updatedAt:text('updated_at').notNull(),
 },table=>[uniqueIndex('subjects_learner_title_unique').on(table.learnerId,table.title)]);

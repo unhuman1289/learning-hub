@@ -31,8 +31,8 @@ const client = { id: openAiLeaseClientId, scopes: ['jobs:plan'], purposes: ['dai
 const runner = { name: 'local-fixture', version: '1', model: 'fixture' };
 const capabilities = ['lesson-v3', 'roadmap-v2', 'adaptive-plan', 'goal-assignment-v1', goalListenCapability];
 
-async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false } = {}) {
-  const db = memoryDb();
+async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false, durable = false } = {}) {
+  const db = memoryDb(durable ? {through:'0055'} : {});
   t.after(() => db.sqlite.close());
   seedHistorical(db);
   const goal = (locale === 'de-DE' ? 'Luyện nghe tiếng Đức' : 'Luyện nghe tiếng Trung Quốc') +
@@ -88,6 +88,14 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
     const add = db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,path_order,status,origin,created_at,updated_at)
       VALUES(?,?,?,?,?,?,'active','user','t','t')`);
     for (let i=0;i<3;i++) add.run('sk_writingfixture'+i,target,learner,'writing-'+i,'Viết câu '+i,i);
+  }
+  if (durable) {
+    db.sqlite.prepare("UPDATE subjects SET learning_purpose='language',target_language=? WHERE id=?").run(locale,target);
+    const epoch = db.sqlite.prepare("SELECT goal_listen_epoch AS epoch FROM subjects WHERE id=?").get(target).epoch;
+    env.OPENAI_GOAL_LISTEN_DAILY_PINS = JSON.stringify({version:1,books:[{
+      learnerId:learner,subjectId:target,locale,goalHash:createHash('sha256').update(JSON.stringify(goal.normalize('NFC'))).digest('hex'),
+      basis:{epoch,skillId:skill,skillKey:'dialogue',skillUpdatedAt:'t'},
+    }]});
   }
   let id, refId, prior, failedRef;
   if (prepared) {
@@ -364,13 +372,14 @@ for (const state of ['available', 'missing', 'changed during claim']) {
   });
 }
 
-for (const variant of ['daily','mixed daily','request with null subject','mixed request','request with foreign subject']) {
+for (const variant of ['daily','mixed daily','durable daily','request with null subject','mixed request','request with foreign subject']) {
   test(`built-in Queue checks Goal Listening scope for ${variant}`, async t => {
     const isRequest = variant.includes('request');
     const foreign = variant === 'request with foreign subject';
-    const mixed = variant.startsWith('mixed');
+    const durable = variant.startsWith('durable');
+    const mixed = durable || variant.startsWith('mixed');
     const { db,id,env,entry,hashes,reads,refId } = await fixture(t, {
-      mixed,...(isRequest ? {locale:'zh-CN',purpose:'request'} : {}),
+      mixed,durable,...(isRequest ? {locale:'zh-CN',purpose:'request'} : {}),
     });
     t.mock.timers.enable({apis:['Date'],now});
     db.setSqlClock(now);
@@ -385,6 +394,11 @@ for (const variant of ['daily','mixed daily','request with null subject','mixed 
         assert.equal(context.goalAssignment.listen.entryId,entry.id);
         const modelInput = JSON.parse(request.body);
         assert.ok(JSON.stringify(modelInput).includes(entry.audio.lines[0].text));
+        if (durable) {
+          assert.equal(context.goalAssignment.listen.basis.daily.skillId,skill);
+          assert.match(JSON.stringify(modelInput),new RegExp(skill));
+          assert.ok(!JSON.stringify(modelInput).includes('skillUpdatedAt'));
+        }
         const result = draft(context,entry,refId);
         if (isRequest) result.explorations[0].subjectId = foreign ? 'sub_00000000000000000000' : null;
         return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
@@ -405,6 +419,12 @@ for (const variant of ['daily','mixed daily','request with null subject','mixed 
     assert.equal(db.sqlite.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').get(id).openai_calls,1);
     assert.equal(reads.filter(([operation]) => operation === 'get').length,6);
     const lessonId = assertReceipt(db,JSON.parse(saved.outcome),hashes);
+    if (durable) {
+      const sealed=JSON.parse(saved.context_snapshot).goalAssignment.listen.basis;
+      const live=db.sqlite.prepare('SELECT revision,goal_listen_epoch AS epoch FROM subjects WHERE id=?').get(target);
+      assert.equal(live.revision,sealed.subjectRevision+1);
+      assert.equal(live.epoch,sealed.daily.epoch);
+    }
     if (isRequest) assert.deepEqual(
       {...db.sqlite.prepare('SELECT subject_id, result_lesson_id FROM learner_requests WHERE id=?').get(refId)},
       {subject_id:target,result_lesson_id:lessonId},
@@ -781,5 +801,66 @@ test('fixed Mandarin atomic save rejects retirement after dry validation', async
   };
   assert422(await apply(result,false),'goal_audio_missing');
   assert.equal(interrupted,true);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
+});
+
+test('durable daily grant survives benign revision progress before lease, never after lease',async t=>{
+  const {db,id,lease,issue,env}=await fixture(t,{mixed:true,durable:true});
+  const initial=await issue();
+  assert.ok(initial?.listen.basis.daily);
+  const progress=db.sqlite.prepare("UPDATE subjects SET revision=revision+1,progress_summary='Routine',updated_at='later',status=status WHERE id=?");
+  progress.run(target);
+  const afterProgress=await issue();
+  assert.equal(afterProgress.listen.basis.subjectRevision,initial.listen.basis.subjectRevision+1);
+  assert.deepEqual(afterProgress.listen.basis.daily,initial.listen.basis.daily);
+  const {apply,body}=await lease();
+  const job=await readJob(db,id);
+  assert.equal(await issueGoalListen(db,{...job,dedupe_key:job.dedupe_key+':r1'},env),undefined);
+  const {proof}=await readGoalListenProof(db,job,body,env);
+  assert.ok(proof);
+  assert.equal(await goalListenGuardCurrent(db,job,goalListenGuard(job,proof,env)),true);
+  progress.run(target);
+  assert.equal(await goalListenGuardCurrent(db,job,goalListenGuard(job,proof,env)),false,'in-flight lease remains CAS pinned');
+  await assert.rejects(apply(body,true),error=>error.status===409);
+});
+
+test('daily override revokes on changed policy/locale/goal even if restored, and refuses a different skill',async t=>{
+  for (const change of [
+    ["UPDATE subjects SET source_scope='notebook' WHERE id=?","UPDATE subjects SET source_scope='supplemental' WHERE id=?"],
+    ["UPDATE subjects SET target_language='en-US' WHERE id=?","UPDATE subjects SET target_language='de-DE' WHERE id=?"],
+    ["UPDATE subjects SET goal=goal||'!' WHERE id=?","UPDATE subjects SET goal=substr(goal,1,length(goal)-1) WHERE id=?"],
+  ]) {
+    const {db,issue,reads}=await fixture(t,{mixed:true,durable:true});
+    const before=reads.length;
+    for (const sql of change) db.sqlite.prepare(sql).run(target);
+    assert.equal(await issue(),undefined);
+    assert.equal(reads.length,before);
+  }
+  const {db,id,lease,env,issue,reads}=await fixture(t,{mixed:true,durable:true});
+  const {apply,body}=await lease();
+  const foreign=structuredClone(body);
+  foreign.subjects[0].primaryLesson.items[0].skills=['sk_otherpending'];
+  assert422(await apply(foreign,true),'goal_audio');
+  const job=await readJob(db,id);
+  const {proof}=await readGoalListenProof(db,job,body,env);
+  assert.ok(proof);
+  const before=reads.length;
+  db.sqlite.prepare("UPDATE skills SET name='Temporarily reclassified' WHERE id=?").run(skill);
+  db.sqlite.prepare("UPDATE skills SET name='Hiểu tình huống' WHERE id=?").run(skill);
+  assert.equal(await issue(),undefined,'semantic skill-edit replay must not restore authority');
+  db.sqlite.prepare("UPDATE skills SET updated_at='changed' WHERE id=?").run(skill);
+  assert.equal(await issue(),undefined);
+  assert.equal(await goalListenGuardCurrent(db,job,goalListenGuard(job,proof,env)),false);
+  assert422(await apply(body,true),'goal_audio_missing');
+  assert.equal(reads.length,before);
+});
+
+test('a later daily grant cannot upgrade a pre-existing lease lacking that exact authority',async t=>{
+  const {db,id,lease,env}=await fixture(t,{mixed:false,durable:true});
+  const candidate=env.OPENAI_GOAL_LISTEN_DAILY_PINS;
+  delete env.OPENAI_GOAL_LISTEN_DAILY_PINS;
+  const {apply,body,context}=await lease();
+  assert.equal(context.goalAssignment.listen.basis.daily,undefined);
+  assert422(await apply(body,true,{...env,OPENAI_GOAL_LISTEN_DAILY_PINS:candidate}),'goal_audio_missing');
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
 });

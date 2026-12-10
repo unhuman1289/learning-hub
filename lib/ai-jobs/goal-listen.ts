@@ -1,3 +1,4 @@
+import { dailyListeningAuthorityArgs, dailyListeningAuthoritySql, dailyListeningPin, verifiedDailyListeningPin, type DailyListeningBindings } from './daily-listen-authority.ts';
 import { activeFixedListeningSkillSql, fixedGoalListenRequest, fixedListeningSkillArgs, fixedListeningSkillDigest, fixedMandarinSkillPin, verifiedFixedMandarinSkill, type FixedGoalListenBindings } from './fixed-goal-listen.ts';
 import { goalListenAllowlisted, goalListenCapability, goalListenIssuance, resolveGoalListenLocale, validateGoalListenPlacement } from '../audio/goal-listen-policy.ts';
 import { resolveGoalListenAssets, selectGoalListenAssets, type GoalListenAssetBindings, type VerifiedGoalListenAssets } from '../audio/goal-listen-assets.ts';
@@ -11,7 +12,7 @@ import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { contextHash, type Job } from './context/common.ts';
 import { supplementalGoalAudioSql } from './source-authority.ts';
 
-export type GoalListenBindings = GoalListenAssetBindings & FixedGoalListenBindings & {
+export type GoalListenBindings = GoalListenAssetBindings & FixedGoalListenBindings & DailyListeningBindings & {
   OPENAI_ENABLED?: string;
   OPENAI_API_KEY?: string;
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
@@ -52,7 +53,7 @@ async function readGoalListenEligibility(db: EvidenceDb, job: Job, env?: GoalLis
       settings: row.role === null ? null : { role: row.role }, hasGuardian: row.has_guardian !== 0 },
     openAiEnabled: env.OPENAI_ENABLED, hasOpenAiKey: !!env.OPENAI_API_KEY, hasUploadsBucket: !!env.UPLOADS,
     learnerAllowlist: env.OPENAI_GOAL_LISTEN_LEARNER_IDS, subjectAllowlist: env.OPENAI_GOAL_LISTEN_SUBJECT_IDS,
-    bookPins: env.OPENAI_GOAL_LISTEN_BOOK_PINS,
+    bookPins: env.OPENAI_GOAL_LISTEN_BOOK_PINS, dailyPin:await verifiedDailyListeningPin(db,env,job),
   }, code => console.info(JSON.stringify({ component: 'goal-listen', code })));
   return capability ? { capability, row, subjectId: job.subject_id } : null;
 }
@@ -130,6 +131,7 @@ type GoalListenProof = Readonly<{
   witness: VerifiedGoalListenAssets;
   goal: string;
   goalHash: string;
+  daily?: GoalListenSnapshot['basis']['daily'];
   revision: number;
   manifest: string | undefined;
   inheritedRequestTarget: boolean;
@@ -199,11 +201,16 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
   if (!eligible || !entry || eligible.capability.locale !== listen.locale ||
       eligible.capability.basis.subjectRevision !== listen.basis.subjectRevision ||
       eligible.capability.basis.goalHash !== listen.basis.goalHash ||
+      JSON.stringify(eligible.capability.basis.daily) !== JSON.stringify(listen.basis.daily) ||
       eligible.capability.voices.f !== listen.voices.f || eligible.capability.voices.m !== listen.voices.m)
     return { issue: goalAudioMissing(path) };
 
   const metadata = goalAssignmentMetadata.safeParse(rawMeta);
   const placementItems = items.map(({ item }) => ({ id: typeof item.id === 'string' ? item.id : '', audio: item.audio }));
+  const daily = listen.basis.daily;
+  const placement = metadata.data?.steps.flatMap(step=>step.items).find(entry=>entry.modality==='listen' && entry.id===item.id);
+  if (daily && (placement?.skill!==daily.skillId || !Array.isArray(item.skills) ||
+      item.skills.length!==1 || item.skills[0]!==daily.skillId)) return { issue: invalidAudio(path) };
   if (!metadata.success || typeof item.id !== 'string' ||
       !await validateGoalListenPlacement({ ...eligible.capability, catalog: [entry] }, placementItems, metadata.data) ||
       privateAudioText(item.audio, eligible.row, context, job.learner_id))
@@ -222,7 +229,7 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
     reference: { lessonPath, itemId: item.id, locale: listen.locale, audio: {
       hashF: witness.f.row.hash, hashM: witness.m.row.hash, durationMs: witness.durationMs,
     } },
-    witness, goal: eligible.row.goal, goalHash: eligible.capability.basis.goalHash, revision: eligible.row.revision, manifest, inheritedRequestTarget, path,
+    witness, goal: eligible.row.goal, goalHash: eligible.capability.basis.goalHash, daily:listen.basis.daily, revision: eligible.row.revision, manifest, inheritedRequestTarget, path,
     ...(fixedSkill ? { fixedSkill } : {}),
   };
   return { proof };
@@ -231,16 +238,18 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
 export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalListenBindings) {
   if (!proof) return { sql: '1=1', bindings: [] };
   const { witness, fixedSkill } = proof;
+  const daily=dailyListeningPin(env?.OPENAI_GOAL_LISTEN_DAILY_PINS,job);
+  const scopeCurrent=daily===undefined && !proof.daily ? resolveGoalListenLocale(env?.OPENAI_GOAL_LISTEN_BOOK_PINS, {
+      learnerId:job.learner_id,subjectId:job.subject_id ?? '',goal:proof.goal,revision:proof.revision,goalHash:proof.goalHash,
+    })===proof.reference.locale : daily && daily.goalHash===proof.goalHash && daily.locale===proof.reference.locale &&
+      JSON.stringify(daily.basis)===JSON.stringify(proof.daily);
   const currentFixed = fixedSkill && env && job.subject_id && fixedMandarinSkillPin(env, job.learner_id, job.subject_id);
   const skillArgs = fixedSkill ? fixedListeningSkillArgs(fixedSkill) : [];
   const sameFixed = !fixedSkill || currentFixed && fixedListeningSkillArgs(currentFixed).every((value, index) => value === skillArgs[index]);
   const configured = env?.OPENAI_ENABLED === 'true' && !!env.OPENAI_API_KEY && !!env.UPLOADS &&
     env.GOAL_LISTEN_AUDIO_MANIFEST === proof.manifest && sameFixed &&
     goalListenAllowlisted(env.OPENAI_GOAL_LISTEN_LEARNER_IDS, job.learner_id) && !!job.subject_id &&
-    goalListenAllowlisted(env.OPENAI_GOAL_LISTEN_SUBJECT_IDS, job.subject_id) &&
-    resolveGoalListenLocale(env.OPENAI_GOAL_LISTEN_BOOK_PINS, {
-      learnerId: job.learner_id, subjectId: job.subject_id, goal: proof.goal, revision: proof.revision, goalHash: proof.goalHash,
-    }) === proof.reference.locale;
+    goalListenAllowlisted(env.OPENAI_GOAL_LISTEN_SUBJECT_IDS, job.subject_id) && scopeCurrent;
   const asset = `EXISTS(SELECT 1 FROM audio_assets
     WHERE hash=? AND r2_key=? AND lang=? AND rate=? AND voices=? AND bytes=? AND duration_ms=?)`;
   const assetBindings = ({ row }: VerifiedGoalListenAssets['f']) =>
@@ -254,12 +263,13 @@ export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalLis
       AND EXISTS(SELECT 1 ${subjectFactsSql} WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id
         AND s.revision=? AND s.goal=? AND s.status='active' AND s.system_kind IS NOT 'explore'
         AND s.sensitivity='normal' AND coalesce(c.tts_enabled,1)=1
-        AND u.status='active' AND ls.role='adult' AND ${noGuardianSql} AND ${supplementalGoalAudioSql('ai_jobs','s')})
+        AND u.status='active' AND ls.role='adult' AND ${noGuardianSql} AND ${supplementalGoalAudioSql('ai_jobs','s')}
+        ${daily ? 'AND '+dailyListeningAuthoritySql('s') : ''})
       AND ${asset} AND ${asset}
       ${proof.inheritedRequestTarget ? 'AND ' + extraPracticeTargetSql : ''}
       ${fixedSkill ? 'AND ' + activeFixedListeningSkillSql : ''}`,
     bindings: [Number(Boolean(configured)), job.purpose, job.learning_day, job.dedupe_key, job.learner_id, job.subject_id, job.ref_id, openAiLeaseClientId,
-      job.context_hash, job.context_snapshot, proof.revision, proof.goal, ...assetBindings(witness.f), ...assetBindings(witness.m),
+      job.context_hash, job.context_snapshot, proof.revision, proof.goal, ...(daily ? dailyListeningAuthorityArgs(daily) : []), ...assetBindings(witness.f), ...assetBindings(witness.m),
       ...skillArgs],
   };
 }

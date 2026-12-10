@@ -1,3 +1,4 @@
+import { dailyListeningBasis } from '../ai-jobs/daily-listen-authority.ts';
 import { z } from 'zod/v4';
 import { lessonSource } from './lesson-items.ts';
 import { audioLanguage } from './lesson-package-v3.ts';
@@ -24,7 +25,7 @@ export const goalListenSnapshot = z.strictObject({
     f: z.literal(`${OPENAI_REALTIME_VOICE_PREFIX}marin`),
     m: z.literal(`${OPENAI_REALTIME_VOICE_PREFIX}cedar`),
   }),
-  basis: z.strictObject({ subjectRevision: z.number().int().nonnegative(), goalHash: digest }),
+  basis: z.strictObject({ subjectRevision: z.number().int().nonnegative(), goalHash: digest, daily: dailyListeningBasis.optional() }),
   bankVersion: z.literal(1),
   renderManifestVersion: z.literal(1),
   renderManifestSha256: digest,

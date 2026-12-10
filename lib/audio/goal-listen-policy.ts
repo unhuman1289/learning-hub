@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { DailyListeningBasis, DailyListeningPin } from '../ai-jobs/daily-listen-authority.ts';
 import type { GoalAssignmentMetadata } from '../contracts/goal-assignment.ts';
 import { audioSpec, type AudioSpec } from '../contracts/lesson-package-v3.ts';
 import { sha256Hex } from '../hash.ts';
@@ -22,7 +23,7 @@ export type GoalListenCapability = Readonly<{
   optional: true;
   model: typeof OPENAI_REALTIME_SPEECH_MODEL;
   voices: typeof voices;
-  basis: Readonly<{ subjectRevision: number; goalHash: string }>;
+  basis: Readonly<{ subjectRevision: number; goalHash: string; daily?:DailyListeningBasis }>;
   catalog: readonly GoalListenBankEntry[];
 }>;
 
@@ -60,6 +61,7 @@ export type GoalListenIssuanceInput = {
   learnerAllowlist?: string;
   subjectAllowlist?: string;
   bookPins?: string;
+  dailyPin?: DailyListeningPin | null;
 };
 
 export function goalListenAllowlisted(ids: string | undefined, id: string): boolean {
@@ -129,7 +131,11 @@ export async function goalListenIssuance(
       !Number.isSafeInteger(revision) || revision < 0) return undefined;
 
   const goalHash = await sha256Hex(JSON.stringify(goal.normalize('NFC')));
-  const locale = resolveGoalListenLocale(input.bookPins, {
+  const daily=input.dailyPin;
+  const strict=daily ? goalListenLocale(goal) : null;
+  if (daily===null || daily && (job.purpose!=='daily' || daily.learnerId!==learner.id || daily.subjectId!==subject.id ||
+      daily.goalHash!==goalHash || (strict!==null && strict!==daily.locale))) return undefined;
+  const locale = daily?.locale ?? resolveGoalListenLocale(input.bookPins, {
     learnerId: learner.id, subjectId: subject.id, goal, revision, goalHash,
   });
   if (!locale) return undefined;
@@ -141,7 +147,7 @@ export async function goalListenIssuance(
     optional: true,
     model: OPENAI_REALTIME_SPEECH_MODEL,
     voices,
-    basis: Object.freeze({ subjectRevision: revision, goalHash }),
+    basis: Object.freeze({ subjectRevision: revision, goalHash, ...(daily && {daily:daily.basis}) }),
     catalog: Object.freeze(goalListenBank.filter(entry => entry.audio.lang === locale)),
   });
 }

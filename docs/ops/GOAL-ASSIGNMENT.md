@@ -53,3 +53,15 @@ Configure `GOAL_MANDARIN_CAFE_SKILL_PIN` privately only after reviewing a real a
 `GOAL_ASSIGNMENT_DAILY_FROM_DAY=YYYY-MM-DD` bật riêng writer theo mục tiêu cho lượt hằng ngày kể từ ngày Berlin đã chọn. Không thay `GOAL_ASSIGNMENT_WRITER` hiện hữu: lượt mở sổ, Khám phá và bài thêm vẫn giữ chính sách của chúng. Sổ mới được xét tự động sau khi mở; sổ lưu trữ, tạm dừng, chưa mở, hồ sơ không hoạt động và sổ cũ đang tắt lịch không được xếp. Sổ đã có bài chưa đủ điều kiện kết thúc sẽ tiếp tục bài cũ. Giữ nguyên lựa chọn nguồn riêng trong từng sổ, giới hạn công việc, và quyền Nghe/Nói đã cấu hình riêng.
 
 Triển khai cùng bản đọc/ghi tương thích trước mốc 00:00 Berlin. Đọc biên nhận lịch ngày đầu, đếm theo sổ đủ điều kiện, chờ bài cũ, thiếu nguồn, đã lưu hoặc thất bại; không suy ra số bài từ việc cron đã chạy. Tắt lại bằng cách chỉ xóa `GOAL_ASSIGNMENT_DAILY_FROM_DAY` trên bản tương thích, giữ nguyên các cờ cũ và dữ liệu. Lượt đã xếp tiếp tục theo hợp đồng đã lưu; sổ đã có lịch Goal sẽ không tự sinh bài theo writer cũ. Bài thêm chỉ dùng chính sách writer riêng; tắt lịch không xóa hoặc sửa bất kỳ bài nào.
+
+## Theo lịch: quyền Nghe không đổi sau một lần cập nhật tiến độ
+
+`OPENAI_GOAL_LISTEN_DAILY_PINS` là quyền riêng chỉ cho lượt tự giao chính theo lịch, mặc định tắt. Sau khi áp dụng migration `0055_goal_listening_authority.sql` ở đúng D1 và phát hành bản code tương thích, quản trị viên có thể cấp chính xác tối đa hai sổ đã duyệt, ví dụ minh họa:
+
+```json
+{"version":1,"books":[{"learnerId":"synthetic-adult","subjectId":"synthetic-book","locale":"de-DE","goalHash":"d66c0436251b3099ec2e196ee6796ff59f9d1745eb34fdcc73814089fa5c9daaa","basis":{"epoch":0,"skillId":"sk_fixtureskill","skillKey":"listen-a2","skillUpdatedAt":"2026-12-10T00:00:00.000Z"}}]}
+```
+
+Dùng mã và dấu vân tay mục tiêu riêng đã được kiểm tra, thu hẹp đúng phạm vi người lớn đã duyệt; không lấy tên sổ thay ngôn ngữ khai báo. Đọc `subjects.goal_listen_epoch` và kiểm tra kỹ năng nghe hiểu đang hoạt động trong đúng sổ (ID, key, thời điểm cập nhật) trước khi ghi cấu hình. Không dùng kỹ năng Đọc/Viết làm đại diện. Không đưa dữ liệu thật vào Git. Không sửa sổ để vượt kiểm tra. Thông tin trong bảng kỹ năng, thời điểm cập nhật và kiểm tra liên kết đóng lại cơ hội nếu kỹ năng đã sửa, xóa hoặc ghép sổ.
+
+Tăng revision khi soạn bài hoặc cập nhật tiến độ vẫn giữ epoch. Đổi nội dung/quyền nguồn, ngôn ngữ, chủ sổ hay điều kiện được SQL ghi nhận sẽ vô hiệu pin; đổi lại giá trị cũ không tự cấp lại. Từng job đã lease vẫn ràng buộc revision riêng, epoch và kỹ năng, không nâng quyền trong phiên đang chạy. Quyền này không tạo hoặc thúc một lượt trước khi sổ đến hạn, không cấp cho `:r1`, không dùng để gọi OpenAI tạo giọng, và không thay đổi luồng xin bài Nghe đã có. Không có bước nghe trong biên nhận thì không báo là đã giao Nghe. Quy tắc gỡ cấp quyền khẩn: bỏ pin mới và gỡ đúng sổ khỏi các allowlist hiện có nếu cũng cần tắt chế độ cũ; sau đó đối chiếu không còn lượt nhận cấp mới, không xóa bài cũ.

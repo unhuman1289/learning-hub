@@ -1,3 +1,4 @@
+import { verifiedDailyListeningPin, type DailyListeningBindings } from '../daily-listen-authority.ts';
 import { fixedListeningSkillDigest, mandarinFixedListenFocus, verifiedFixedMandarinSkill, type FixedGoalListenBindings } from '../fixed-goal-listen.ts';
 import { isLegacyDailyGroup, LegacyDailySourceSplit } from '../legacy-daily-sources.ts';
 import { normalizeNotebookSourceScope } from '../../subjects/source-scope-store.ts';
@@ -30,7 +31,7 @@ import { goalAssignmentCapability, goalListenDifficulty, goalListenEntry, goalLi
 import { goalListenCapability, goalListenIssuance } from '../../audio/goal-listen-policy.ts';
 const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
-export type GoalListenBindings = SpeakingBindings & FixedGoalListenBindings & {
+export type GoalListenBindings = SpeakingBindings & FixedGoalListenBindings & DailyListeningBindings & {
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
   OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
@@ -66,10 +67,11 @@ async function issuedGoalListen(db: EvidenceDb, job: Job, subject: Record<string
       hasGuardian:current.has_guardian !== 0 },
     openAiEnabled:bindings.OPENAI_ENABLED, hasOpenAiKey:!!bindings.OPENAI_API_KEY, hasUploadsBucket:!!bindings.UPLOADS,
     learnerAllowlist:bindings.OPENAI_GOAL_LISTEN_LEARNER_IDS, subjectAllowlist:bindings.OPENAI_GOAL_LISTEN_SUBJECT_IDS,
-    bookPins:bindings.OPENAI_GOAL_LISTEN_BOOK_PINS,
+    bookPins:bindings.OPENAI_GOAL_LISTEN_BOOK_PINS, dailyPin:await verifiedDailyListeningPin(db,bindings,job),
   });
   if (eligible && eligible.locale === pinned.data.locale && eligible.basis.goalHash === pinned.data.basis.goalHash &&
-      eligible.basis.subjectRevision === pinned.data.basis.subjectRevision) return pinned.data;
+      eligible.basis.subjectRevision === pinned.data.basis.subjectRevision &&
+      JSON.stringify(eligible.basis.daily) === JSON.stringify(pinned.data.basis.daily)) return pinned.data;
 }
 
 export async function buildPlanContext(db: EvidenceDb, job: Job, environment: string, roadmapV2=false, tts?: PlanContext['tts'], authorsSpeaking = false, speaking: GoalListenBindings = {}, allowRecall = true, goalListenGrant?: VerifiedGoalListenGrant): Promise<PlanContext> {

@@ -1029,6 +1029,35 @@
                 "goalHash": {
                   "type": "string",
                   "pattern": "^[0-9a-f]{64}$"
+                },
+                "daily": {
+                  "type": "object",
+                  "properties": {
+                    "epoch": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "skillId": {
+                      "type": "string",
+                      "pattern": "^sk_[A-Za-z0-9]{6,40}$"
+                    },
+                    "skillKey": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9-]{1,80}$"
+                    },
+                    "skillUpdatedAt": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9.:+_-]{1,50}$"
+                    }
+                  },
+                  "required": [
+                    "epoch",
+                    "skillId",
+                    "skillKey",
+                    "skillUpdatedAt"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
