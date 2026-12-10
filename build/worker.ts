@@ -28,6 +28,7 @@ import {isDirectMcpRoute, isMcpAccountSignIn} from './mcp-routing';
 import {householdGuard, householdMode} from '../lib/household';
 import {tutorSprite} from '../lib/tutor/sprite';
 import { goalBankRenderRoute } from '../lib/qa/goal-bank-render';
+import { goalBankPublishRoute } from '../lib/qa/goal-bank-publish';
 
 const berlinHour = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Berlin", hour: "2-digit", hourCycle: "h23" });
 
@@ -89,6 +90,8 @@ export default {
     if (household) return household;
     const goalBankRender = await goalBankRenderRoute(request, env);
     if (goalBankRender) return goalBankRender;
+    const goalBankPublish = await goalBankPublishRoute(request, env);
+    if (goalBankPublish) return goalBankPublish;
     if (new URL(request.url).pathname.startsWith('/api/tutor/sprite/')) {
       if (!householdMode(env)) return new Response(null, {status: 404});
       return tutorSprite(request, env.UPLOADS);
