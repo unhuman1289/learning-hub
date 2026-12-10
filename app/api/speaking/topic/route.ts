@@ -5,7 +5,7 @@ import { ApiError, apiFailure } from '../../../../lib/api-error';
 import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { practiceTopic } from '../../../../lib/speaking/contracts';
 import { berlinDay } from '../../../../lib/daily-policy';
-import { canStartSpeaking,resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
+import { canStartSpeaking,ownerCallState,readySpeakingLocale,resolveSpeakingNotebook } from '../../../../lib/speaking/store';
 
 export const dynamic='force-dynamic';
 export async function GET(request:Request) {
@@ -18,8 +18,10 @@ export async function GET(request:Request) {
     const notebook=await resolveSpeakingNotebook(db,user.id,id);
     const {criteria,...scenario}=practiceTopic(notebook.locale);
     void criteria;
-    return Response.json({subjectId:id,completedAt:null,assessmentAvailable:true,scenario,callAvailable:new URL(request.url).searchParams.get('preflight')==='1'
-      ? await canStartSpeaking(db,env,user.id,berlinDay()) : speakingReady(env)},{headers:privateHeaders});
+    const callAvailable=new URL(request.url).searchParams.get('preflight')==='1'
+      ? await canStartSpeaking(db,env,user.id,berlinDay()) : !!await readySpeakingLocale(db,env,user.id,id);
+    const owner=callAvailable ? await ownerCallState(db,env,user.id,request.headers.get('cookie')) : null;
+    return Response.json({subjectId:id,completedAt:null,assessmentAvailable:true,scenario,callAvailable,...(owner && {owner})},{headers:privateHeaders});
   } catch (error) {
     return apiFailure(error,'Chưa mở được chủ đề tự chọn.',privateHeaders);
   }

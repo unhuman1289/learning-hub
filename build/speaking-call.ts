@@ -2,7 +2,7 @@ import { callControl, newCallControl, type CallControl } from '../lib/speaking/c
 import { assessesRescheduling, speakingCallId, speakingConsentVersion, type SpeakingScenario } from '../lib/speaking/contracts.ts';
 import { addAudioWindow, captionFragments, emptySpeakingEvidence, evidenceAtCheckpoint, markSpeakingEvidence, readCaption, reflectedAudioWindow, speakingCheckpoint, type AudioWindow } from '../lib/speaking/evidence.ts';
 import { LiveCreateError, liveProvider, type LiveProvider } from '../lib/speaking/live.ts';
-import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, speakingQuota, type StoredCall } from '../lib/speaking/store.ts';
+import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, speakingAccess, type StoredCall } from '../lib/speaking/store.ts';
 
 type SealedEvidence={generation:number;at:number;checkpoint:ReturnType<typeof speakingCheckpoint>;playback:AudioWindow[]};
 type Event=Parameters<typeof callControl>[1];
@@ -286,7 +286,8 @@ export class SpeakingCallRoom {
 
   private async connect(call:StoredCall,offer:string,generation:number) {
     const db=this.env.DB!;
-    if (!speakingQuota(this.env)) return issue(503,'Cuộc gọi đang tạm tắt.');
+    // Re-read access for this call's own learner: the owner-only pilot admits nobody else.
+    if (!await speakingAccess(db,this.env,call.learner_id)) return issue(503,'Cuộc gọi đang tạm tắt.');
     if (call.consent_version!==speakingConsentVersion) return issue(403,'Cần đồng ý với thông báo quyền riêng tư hiện tại.');
     try { await resolveSpeakingNotebook(db,call.learner_id,call.subject_id); }
     catch { return issue(404,'Sổ này chưa có cuộc gọi.'); }
@@ -300,7 +301,7 @@ export class SpeakingCallRoom {
     const create=active.effects.find(effect=>effect.type==='create');
     if (!create) return issue(409,'Lượt gọi đã đổi hoặc đã hết giờ.');
     const remaining=call.deadline_at-this.now();
-    if (remaining<=0 || !speakingQuota(this.env)) {
+    if (remaining<=0 || !await speakingAccess(db,this.env,call.learner_id)) {
       await this.transition({type:'createFailed',generation:create.generation,uncertain:false});
       await this.syncStatus();
       return issue(409,'Lượt gọi đã hết giờ.');

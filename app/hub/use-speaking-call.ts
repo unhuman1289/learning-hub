@@ -5,6 +5,9 @@ import { apiJson } from "./api";
 import { speakingConsentVersion, speakingUnavailable } from "../../lib/speaking/contracts";
 import { captionLines, type AudioWindow, type readCaption } from "../../lib/speaking/evidence";
 
+const ownerStepUpCode="owner_step_up";
+const ownerConsent={microphone:true,retention:"openai-standard-30d"} as const;
+
 export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string};
 export type SpeakingResult={id:string;level:string;feedback:string;completedAssignment:number};
 type CallPhase="ready"|"connecting"|"active"|"network"|"ending"|"review"|"result";
@@ -25,7 +28,8 @@ function gatherOffer(peer:RTCPeerConnection) {
   });
 }
 
-export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
+/** `onStepUpNeeded` is set only on the owner-only pilot path; it then also sends that path's explicit consent. */
+export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStepUpNeeded?:()=>void) {
   const [phase,setPhase]=useState<CallPhase>("ready");
   const [error,setError]=useState("");
   const [session,setSession]=useState<CallSession|null>(null);
@@ -256,8 +260,15 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       : assignmentId ? "/api/speaking/"+assignmentId+"?preflight=1"
       : "/api/speaking/topic?subject="+subjectId+"&preflight=1";
     try {
-      const brief = preflightUrl ? await apiJson<{callAvailable:boolean}>(preflightUrl) : null;
+      const brief = preflightUrl ? await apiJson<{callAvailable:boolean;owner?:{steppedUp:boolean}}>(preflightUrl) : null;
       if (operation.current!==turn) return;
+      // Ask for the owner password again before the mic opens, never after.
+      if (!reconnect && brief?.callAvailable && brief.owner && !brief.owner.steppedUp) {
+        opening.current=false;
+        setPhase("ready");
+        onStepUpNeeded?.();
+        return;
+      }
       if (!brief?.callAvailable || document.hidden) {
         opening.current=false;
         setPhase(reconnect ? "network" : "ready");
@@ -367,7 +378,8 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
         const dispatched={turn,requestId};
         pendingStart.current=dispatched;
         try {
-          saved=await apiJson<CallSession>(callUrl,{method:"POST",json:{requestId,subjectId,assignmentId,consentVersion:speakingConsentVersion,offer}});
+          saved=await apiJson<CallSession>(callUrl,{method:"POST",json:{requestId,subjectId,assignmentId,consentVersion:speakingConsentVersion,
+            ...(onStepUpNeeded && {ownerConsent}),offer}});
         } finally {
           if (pendingStart.current===dispatched) pendingStart.current=null;
         }
@@ -412,6 +424,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null) {
       dispose();
       clearCaptions();
       setPhase(active.current ? "network" : "ready");
+      if ((cause as {code?:string}).code===ownerStepUpCode && onStepUpNeeded) {
+        // The server rejected the start before any provider session; the same request ID stays safe to retry.
+        onStepUpNeeded();
+        return;
+      }
       setError((cause as Error).message);
     }
   }

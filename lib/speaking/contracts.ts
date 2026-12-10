@@ -15,6 +15,8 @@ export const startSpeakingInput = z.strictObject({
   subjectId:z.string().regex(/^sub_[a-f0-9]{20}$/),
   assignmentId:z.string().regex(/^la_[a-f0-9]{20}$/).nullable(),
   consentVersion:z.literal(speakingConsentVersion),
+  // Required on the owner-only pilot path: separate, explicit mic and standard-retention consent for this start.
+  ownerConsent:z.strictObject({microphone:z.literal(true),retention:z.literal('openai-standard-30d')}).optional(),
   offer,
 });
 export type StartSpeakingInput = z.infer<typeof startSpeakingInput>;

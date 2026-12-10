@@ -8,7 +8,7 @@ import { readSpeakingAssignment } from '../../../../lib/lesson-v2/language-assig
 import { env } from 'cloudflare:workers';
 import { assessesRescheduling } from '../../../../lib/speaking/contracts';
 import { journeyCallDeferred } from '../../../../lib/lesson-v2/journey';
-import { canStartSpeaking,readySpeakingLocale } from '../../../../lib/speaking/store';
+import { canStartSpeaking,ownerCallState,readySpeakingLocale } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
 const notFound = () => Response.json({ error: 'Không tìm thấy bài Nói.' }, { status: 404, headers: privateHeaders });
@@ -30,7 +30,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       (await readySpeakingLocale(db,env,learner,subjectId))===scenario.locale &&
       !await journeyCallDeferred(db,learner,assignmentId) &&
       (new URL(req.url).searchParams.get('preflight')!=='1' || await canStartSpeaking(db,env,learner,day));
-    return Response.json({id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,callAvailable,assessmentAvailable:assessesRescheduling(scenario),scenario:{
+    const owner = callAvailable ? await ownerCallState(db,env,learner,req.headers.get('cookie')) : null;
+    return Response.json({id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,callAvailable,...(owner && {owner}),assessmentAvailable:assessesRescheduling(scenario),scenario:{
       locale:scenario.locale,title:scenario.title,situation:scenario.situation,learnerRole:scenario.learnerRole,
       partnerRole:scenario.partnerRole,goal:scenario.goal,maxSeconds:scenario.maxSeconds,
     }}, {headers:privateHeaders});

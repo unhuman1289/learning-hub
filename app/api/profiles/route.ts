@@ -12,6 +12,7 @@ import {
   signValue,
 } from '../../../lib/household';
 import { changeDeclarationContext } from '../../../lib/speaking/self-declaration-context';
+import { clearOwnerStepUp } from '../../../lib/speaking/owner';
 import { activeProfile, archiveProfile, checkManagePin, createProfile, listProfiles, setManagePin, updateProfileAvatar } from '../../../lib/profiles';
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -64,19 +65,20 @@ export async function POST(req: Request) {
           cookie(PROFILE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, id), 365 * 86400, secure),
           cookie(MANAGE_COOKIE, '', 0, secure),
           await formCookie(id),
+          clearOwnerStepUp(secure),
         );
       }
       case 'leave':
         return reply({ current: null }, cookie(PROFILE_COOKIE, '', 0, secure),
-          cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(null));
+          cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(null), clearOwnerStepUp(secure));
       case 'manage': {
         if (!(await checkManagePin(db, body.pin))) throw new ApiError(403, 'PIN chưa đúng.');
         const until = String(Math.floor(Date.now() / 1000) + MANAGE_HOURS * 3600);
-        return reply({ manage: true }, cookie(MANAGE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, until), MANAGE_HOURS * 3600, secure), await formCookie(null));
+        return reply({ manage: true }, cookie(MANAGE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, until), MANAGE_HOURS * 3600, secure), await formCookie(null), clearOwnerStepUp(secure));
       }
       case 'unmanage': {
         const current = await profileFromCookie(cookies, env.PROFILE_COOKIE_SECRET);
-        return reply({ manage: false }, cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(current));
+        return reply({ manage: false }, cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(current), clearOwnerStepUp(secure));
       }
       case 'create':
         if (!manage) throw new ApiError(403, 'Bật chế độ quản lý để thêm hồ sơ.');

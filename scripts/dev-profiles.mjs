@@ -181,7 +181,14 @@ if (testGoal) {
   if (!state.startsWith('.wrangler/e2e-')) throw new Error('Goal fixtures require isolated local state.');
   args.push('--var','GOAL_ASSIGNMENT_WRITER:'+JSON.stringify({fromDay:berlinDay(),learnerIds:client.learnerIds}));
 }
-if (testSpeaking) args.push(
+// Owner-only pilot fixture: the household path stays off and only demo-adult can step up with its local demo password.
+if (testSpeaking && process.env.E2E_SPEAKING_OWNER === '1') args.push(
+  '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture','--var','SPEAKING_ENABLED:false',
+  '--var','SPEAKING_OWNER_PILOT:true','--var','SPEAKING_OWNER_PROFILE_ID:demo-adult','--var','SPEAKING_OWNER_ACCOUNT_ID:demo-adult',
+  '--var','SPEAKING_OWNER_OPENAI_PROJECT:proj_SyntheticFixture01','--var','SPEAKING_OWNER_RETENTION:openai-standard-30d',
+  '--var','SPEAKING_OWNER_PER_DAY:3',
+);
+else if (testSpeaking) args.push(
   '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture',
   '--var','SPEAKING_ENABLED:true','--var','SPEAKING_PRIVACY_VERIFIED:true','--var','SPEAKING_ENDPOINT_ZDR_VERIFIED:true',
   '--var','SPEAKING_PER_LEARNER:4','--var','SPEAKING_PER_DAY:8',

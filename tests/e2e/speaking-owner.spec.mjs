@@ -1,0 +1,121 @@
+import {expect,test} from '@playwright/test';
+
+// Owner-only pilot on the real local Worker and D1. The Live provider is the synthetic fixture room
+// (scripts/dev-profiles.mjs, E2E_SPEAKING); microphone and peer are fakes. No audio, network call or real account.
+const assigned='la_99999999999999999999';
+const ownerBook='sub_88888888888888888888';
+const demoPassword='Demo-local-study-2026!';
+const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+const consent={microphone:true,retention:'openai-standard-30d'};
+
+async function fakePeer(page) {
+  await page.addInitScript(()=>{
+    window.__micRequests=0;
+    Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{
+      window.__micRequests++;
+      const track={enabled:true,stopped:false,stop(){this.stopped=true;}};
+      window.__fakeMic=track;
+      return {getTracks:()=>[track],getAudioTracks:()=>[track]};
+    }}});
+    HTMLMediaElement.prototype.play=async()=>{};
+    HTMLMediaElement.prototype.pause=()=>{};
+    window.AudioContext=class {
+      state='running';
+      createAnalyser(){return {fftSize:512,getByteTimeDomainData(samples){samples.fill(128);}};}
+      createMediaStreamSource(){return {connect(){}};}
+      async resume(){}
+      async close(){}
+    };
+    window.__peers=[];
+    window.RTCPeerConnection=class {
+      constructor(){window.__peers.push(this);}
+      iceGatheringState='complete';
+      connectionState='new';
+      createDataChannel(){return {};}
+      addTrack(){}
+      async createOffer(){return {type:'offer',sdp:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'};}
+      async setLocalDescription(description){this.localDescription=description;}
+      async setRemoteDescription(){this.ontrack?.({track:{kind:'audio'},streams:[new MediaStream()]});}
+      close(){this.closed=true;this.connectionState='closed';}
+    };
+    window.__link=state=>{const peer=window.__peers.at(-1);peer.connectionState=state;peer.onconnectionstatechange?.();};
+  });
+}
+
+test('the owner steps up with the Hub password, gives both consents and reaches a synthetic live call',async({page})=>{
+  await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
+  await fakePeer(page);
+  await page.goto('/');
+  await page.getByRole('button',{name:'Người học thử'}).click();
+  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await page.goto('/?noi='+assigned);
+  const password=page.getByLabel('Mật khẩu tài khoản',{exact:true});
+  await expect(password).toBeVisible();
+  await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
+  await password.fill('not the synthetic password');
+  await page.getByRole('button',{name:'Xác minh'}).click();
+  await expect(page.getByText('Mật khẩu chưa đúng.',{exact:true})).toBeVisible();
+  await password.fill(demoPassword);
+  await page.getByRole('button',{name:'Xác minh'}).click();
+  const start=page.getByRole('button',{name:'Bắt đầu gọi'});
+  await expect(start).toBeDisabled();
+  await page.getByRole('checkbox',{name:/bật mic cho cuộc gọi này/}).check();
+  await expect(start).toBeDisabled();
+  await page.getByRole('checkbox',{name:/không phải chế độ không lưu dữ liệu/}).check();
+  await expect(start).toBeEnabled();
+  expect(await page.evaluate(()=>window.__micRequests)).toBe(0);
+  const admitted=page.waitForRequest(request=>request.url().endsWith('/api/speaking/calls') && request.method()==='POST');
+  await start.click();
+  const body=(await admitted).postDataJSON();
+  expect(body.ownerConsent).toEqual(consent);
+  expect(body.subjectId).toBe(ownerBook);
+  await expect(page.locator('.speaking-state')).toHaveText('Đang kết nối…');
+  await page.evaluate(()=>window.__link('connected'));
+  await expect(page.locator('.speaking-state')).toHaveText('Đang nghe');
+  expect(await page.evaluate(()=>window.__micRequests)).toBe(1);
+  await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Lưu nhận xét'})).toBeVisible();
+  expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
+});
+
+test('everyone else fails closed, and a profile switch or lock ends the owner step-up',async({page,baseURL})=>{
+  await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
+  await page.goto('/');
+  const post=(path,data,origin=baseURL)=>page.request.post(path,{data,headers:{Origin:origin}});
+  const select=async id=>expect((await post('/api/profiles',{action:'select',id})).status()).toBe(200);
+  const stepUp=()=>post('/api/speaking/owner',{password:demoPassword});
+  const start=(extra={ownerConsent:consent})=>post('/api/speaking/calls',
+    {requestId:crypto.randomUUID(),subjectId:ownerBook,assignmentId:null,consentVersion:2,offer,...extra});
+  const briefing=async()=>(await (await page.request.get('/api/speaking/'+assigned)).json());
+
+  // Another adult with a valid password for their own account, and a child: same refusal as an unconfigured deploy.
+  for (const profile of ['demo-admin','demo-ech']) {
+    await select(profile);
+    expect((await stepUp()).status()).toBe(404);
+    expect((await start()).status()).toBe(503);
+  }
+
+  await select('demo-adult');
+  const withoutStepUp=await start();
+  expect(withoutStepUp.status()).toBe(403);
+  expect((await withoutStepUp.json()).code).toBe('owner_step_up');
+  expect((await briefing()).owner).toEqual({steppedUp:false});
+  expect((await post('/api/speaking/owner',{password:demoPassword},'https://elsewhere.example')).status()).toBe(403);
+  expect((await post('/api/speaking/owner',{password:demoPassword,extra:true})).status()).toBe(400);
+
+  expect((await stepUp()).status()).toBe(200);
+  expect((await briefing()).owner).toEqual({steppedUp:true});
+  expect((await start({})).status()).toBe(400);
+  expect((await start({ownerConsent:{microphone:true,retention:'zero-data-retention'}})).status()).toBe(400);
+
+  // Handing the device to someone who switches profiles, even back to the owner's profile, needs the password again.
+  await select('demo-admin');
+  await select('demo-adult');
+  expect((await briefing()).owner).toEqual({steppedUp:false});
+  expect((await start()).status()).toBe(403);
+
+  expect((await stepUp()).status()).toBe(200);
+  expect((await page.request.delete('/api/speaking/owner',{headers:{Origin:baseURL}})).status()).toBe(200);
+  expect((await briefing()).owner).toEqual({steppedUp:false});
+  expect((await start()).status()).toBe(403);
+});

@@ -8,8 +8,9 @@ import { readSpeakingAssignment } from '../lesson-v2/language-assignments.ts';
 import { localeForSpeaking, practiceTopic, speakingConsentVersion, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
 import { speakingDeadlineMs } from './control.ts';
+import { OWNER_RETENTION, OWNER_STEP_UP_CODE, ownerEligible, ownerPilot, ownerSteppedUp, type OwnerBindings } from './owner.ts';
 
-export type SpeakingBindings = {
+export type SpeakingBindings = OwnerBindings & {
   OPENAI_ENABLED?:string; OPENAI_API_KEY?:string; SPEAKING_ENABLED?:string;
   SPEAKING_PRIVACY_VERIFIED?:string; SPEAKING_ENDPOINT_ZDR_VERIFIED?:string;
   SPEAKING_PER_LEARNER?:string; SPEAKING_PER_DAY?:string;
@@ -35,6 +36,25 @@ export function speakingReady(env:SpeakingBindings) {
   return !!env.SPEAKING_ROOM && !!speakingQuota(env);
 }
 
+/**
+ * Who may use Speaking: everyone eligible on the household path, or, with that path off, only the configured
+ * owner profile while it is still an eligible adult (lib/speaking/owner.ts). `owner` calls need a fresh step-up to start.
+ */
+export async function speakingAccess(db:EvidenceDb,env:SpeakingBindings,learner:string):Promise<{quota:Quota;owner:boolean}|null> {
+  const household=speakingQuota(env);
+  if (household) return {quota:household,owner:false};
+  const pilot=ownerPilot(env);
+  if (!pilot || learner!==pilot.profile || !await ownerEligible(db,pilot,env)) return null;
+  return {quota:pilot.quota,owner:true};
+}
+
+/** Null unless this learner is on the owner-only path; then whether this browser holds a current step-up. */
+export async function ownerCallState(db:EvidenceDb,env:SpeakingBindings,learner:string,cookies:string|null) {
+  const pilot=ownerPilot(env);
+  if (!pilot || speakingQuota(env) || learner!==pilot.profile || !await ownerEligible(db,pilot,env)) return null;
+  return {steppedUp:await ownerSteppedUp(cookies,env.PROFILE_COOKIE_SECRET,pilot,learner)};
+}
+
 const eligibleNotebookSql = (includePaused = false) => `SELECT ${notebookLanguageSql('s')} AS target_language FROM subjects s JOIN user u ON u.id=s.learner_id
   WHERE s.id=? AND s.learner_id=? AND s.status IN ('active'${includePaused ? ",'paused'" : ''})
     AND s.sensitivity='normal' AND s.system_kind IS NOT 'explore' AND u.status='active'`;
@@ -48,7 +68,7 @@ export async function resolveSpeakingNotebook(db:EvidenceDb,learner:string,subje
 }
 
 export async function readySpeakingLocale(db:EvidenceDb,env:SpeakingBindings,learner:string,subjectId:string) {
-  if (!speakingReady(env)) return null;
+  if (!env.SPEAKING_ROOM || !await speakingAccess(db,env,learner)) return null;
   try { return (await resolveSpeakingNotebook(db,learner,subjectId)).locale; }
   catch (error) {
     if (error instanceof ApiError && error.status===404) return null;
@@ -71,7 +91,7 @@ export function findExpiredOpenCall(db:EvidenceDb,learner:string,now:number) {
 }
 
 export async function canStartSpeaking(db:EvidenceDb,env:SpeakingBindings,learner:string,day:string) {
-  const quota=speakingQuota(env);
+  const quota=(await speakingAccess(db,env,learner))?.quota;
   if (!quota || !env.SPEAKING_ROOM || await findPendingSpeakingCall(db,learner)) return false;
   const usage=await db.prepare(`SELECT count(*) AS total,count(*) FILTER(WHERE learner_id=?) AS owner
     FROM speaking_calls WHERE learning_day=?`).bind(learner,day).first<Quota>();
@@ -85,10 +105,17 @@ export async function canReconnectSpeaking(db:EvidenceDb,env:SpeakingBindings,ca
     && (!call.assignment_id || !await journeyCallDeferred(db,call.learner_id,call.assignment_id));
 }
 
-export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learner:string,input:StartSpeakingInput,now:number) {
-  const quota=speakingQuota(env);
-  if (!quota) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
+export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learner:string,input:StartSpeakingInput,now:number,
+  owner:{steppedUp:boolean}={steppedUp:false}) {
+  const access=await speakingAccess(db,env,learner);
+  if (!access) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
+  const {quota}=access;
   if (input.consentVersion!==speakingConsentVersion) throw new ApiError(400,'Cần đồng ý với thông báo quyền riêng tư hiện tại.');
+  if (access.owner) {
+    if (!owner.steppedUp) throw new ApiError(403,'Hãy nhập lại mật khẩu tài khoản để mở cuộc gọi.',OWNER_STEP_UP_CODE);
+    if (input.ownerConsent?.microphone!==true || input.ownerConsent.retention!==OWNER_RETENTION)
+      throw new ApiError(400,'Cần đồng ý bật mic và với thời hạn lưu giữ của OpenAI.');
+  }
   const notebook=await resolveSpeakingNotebook(db,learner,input.subjectId);
   const requestHash=await sha256Hex(JSON.stringify([input.subjectId,input.assignmentId,input.consentVersion]));
   const findReplay=async()=>{

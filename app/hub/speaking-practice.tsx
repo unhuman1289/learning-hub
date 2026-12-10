@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { lockOwnerStepUp, OwnerStepUp } from "./speaking-owner-step-up";
 import { MonthlyBotAvatar } from "./monthly-bot-avatar";
 import { SketchIcon } from "./sketch-icons";
 import { buttonClass } from "./ui";
@@ -21,11 +22,15 @@ async function readPrevious(options?: Parameters<typeof apiJson>[1]) {
 }
 const monthFormat=new Intl.DateTimeFormat("en",{timeZone:"Europe/Berlin",month:"numeric"});
 
-export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,role,language}:{
-  subjectId:string;assignmentId:string|null;assessmentAvailable:boolean;role:string;language:string;
+export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,role,language,owner}:{
+  subjectId:string;assignmentId:string|null;assessmentAvailable:boolean;role:string;language:string;owner?:{steppedUp:boolean};
 }) {
-  const {ui:call,audio,remoteLevel}=useSpeakingCall(subjectId,assignmentId);
+  const [steppedUp,setSteppedUp]=useState(owner?.steppedUp===true);
+  const needStepUp=useCallback(()=>setSteppedUp(false),[]);
+  const {ui:call,audio,remoteLevel}=useSpeakingCall(subjectId,assignmentId,owner ? needStepUp : undefined);
   const [consent,setConsent]=useState(false);
+  const [retention,setRetention]=useState(false);
+  const [lockError,setLockError]=useState("");
   const [answer,setAnswer]=useState<string|null>(null);
   const [previous,setPrevious]=useState<PreviousCall>();
   const [checking,setChecking]=useState(false);
@@ -62,11 +67,21 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
   },[inCall]);
   return <section aria-label="Gọi Bột" className="mt-4 border-t border-rule pt-4">
     <audio ref={audio} autoPlay playsInline aria-hidden="true" />
-    {call.phase==="ready" && <div className="space-y-3">
-      <label className="flex min-h-11 items-start gap-3 leading-6">
+    {call.phase==="ready" && owner && !steppedUp && <OwnerStepUp onDone={()=>{setSteppedUp(true);setConsent(false);setRetention(false);}} />}
+    {call.phase==="ready" && (!owner || steppedUp) && <div className="space-y-3">
+      {owner ? <>
+        <label className="flex min-h-11 items-start gap-3 leading-6">
+          <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={event=>setConsent(event.target.checked)} />
+          <span>Tôi đồng ý bật mic cho cuộc gọi này và gửi giọng nói tới OpenAI. Bột là giọng AI. Chỉ luyện hội thoại giả định; không nói thông tin riêng tư hoặc dữ liệu bệnh nhân.</span>
+        </label>
+        <label className="flex min-h-11 items-start gap-3 leading-6">
+          <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={retention} onChange={event=>setRetention(event.target.checked)} />
+          <span>Tôi hiểu OpenAI dùng chế độ lưu giữ mặc định: nhật ký giám sát lạm dụng có thể giữ nội dung tối đa 30 ngày, lâu hơn nếu pháp luật yêu cầu. Đây không phải chế độ không lưu dữ liệu (ZDR). Phòng học không ghi âm và không lưu bản chép lời; chỉ lưu nhận xét ngắn.</span>
+        </label>
+      </> : <label className="flex min-h-11 items-start gap-3 leading-6">
         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={event=>setConsent(event.target.checked)} />
         <span>Tôi đồng ý bật mic và gửi âm thanh tới OpenAI. Bột là giọng AI. Theo chính sách lưu giữ mặc định, OpenAI có thể giữ nội dung trong nhật ký an toàn tối đa 30 ngày. Chỉ luyện hội thoại giả định; không nói thông tin riêng tư hoặc dữ liệu bệnh nhân. Phòng học lưu nhận xét, không ghi âm hay lưu toàn bộ bản chép lời.</span>
-      </label>
+      </label>}
       {checking || (!previous && !previousError) ? <p role="status">Đang kiểm tra cuộc gọi cũ…</p>
         : previousError ? <div className="space-y-2">
           <p role="alert">{previousError}</p>
@@ -77,12 +92,18 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
             onClick={()=>void checkPrevious(previous.canClose===true)}>{previous.canClose ? "Kết thúc cuộc gọi cũ" : "Kiểm tra lại"}</button>
         </div> : null}
       {!previous?.pending && <button type="button" className={buttonClass("primary","lh-cta")}
-        disabled={!consent || checking || !!previousError || previous?.pending!==false}
+        disabled={!consent || (!!owner && !retention) || checking || !!previousError || previous?.pending!==false}
         onClick={()=>{
-          if (!consent || checking || previousError || previous?.pending!==false || document.hidden) return;
+          if (!consent || (owner && !retention) || checking || previousError || previous?.pending!==false || document.hidden) return;
           setPrevious(undefined);
           void call.connect();
         }}>Bắt đầu gọi</button>}
+      {owner && <button type="button" className="lh-text-button min-h-11" onClick={()=>{
+        setLockError("");
+        // Show it locked only after the server has removed this browser's step-up.
+        void lockOwnerStepUp().then(()=>setSteppedUp(false)).catch(()=>setLockError("Chưa khóa được. Hãy thử lại."));
+      }}>Khóa lại</button>}
+      {lockError && <p role="alert" className="text-brick">{lockError}</p>}
     </div>}
     {inCall && <dialog ref={callScreen} className="speaking-screen" aria-labelledby="speaking-live-heading" onCancel={event=>event.preventDefault()}>
       <div className="speaking-frame">

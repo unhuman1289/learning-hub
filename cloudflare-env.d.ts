@@ -23,6 +23,13 @@ declare namespace Cloudflare {
     SPEAKING_PER_LEARNER?: string;
     SPEAKING_PER_DAY?: string;
     SPEAKING_ROOM?: DurableObjectNamespace;
+    /** Owner-only Speaking pilot (docs/ops/SPEAKING-OWNER-PILOT.md); independent of SPEAKING_ENABLED. */
+    SPEAKING_OWNER_PILOT?: string;
+    SPEAKING_OWNER_PROFILE_ID?: string;
+    SPEAKING_OWNER_ACCOUNT_ID?: string;
+    SPEAKING_OWNER_OPENAI_PROJECT?: string;
+    SPEAKING_OWNER_RETENTION?: string;
+    SPEAKING_OWNER_PER_DAY?: string;
     OPENAI_SPEECH_MAX_PER_JOB?: string;
     OPENAI_REALTIME_TTS_SUBJECT_IDS?: string;
     HOUSEHOLD_LIMITER?: RateLimit;

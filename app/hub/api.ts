@@ -13,8 +13,9 @@ export async function apiJson<T>(url: string, init?: RequestInit & { json?: unkn
   } catch {
     throw new Error("Mất kết nối. Chưa lưu gì; thử lại khi có mạng.");
   }
-  const body = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
-  if (!response.ok || !body) throw new Error(body?.error || "Chưa xác nhận được với máy chủ.");
+  const body = (await response.json().catch(() => null)) as (T & { error?: string; code?: string }) | null;
+  if (!response.ok || !body)
+    throw Object.assign(new Error(body?.error || "Chưa xác nhận được với máy chủ."), { code: typeof body?.code === "string" ? body.code : undefined });
   return body;
 }
 

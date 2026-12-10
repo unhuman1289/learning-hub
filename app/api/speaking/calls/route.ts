@@ -4,7 +4,8 @@ import { getHubUser } from '../../../../lib/auth/session';
 import { ApiError, apiFailure } from '../../../../lib/api-error';
 import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { startSpeakingInput } from '../../../../lib/speaking/contracts';
-import { admitSpeakingCall, findExpiredOpenCall, resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
+import { admitSpeakingCall, findExpiredOpenCall, ownerCallState, resolveSpeakingNotebook, speakingAccess } from '../../../../lib/speaking/store';
+import { OWNER_STEP_UP_CODE } from '../../../../lib/speaking/owner';
 import { listSpeakingResults } from '../../../../lib/speaking/results';
 import { parseSpeakingRequest, speakRoom } from '../../../../lib/speaking/http';
 
@@ -30,7 +31,10 @@ export async function POST(request:Request) {
     const user=await getHubUser(db);
     if (!user) return signIn();
     const input=await parseSpeakingRequest(request,startSpeakingInput);
-    if (!speakingReady(env)) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
+    if (!env.SPEAKING_ROOM || !await speakingAccess(db,env,user.id)) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
+    // Owner-only pilot: this browser must hold a fresh Hub-password step-up for this exact profile.
+    const owner=await ownerCallState(db,env,user.id,request.headers.get('cookie'));
+    if (owner && !owner.steppedUp) throw new ApiError(403,'Hãy nhập lại mật khẩu tài khoản để mở cuộc gọi.',OWNER_STEP_UP_CODE);
     const now=Date.now();
     const expired=await findExpiredOpenCall(db,user.id,now);
     if (expired) {
@@ -39,7 +43,7 @@ export async function POST(request:Request) {
       const state=await speakRoom(user.id,expired.id,'status');
       if (!state.ok) return state;
     }
-    const {call,created}=await admitSpeakingCall(db,env,user.id,input,now);
+    const {call,created}=await admitSpeakingCall(db,env,user.id,input,now,{steppedUp:owner?.steppedUp===true});
     if (!created) {
       const state=await speakRoom(user.id,call.id,'status');
       if (!state.ok || (await state.clone().json() as {generation?:number}).generation!==0 || call.status!=='open') return state;
