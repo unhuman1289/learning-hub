@@ -183,6 +183,12 @@ async function verifyPair(
   return Object.freeze({ entry, pin, f, m, durationMs: Math.max(f.row.duration_ms, m.row.duration_ms) });
 }
 
+/** Pure config check, without storage reads: is any reviewed bank entry for the locale configured? */
+export function goalListenManifestCovers(bindings: GoalListenAssetBindings, locale: string): boolean {
+  const manifest = parseManifest(bindings.GOAL_LISTEN_AUDIO_MANIFEST);
+  return !!manifest && goalListenBank.some(item => item.audio.lang === locale && manifest.entries.has(item.id));
+}
+
 /** Call with the already eligible locale and server bindings. Checks one configured bank entry.
  * Missing or invalid data returns null. Storage exceptions propagate so callers can retry the same job.
  */

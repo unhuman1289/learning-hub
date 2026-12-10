@@ -1,16 +1,28 @@
-import { ApiError } from '../api-error.ts';
 import { skillIdForKey } from '../hash.ts';
 import { notebookLanguageSql } from './intent.ts';
 import type { Db } from './service.ts';
 
-const curriculum = {
-  key: 'de-listening-comprehension',
-  name: 'Nghe hiểu tiếng Đức',
-  description: 'Xác định ý chính, ý định của người nói và chi tiết quan trọng khi nghe tiếng Đức trong tình huống quen thuộc.',
+/**
+ * Owner-authored listening competencies, keyed by the notebook's declared language.
+ * This is skill availability only: seeding grants no provider, audio or profile authority.
+ */
+const seeded = {
+  'de-DE': {
+    key: 'de-listening-comprehension',
+    name: 'Nghe hiểu tiếng Đức',
+    description: 'Xác định ý chính, ý định của người nói và chi tiết quan trọng khi nghe tiếng Đức trong tình huống quen thuộc.',
+  },
 } as const;
 
-export type ListeningCompetencyState = 'available' | 'added' | 'busy' | 'conflict' | 'full' | null;
-type Scope = { revision: number; busy: number; skill_count: number };
+export type SeededListeningCompetency = (typeof seeded)[keyof typeof seeded];
+
+export function seededListeningCompetency(locale: string | null | undefined): SeededListeningCompetency | null {
+  return locale && Object.hasOwn(seeded, locale) ? seeded[locale as keyof typeof seeded] : null;
+}
+
+export type ListeningSeedState = 'added' | 'present' | 'unsupported' | 'busy' | 'conflict' | 'full' | 'history' | 'changed';
+type SeedJob = { id: string; learner_id: string; subject_id: string | null };
+type Scope = { revision: number; locale: string; busy: number; skill_count: number };
 
 const localeSql = notebookLanguageSql('s');
 const eligibleSubject = `
@@ -18,15 +30,19 @@ const eligibleSubject = `
   JOIN learner_settings ls ON ls.user_id=u.id
   LEFT JOIN ai_subject_controls c ON c.subject_id=s.id
 `;
+// Protected profiles, strict-source books and books with speech off are never seeded.
 const eligibility = `WHERE s.id=? AND s.learner_id=? AND u.status='active' AND ls.role='adult'
     AND NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=s.learner_id)
     AND s.status='active' AND s.system_kind IS NULL AND s.sensitivity='normal'
     AND s.source_scope_review_pending=0 AND coalesce(s.source_scope,'supplemental')='supplemental'
-    AND coalesce(c.tts_enabled,1)=1 AND ${localeSql}='de-DE'`;
+    AND coalesce(c.tts_enabled,1)=1 AND ${localeSql} IN (${Object.keys(seeded).map(locale => `'${locale}'`).join(',')})`;
 
-// A pending notebook or shelf-wide plan may already depend on the subject revision.
-const pendingPlan = `EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=s.learner_id
-  AND (j.subject_id=s.id OR j.subject_id IS NULL) AND j.kind='plan' AND j.status IN ('queued','leased'))`;
+// Only the triggering daily job may be pending, and it must not be leased yet: a leased
+// snapshot or another pending plan may already depend on the subject revision.
+const busy = `(NOT EXISTS(SELECT 1 FROM ai_jobs own WHERE own.id=? AND own.learner_id=s.learner_id AND own.subject_id=s.id
+    AND own.kind='plan' AND own.purpose='daily' AND own.status='queued')
+  OR EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=s.learner_id AND (j.subject_id=s.id OR j.subject_id IS NULL)
+    AND j.kind='plan' AND j.status IN ('queued','leased') AND j.id<>?))`;
 
 // The context includes active, planned and retired skills.
 const skillCount = '(SELECT count(*) FROM skills sk WHERE sk.subject_id=s.id)';
@@ -50,38 +66,42 @@ const historicalSkillReference = `
   OR EXISTS(SELECT 1 FROM skills sk JOIN json_each(sk.prerequisites) ref
     WHERE sk.subject_id=s.id AND ${matchesSkill})`;
 
-async function readCompetency(db: Db, actor: string, subjectId: string) {
-  const subject = await db.prepare(`SELECT s.revision,${pendingPlan} AS busy,${skillCount} AS skill_count ${eligibleSubject} ${eligibility}`)
-    .bind(subjectId, actor).first<Scope>();
-  if (!subject) return null;
-  const id = await skillIdForKey(subjectId, curriculum.key);
-  const existing = await db.prepare(`SELECT id,learner_id,name,description,status,origin,prerequisites
-    FROM skills WHERE subject_id=? AND key=?`).bind(subjectId, curriculum.key).first<{
-    id: string; learner_id: string; name: string; description: string; status: string; origin: string; prerequisites: string;
-  }>();
-  const exact = existing?.id === id && existing.learner_id === actor && existing.name === curriculum.name &&
-    existing.description === curriculum.description && existing.status === 'active' && existing.origin === 'user' &&
-    existing.prerequisites === '[]';
-  const state: NonNullable<ListeningCompetencyState> = exact ? 'added'
-    : existing ? 'conflict' : subject.skill_count >= 120 ? 'full' : subject.busy ? 'busy' : 'available';
-  return { ...subject, id, state };
+/** The exact seeded row: any edit, retirement or move makes it a different skill. */
+export const exactSeededSkillSql = (alias: string) => `${alias}.id=? AND ${alias}.key=? AND ${alias}.name=? AND ${alias}.description=?
+  AND ${alias}.status='active' AND ${alias}.origin='user' AND ${alias}.prerequisites='[]'`;
+
+export async function exactSeededSkillArgs(subjectId: string, competency: SeededListeningCompetency) {
+  return [await skillIdForKey(subjectId, competency.key), competency.key, competency.name, competency.description];
 }
 
-export async function listeningCompetencyState(db: Db, actor: string, subjectId: string): Promise<ListeningCompetencyState> {
-  return (await readCompetency(db, actor, subjectId))?.state ?? null;
+async function readSeed(db: Db, job: SeedJob & { subject_id: string }) {
+  const subject = await db.prepare(`SELECT s.revision,${localeSql} AS locale,${busy} AS busy,${skillCount} AS skill_count
+    ${eligibleSubject} ${eligibility}`).bind(job.id, job.id, job.subject_id, job.learner_id).first<Scope>();
+  const competency = seededListeningCompetency(subject?.locale);
+  if (!subject || !competency) return null;
+  const id = await skillIdForKey(job.subject_id, competency.key);
+  const existing = await db.prepare(`SELECT id FROM skills sk WHERE sk.subject_id=? AND sk.learner_id=? AND ${exactSeededSkillSql('sk')}`)
+    .bind(job.subject_id, job.learner_id, id, competency.key, competency.name, competency.description).first<{ id: string }>();
+  const taken = existing ? null : await db.prepare('SELECT 1 FROM skills WHERE subject_id=? AND (key=? OR id=?)')
+    .bind(job.subject_id, competency.key, id).first();
+  const state: ListeningSeedState | 'available' = existing ? 'present' : taken ? 'conflict' : subject.skill_count >= 120 ? 'full' : subject.busy ? 'busy' : 'available';
+  return { ...subject, id, competency, state };
 }
 
 type MutationDb = Db & { batch(statements: ReturnType<Db['prepare']>[]): Promise<{ meta: { changes?: number } }[]> };
 
-export async function addListeningCompetency(db: MutationDb, actor: string, subjectId: string, revision: number, now = new Date()) {
-  const current = await readCompetency(db, actor, subjectId);
-  if (!current) throw new ApiError(404, 'Sổ này chưa hỗ trợ thêm kỹ năng Nghe hiểu.');
-  if (current.state === 'added') return { skillId: current.id };
-  if (current.state === 'conflict') throw new ApiError(409, 'Sổ đã có một kỹ năng khác dùng cho mục tiêu Nghe hiểu.');
-  if (current.revision !== revision) throw new ApiError(409, 'Sổ vừa thay đổi. Tải lại rồi thử lại.');
-  if (current.state === 'busy') throw new ApiError(409, 'Sổ đang chuẩn bị bài mới. Thêm kỹ năng sau khi bài sẵn sàng.');
-  if (current.state === 'full') throw new ApiError(409, 'Sổ đã đạt giới hạn 120 kỹ năng.');
-  const { id } = current;
+/**
+ * Server-side, idempotent seeding for one queued daily job. The caller decides authorization;
+ * this rechecks every profile and notebook safeguard inside the atomic insert and never
+ * edits, retires or replaces an existing skill, lesson, answer or grade.
+ */
+export async function seedListeningCompetency(db: MutationDb, job: SeedJob, now = new Date()): Promise<ListeningSeedState> {
+  if (!job.subject_id) return 'unsupported';
+  const scoped = { ...job, subject_id: job.subject_id };
+  const current = await readSeed(db, scoped);
+  if (!current) return 'unsupported';
+  if (current.state !== 'available') return current.state;
+  const { id, competency, revision } = current;
   const stamp = now.toISOString();
   const [insert] = await db.batch([
     db.prepare(`WITH candidate(id,key) AS (VALUES (?,?))
@@ -89,18 +109,18 @@ export async function addListeningCompetency(db: MutationDb, actor: string, subj
       SELECT candidate.id,s.id,s.learner_id,candidate.key,?,?,
         min(120,coalesce((SELECT max(sk.path_order) FROM skills sk WHERE sk.subject_id=s.id),0)+1),
         '[]','active','user',?,? ${eligibleSubject} CROSS JOIN candidate ${eligibility}
-      AND s.revision=? AND ${skillCount}<120 AND NOT ${pendingPlan} AND NOT (${historicalSkillReference})
+      AND ${localeSql}=? AND s.revision=? AND ${skillCount}<120 AND NOT ${busy} AND NOT (${historicalSkillReference})
       ON CONFLICT(subject_id,key) DO NOTHING`)
-      .bind(id, curriculum.key, curriculum.name, curriculum.description, stamp, stamp, subjectId, actor, revision),
+      .bind(id, competency.key, competency.name, competency.description, stamp, stamp,
+        scoped.subject_id, scoped.learner_id, current.locale, revision, job.id, job.id),
     db.prepare(`UPDATE subjects SET revision=revision+1,updated_at=?
-      WHERE id=? AND learner_id=? AND revision=? AND changes()=1`).bind(stamp, subjectId, actor, revision),
+      WHERE id=? AND learner_id=? AND revision=? AND changes()=1`).bind(stamp, scoped.subject_id, scoped.learner_id, revision),
   ]);
-  if (insert.meta.changes === 1) return { skillId: id };
+  if (insert.meta.changes === 1) return 'added';
 
-  // Another tab may have added the same competency while this request was in flight.
-  const latest = await readCompetency(db, actor, subjectId);
-  if (latest?.state === 'added' && latest.id === id) return { skillId: id };
-  if (latest?.state === 'available' && latest.revision === revision)
-    throw new ApiError(409, 'Lịch sử sổ đã dùng mã kỹ năng Nghe hiểu này.');
-  throw new ApiError(409, 'Sổ vừa thay đổi. Tải lại rồi thử lại.');
+  // Another worker may have seeded the same competency while this one was in flight.
+  const latest = await readSeed(db, scoped);
+  if (latest?.state === 'present') return 'present';
+  if (latest?.state === 'available' && latest.revision === revision) return 'history';
+  return !latest || latest.state === 'available' ? 'changed' : latest.state;
 }

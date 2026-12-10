@@ -171,35 +171,16 @@ test('settings keep the CAS revision when a newer GET beats an older acknowledge
   assert.equal(ui.level().props.value,'Level A');
 });
 
-test('notebook settings show the listening action only on the owner shelf and confirm the POST', async t => {
-  const subject = {id:'sub_00000000000000000001', title:'Deutsch', status:'active', revision:4};
-  let requests = 0;
-  let refreshes = 0;
-  let confirm;
-  const response = new Promise(resolve => { confirm = resolve; });
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
-    requests++;
-    assert.equal(url, '/api/subjects/' + subject.id + '/listening-competency');
-    assert.equal(init.method, 'POST');
-    assert.deepEqual(JSON.parse(init.body), {revision:4});
-    return response;
-  });
-  const control = (learner, state) => elements(SubjectSettings({
-    subject, shelf:{learner}, listeningCompetency:state, onRefresh:async () => { refreshes++; },
-  })).find(node => node.type.name === 'ListeningCompetency');
-  assert.equal(control('other-owner', 'available'), undefined);
-  assert.equal(control(null, null), undefined);
-  const component = control(null, 'available');
-  const instance = {values:[]};
-  const tree = () => elements(render(instance, () => component.type(component.props)));
-  const button = () => tree().find(node => node.type === 'button');
-  assert.equal(button().props.children, 'Thêm kỹ năng Nghe hiểu');
-  button().props.onClick();
-  assert.equal(button().props.disabled, true);
-  assert.equal(tree().some(node => node.props.role === 'status'), false);
-  confirm(Response.json({skillId:'sk_fixture'}));
-  await flush();
-  assert.equal(tree().find(node => node.props.role === 'status').props.children, 'Đã thêm kỹ năng Nghe hiểu.');
-  assert.equal(requests, 1);
-  assert.equal(refreshes, 1);
+test('notebook settings have no listening knob, even for a cached response from the button candidate', async t => {
+  const subject = {id:'sub_00000000000000000001', title:'Deutsch', status:'active', revision:4, goal:'Học tiếng Đức'};
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('opening settings must not write'));
+  for (const learner of [null, 'other-owner']) {
+    const tree = elements(SubjectSettings({
+      subject, shelf:{learner}, canEdit:true, canDelete:true, canManage:false,
+      listeningCompetency:'available', onSaved(){}, onRefresh:async () => {}, onClose(){}, onDeleted(){},
+    }));
+    assert.deepEqual(tree.filter(node => typeof node.type === 'function').map(node => node.type.name).sort(),
+      ['DeleteNotebook', 'NotebookSettings', 'SubjectForm']);
+    assert.ok(tree.every(node => !('listeningCompetency' in node.props) && !/Nghe hiểu/.test(JSON.stringify(node.props.children ?? ''))));
+  }
 });

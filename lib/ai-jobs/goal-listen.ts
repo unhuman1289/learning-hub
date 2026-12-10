@@ -1,22 +1,22 @@
-import { dailyListeningAuthorityArgs, dailyListeningAuthoritySql, dailyListeningItemBound, dailyListeningPin, verifiedDailyListeningPin, type DailyListeningBindings } from './daily-listen-authority.ts';
+import { dailyListeningAuthorityArgs, dailyListeningAuthoritySql, dailyListeningItemBound, dailyListeningPin, defaultDailyListeningScope, verifiedDailyListeningPin, type DailyListeningBindings } from './daily-listen-authority.ts';
 import { activeFixedListeningSkillSql, fixedGoalListenRequest, fixedListeningSkillArgs, fixedListeningSkillDigest, fixedMandarinSkillPin, verifiedFixedMandarinSkill, type FixedGoalListenBindings } from './fixed-goal-listen.ts';
 import { goalListenAllowlisted, goalListenCapability, goalListenIssuance, resolveGoalListenLocale, validateGoalListenPlacement } from '../audio/goal-listen-policy.ts';
-import { resolveGoalListenAssets, selectGoalListenAssets, type GoalListenAssetBindings, type VerifiedGoalListenAssets } from '../audio/goal-listen-assets.ts';
+import { goalListenManifestCovers, resolveGoalListenAssets, selectGoalListenAssets, type GoalListenAssetBindings, type VerifiedGoalListenAssets } from '../audio/goal-listen-assets.ts';
 import type { LessonAudio } from '../audio/lesson.ts';
 import type { LessonPackage } from '../contracts/lesson-package-v3.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../automation/privacy.ts';
 import { planContext, type PlanContext } from '../contracts/ai-common.ts';
 import { goalAssignmentCapability, goalAssignmentMetadata, goalListenEntry, type GoalListenSnapshot, type VerifiedGoalListenGrant } from '../contracts/goal-assignment.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
+import { notebookLanguageSql } from '../subjects/intent.ts';
 import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { contextHash, type Job } from './context/common.ts';
 import { supplementalGoalAudioSql } from './source-authority.ts';
+import { seedListeningCompetency, seededListeningCompetency, type ListeningSeedState } from '../subjects/listening-competency.ts';
 
 export type GoalListenBindings = GoalListenAssetBindings & FixedGoalListenBindings & DailyListeningBindings & {
   OPENAI_ENABLED?: string;
   OPENAI_API_KEY?: string;
-  OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
-  OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
 };
 
 type SubjectFacts = {
@@ -55,6 +55,24 @@ async function readGoalListenEligibility(db: EvidenceDb, job: Job, env?: GoalLis
     bookPins: env.OPENAI_GOAL_LISTEN_BOOK_PINS, dailyPin:await verifiedDailyListeningPin(db,env,job),
   }, code => console.info(JSON.stringify({ component: 'goal-listen', code })));
   return capability ? { capability, row, subjectId: job.subject_id } : null;
+}
+
+/**
+ * Before a queued daily Goal job is leased, seed the owner-authored listening competency for an
+ * exactly authorized, supported book. Authorization stays in config; seeding adds only the skill.
+ */
+export async function seedDefaultGoalListening(db: EvidenceDb, job: Job, env: GoalListenBindings, now = new Date()):
+  Promise<ListeningSeedState | 'not_authorized'> {
+  if (job.status !== 'queued' || job.kind !== 'plan' || job.purpose !== 'daily' || job.assignment_protocol !== 1 ||
+      job.language_plan === 1 || !job.subject_id || !job.dedupe_key || job.dedupe_key.endsWith(':r1') ||
+      env.OPENAI_ENABLED !== 'true' || !env.OPENAI_API_KEY || !env.UPLOADS ||
+      !defaultDailyListeningScope(env, job, '')) return 'not_authorized';
+  const row = await db.prepare(`SELECT s.goal,${notebookLanguageSql('s')} AS locale FROM subjects s WHERE s.id=? AND s.learner_id=?`)
+    .bind(job.subject_id, job.learner_id).first<{ goal: string; locale: string | null }>();
+  const competency = seededListeningCompetency(row?.locale);
+  if (!row || !defaultDailyListeningScope(env, job, row.goal)) return 'not_authorized';
+  if (!competency || !row.locale || !goalListenManifestCovers(env, row.locale)) return 'unsupported';
+  return seedListeningCompetency(db as Parameters<typeof seedListeningCompetency>[0], job, now);
 }
 
 export async function issueGoalListen(db: EvidenceDb, job: Job, env: GoalListenBindings): Promise<VerifiedGoalListenGrant | undefined> {
@@ -237,7 +255,12 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
 export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalListenBindings) {
   if (!proof) return { sql: '1=1', bindings: [] };
   const { witness, fixedSkill } = proof;
-  const daily=dailyListeningPin(env?.OPENAI_GOAL_LISTEN_DAILY_PINS,job,env?.OPENAI_GOAL_LISTEN_BOOK_PINS);
+  const explicit=dailyListeningPin(env?.OPENAI_GOAL_LISTEN_DAILY_PINS,job,env?.OPENAI_GOAL_LISTEN_BOOK_PINS);
+  // A default grant stays bound to its sealed basis; SQL below rechecks the epoch and exact row.
+  const daily=explicit!==undefined || !proof.daily || !env || !job.subject_id ? explicit :
+    defaultDailyListeningScope(env,job,proof.goal) && proof.daily.skillKey===seededListeningCompetency(proof.reference.locale)?.key
+      ? { learnerId:job.learner_id, subjectId:job.subject_id, locale:proof.reference.locale, goalHash:proof.goalHash, basis:proof.daily }
+      : undefined;
   const scopeCurrent=daily===undefined && !proof.daily ? resolveGoalListenLocale(env?.OPENAI_GOAL_LISTEN_BOOK_PINS, {
       learnerId:job.learner_id,subjectId:job.subject_id ?? '',goal:proof.goal,revision:proof.revision,goalHash:proof.goalHash,
     })===proof.reference.locale : daily && daily.goalHash===proof.goalHash && daily.locale===proof.reference.locale &&

@@ -7,7 +7,6 @@ import type { readLanguageDayPlan } from "../../../lib/ai-jobs/request-language-
 import type { NotebookLessonRow } from "../../../lib/lesson-v2/notebook-list";
 import type { SubjectView } from "../../../lib/subjects/service";
 import type { listRequests } from "../../../lib/requests/service";
-import type { ListeningCompetencyState } from "../../../lib/subjects/listening-competency";
 import { apiJson } from "../api";
 import { useLiveRefresh } from "../use-live-refresh";
 
@@ -24,7 +23,6 @@ type BookData = {
   languagePlan: Awaited<ReturnType<typeof readLanguageDayPlan>>;
   assignmentPlan?: Plan | null;
   goalWriter?: boolean;
-  listeningCompetency?: ListeningCompetencyState;
   canRequestDaily: boolean; dailyRequestBlocked: boolean; archiveRevision: string; learningDay: string; nextCutoff: string;
 };
 

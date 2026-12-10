@@ -21,7 +21,6 @@ import { resolveLearner } from '../../../../lib/access';
 import { parseSubjectPatch } from '../../../../lib/subjects/policy';
 import { usesAdaptivePlan } from '../../../../lib/subjects/sql';
 import { getSubject, subjectWithRoadmap, toView, updateSubject } from '../../../../lib/subjects/service';
-import { listeningCompetencyState } from '../../../../lib/subjects/listening-competency';
 import { resolveSpeakingNotebook, speakingReady } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
@@ -53,7 +52,7 @@ export async function GET(req: Request, context: Context) {
       const speaking = (user.id === learnerId || active && language)
         ? resolveSpeakingNotebook(db, learnerId, id, { includePaused: true }).catch(() => null) : Promise.resolve(null);
       const callLocale = speaking.then(notebook => active && speakingReady(env) ? notebook?.locale ?? null : null);
-      const [book, requests, today, speakingNotebook, speakingLocale, counts, scope, languagePlan, archiveRevision, assignmentPlan, listeningCompetency] = await Promise.all([
+      const [book, requests, today, speakingNotebook, speakingLocale, counts, scope, languagePlan, archiveRevision, assignmentPlan] = await Promise.all([
         readNotebookBook(db, learnerId, id, row, 'open', 0, env.ADAPTIVE_PILOT_SUBJECT_ID),
         user.id === learnerId && active ? listRequests(db, learnerId, id) : [],
         active ? todayForNotebook(db, learnerId, id, now, callLocale) : [],
@@ -65,14 +64,13 @@ export async function GET(req: Request, context: Context) {
         language && active ? callLocale.then(locale => readLanguageDayPlan(db, learnerId, id, day, locale)) : null,
         readArchiveRevision(db, learnerId, id, user.id===learnerId),
         active && goalWriter ? readAssignmentDayPlan(db,env,learnerId,id,day,language) : null,
-        active && language && !query.has('learner') ? listeningCompetencyState(db, user.id, id) : null,
       ]);
       return Response.json({ subject, book: { ...book, week: active ? {
         assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
       } : null, speakingNotebook: user.id===learnerId && !!speakingNotebook, speakingAvailable: user.id===learnerId && !!speakingLocale }, languagePlan: assignmentPlan && !("skills" in assignmentPlan) ? null : languagePlan, requests, today,
         ...(goalWriter ? {assignmentPlan,goalWriter} : {}),
         canRequestDaily: scope?.eligible===1, dailyRequestBlocked: scope?.eligible===0,
-        listeningCompetency, archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },
+        archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },
         { headers: { ...headers, "Server-Timing": timing.header() } });
     }
     const {subject,steps}=await subjectWithRoadmap(db,learnerId,id);

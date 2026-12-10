@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { consumeOpenAi } from '../build/openai-queue.ts';
 import { openAiLeaseClientId } from '../lib/ai-jobs/assessment-recovery.ts';
 import { contextHash } from '../lib/ai-jobs/context/common.ts';
-import { goalListenGuard, goalListenGuardCurrent, goalListenLessonAudio, issueGoalListen, readGoalListenProof } from '../lib/ai-jobs/goal-listen.ts';
+import { goalListenGuard, goalListenGuardCurrent, goalListenLessonAudio, issueGoalListen, readGoalListenProof, seedDefaultGoalListening } from '../lib/ai-jobs/goal-listen.ts';
 import { readGoalDailyPlan } from '../lib/ai-jobs/goal-receipt.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { queuePreparedDaily } from '../lib/ai-jobs/queue.ts';
@@ -20,7 +20,11 @@ import { pcmWav } from '../lib/audio/wav.ts';
 import { parseSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
 import { createRequest, parseRequest, readRequest } from '../lib/requests/service.ts';
-import { addListeningCompetency } from '../lib/subjects/listening-competency.ts';
+import { parseSubjectPatch } from '../lib/subjects/policy.ts';
+import { updateSubject } from '../lib/subjects/service.ts';
+import { speakingReady } from '../lib/speaking/store.ts';
+import { readFileSync } from 'node:fs';
+import { skillIdForKey } from '../lib/hash.ts';
 import { memoryDb } from './d1-adapter.mjs';
 import { day, learner, now, openingResult, otherLearner, seedHistorical, seedLibrarySource, writer } from './fixtures/unified-assignment.mjs';
 
@@ -32,16 +36,17 @@ const client = { id: openAiLeaseClientId, scopes: ['jobs:plan'], purposes: ['dai
 const runner = { name: 'local-fixture', version: '1', model: 'fixture' };
 const capabilities = ['lesson-v3', 'roadmap-v2', 'adaptive-plan', 'goal-assignment-v1', goalListenCapability];
 
-async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false, durable = false, authored = false } = {}) {
-  const db = memoryDb(durable ? {through:'0055'} : {});
+async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false, durable = false, seeded = false } = {}) {
+  const db = memoryDb(durable || seeded ? {through:'0055'} : {});
   t.after(() => db.sqlite.close());
   seedHistorical(db);
-  const goal = authored ? 'Viết câu trả lời trong các tình huống quen thuộc' : (locale === 'de-DE' ? 'Luyện nghe tiếng Đức' : 'Luyện nghe tiếng Trung Quốc') +
+  // A default book keeps its existing, non-listening goal and curriculum.
+  const goal = seeded ? 'Viết câu trả lời trong các tình huống quen thuộc' : (locale === 'de-DE' ? 'Luyện nghe tiếng Đức' : 'Luyện nghe tiếng Trung Quốc') +
     (mixed ? ' và viết câu trả lời trong các tình huống quen thuộc' : '');
   db.sqlite.prepare("INSERT INTO learner_settings(user_id,role,updated) VALUES(?,'adult','t')").run(learner);
   db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,created_by,created_at,updated_at)
     VALUES(?,?,'Sổ luyện nghe thử','skill','active',?,?,1,?,'t','t')`).run(target, learner, goal, prepared || purpose === 'request' ? null : 'AI', learner);
-  if (!authored) db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+  db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
     VALUES(?,?,?,'dialogue','Hiểu tình huống','active','user','t','t')`).run(skill, target, learner);
 
   const entry = goalListenBank.find(item => item.audio.lang === locale);
@@ -91,11 +96,11 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
     for (let i=0;i<3;i++) add.run('sk_writingfixture'+i,target,learner,'writing-'+i,'Viết câu '+i,i);
   }
   let dailySkillId = skill;
-  if (durable) {
+  if (seeded) {
     db.sqlite.prepare("UPDATE subjects SET learning_purpose='language',target_language=? WHERE id=?").run(locale,target);
-    if (authored) {
-      ({skillId:dailySkillId} = await addListeningCompetency(db,learner,target,0,now));
-    }
+    dailySkillId = await skillIdForKey(target,'de-listening-comprehension');
+  } else if (durable) {
+    db.sqlite.prepare("UPDATE subjects SET learning_purpose='language',target_language=? WHERE id=?").run(locale,target);
     const dailySkill = db.sqlite.prepare('SELECT key,updated_at FROM skills WHERE id=?').get(dailySkillId);
     const epoch = db.sqlite.prepare("SELECT goal_listen_epoch AS epoch FROM subjects WHERE id=?").get(target).epoch;
     env.OPENAI_GOAL_LISTEN_DAILY_PINS = JSON.stringify({version:1,books:[{
@@ -379,18 +384,22 @@ for (const state of ['available', 'missing', 'changed during claim']) {
   });
 }
 
-for (const variant of ['daily','mixed daily','durable daily','authored German daily','request with null subject','mixed request','request with foreign subject']) {
+for (const variant of ['daily','mixed daily','durable daily','default German daily','request with null subject','mixed request','request with foreign subject']) {
   test(`built-in Queue checks Goal Listening scope for ${variant}`, async t => {
     const isRequest = variant.includes('request');
     const foreign = variant === 'request with foreign subject';
-    const authored = variant === 'authored German daily';
-    const durable = authored || variant.startsWith('durable');
+    const seeded = variant === 'default German daily';
+    const durable = seeded || variant.startsWith('durable');
     const mixed = variant.startsWith('durable') || variant.startsWith('mixed');
     const { db,id,env,entry,hashes,reads,refId,issue,dailySkillId,goal } = await fixture(t, {
-      mixed,durable,authored,...(isRequest ? {locale:'zh-CN',purpose:'request'} : {}),
+      mixed,durable:durable && !seeded,seeded,...(isRequest ? {locale:'zh-CN',purpose:'request'} : {}),
     });
-    if (authored) {
-      assert.equal(await issue({...env,OPENAI_GOAL_LISTEN_DAILY_PINS:undefined}), undefined);
+    const curriculum = () => db.sqlite.prepare("SELECT * FROM skills WHERE id<>? ORDER BY id").all(dailySkillId);
+    const before = curriculum();
+    if (seeded) {
+      // No owner action: before the Queue seeds the competency, the book has no listening.
+      assert.equal(env.OPENAI_GOAL_LISTEN_DAILY_PINS, undefined);
+      assert.equal(await issue(), undefined);
       assert.deepEqual(reads, []);
     }
     t.mock.timers.enable({apis:['Date'],now});
@@ -438,7 +447,9 @@ for (const variant of ['daily','mixed daily','durable daily','authored German da
       assert.equal(live.revision,sealed.subjectRevision+1);
       assert.equal(live.epoch,sealed.daily.epoch);
     }
-    if (authored) {
+    if (seeded) {
+      assert.deepEqual(curriculum(), before);
+      assert.equal(db.sqlite.prepare('SELECT count(*) n FROM skills WHERE id=?').get(dailySkillId).n, 1);
       const currentGoal = db.sqlite.prepare('SELECT goal FROM subjects WHERE id=?').get(target).goal;
       assert.equal(currentGoal, goal);
       const item = db.sqlite.prepare("SELECT skill_ids,payload FROM lesson_items WHERE lesson_id=? AND item_id='i1'").get(lessonId);
@@ -959,4 +970,121 @@ test('daily overrides share the legacy two-book exception limit at issue and sav
   strict.env.OPENAI_GOAL_LISTEN_BOOK_PINS=config(second,third);
   strict.env.OPENAI_GOAL_LISTEN_DAILY_PINS=config({...daily,subjectId:'sub_other_nonbound'});
   assert.ok(await strict.issue(),'strict non-pinned books are not mixed-goal exceptions');
+});
+
+const seededKey = 'de-listening-comprehension';
+const epochOf = db => db.sqlite.prepare('SELECT goal_listen_epoch AS epoch FROM subjects WHERE id=?').get(target).epoch;
+const seededCount = db => db.sqlite.prepare('SELECT count(*) n FROM skills WHERE key=?').get(seededKey).n;
+
+test('default German listening needs both exact allowlists and a queued job; protected, unsupported or explicit books are never seeded', async t => {
+  const stalePin = JSON.stringify({version:1,books:[{learnerId:learner,subjectId:target,locale:'de-DE',revision:9,goalHash:'0'.repeat(64)}]});
+  for (const [label, prepare, expected, legacyGrant = false] of [
+    ['no learner allowlist', ({env}) => { delete env.OPENAI_GOAL_LISTEN_LEARNER_IDS; }, 'not_authorized'],
+    ['another subject allowlisted', ({env}) => { env.OPENAI_GOAL_LISTEN_SUBJECT_IDS = 'sub_05400000000000000001'; }, 'not_authorized'],
+    ['OpenAI off', ({env}) => { env.OPENAI_ENABLED = 'false'; }, 'not_authorized'],
+    ['no private audio bucket', ({env}) => { delete env.UPLOADS; }, 'not_authorized'],
+    ['explicit mixed pin, even stale', ({env}) => { env.OPENAI_GOAL_LISTEN_BOOK_PINS = stalePin; }, 'not_authorized'],
+    ['malformed daily pins', ({env}) => { env.OPENAI_GOAL_LISTEN_DAILY_PINS = '{'; }, 'not_authorized'],
+    ['job already leased', ({db,id}) => db.sqlite.prepare(`UPDATE ai_jobs SET status='leased',runner='{"goalAssignmentProtocol":1}' WHERE id=?`).run(id), 'not_authorized'],
+    ['plain listening goal keeps its old path', ({db}) => db.sqlite.prepare("UPDATE subjects SET goal='Luyện nghe tiếng Đức' WHERE id=?").run(target), 'not_authorized', true],
+    ['no reviewed bank audio configured', ({env}) => { delete env.GOAL_LISTEN_AUDIO_MANIFEST; }, 'unsupported'],
+    ['Mandarin notebook', ({db}) => db.sqlite.prepare("UPDATE subjects SET target_language='zh-CN' WHERE id=?").run(target), 'unsupported'],
+    ['English notebook', ({db}) => db.sqlite.prepare("UPDATE subjects SET target_language='en-US' WHERE id=?").run(target), 'unsupported'],
+    ['child profile', ({db}) => db.sqlite.prepare("UPDATE learner_settings SET role='child' WHERE user_id=?").run(learner), 'unsupported'],
+    ['guardian on the profile', ({db}) => db.sqlite.prepare("INSERT INTO guardians(guardian_id,learner_id,created_by,created_at) VALUES(?,?,?,'t')").run(otherLearner,learner,otherLearner), 'unsupported'],
+    ['notebook-only sources', ({db}) => db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(target), 'unsupported'],
+    ['private sensitivity', ({db}) => db.sqlite.prepare("UPDATE subjects SET sensitivity='clinical' WHERE id=?").run(target), 'unsupported'],
+    ['speech off for the notebook', ({db}) => db.sqlite.prepare(`INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at) VALUES(?,1,0,?,'t')`).run(target,learner), 'unsupported'],
+  ]) {
+    const f = await fixture(t, {seeded:true});
+    prepare(f);
+    const job = await readJob(f.db, f.id);
+    assert.equal(await seedDefaultGoalListening(f.db, job, f.env, now), expected, label);
+    assert.equal(seededCount(f.db), 0, label);
+    if (legacyGrant) assert.equal((await f.issue(f.env)).listen.basis.daily, undefined, label);
+    else {
+      assert.equal(await f.issue(f.env), undefined, label);
+      assert.deepEqual(f.reads, [], label);
+    }
+  }
+});
+
+test('seeding is availability only: authorization is rechecked per grant, explicit pins win, and an in-flight default grant is never renewed', async t => {
+  const {db,id,env,issue,lease} = await fixture(t, {seeded:true});
+  const queued = await readJob(db, id);
+  assert.equal(await seedDefaultGoalListening(db, queued, env, now), 'added');
+  assert.equal(await seedDefaultGoalListening(db, queued, env, now), 'present');
+  const seededId = await skillIdForKey(target, seededKey);
+  const grant = await issue();
+  assert.deepEqual({...grant.listen.basis.daily, skillUpdatedAt:undefined},
+    {epoch:epochOf(db), skillId:seededId, skillKey:seededKey, skillUpdatedAt:undefined});
+  for (const without of [{OPENAI_GOAL_LISTEN_LEARNER_IDS:undefined}, {OPENAI_GOAL_LISTEN_SUBJECT_IDS:undefined}, {OPENAI_ENABLED:'false'}])
+    assert.equal(await issue({...env, ...without}), undefined, JSON.stringify(without));
+  db.sqlite.prepare("UPDATE learner_settings SET role='child' WHERE user_id=?").run(learner);
+  assert.equal(await issue(), undefined, 'a protected profile is never approved by the seeded skill');
+  db.sqlite.prepare("UPDATE learner_settings SET role='adult' WHERE user_id=?").run(learner);
+  const pin = basis => JSON.stringify({version:1,books:[{learnerId:learner,subjectId:target,locale:'de-DE',
+    goalHash:grant.listen.basis.goalHash,basis}]});
+  const current = (await issue()).listen.basis.daily;
+  assert.equal(await issue({...env, OPENAI_GOAL_LISTEN_DAILY_PINS:pin({...current, epoch:current.epoch+1})}), undefined,
+    'a stale explicit approval stays closed instead of falling back to the default');
+  assert.deepEqual((await issue({...env, OPENAI_GOAL_LISTEN_DAILY_PINS:pin(current)})).listen.basis.daily, current);
+
+  const {apply,body} = await lease();
+  const leased = await readJob(db, id);
+  const {proof} = await readGoalListenProof(db, leased, body, env);
+  assert.deepEqual(proof.daily, current);
+  const guard = bindings => goalListenGuardCurrent(db, leased, goalListenGuard(leased, proof, bindings));
+  assert.equal(await guard(env), true);
+  assert.equal(await guard({...env, OPENAI_GOAL_LISTEN_SUBJECT_IDS:'sub_05400000000000000001'}), false);
+  assert.equal(await guard({...env, OPENAI_GOAL_LISTEN_BOOK_PINS:JSON.stringify({version:1,books:[{learnerId:learner,subjectId:target,
+    locale:'de-DE',revision:0,goalHash:grant.listen.basis.goalHash}]})}), false, 'a new explicit decision replaces the default mid-flight');
+  db.sqlite.prepare("UPDATE subjects SET title='Sổ đã đổi tên' WHERE id=?").run(target);
+  assert.equal(await guard(env), false, 'an edit after lease closes this save');
+  assert422(await apply(body, true), 'goal_audio_missing');
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n, 0);
+  // A later job re-derives from the current notebook; nothing from the old lease is reused.
+  assert.equal((await issue()).listen.basis.daily.epoch, epochOf(db));
+});
+
+test('audit: unrelated reading edits against an explicit durable daily approval; stale approvals are never renewed', async t => {
+  const rev = db => db.sqlite.prepare('SELECT revision FROM subjects WHERE id=?').get(target).revision;
+  const edit = patch => db => updateSubject(db, learner, target, parseSubjectPatch({revision:rev(db), ...patch}), now);
+  const findings = [];
+  for (const [label, change, stales] of [
+    ['link a Knowledge reading source', db => seedLibrarySource(db, target), false],
+    ['reading lesson progress (revision only)', db => db.sqlite.prepare("UPDATE subjects SET revision=revision+1,progress_summary='Đọc xong' WHERE id=?").run(target), false],
+    ['switch the lesson template to reading', edit({template:'reading'}), false],
+    ['change notebook priority', edit({weight:4}), false],
+    ['change reading item kinds in limits', edit({limits:{itemKinds:['choice','short']}}), true],
+    ['rename the notebook', edit({title:'Sổ đọc tiếng Đức'}), true],
+    ['edit the level', edit({level:'B1'}), true],
+    ['edit the notebook prompt', edit({instructions:'Đọc chậm, giải thích từ mới.'}), true],
+    ['edit the curriculum note', edit({curriculum:'Đọc báo ngắn'}), true],
+  ]) {
+    const {db,id,env,issue} = await fixture(t, {mixed:true, durable:true});
+    // An exact seeded competency exists too, so a silent default fallback would be observable.
+    db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,description,path_order,prerequisites,status,origin,created_at,updated_at)
+      VALUES(?,?,?,?,'Nghe hiểu tiếng Đức',?,9,'[]','active','user','t','t')`).run(await skillIdForKey(target, seededKey), target, learner, seededKey,
+      'Xác định ý chính, ý định của người nói và chi tiết quan trọng khi nghe tiếng Đức trong tình huống quen thuộc.');
+    const before = epochOf(db);
+    assert.ok((await issue())?.listen.basis.daily, label);
+    await change(db);
+    const granted = await issue();
+    findings.push([label, epochOf(db) !== before]);
+    assert.equal(epochOf(db) !== before, stales, label);
+    assert.equal(granted === undefined, stales, label);
+    if (granted) assert.equal(granted.listen.basis.daily.skillId, skill, label);
+    assert.equal(await seedDefaultGoalListening(db, await readJob(db, id), env, now), 'not_authorized', label);
+  }
+  t.diagnostic(JSON.stringify(findings));
+});
+
+test('default listening never enables Gọi Bột: the production config keeps live speaking off', () => {
+  const config = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
+  const production = config.slice(config.indexOf('"production": {'));
+  const vars = JSON.parse('{' + /"vars": \{([^}]*)\}/.exec(production)[1] + '}');
+  assert.equal(vars.SPEAKING_ENABLED, 'false');
+  assert.equal(speakingReady({...vars, OPENAI_API_KEY:'synthetic-not-a-key', SPEAKING_ROOM:{},
+    SPEAKING_PRIVACY_VERIFIED:'true', SPEAKING_ENDPOINT_ZDR_VERIFIED:'true', SPEAKING_PER_LEARNER:'5', SPEAKING_PER_DAY:'20'}), false);
 });
