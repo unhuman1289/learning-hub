@@ -1,8 +1,8 @@
 import { callControl, newCallControl, type CallControl } from '../lib/speaking/control.ts';
 import { assessesRescheduling, speakingCallId, speakingConsentVersion, type SpeakingScenario } from '../lib/speaking/contracts.ts';
 import { addAudioWindow, captionFragments, emptySpeakingEvidence, evidenceAtCheckpoint, markSpeakingEvidence, readCaption, reflectedAudioWindow, speakingCheckpoint, type AudioWindow } from '../lib/speaking/evidence.ts';
-import { LiveCreateError, liveProvider, type LiveProvider } from '../lib/speaking/live.ts';
-import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, callScopeAllowed, type StoredCall } from '../lib/speaking/store.ts';
+import { LiveCreateError, confirmLiveSideband, liveProvider, type LiveProvider } from '../lib/speaking/live.ts';
+import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, callScopeAllowed, scopedCallCredential, type StoredCall } from '../lib/speaking/store.ts';
 
 type SealedEvidence={generation:number;at:number;checkpoint:ReturnType<typeof speakingCheckpoint>;playback:AudioWindow[]};
 type Event=Parameters<typeof callControl>[1];
@@ -32,7 +32,7 @@ export class SpeakingCallRoom {
   private evidence=emptySpeakingEvidence();
   private evidenceGeneration=0;
   private evidenceDeadlineAt=0;
-  private readonly providerFactory:(key:string)=>LiveProvider;
+  private readonly providerFactory:(key:string,fetcher?:typeof fetch,strictStatus?:boolean)=>LiveProvider;
   private readonly now:()=>number;
 
   constructor(state:DurableObjectState,env:Cloudflare.Env,
@@ -43,8 +43,15 @@ export class SpeakingCallRoom {
     this.now=now;
   }
 
-  private get provider() {
-    return this.providerFactory(this.env.OPENAI_API_KEY ?? '');
+  private async providerFor(call:StoredCall) {
+    const key=call.owner_permit_hash ? await scopedCallCredential(this.env,call) : this.env.OPENAI_API_KEY;
+    return key ? this.providerFactory(key,undefined,!!call.owner_permit_hash) : null;
+  }
+
+  private async roomProvider() {
+    const room=await this.state.storage.get<RoomState>('call');
+    const call=room && this.env.DB ? await readCall(this.env.DB,room.owner,room.id) : null;
+    return call ? this.providerFor(call) : null;
   }
 
   async fetch(request:Request) {
@@ -324,8 +331,9 @@ export class SpeakingCallRoom {
     const traceId='lh-voice-'+call.id+'-'+create.generation;
     let recorded=false;
     try { recorded=await recordSpeakingTransportTrace(db,call.learner_id,call.id,traceId); } catch { /* No outbound call without a trace. */ }
-    const authorized=recorded && (await this.transition({type:'dispatch',generation:create.generation})).dispatchAllowed;
-    if (!authorized || !await allowed() || this.now()>=call.deadline_at) {
+    const provider=await this.providerFor(call);
+    const authorized=!!provider && recorded && (await this.transition({type:'dispatch',generation:create.generation})).dispatchAllowed;
+    if (!provider || !authorized || !await allowed() || this.now()>=call.deadline_at) {
       await this.transition({type:'createFailed',generation:create.generation,uncertain:false});
       await this.syncStatus();
       return issue(503,'Chưa đặt được kết nối cuộc gọi.');
@@ -333,7 +341,7 @@ export class SpeakingCallRoom {
     let answer:Awaited<ReturnType<LiveProvider['create']>>;
     const createBegan=performance.now();
     try {
-      answer=await this.provider.create(scenario,offer,AbortSignal.timeout(Math.max(1,Math.min(20_000,call.deadline_at-this.now()))),traceId);
+      answer=await provider.create(scenario,offer,AbortSignal.timeout(Math.max(1,Math.min(20_000,call.deadline_at-this.now()))),traceId);
     } catch (error) {
       // Record only deterministic error categories/status, never credentials, SDP or transcripts.
       console.warn('Speaking provider setup failed',error instanceof LiveCreateError
@@ -356,13 +364,14 @@ export class SpeakingCallRoom {
       return issue(409,'Lượt gọi đã hết giờ.');
     }
     const socket=await this.ensureSideband(answer.id,create.generation);
+    const controllable=socket && (!call.owner_permit_hash || await confirmLiveSideband(socket,AbortSignal.timeout(2200)));
+    const authorizedNow=await allowed();
     const current=await this.room(call);
-    if (!socket || !await allowed() || current.control.phase!=='active' || current.control.generation!==create.generation ||
+    if (!controllable || !authorizedNow || current.control.phase!=='active' || current.control.generation!==create.generation ||
         current.control.providerId!==answer.id || this.now()>=current.control.deadlineAt) {
       console.warn('Speaking call rejected after create',{
         kind:socket ? 'state_changed' : 'sideband_unavailable',phase:current.control.phase,
       });
-      socket?.close();
       const alreadyReplacing=current.control.phase==='replacing' && current.control.providerId===answer.id;
       if (!alreadyReplacing) {
         await this.transition({type:'rejectTransport',generation:create.generation,providerId:answer.id});
@@ -376,7 +385,8 @@ export class SpeakingCallRoom {
   private async ensureSideband(id:string,generation:number) {
     const existing=this.socketById.get(id);
     if (existing) return existing;
-    const socket=await this.provider.attach(id,AbortSignal.timeout(1800));
+    const provider=await this.roomProvider();
+    const socket=provider ? await provider.attach(id,AbortSignal.timeout(1800)) : null;
     if (!socket) return null;
     const latest=this.socketById.get(id);
     if (latest) {socket.close();return latest;}
@@ -479,7 +489,8 @@ export class SpeakingCallRoom {
   }
 
   private async stopTransport(id:string,canCreate=false) {
-    if (!this.env.OPENAI_API_KEY) return null;
+    const provider=await this.roomProvider();
+    if (!provider) return null;
     const before=await this.state.storage.get<RoomState>('call');
     const pending=before?.pendingUsage[id];
     let confirmed=before?.confirmedClosed?.includes(id) ?? false;
@@ -488,7 +499,7 @@ export class SpeakingCallRoom {
       const socket=this.socketById.get(id) ?? (generation===undefined ? null : await this.ensureSideband(id,generation));
       const afterAttach=await this.state.storage.get<RoomState>('call');
       confirmed=afterAttach?.confirmedClosed?.includes(id) ?? false;
-      if (!confirmed) confirmed=await this.provider.hangup(id,AbortSignal.timeout(2500),socket);
+      if (!confirmed) confirmed=await provider.hangup(id,AbortSignal.timeout(2500),socket);
       if (!confirmed) confirmed=(await this.state.storage.get<RoomState>('call'))?.confirmedClosed?.includes(id) ?? false;
     }
     if (!confirmed) return null;

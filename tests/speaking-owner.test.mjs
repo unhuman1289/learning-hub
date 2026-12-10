@@ -19,7 +19,7 @@ const startAt=Date.parse('2026-12-10T09:00:00Z');
 const consent={microphone:true,retention:'openai-standard-30d'};
 const pilotEnv={
   HOUSEHOLD_GATE:'passphrase',HOUSEHOLD_LEGACY_PROFILE_IDS:owner,PROFILE_COOKIE_SECRET:secret,
-  OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_ENABLED:'false',
+  OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-shared-fixture',SPEAKING_OWNER_API_KEY_V1:'synthetic-owner-fixture',SPEAKING_ENABLED:'false',
   SPEAKING_OWNER_PILOT:'true',SPEAKING_OWNER_PROFILE_ID:owner,SPEAKING_OWNER_ACCOUNT_ID:owner,
   SPEAKING_OWNER_OPENAI_PROJECT:'proj_SyntheticFixture01',SPEAKING_OWNER_RETENTION:'openai-standard-30d',SPEAKING_OWNER_PER_DAY:'2',
   SPEAKING_ROOM:{},
@@ -50,7 +50,7 @@ test('owner pilot fails closed for every missing, unsupported or malformed bindi
   assert.deepEqual(ownerPilot({...pilotEnv,SPEAKING_OWNER_PER_DAY:'50'}).quota,{owner:3,total:3});
   for (const [key,value] of [
     ['SPEAKING_OWNER_PILOT','1'],['SPEAKING_OWNER_PILOT',undefined],['HOUSEHOLD_GATE',undefined],['OPENAI_ENABLED','false'],
-    ['OPENAI_API_KEY',''],['PROFILE_COOKIE_SECRET','short'],['SPEAKING_OWNER_RETENTION','zero-data-retention'],
+    ['SPEAKING_OWNER_API_KEY_V1',''],['SPEAKING_OWNER_API_KEY_V1',pilotEnv.OPENAI_API_KEY],['PROFILE_COOKIE_SECRET','short'],['SPEAKING_OWNER_RETENTION','zero-data-retention'],
     ['SPEAKING_OWNER_RETENTION',undefined],['SPEAKING_OWNER_PROFILE_ID',''],['SPEAKING_OWNER_PROFILE_ID','owner;drop'],
     ['SPEAKING_OWNER_ACCOUNT_ID',undefined],['SPEAKING_OWNER_OPENAI_PROJECT','project-1'],['SPEAKING_OWNER_OPENAI_PROJECT',undefined],
     ['SPEAKING_OWNER_PER_DAY','0'],['SPEAKING_OWNER_PER_DAY','1.5'],['SPEAKING_OWNER_PER_DAY',undefined],
@@ -163,7 +163,11 @@ test('owner admission needs step-up and both explicit consents; everyone else is
 });
 
 class FixtureSocket extends EventTarget {
-  send(){}
+  send(raw){
+    const command=JSON.parse(raw);
+    if (command.type==='session.input_audio.mute' || command.type==='session.input_audio.unmute')
+      this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:command.type+'d',client_event_id:command.event_id,event_id:'fresh-synthetic-response'})}));
+  }
   close(){}
   accept(){}
 }
@@ -264,4 +268,87 @@ test('same profile with a replacement permit cannot reopen an older call',async 
   assert.equal(await canReconnectSpeaking(db,pilotEnv,call,startAt+2,original),false);
   assert.equal(await canReconnectSpeaking(db,pilotEnv,call,startAt+2,replacement),false);
   await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,input,startAt+2,{permit:replacement}),{status:403});
+});
+
+test('fresh sideband control ignores a replay and does not rely on session.started',async ()=>{
+  const {confirmLiveSideband}=await import('../lib/speaking/live.ts');
+  const socket=new EventTarget();
+  const commands=[];
+  const frame=(message)=>socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(message)}));
+  socket.send=(raw)=>{
+    const cmd=JSON.parse(raw);
+    commands.push(cmd);
+    frame({type:'session.started',session:{id:'older'},event_id:'replay-start'});
+    frame({type:cmd.type+'d',client_event_id:'replay-client',event_id:'replay-server'});
+    queueMicrotask(()=>frame({type:cmd.type+'d',client_event_id:cmd.event_id,event_id:'fresh-server-'+commands.length}));
+  };
+  assert.equal(await confirmLiveSideband(socket,AbortSignal.timeout(200)),true);
+  assert.deepEqual(commands.map(c=>c.type),['session.input_audio.mute','session.input_audio.unmute']);
+  assert.notEqual(commands[0].event_id,commands[1].event_id);
+
+  const stillOnlyReplays=new EventTarget();
+  const limit=new AbortController();
+  stillOnlyReplays.send=()=>queueMicrotask(()=>{
+    stillOnlyReplays.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'session.input_audio.muted',client_event_id:'old',event_id:'old'})}));
+    limit.abort();
+  });
+  assert.equal(await confirmLiveSideband(stillOnlyReplays,limit.signal),false);
+});
+
+test('scoped create and cleanup cannot fall back, including key rotation within the same project',async t=>{
+  const db=await setup(t);
+  const permit=await makePermit(db);
+  const {call}=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{permit});
+  const {scopedCallCredential}=await import('../lib/speaking/store.ts');
+  assert.equal(await scopedCallCredential(pilotEnv,call),pilotEnv.SPEAKING_OWNER_API_KEY_V1);
+  assert.equal(await scopedCallCredential({...pilotEnv,SPEAKING_OWNER_PILOT:'false'},call),pilotEnv.SPEAKING_OWNER_API_KEY_V1,'keep cleanup after kill');
+  for(const rotated of [
+    {...pilotEnv,SPEAKING_OWNER_API_KEY_V1:undefined},
+    {...pilotEnv,SPEAKING_OWNER_API_KEY_V1:'synthetic-rotated-key'},
+    {...pilotEnv,SPEAKING_OWNER_OPENAI_PROJECT:'proj_DifferentProject01'},
+  ]) {
+    assert.equal(await scopedCallCredential(rotated,call),null);
+    assert.equal(await canReconnectSpeaking(db,rotated,call,startAt+3,permit),false);
+  }
+  const credentials=[];
+  const room=new SpeakingCallRoom(roomStorage(),{...pilotEnv,DB:db},(key,_fetcher,strict)=>{
+    credentials.push({key,strict});
+    return {
+      async create(){return {id:'live_synthetic',answer:offer};},
+      async attach(){return new FixtureSocket();},
+      async hangup(){return true;},
+    };
+  },()=>startAt+3);
+  const send=(action,ownerPermit)=>room.fetch(new Request('https://speaking-room.internal/control',{
+    method:'POST',body:JSON.stringify({id:call.id,learner:owner,action,generation:0,offer,ownerPermit}),
+  }));
+  assert.equal((await send('connect',permit)).status,200);
+  assert.equal((await send('end')).status,200);
+  assert.ok(credentials.length>=3);
+  assert.ok(credentials.every(v=>v.key===pilotEnv.SPEAKING_OWNER_API_KEY_V1 && v.strict));
+});
+
+test('unproven scoped transport does not release SDP and retains known handle for closing',async t=>{
+  const db=await setup(t);
+  const permit=await makePermit(db);
+  const {call}=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{permit});
+  const stops=[];
+  const room=new SpeakingCallRoom(roomStorage(),{...pilotEnv,DB:db},()=>({
+    async create(){return {id:'live_synthetic',answer:offer};},
+    async attach(){
+      const socket=new FixtureSocket();
+      socket.send=(raw)=>{const cmd=JSON.parse(raw);socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({
+        type:'error',error:{client_event_id:cmd.event_id}
+      })}));};
+      return socket;
+    },
+    async hangup(id){stops.push(id);return true;},
+  }),()=>startAt+3);
+  const response=await room.fetch(new Request('https://speaking-room.internal/control',{
+    method:'POST',body:JSON.stringify({id:call.id,learner:owner,action:'connect',generation:0,offer,ownerPermit:permit}),
+  }));
+  assert.equal(response.status,503);
+  assert.equal((await response.json()).answer,undefined);
+  assert.deepEqual(stops,['live_synthetic']);
+  assert.equal((await readCall(db,owner,call.id)).status,'closed');
 });

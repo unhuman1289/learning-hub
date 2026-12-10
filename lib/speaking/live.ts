@@ -49,7 +49,7 @@ export function liveRequest(scenario:SpeakingScenario,offer:string) {
   };
 }
 
-export function liveProvider(apiKey:string,fetcher:typeof fetch=fetch) {
+export function liveProvider(apiKey:string,fetcher:typeof fetch=fetch,strictCreateStatus=false) {
   const authorization={Authorization:'Bearer '+apiKey};
   // This Worker runtime rejects redirect:'error' before sending. Manual mode
   // still prevents forwarding the auth header; neither call accepts a 3xx.
@@ -70,7 +70,7 @@ export function liveProvider(apiKey:string,fetcher:typeof fetch=fetch) {
       let raw:unknown;
       try { raw=await response.json(); } catch { throw new LiveCreateError(true,undefined,'invalid_json',response.status); }
       const verified=liveAnswer.safeParse(raw);
-      if (!verified.success) {
+      if (!verified.success || (strictCreateStatus && response.status!==201)) {
         const partial=z.object({session:z.object({id:z.string().regex(providerIdPattern)})}).safeParse(raw);
         throw new LiveCreateError(true,partial.data?.session.id,'invalid_answer',response.status);
       }
@@ -121,3 +121,41 @@ export function liveProvider(apiKey:string,fetcher:typeof fetch=fetch) {
 }
 
 export type LiveProvider = ReturnType<typeof liveProvider>;
+
+/** Unlike a replayed session.started, a fresh correlated command proves the exact authenticated
+ * sideband can control its session. No media answer is released until mute/unmute are acknowledged.
+ * The socket was opened at the exact requested session path with its pinned project credential.
+ */
+export async function confirmLiveSideband(socket:WebSocket,signal:AbortSignal) {
+  const command=(mute:boolean)=>new Promise<boolean>(resolve=>{
+    if (signal.aborted) {resolve(false);return;}
+    const event_id='lh-control-'+crypto.randomUUID();
+    const prefix='session.input_audio.';
+    const type=prefix+(mute?'mute':'unmute');
+    const ack=prefix+(mute?'muted':'unmuted');
+    function finish(ok:boolean) {
+      socket.removeEventListener('message',onMessage);
+      socket.removeEventListener('close',onEnd);
+      socket.removeEventListener('error',onEnd);
+      signal.removeEventListener('abort',onEnd);
+      resolve(ok);
+    }
+    function onEnd(){finish(false);}
+    function onMessage(e:MessageEvent) {
+      if (typeof e.data!=='string' || e.data.length>8192) return;
+      try {
+        const message=JSON.parse(e.data);
+        if (message.type===ack && message.client_event_id===event_id && typeof message.event_id==='string' && message.event_id)
+          finish(true);
+        else if (message.type==='session.closed' || (message.type==='error' && message.error?.client_event_id===event_id))
+          finish(false);
+      } catch { /* An unknown frame cannot satisfy the control probe. */ }
+    }
+    socket.addEventListener('message',onMessage);
+    socket.addEventListener('close',onEnd);
+    socket.addEventListener('error',onEnd);
+    signal.addEventListener('abort',onEnd,{once:true});
+    try { socket.send(JSON.stringify({type,event_id})); } catch { finish(false); }
+  });
+  return await command(true) && await command(false);
+}

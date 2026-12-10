@@ -15,6 +15,7 @@ export type OwnerBindings = {
   PROFILE_COOKIE_SECRET?: string;
   OPENAI_ENABLED?: string;
   OPENAI_API_KEY?: string;
+  SPEAKING_OWNER_API_KEY_V1?: string;
   SPEAKING_OWNER_PILOT?: string;
   SPEAKING_OWNER_PROFILE_ID?: string;
   SPEAKING_OWNER_ACCOUNT_ID?: string;
@@ -38,7 +39,7 @@ const maxPerDay = 3;
 export function ownerPilot(env: OwnerBindings): OwnerPilot | null {
   const profile = env.SPEAKING_OWNER_PROFILE_ID ?? '', account = env.SPEAKING_OWNER_ACCOUNT_ID ?? '';
   const project = env.SPEAKING_OWNER_OPENAI_PROJECT ?? '', perDay = Number(env.SPEAKING_OWNER_PER_DAY);
-  if (env.SPEAKING_OWNER_PILOT !== 'true' || !householdMode(env) || env.OPENAI_ENABLED !== 'true' || !env.OPENAI_API_KEY
+  if (env.SPEAKING_OWNER_PILOT !== 'true' || !householdMode(env) || env.OPENAI_ENABLED !== 'true' || !env.SPEAKING_OWNER_API_KEY_V1 || env.SPEAKING_OWNER_API_KEY_V1===env.OPENAI_API_KEY
     || !env.PROFILE_COOKIE_SECRET || env.PROFILE_COOKIE_SECRET.length < 32 || env.SPEAKING_OWNER_RETENTION !== OWNER_RETENTION
     || !idPattern.test(profile) || !idPattern.test(account) || !projectPattern.test(project)
     || !Number.isSafeInteger(perDay) || perDay < 1) return null;

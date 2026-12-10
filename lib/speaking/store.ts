@@ -20,7 +20,7 @@ export type SpeakingBindings = OwnerBindings & {
 type Quota = {owner:number;total:number};
 export type StoredCall = {
   id:string; learner_id:string; subject_id:string; assignment_id:string|null; request_id:string; request_hash:string; scenario:string;
-  owner_permit_hash?:string|null; started_at:number; deadline_at:number; abandoned_at:number|null; consent_version:number; status:'open'|'closed'|'uncertain';
+  owner_permit_hash?:string|null; owner_project_id?:string|null; owner_key_hash?:string|null; started_at:number; deadline_at:number; abandoned_at:number|null; consent_version:number; status:'open'|'closed'|'uncertain';
 };
 
 // Enable live traffic only after verifying household safeguards and ZDR for this endpoint and project.
@@ -65,7 +65,15 @@ export async function callScopeAllowed(db:EvidenceDb,env:SpeakingBindings,call:S
   const access=await speakingAccess(db,env,call.learner_id);
   if (!call.owner_permit_hash) return !!access && !access.owner;
   const pilot=ownerPilot(env);
-  return !!access?.owner && !!pilot && permit===call.owner_permit_hash && await ownerPermitActive(db,pilot,permit,now);
+  return !!access?.owner && !!pilot && permit===call.owner_permit_hash && call.owner_project_id===pilot.project &&
+    !!await scopedCallCredential(env,call) && await ownerPermitActive(db,pilot,permit,now);
+}
+
+/** Cleanup may continue when the pilot kill switch is off, but never with a rotated key or other project. */
+export async function scopedCallCredential(env:SpeakingBindings,call:StoredCall) {
+  const key=env.SPEAKING_OWNER_API_KEY_V1;
+  return call.owner_permit_hash && key && key!==env.OPENAI_API_KEY && call.owner_project_id &&
+    call.owner_project_id===env.SPEAKING_OWNER_OPENAI_PROJECT && call.owner_key_hash===await sha256Hex(key) ? key : null;
 }
 
 const eligibleNotebookSql = (includePaused = false) => `SELECT ${notebookLanguageSql('s')} AS target_language FROM subjects s JOIN user u ON u.id=s.learner_id
@@ -132,13 +140,14 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
       throw new ApiError(400,'Cần đồng ý bật mic và với thời hạn lưu giữ của OpenAI.');
   }
   const permit = access.owner ? owner.permit ?? null : null;
+  const keyHash=pilot && env.SPEAKING_OWNER_API_KEY_V1 ? await sha256Hex(env.SPEAKING_OWNER_API_KEY_V1) : null;
   const notebook=await resolveSpeakingNotebook(db,learner,input.subjectId);
   const requestHash=await sha256Hex(JSON.stringify([input.subjectId,input.assignmentId,input.consentVersion]));
   const findReplay=async()=>{
     const replay=await db.prepare('SELECT * FROM speaking_calls WHERE learner_id=? AND request_id=?')
       .bind(learner,input.requestId).first<StoredCall>();
     if (!replay) return null;
-    if ((replay.owner_permit_hash ?? null)!==permit || (permit && (!pilot || !await ownerPermitActive(db,pilot,permit,now))))
+    if ((replay.owner_permit_hash ?? null)!==permit || (replay.owner_key_hash ?? null)!==keyHash || (permit && (!pilot || !await ownerPermitActive(db,pilot,permit,now))))
       throw new ApiError(403,'Quyền mở cuộc gọi đã thay đổi.',OWNER_STEP_UP_CODE);
     if (replay.abandoned_at!=null) throw new ApiError(409,'Lượt gọi cũ đã được bỏ theo dõi. Hãy bắt đầu lượt mới.');
     if (replay.request_hash!==requestHash) throw new ApiError(409,'Mã bắt đầu cuộc gọi đã dùng cho tình huống khác.');
@@ -157,8 +166,8 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   if (!scenario || scenario.locale!==notebook.locale) throw new ApiError(404,'Không tìm thấy bài Nói để bắt đầu.');
   const id=randomId('sp_');
   const row=await db.prepare(`INSERT OR IGNORE INTO speaking_calls
-    (id,learner_id,subject_id,assignment_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status,owner_permit_hash)
-    SELECT ?,?,?,?,?,?,?,?,?,?,?,'open',?
+    (id,learner_id,subject_id,assignment_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status,owner_permit_hash,owner_project_id,owner_key_hash)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,'open',?,?,?
     WHERE EXISTS(${eligibleNotebookSql()} AND (${notebookLanguageSql('s')})=?)
       AND (? IS NULL OR EXISTS(SELECT 1 FROM language_assignments a WHERE a.id=? AND a.learner_id=? AND a.subject_id=?
         AND a.skill='speak' AND a.completed_at IS NULL AND a.learning_day<=? AND a.scenario=?
@@ -168,7 +177,7 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
       AND (SELECT count(*) FROM speaking_calls WHERE learning_day=? AND learner_id=?)<?
     RETURNING *`)
     .bind(id,learner,input.subjectId,input.assignmentId,input.requestId,requestHash,JSON.stringify(scenario),input.consentVersion,
-      day,now,now+speakingDeadlineMs,permit,input.subjectId,learner,notebook.targetLanguage,
+      day,now,now+speakingDeadlineMs,permit,pilot?.project ?? null,keyHash,input.subjectId,learner,notebook.targetLanguage,
       input.assignmentId,input.assignmentId,learner,input.subjectId,day,JSON.stringify(scenario),
       permit,learner,permit,pilot?.account ?? null,pilot?.project ?? null,now,day,quota.total,day,learner,quota.owner).first<StoredCall>();
   if (row) return {call:row,created:true};

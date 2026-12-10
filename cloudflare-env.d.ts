@@ -25,6 +25,7 @@ declare namespace Cloudflare {
     SPEAKING_ROOM?: DurableObjectNamespace;
     /** Owner-only Speaking pilot (docs/ops/SPEAKING-OWNER-PILOT.md); independent of SPEAKING_ENABLED. */
     SPEAKING_OWNER_PILOT?: string;
+    SPEAKING_OWNER_API_KEY_V1?: string;
     SPEAKING_OWNER_PROFILE_ID?: string;
     SPEAKING_OWNER_ACCOUNT_ID?: string;
     SPEAKING_OWNER_OPENAI_PROJECT?: string;
