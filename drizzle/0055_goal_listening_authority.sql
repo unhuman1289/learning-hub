@@ -17,6 +17,10 @@ END;
 CREATE TRIGGER goal_listen_guardian_removed AFTER DELETE ON guardians BEGIN
   UPDATE subjects SET goal_listen_epoch=goal_listen_epoch+1 WHERE learner_id=OLD.learner_id;
 END;
+CREATE TRIGGER goal_listen_guardian_reassigned AFTER UPDATE OF learner_id ON guardians
+WHEN NEW.learner_id IS NOT OLD.learner_id BEGIN
+  UPDATE subjects SET goal_listen_epoch=goal_listen_epoch+1 WHERE learner_id IN (OLD.learner_id,NEW.learner_id);
+END;
 CREATE TRIGGER goal_listen_profile_role_changed AFTER UPDATE OF role ON learner_settings
 WHEN NEW.role IS NOT OLD.role BEGIN
   UPDATE subjects SET goal_listen_epoch=goal_listen_epoch+1 WHERE learner_id=NEW.user_id;

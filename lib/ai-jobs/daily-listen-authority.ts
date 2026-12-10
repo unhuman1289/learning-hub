@@ -47,3 +47,16 @@ export async function verifiedDailyListeningPin(db:EvidenceDb,bindings:DailyList
   return await db.prepare(`SELECT 1 FROM subjects s WHERE s.id=? AND s.learner_id=?
     AND ${dailyListeningAuthoritySql('s')}`).bind(job.subject_id,job.learner_id,...dailyListeningAuthorityArgs(pin)).first() ? pin : null;
 }
+
+/** One approved comprehension skill must receive the entire listening item's evidence. */
+export function dailyListeningItemBound(
+  basis: DailyListeningBasis, item: {skills?:unknown;rubric?:unknown}, mappedSkill:unknown, skillChanges: unknown,
+): boolean {
+  const criteria = item.rubric === undefined ? [] : item.rubric;
+  return mappedSkill === basis.skillId && Array.isArray(item.skills) && item.skills.length === 1 &&
+    item.skills[0] === basis.skillId && Array.isArray(criteria) &&
+    criteria.every(criterion => criterion && typeof criterion==='object' &&
+      (criterion.skill === undefined || criterion.skill === basis.skillId)) &&
+    Array.isArray(skillChanges) && skillChanges.every(change => change && typeof change==='object' &&
+      (change.op === 'add' ? change.key !== basis.skillKey : change.skillId !== basis.skillId));
+}

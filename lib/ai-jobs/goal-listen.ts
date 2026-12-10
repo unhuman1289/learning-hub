@@ -1,4 +1,4 @@
-import { dailyListeningAuthorityArgs, dailyListeningAuthoritySql, dailyListeningPin, verifiedDailyListeningPin, type DailyListeningBindings } from './daily-listen-authority.ts';
+import { dailyListeningAuthorityArgs, dailyListeningAuthoritySql, dailyListeningItemBound, dailyListeningPin, verifiedDailyListeningPin, type DailyListeningBindings } from './daily-listen-authority.ts';
 import { activeFixedListeningSkillSql, fixedGoalListenRequest, fixedListeningSkillArgs, fixedListeningSkillDigest, fixedMandarinSkillPin, verifiedFixedMandarinSkill, type FixedGoalListenBindings } from './fixed-goal-listen.ts';
 import { goalListenAllowlisted, goalListenCapability, goalListenIssuance, resolveGoalListenLocale, validateGoalListenPlacement } from '../audio/goal-listen-policy.ts';
 import { resolveGoalListenAssets, selectGoalListenAssets, type GoalListenAssetBindings, type VerifiedGoalListenAssets } from '../audio/goal-listen-assets.ts';
@@ -209,8 +209,8 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
   const placementItems = items.map(({ item }) => ({ id: typeof item.id === 'string' ? item.id : '', audio: item.audio }));
   const daily = listen.basis.daily;
   const placement = metadata.data?.steps.flatMap(step=>step.items).find(entry=>entry.modality==='listen' && entry.id===item.id);
-  if (daily && (placement?.skill!==daily.skillId || !Array.isArray(item.skills) ||
-      item.skills.length!==1 || item.skills[0]!==daily.skillId)) return { issue: invalidAudio(path) };
+  if (daily && !dailyListeningItemBound(daily,item,placement?.skill,scope?.skillChanges))
+    return { issue: invalidAudio(path) };
   if (!metadata.success || typeof item.id !== 'string' ||
       !await validateGoalListenPlacement({ ...eligible.capability, catalog: [entry] }, placementItems, metadata.data) ||
       privateAudioText(item.audio, eligible.row, context, job.learner_id))

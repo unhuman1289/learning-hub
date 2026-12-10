@@ -864,3 +864,45 @@ test('a later daily grant cannot upgrade a pre-existing lease lacking that exact
   assert422(await apply(body,true,{...env,OPENAI_GOAL_LISTEN_DAILY_PINS:candidate}),'goal_audio_missing');
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
 });
+
+
+test('durable daily save cannot retire/rewrite its approved skill or grade another skill in the same result',async t=>{
+  const other='sk_secondfixture';
+  for (const change of [
+    result=>{result.subjects[0].skillChanges=[{op:'retire',skillId:skill,reason:'Fictional reason'}];},
+    result=>{result.subjects[0].skillChanges=[{op:'update',skillId:skill,name:'Fictional replacement'}];},
+    result=>{result.subjects[0].primaryLesson.items[0].rubric[0].skill=other;},
+    null,
+  ]) {
+    const {db,id,lease,reads}=await fixture(t,{mixed:true,durable:true});
+    db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+      VALUES(?,?,?,'other-skill','Kỹ năng khác','active','user','t','t')`).run(other,target,learner);
+    const {apply,body}=await lease();
+    if (!change) {
+      assert.equal((await apply(body,false)).status,200);
+      continue;
+    }
+    const baselineReads=reads.length;
+    change(body);
+    assert422(await apply(body,false),'goal_audio');
+    assert.equal(reads.length,baselineReads);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
+    assert.deepEqual({...db.sqlite.prepare('SELECT status,name FROM skills WHERE id=?').get(skill)},
+      {status:'active',name:'Hiểu tình huống'});
+  }
+});
+
+test('moving an existing guardian on and off the learner never restores a durable daily grant',async t=>{
+  const {db,issue,reads}=await fixture(t,{mixed:true,durable:true});
+  // User fixture labels only; exercise the UPDATE path, not link creation/deletion.
+  db.sqlite.prepare('INSERT INTO guardians(guardian_id,learner_id,created_by,created_at) VALUES(?,?,?,?)')
+    .run('u_guardianfixture',otherLearner,learner,'t');
+  assert.ok(await issue());
+  const before=reads.length;
+  const move=db.sqlite.prepare('UPDATE guardians SET learner_id=? WHERE guardian_id=?');
+  move.run(learner,'u_guardianfixture');
+  assert.equal(await issue(),undefined);
+  move.run(otherLearner,'u_guardianfixture');
+  assert.equal(await issue(),undefined);
+  assert.equal(reads.length,before);
+});
