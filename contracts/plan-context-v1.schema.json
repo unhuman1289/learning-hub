@@ -2112,6 +2112,18 @@
           "urgency": {
             "type": "string",
             "maxLength": 20
+          },
+          "focus": {
+            "type": "string",
+            "const": "zh-cafe-listen-v1"
+          },
+          "fixedSkillId": {
+            "type": "string",
+            "pattern": "^sk_[A-Za-z0-9]{6,40}$"
+          },
+          "fixedSkillDigest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           }
         },
         "required": [
