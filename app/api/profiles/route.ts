@@ -14,6 +14,7 @@ import {
 import { changeDeclarationContext } from '../../../lib/speaking/self-declaration-context';
 import { revokeBrowserSpeaking } from '../../../lib/speaking/http';
 import { clearOwnerStepUp } from '../../../lib/speaking/owner';
+import { clearOwnerCode } from '../../../lib/speaking/owner-code';
 import { activeProfile, archiveProfile, checkManagePin, createProfile, listProfiles, setManagePin, updateProfileAvatar } from '../../../lib/profiles';
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -60,30 +61,30 @@ export async function POST(req: Request) {
     switch (body.action) {
       case 'select': {
         const id = await activeProfile(db, body.id, env.HOUSEHOLD_LEGACY_PROFILE_IDS);
-        await revokeBrowserSpeaking(db,cookies);
+        await revokeBrowserSpeaking(db,req);
         // Switching person always leaves manage mode.
         return reply(
           { current: id },
           cookie(PROFILE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, id), 365 * 86400, secure),
           cookie(MANAGE_COOKIE, '', 0, secure),
           await formCookie(id),
-          clearOwnerStepUp(secure),
+          clearOwnerStepUp(secure), clearOwnerCode(secure),
         );
       }
       case 'leave':
-        await revokeBrowserSpeaking(db,cookies);
+        await revokeBrowserSpeaking(db,req);
         return reply({ current: null }, cookie(PROFILE_COOKIE, '', 0, secure),
-          cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(null), clearOwnerStepUp(secure));
+          cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(null), clearOwnerStepUp(secure), clearOwnerCode(secure));
       case 'manage': {
         if (!(await checkManagePin(db, body.pin))) throw new ApiError(403, 'PIN chưa đúng.');
-        await revokeBrowserSpeaking(db,cookies);
+        await revokeBrowserSpeaking(db,req);
         const until = String(Math.floor(Date.now() / 1000) + MANAGE_HOURS * 3600);
-        return reply({ manage: true }, cookie(MANAGE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, until), MANAGE_HOURS * 3600, secure), await formCookie(null), clearOwnerStepUp(secure));
+        return reply({ manage: true }, cookie(MANAGE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, until), MANAGE_HOURS * 3600, secure), await formCookie(null), clearOwnerStepUp(secure), clearOwnerCode(secure));
       }
       case 'unmanage': {
-        await revokeBrowserSpeaking(db,cookies);
+        await revokeBrowserSpeaking(db,req);
         const current = await profileFromCookie(cookies, env.PROFILE_COOKIE_SECRET);
-        return reply({ manage: false }, cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(current), clearOwnerStepUp(secure));
+        return reply({ manage: false }, cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(current), clearOwnerStepUp(secure), clearOwnerCode(secure));
       }
       case 'create':
         if (!manage) throw new ApiError(403, 'Bật chế độ quản lý để thêm hồ sơ.');

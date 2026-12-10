@@ -94,14 +94,39 @@ if (testSpeaking) {
   const buildDir = dirname(workerConfig);
   const entry = 'speaking-entry-' + port + '.mjs';
   const realEntry = JSON.stringify('./' + built.main);
-  writeFileSync(join(buildDir, entry), `export { default } from ${realEntry};
-import { SpeakingCallRoom as RealRoom } from ${realEntry};
+  // The network guard is its own module, imported before the app so the app's fetch wrappers wrap it instead of
+  // the platform fetch. The owner fixture also captures the pilot's one-time code e-mail in memory.
+  const ownerMail = process.env.E2E_SPEAKING_OWNER === '1';
+  const guard = 'speaking-network-' + port + '.mjs';
+  writeFileSync(join(buildDir, guard), `export const mail = { last: null, fail: false };
 const network = globalThis.fetch;
-globalThis.fetch = (input, init) => {
+globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
   if (url.hostname === 'api.openai.com') throw new Error('Speaking fixture forbids OpenAI network traffic.');
+  if (url.hostname === 'api.resend.com') {
+    if (${ownerMail} !== true) throw new Error('Speaking fixture forbids mail traffic.');
+    if (mail.fail) return new Response('{}', { status: 500 });
+    mail.last = JSON.parse(init.body);
+    return Response.json({ id: 'fixture' });
+  }
   return network(input, init);
 };
+`);
+  writeFileSync(join(buildDir, entry), `import { mail } from ${JSON.stringify('./' + guard)};
+import app from ${realEntry};
+export default ${ownerMail ? `{ ...app, async fetch(request, env, ctx) {
+  const url = new URL(request.url);
+  if (url.pathname === '/__fixture/owner-mail' && ['127.0.0.1','localhost'].includes(url.hostname)) {
+    if (request.method === 'GET') return Response.json({ code: /(\\d{6})/.exec(mail.last?.text ?? '')?.[1] ?? null, to: mail.last?.to ?? null });
+    const body = await request.json();
+    mail.fail = body.fail === true;
+    mail.last = null;
+    if (body.reset) await env.DB.prepare('DELETE FROM speaking_owner_codes').run();
+    return Response.json({ ok: true });
+  }
+  return app.fetch(request, env, ctx);
+} }` : 'app'};
+import { SpeakingCallRoom as RealRoom } from ${realEntry};
 class FixtureSocket extends EventTarget {
   constructor(locale) {
     super();
@@ -187,12 +212,13 @@ if (testGoal) {
   if (!state.startsWith('.wrangler/e2e-')) throw new Error('Goal fixtures require isolated local state.');
   args.push('--var','GOAL_ASSIGNMENT_WRITER:'+JSON.stringify({fromDay:berlinDay(),learnerIds:client.learnerIds}));
 }
-// Owner-only pilot fixture: the household path stays off and only demo-adult can step up with its local demo password.
+// Owner-only pilot fixture: the household path stays off and only demo-adult can step up, with a code from the captured fixture e-mail.
 if (testSpeaking && process.env.E2E_SPEAKING_OWNER === '1') args.push(
   '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture','--var','SPEAKING_ENABLED:false',
   '--var','SPEAKING_OWNER_PILOT:true','--var','SPEAKING_OWNER_PROFILE_ID:demo-adult','--var','SPEAKING_OWNER_ACCOUNT_ID:demo-adult',
   '--var','SPEAKING_OWNER_OPENAI_PROJECT:proj_SyntheticFixture01','--var','SPEAKING_OWNER_RETENTION:openai-standard-30d',
   '--var','SPEAKING_OWNER_PER_DAY:3',
+  '--var','RESEND_API_KEY:synthetic-mail-fixture','--var','EMAIL_FROM:Learning Hub <no-reply@example.test>',
 );
 else if (testSpeaking) args.push(
   '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture',

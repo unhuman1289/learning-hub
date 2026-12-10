@@ -1,0 +1,146 @@
+import { escapeHtml, sendAuthEmail, type ResendBindings } from '../auth/email.ts';
+import { sha256Hex } from '../hash.ts';
+import { householdSessionKey, readCookie, type HouseholdBindings } from '../household.ts';
+import type { OwnerBindings, OwnerPilot } from './owner.ts';
+
+/**
+ * One-time e-mail code for the owner-only Speaking pilot (docs/ops/SPEAKING-OWNER-PILOT.md).
+ * The recipient is read from the configured, verified Hub account and never from the browser. The code is random,
+ * stored only as a keyed digest, bound to the household session and a nonce cookie of the browser that asked for it,
+ * expires after ten minutes, allows a few attempts and opens at most one permit.
+ */
+export type OwnerCodeBindings = OwnerBindings & HouseholdBindings & ResendBindings;
+type Statement = { bind(...values: unknown[]): { first<T>(): Promise<T | null> } };
+type Db = { prepare(sql: string): Statement };
+
+export const OWNER_CODE_COOKIE = 'lh_speaking_code';
+export const OWNER_CODE_MS = 10 * 60 * 1000;
+export const OWNER_CODE_ATTEMPTS = 5;
+export const OWNER_CODE_HOLD_MS = 60 * 1000;
+export const OWNER_CODE_SENDS = 5;
+export const OWNER_CODE_WINDOW_MS = 60 * 60 * 1000;
+const codePath = '/api/speaking/owner';
+const nonceShape = /^[a-f0-9]{32}$/;
+
+export type SendOutcome = { status: 'sent'; cookie: string } | { status: 'held' } | { status: 'failed' };
+export type VerifyOutcome = 'verified' | 'rejected';
+
+const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+
+/** Six uniformly random digits from the platform CSPRNG. */
+export function newOwnerCode(random: (values: Uint32Array) => Uint32Array = values => crypto.getRandomValues(values)) {
+  const limit = 4_294_000_000; // largest multiple of 10^6 below 2^32, so every code is equally likely
+  for (;;) {
+    const [value] = random(new Uint32Array(1));
+    if (value < limit) return String(value % 1_000_000).padStart(6, '0');
+  }
+}
+
+async function codeDigest(secret: string, pilot: OwnerPilot, binding: string, code: string) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', key,
+    new TextEncoder().encode(`speaking-owner-code:v1:${pilot.profile}:${pilot.account}:${pilot.project}:${binding}:${code}`)));
+}
+
+function sameHex(a: string, b: string) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/** The household session this request came through plus this browser's code nonce; null when either is missing. */
+async function requestBinding(request: Request, env: OwnerCodeBindings, nonce: string | null) {
+  const session = await householdSessionKey(request, env);
+  return session && nonce && nonceShape.test(nonce) ? sha256Hex(`speaking-owner-code-binding:${session}:${nonce}`) : null;
+}
+
+function codeCookie(value: string, maxAgeSeconds: number, secure: boolean) {
+  return `${OWNER_CODE_COOKIE}=${value}; Path=${codePath}; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
+}
+export const clearOwnerCode = (secure: boolean) => codeCookie('', 0, secure);
+
+/** The configured account's verified address. Never taken from the request. */
+function ownerRecipient(db: Db, pilot: OwnerPilot) {
+  return db.prepare(`SELECT email FROM user WHERE id=? AND status='active' AND email_verified=1
+      AND COALESCE(role,'') IN ('admin','learner') AND email LIKE '_%@_%' AND email NOT LIKE '%@local.invalid'`)
+    .bind(pilot.account).first<{ email: string }>();
+}
+
+/**
+ * Claims a send slot, then e-mails a fresh code. A send within a minute of the previous one, or beyond five an hour,
+ * is held without e-mail. A new code replaces any earlier one. Delivery failure leaves the code unusable.
+ */
+export async function sendOwnerCode(db: Db, env: OwnerCodeBindings, pilot: OwnerPilot, request: Request,
+  now = Date.now(), fetcher: typeof fetch = fetch): Promise<SendOutcome> {
+  const secret = env.PROFILE_COOKIE_SECRET;
+  const recipient = await ownerRecipient(db, pilot);
+  const nonce = hex(crypto.getRandomValues(new Uint8Array(16)).buffer);
+  const binding = await requestBinding(request, env, nonce);
+  if (!secret || !recipient?.email || !binding) return { status: 'failed' };
+  const code = newOwnerCode();
+  const digest = await codeDigest(secret, pilot, binding, code);
+  const stale = now - OWNER_CODE_WINDOW_MS;
+  const claimed = await db.prepare(`INSERT INTO speaking_owner_codes
+      (learner_id,account_id,project_id,binding_hash,code_digest,state,attempts,sent_at,expires_at,sends,window_started_at)
+    VALUES(?1,?2,?3,?4,?5,'sending',0,?6,?7,1,?6)
+    ON CONFLICT(learner_id) DO UPDATE SET account_id=excluded.account_id,project_id=excluded.project_id,
+      binding_hash=excluded.binding_hash,code_digest=excluded.code_digest,state='sending',attempts=0,
+      sent_at=excluded.sent_at,expires_at=excluded.expires_at,
+      sends=CASE WHEN window_started_at<=?8 THEN 1 ELSE sends+1 END,
+      window_started_at=CASE WHEN window_started_at<=?8 THEN excluded.window_started_at ELSE window_started_at END
+    WHERE sent_at<=?9 AND (window_started_at<=?8 OR sends<?10)
+    RETURNING learner_id`)
+    .bind(pilot.profile, pilot.account, pilot.project, binding, digest, now, now + OWNER_CODE_MS, stale, now - OWNER_CODE_HOLD_MS, OWNER_CODE_SENDS)
+    .first<{ learner_id: string }>();
+  if (claimed?.learner_id !== pilot.profile) return { status: 'held' };
+  const settle = (state: 'sent' | 'failed') => db.prepare(`UPDATE speaking_owner_codes SET state=?
+    WHERE learner_id=? AND code_digest=? AND state='sending' RETURNING learner_id`).bind(state, pilot.profile, digest).first<{ learner_id: string }>();
+  const minutes = OWNER_CODE_MS / 60_000;
+  const text = `Mã mở bài Nói: ${code}\n\nMã dùng được một lần trong ${minutes} phút, chỉ trên trình duyệt vừa yêu cầu. ` +
+    'Nếu bạn không yêu cầu mã này, hãy bỏ qua thư.';
+  try {
+    await sendAuthEmail(env, {
+      to: recipient.email,
+      subject: 'Mã mở bài Nói',
+      text,
+      html: `<p>Mã mở bài Nói: <strong>${escapeHtml(code)}</strong></p><p>Mã dùng được một lần trong ${minutes} phút, chỉ trên trình duyệt vừa yêu cầu. Nếu bạn không yêu cầu mã này, hãy bỏ qua thư.</p>`,
+    }, fetcher);
+  } catch {
+    // Delivery is uncertain: never let this code open a permit. The provider error is not logged or returned.
+    await settle('failed').catch(() => null);
+    return { status: 'failed' };
+  }
+  if ((await settle('sent'))?.learner_id !== pilot.profile) return { status: 'failed' };
+  return { status: 'sent', cookie: codeCookie(nonce, OWNER_CODE_MS / 1000, new URL(request.url).protocol === 'https:') };
+}
+
+/**
+ * Counts the attempt first, then compares the keyed digest, then consumes the code with a single conditional write.
+ * Wrong, expired, used, failed, replaced, other-browser and other-session codes all give the same answer.
+ */
+export async function verifyOwnerCode(db: Db, env: OwnerCodeBindings, pilot: OwnerPilot, request: Request, code: string,
+  now = Date.now()): Promise<VerifyOutcome> {
+  const secret = env.PROFILE_COOKIE_SECRET;
+  const binding = await requestBinding(request, env, readCookie(request.headers.get('cookie'), OWNER_CODE_COOKIE));
+  if (!secret || !binding || !/^\d{6}$/.test(code)) return 'rejected';
+  const counted = await db.prepare(`UPDATE speaking_owner_codes SET attempts=attempts+1
+    WHERE learner_id=? AND account_id=? AND project_id=? AND binding_hash=? AND state='sent' AND expires_at>? AND attempts<?
+    RETURNING code_digest`).bind(pilot.profile, pilot.account, pilot.project, binding, now, OWNER_CODE_ATTEMPTS)
+    .first<{ code_digest: string }>();
+  const digest = await codeDigest(secret, pilot, binding, code);
+  if (!counted || !sameHex(counted.code_digest, digest)) return 'rejected';
+  const used = await db.prepare(`UPDATE speaking_owner_codes SET state='used'
+    WHERE learner_id=? AND code_digest=? AND binding_hash=? AND state='sent' AND expires_at>? RETURNING learner_id`)
+    .bind(pilot.profile, digest, binding, now).first<{ learner_id: string }>();
+  return used?.learner_id === pilot.profile ? 'verified' : 'rejected';
+}
+
+/** Forgets any code this browser asked for. Only ever removes access. */
+export async function revokeOwnerCode(db: Db, request: Request, env: OwnerCodeBindings) {
+  const nonce = readCookie(request.headers.get('cookie'), OWNER_CODE_COOKIE);
+  const binding = await requestBinding(request, env, nonce);
+  if (!binding) return;
+  await db.prepare("UPDATE speaking_owner_codes SET state='failed' WHERE binding_hash=? AND state IN ('sending','sent') RETURNING learner_id")
+    .bind(binding).first();
+}

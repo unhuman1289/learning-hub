@@ -33,9 +33,9 @@ export async function POST(request:Request) {
     const input=await parseSpeakingRequest(request,startSpeakingInput);
     const access=await speakingAccess(db,env,user.id);
     if (!env.SPEAKING_ROOM || !access) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
-    // Owner-only pilot: this browser must hold a fresh Hub-password step-up for this exact profile.
+    // Owner-only pilot: this browser must hold a fresh e-mail code step-up for this exact profile.
     const permit=access.owner ? await currentOwnerPermit(db,env,user.id,request.headers.get('cookie')) : null;
-    if (access.owner && !permit) throw new ApiError(403,'Hãy nhập lại mật khẩu tài khoản để mở cuộc gọi.',OWNER_STEP_UP_CODE);
+    if (access.owner && !permit) throw new ApiError(403,'Hãy xác minh lại bằng mã gửi qua email để mở cuộc gọi.',OWNER_STEP_UP_CODE);
     const now=Date.now();
     const expired=await findExpiredOpenCall(db,user.id,now);
     if (expired) {

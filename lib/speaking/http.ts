@@ -4,6 +4,7 @@ import { ApiError } from '../api-error';
 import { privateHeaders } from '../lesson-v2/route-helpers';
 import type { EvidenceDb } from '../evidence/submit';
 import { revokeOwnerStepUp } from './owner';
+import { revokeOwnerCode } from './owner-code';
 import { readBoundedText } from '../mcp/body';
 
 // Match the other local Wrangler auth routes: an unread rejected POST can poison the next request.
@@ -40,8 +41,9 @@ export async function speakRoom(learner:string,id:string,action:string,extra?:{g
   }});
 }
 
-export async function revokeBrowserSpeaking(db:EvidenceDb,cookies:string|null) {
-  const revoked=await revokeOwnerStepUp(db,cookies,env.PROFILE_COOKIE_SECRET);
+export async function revokeBrowserSpeaking(db:EvidenceDb,request:Request) {
+  await revokeOwnerCode(db,request,env);
+  const revoked=await revokeOwnerStepUp(db,request.headers.get('cookie'),env.PROFILE_COOKIE_SECRET);
   if (!revoked) return;
   const open=await db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND owner_permit_hash=? AND status='open' AND abandoned_at IS NULL")
     .bind(revoked.profile,revoked.hash).first<{id:string}>();

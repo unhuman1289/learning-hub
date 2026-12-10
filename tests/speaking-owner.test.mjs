@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {hashPassword} from 'better-auth/crypto';
 import {memoryDb} from './d1-adapter.mjs';
-import {OWNER_COOKIE,OWNER_STEP_UP_MS,clearOwnerStepUp,issueOwnerStepUp,ownerEligible,ownerPilot,ownerPermitHash,revokeOwnerStepUp,verifyOwnerPassword} from '../lib/speaking/owner.ts';
+import {OWNER_COOKIE,OWNER_STEP_UP_MS,clearOwnerStepUp,issueOwnerStepUp,ownerEligible,ownerPilot,ownerPermitHash,revokeOwnerStepUp} from '../lib/speaking/owner.ts';
 import {admitSpeakingCall,canReconnectSpeaking,canStartSpeaking,finishSpeakingControl,ownerCallState,readCall,readySpeakingLocale,speakingAccess} from '../lib/speaking/store.ts';
 import {startSpeakingInput} from '../lib/speaking/contracts.ts';
 import {SpeakingCallRoom} from '../build/speaking-call.ts';
@@ -57,18 +57,19 @@ test('owner pilot fails closed for every missing, unsupported or malformed bindi
   ]) assert.equal(ownerPilot({...pilotEnv,[key]:value}),null,key+'='+value);
 });
 
-test('eligibility needs the exact visible adult profile and an active, verified Hub account with a password',async t=>{
+test('eligibility needs the exact visible adult profile and an active Hub account with a verified real address',async t=>{
   const db=await setup(t);
   const pilot=ownerPilot(pilotEnv);
   assert.equal(await ownerEligible(db,pilot,pilotEnv),true);
   assert.equal(await ownerEligible(db,pilot,{...pilotEnv,HOUSEHOLD_LEGACY_PROFILE_IDS:''}),false,'invisible legacy profile');
-  assert.equal(await ownerEligible(db,{...pilot,account:other},pilotEnv),false,'configured account has no Hub password');
+  assert.equal(await ownerEligible(db,{...pilot,account:other},pilotEnv),false,'configured account is a profile without a verified address');
   const sqlCases=[
     ["UPDATE learner_settings SET role='child' WHERE user_id=?",[owner]],
     ["INSERT INTO guardians(guardian_id,learner_id,created_by,created_at) VALUES(?,?,?,'t')",[other,owner,other]],
     ["UPDATE user SET email_verified=0 WHERE id=?",[owner]],
     ["UPDATE user SET status='disabled' WHERE id=?",[owner]],
-    ["UPDATE account SET provider_id='google' WHERE user_id=?",[owner]],
+    ["UPDATE user SET email='profile+x@local.invalid' WHERE id=?",[owner]],
+    ["UPDATE user SET email='' WHERE id=?",[owner]],
     ["UPDATE user SET role='guardian' WHERE id=?",[owner]],
     ["DELETE FROM learner_settings WHERE user_id=?",[owner]],
   ];
@@ -79,6 +80,9 @@ test('eligibility needs the exact visible adult profile and an active, verified 
     db.sqlite.exec('ROLLBACK TO x');db.sqlite.exec('RELEASE x');
   }
   assert.equal(await ownerEligible(db,pilot,pilotEnv),true);
+  // The owner has never set a usable password; the e-mail code does not need one.
+  db.sqlite.prepare('DELETE FROM account').run();
+  assert.equal(await ownerEligible(db,pilot,pilotEnv),true);
 });
 
 test('a separate household profile can be the owner profile only when the configured account is eligible too',async t=>{
@@ -86,19 +90,8 @@ test('a separate household profile can be the owner profile only when the config
   const env={...pilotEnv,SPEAKING_OWNER_PROFILE_ID:other};
   const pilot=ownerPilot(env);
   assert.equal(await ownerEligible(db,pilot,env),true);
-  db.sqlite.prepare("UPDATE account SET password=NULL").run();
-  assert.equal(await ownerEligible(db,pilot,env),false);
-});
-
-test('password step-up uses the Hub account hash and rejects wrong, oversized and non-string input',async t=>{
-  const db=await setup(t);
-  const pilot=ownerPilot(pilotEnv);
-  assert.equal(await verifyOwnerPassword(db,pilot,password),true);
-  for (const wrong of ['wrong synthetic phrase','',password+' ',password.toUpperCase(),'x'.repeat(129),null,123,{password}])
-    assert.equal(await verifyOwnerPassword(db,pilot,wrong),false);
-  assert.equal(await verifyOwnerPassword(db,{...pilot,account:other},password),false,'no credential for another account');
   db.sqlite.prepare("UPDATE user SET email_verified=0 WHERE id=?").run(owner);
-  assert.equal(await verifyOwnerPassword(db,pilot,password),false);
+  assert.equal(await ownerEligible(db,pilot,env),false);
 });
 
 test('step-up cookie is short-lived, path-scoped, HttpOnly and bound to profile, account, project and secret',async t=>{

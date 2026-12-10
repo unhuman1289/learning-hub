@@ -135,7 +135,7 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   if (input.consentVersion!==speakingConsentVersion) throw new ApiError(400,'Cần đồng ý với thông báo quyền riêng tư hiện tại.');
   const pilot=access.owner ? ownerPilot(env) : null;
   if (access.owner) {
-    if (!pilot || !owner.permit || !await ownerPermitActive(db,pilot,owner.permit,now)) throw new ApiError(403,'Hãy nhập lại mật khẩu tài khoản để mở cuộc gọi.',OWNER_STEP_UP_CODE);
+    if (!pilot || !owner.permit || !await ownerPermitActive(db,pilot,owner.permit,now)) throw new ApiError(403,'Hãy xác minh lại bằng mã gửi qua email để mở cuộc gọi.',OWNER_STEP_UP_CODE);
     if (input.ownerConsent?.microphone!==true || input.ownerConsent.retention!==OWNER_RETENTION)
       throw new ApiError(400,'Cần đồng ý bật mic và với thời hạn lưu giữ của OpenAI.');
   }

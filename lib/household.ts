@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { sha256Hex } from './hash.ts';
 
 /**
  * Family profiles instead of accounts (docs/plan/LOCAL-GRADER.md L5, D23).
@@ -90,6 +91,23 @@ export async function manageActive(header: string | null | undefined, secret: st
 
 const isLocal = (request: Request, b: HouseholdBindings) =>
   b.APP_ENV === 'local' && b.ENVIRONMENT === 'local' && ['localhost', '127.0.0.1'].includes(new URL(request.url).hostname);
+
+/**
+ * A fingerprint of the household gate session this request came through: the Access application token, the signed
+ * house cookie, or "local" on the loopback dev Worker. Null when there is none. householdGuard has already verified it.
+ */
+export async function householdSessionKey(request: Request, b: HouseholdBindings): Promise<string | null> {
+  const mode = householdMode(b);
+  if (!mode) return null;
+  if (isLocal(request, b)) return 'local';
+  if (mode === 'access') {
+    const token = request.headers.get('cf-access-jwt-assertion');
+    return token ? 'access:' + (await sha256Hex(token)) : null;
+  }
+  const raw = readCookie(request.headers.get('cookie'), HOUSE_COOKIE);
+  const house = await verifyValue(b.PROFILE_COOKIE_SECRET, raw);
+  return raw && house?.startsWith('house:') && Number(house.slice(6)) > Date.now() ? 'house:' + (await sha256Hex(raw)) : null;
+}
 
 const jwks = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 /** A Cloudflare Access user assertion for this application (people, not service tokens). */

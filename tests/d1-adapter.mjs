@@ -9,6 +9,7 @@ export function memoryDb({ through = "0054", weeklyEditions = true } = {}){
  // The reference lookup reads the additive edition table of 0057; `weeklyEditions:false` keeps the previous schema.
  if(weeklyEditions&&['0054','0055','0056'].includes(through))sqlite.exec(readFileSync(new URL('../drizzle/0057_knowledge_weekly.sql',import.meta.url),'utf8'));
  if(through>='0047' && through<'0058')sqlite.exec(readFileSync(new URL('../drizzle/0058_speaking_owner_permits.sql',import.meta.url),'utf8'));
+ if(through>='0047' && through<'0059')sqlite.exec(readFileSync(new URL('../drizzle/0059_speaking_owner_codes.sql',import.meta.url),'utf8'));
  const api={
   sqlite,
   setSqlClock(value){clock=value;},
