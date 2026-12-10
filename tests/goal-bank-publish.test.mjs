@@ -52,7 +52,7 @@ test('invalid management, no PIN, expired/wrong grant, query/POST body and clock
 
 test('one R2 reservation fences concurrent publishers; existing exact keys and ambiguous receipts are verified without updates',async t=>{
   const mf=new Miniflare({modules:true,script:'export default {fetch(){return new Response(null)}}',
-    r2Buckets:['UPLOADS','CONFLICT','CHANGED','MALFORMED','RACE','EXPIRED']});
+    r2Buckets:['UPLOADS','CONFLICT','CHANGED','MALFORMED','RACE','EXPIRED','READY']});
   t.after(()=>mf.dispose());
   const bucket=await mf.getR2Bucket('UPLOADS');
   const plan=await provisionPlan(fixture,digest);
@@ -81,6 +81,17 @@ test('one R2 reservation fences concurrent publishers; existing exact keys and a
   assert.deepEqual((await (await go()).json()),{state:'verified'});
   assert.deepEqual(await keys(bucket),[bundleKey,mark,...plan.assets.map(row=>row.r2Key)].sort());
   for(const a of plan.assets) assert.equal(sha(Buffer.from(await (await bucket.get(a.r2Key)).arrayBuffer())),a.byteSha256);
+
+  const ready=await mf.getR2Bucket('READY');
+  await putBundle(ready);
+  for (const a of plan.assets)
+    await ready.put(a.r2Key,a.wav,{httpMetadata:{contentType:a.contentType}});
+  const readyRuntime={...env,DB,UPLOADS:ready};
+  assert.deepEqual(await (await goalBankPublishRoute(req(),readyRuntime,()=>now)).json(),{state:'verified'});
+  assert.ok(await ready.head(mark));
+  await ready.delete(known.r2Key); // Fixture only: storage loss must not reopen an authorized once-only write.
+  assert.equal((await goalBankPublishRoute(req(),readyRuntime,()=>now)).status,409);
+  assert.equal(await ready.head(known.r2Key),null);
 
   for (const name of ['CONFLICT','CHANGED','MALFORMED','RACE','EXPIRED']) {
     const b=await mf.getR2Bucket(name);

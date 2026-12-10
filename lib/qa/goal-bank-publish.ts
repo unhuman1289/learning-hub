@@ -98,11 +98,16 @@ async function publish(bucket: Bucket, digest: string, inScope: InScope) {
   const states = await Promise.all(plan.assets.map(asset=>assetStatus(bucket,asset,inScope)));
   if (!inScope()) return notFound();
   if (states.includes('conflict')) return result(409,'storage_conflict');
-  if (states.every(state=>state==='ready')) return result(200,'verified');
+  const allReady = states.every(state=>state==='ready');
+  const prior = allReady && await bucket.head(reservation);
+  if (!inScope()) return notFound();
+  if (prior) return result(200,'verified');
 
-  // R2 owns the cross-isolate fence. This reservation is never reset, even after an uncertain result.
+  // R2 owns the cross-isolate fence, even if a first verified invocation has nothing to copy.
+  // Never reset the reservation after an uncertain result or subsequent storage loss.
   const opened = await bucket.put(reservation,digest,{onlyIf});
   if (!inScope()) return notFound();
+  if (allReady) return result(200,'verified');
   if (!opened) return result(409,'reserved');
 
   for (const [index,asset] of plan.assets.entries()) {
