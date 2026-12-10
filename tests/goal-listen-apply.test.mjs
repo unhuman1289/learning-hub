@@ -20,6 +20,7 @@ import { pcmWav } from '../lib/audio/wav.ts';
 import { parseSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
 import { createRequest, parseRequest, readRequest } from '../lib/requests/service.ts';
+import { addListeningCompetency } from '../lib/subjects/listening-competency.ts';
 import { memoryDb } from './d1-adapter.mjs';
 import { day, learner, now, openingResult, otherLearner, seedHistorical, seedLibrarySource, writer } from './fixtures/unified-assignment.mjs';
 
@@ -31,16 +32,16 @@ const client = { id: openAiLeaseClientId, scopes: ['jobs:plan'], purposes: ['dai
 const runner = { name: 'local-fixture', version: '1', model: 'fixture' };
 const capabilities = ['lesson-v3', 'roadmap-v2', 'adaptive-plan', 'goal-assignment-v1', goalListenCapability];
 
-async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false, durable = false } = {}) {
+async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false, durable = false, authored = false } = {}) {
   const db = memoryDb(durable ? {through:'0055'} : {});
   t.after(() => db.sqlite.close());
   seedHistorical(db);
-  const goal = (locale === 'de-DE' ? 'Luyện nghe tiếng Đức' : 'Luyện nghe tiếng Trung Quốc') +
+  const goal = authored ? 'Viết câu trả lời trong các tình huống quen thuộc' : (locale === 'de-DE' ? 'Luyện nghe tiếng Đức' : 'Luyện nghe tiếng Trung Quốc') +
     (mixed ? ' và viết câu trả lời trong các tình huống quen thuộc' : '');
   db.sqlite.prepare("INSERT INTO learner_settings(user_id,role,updated) VALUES(?,'adult','t')").run(learner);
   db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,created_by,created_at,updated_at)
     VALUES(?,?,'Sổ luyện nghe thử','skill','active',?,?,1,?,'t','t')`).run(target, learner, goal, prepared || purpose === 'request' ? null : 'AI', learner);
-  db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+  if (!authored) db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
     VALUES(?,?,?,'dialogue','Hiểu tình huống','active','user','t','t')`).run(skill, target, learner);
 
   const entry = goalListenBank.find(item => item.audio.lang === locale);
@@ -89,12 +90,17 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
       VALUES(?,?,?,?,?,?,'active','user','t','t')`);
     for (let i=0;i<3;i++) add.run('sk_writingfixture'+i,target,learner,'writing-'+i,'Viết câu '+i,i);
   }
+  let dailySkillId = skill;
   if (durable) {
     db.sqlite.prepare("UPDATE subjects SET learning_purpose='language',target_language=? WHERE id=?").run(locale,target);
+    if (authored) {
+      ({skillId:dailySkillId} = await addListeningCompetency(db,learner,target,0,now));
+    }
+    const dailySkill = db.sqlite.prepare('SELECT key,updated_at FROM skills WHERE id=?').get(dailySkillId);
     const epoch = db.sqlite.prepare("SELECT goal_listen_epoch AS epoch FROM subjects WHERE id=?").get(target).epoch;
     env.OPENAI_GOAL_LISTEN_DAILY_PINS = JSON.stringify({version:1,books:[{
       learnerId:learner,subjectId:target,locale,goalHash:createHash('sha256').update(JSON.stringify(goal.normalize('NFC'))).digest('hex'),
-      basis:{epoch,skillId:skill,skillKey:'dialogue',skillUpdatedAt:'t'},
+      basis:{epoch,skillId:dailySkillId,skillKey:dailySkill.key,skillUpdatedAt:dailySkill.updated_at},
     }]});
   }
   let id, refId, prior, failedRef;
@@ -137,17 +143,18 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
       applyResult(db,caller,id,active.leaseToken,body,dry,now,undefined,bucket,[],{ goalListen: bindings });
     return { context, apply, body: draft(context,entry,refId,prepared) };
   };
-  return { db,id,env,entry,objects,hashes,reads,refId,prior,issue,lease,bucket,failedRef };
+  return { db,id,env,entry,objects,hashes,reads,refId,prior,issue,lease,bucket,failedRef,dailySkillId,goal };
 }
 
 function draft(context, entry, refId, prepared = false) {
+  const targetSkill = context.goalAssignment.listen?.basis.daily?.skillId ?? skill;
   const result = openingResult(context,false);
   const subject = result.subjects[0], lesson = subject.primaryLesson;
   delete subject.openingSteps;
   subject.skillChanges = [];
   lesson.title = entry.audio.lang === 'de-DE' ? 'Beim Bäcker nachfragen' : '在咖啡馆点茶';
   lesson.kind = 'new';
-  lesson.targetSkills = [skill];
+  lesson.targetSkills = [targetSkill];
   const questions = entry.audio.lang === 'de-DE' ? [
     ['Wie viele Brötchen nimmt die Kundin?', 'Sie nimmt zwei.'],
     ['Wie fragt man nach einer anderen Brotsorte?', 'Haben Sie auch Roggenbrot?'],
@@ -163,12 +170,12 @@ function draft(context, entry, refId, prepared = false) {
   ];
   for (const [index,item] of lesson.items.entries()) {
     [item.prompt,item.solution] = questions[index];
-    item.skills = [skill];
-    for (const criterion of item.rubric) criterion.skill = skill;
+    item.skills = [targetSkill];
+    for (const criterion of item.rubric) criterion.skill = targetSkill;
   }
   const entries = result.goalAssignment.scenario.steps.flatMap(step => step.items);
   for (const mapping of entries) {
-    mapping.skill = skill;
+    mapping.skill = targetSkill;
     mapping.modality = context.goalAssignment.languageOpportunities?.includes('write') ? 'write' : 'domain';
     if (mapping.modality !== 'write') delete mapping.competency;
   }
@@ -192,7 +199,7 @@ function draft(context, entry, refId, prepared = false) {
   }
   if (context.adaptive?.roadmapTask === 'replan') {
     subject.openingSteps = Array.from({length:5}, (_,index) => ({
-      title: 'Bước kế '+(index+1), objective: 'Thực hành '+(index+1), situation: lesson.title, skills: [skill], requires: [], kind: 'new', band: 1,
+      title: 'Bước kế '+(index+1), objective: 'Thực hành '+(index+1), situation: lesson.title, skills: [targetSkill], requires: [], kind: 'new', band: 1,
     }));
   }
   return result;
@@ -372,15 +379,20 @@ for (const state of ['available', 'missing', 'changed during claim']) {
   });
 }
 
-for (const variant of ['daily','mixed daily','durable daily','request with null subject','mixed request','request with foreign subject']) {
+for (const variant of ['daily','mixed daily','durable daily','authored German daily','request with null subject','mixed request','request with foreign subject']) {
   test(`built-in Queue checks Goal Listening scope for ${variant}`, async t => {
     const isRequest = variant.includes('request');
     const foreign = variant === 'request with foreign subject';
-    const durable = variant.startsWith('durable');
-    const mixed = durable || variant.startsWith('mixed');
-    const { db,id,env,entry,hashes,reads,refId } = await fixture(t, {
-      mixed,durable,...(isRequest ? {locale:'zh-CN',purpose:'request'} : {}),
+    const authored = variant === 'authored German daily';
+    const durable = authored || variant.startsWith('durable');
+    const mixed = variant.startsWith('durable') || variant.startsWith('mixed');
+    const { db,id,env,entry,hashes,reads,refId,issue,dailySkillId,goal } = await fixture(t, {
+      mixed,durable,authored,...(isRequest ? {locale:'zh-CN',purpose:'request'} : {}),
     });
+    if (authored) {
+      assert.equal(await issue({...env,OPENAI_GOAL_LISTEN_DAILY_PINS:undefined}), undefined);
+      assert.deepEqual(reads, []);
+    }
     t.mock.timers.enable({apis:['Date'],now});
     db.setSqlClock(now);
     let ack = 0;
@@ -395,8 +407,9 @@ for (const variant of ['daily','mixed daily','durable daily','request with null 
         const modelInput = JSON.parse(request.body);
         assert.ok(JSON.stringify(modelInput).includes(entry.audio.lines[0].text));
         if (durable) {
-          assert.equal(context.goalAssignment.listen.basis.daily.skillId,skill);
-          assert.match(JSON.stringify(modelInput),new RegExp(skill));
+          assert.equal(context.goalAssignment.listen.basis.daily.skillId,dailySkillId);
+          assert.ok(context.subjects[0].skills.some(row => row.skillId === dailySkillId && row.status === 'active'));
+          assert.ok(JSON.stringify(modelInput).includes(dailySkillId));
           assert.ok(!JSON.stringify(modelInput).includes('skillUpdatedAt'));
         }
         const result = draft(context,entry,refId);
@@ -424,6 +437,13 @@ for (const variant of ['daily','mixed daily','durable daily','request with null 
       const live=db.sqlite.prepare('SELECT revision,goal_listen_epoch AS epoch FROM subjects WHERE id=?').get(target);
       assert.equal(live.revision,sealed.subjectRevision+1);
       assert.equal(live.epoch,sealed.daily.epoch);
+    }
+    if (authored) {
+      const currentGoal = db.sqlite.prepare('SELECT goal FROM subjects WHERE id=?').get(target).goal;
+      assert.equal(currentGoal, goal);
+      const item = db.sqlite.prepare("SELECT skill_ids,payload FROM lesson_items WHERE lesson_id=? AND item_id='i1'").get(lessonId);
+      assert.deepEqual(JSON.parse(item.skill_ids), [dailySkillId]);
+      assert.ok(JSON.parse(item.payload).rubric.every(criterion => criterion.skill === dailySkillId));
     }
     if (isRequest) assert.deepEqual(
       {...db.sqlite.prepare('SELECT subject_id, result_lesson_id FROM learner_requests WHERE id=?').get(refId)},

@@ -24,7 +24,7 @@ globalThis.settingsFixtureHooks = {
 const stub = 'data:text/javascript,export const {useState,useRef,useCallback,useEffect,useId}=globalThis.settingsFixtureHooks';
 const hooks = registerHooks({
   resolve(specifier,context,next) {
-    if (specifier==='react' && /(?:settings\.tsx|use-book\.ts|use-live-refresh\.ts|new-notebook\.tsx)$/.test(context.parentURL ?? ''))
+    if (specifier==='react' && /(?:settings\.tsx|subject-settings\.tsx|use-book\.ts|use-live-refresh\.ts|new-notebook\.tsx)$/.test(context.parentURL ?? ''))
       return next(stub,context);
     try {return next(specifier,context);}
     catch (error) {
@@ -42,6 +42,7 @@ const hooks = registerHooks({
   },
 });
 const book = await import('../app/hub/notebook/use-book.ts');
+const {SubjectSettings} = await import('../app/hub/notebook/subject-settings.tsx');
 const {SubjectForm} = await import('../app/hub/notebook/settings.tsx');
 const {NewNotebookDialog} = await import('../app/hub/new-notebook.tsx');
 hooks.deregister();
@@ -168,4 +169,37 @@ test('settings keep the CAS revision when a newer GET beats an older acknowledge
   assert.match(ui.tree().find(node=>node.props.role==='alert').props.children,/Tải lại/);
   assert.equal(ui.server().goal,'Goal B');
   assert.equal(ui.level().props.value,'Level A');
+});
+
+test('notebook settings show the listening action only on the owner shelf and confirm the POST', async t => {
+  const subject = {id:'sub_00000000000000000001', title:'Deutsch', status:'active', revision:4};
+  let requests = 0;
+  let refreshes = 0;
+  let confirm;
+  const response = new Promise(resolve => { confirm = resolve; });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests++;
+    assert.equal(url, '/api/subjects/' + subject.id + '/listening-competency');
+    assert.equal(init.method, 'POST');
+    assert.deepEqual(JSON.parse(init.body), {revision:4});
+    return response;
+  });
+  const control = (learner, state) => elements(SubjectSettings({
+    subject, shelf:{learner}, listeningCompetency:state, onRefresh:async () => { refreshes++; },
+  })).find(node => node.type.name === 'ListeningCompetency');
+  assert.equal(control('other-owner', 'available'), undefined);
+  assert.equal(control(null, null), undefined);
+  const component = control(null, 'available');
+  const instance = {values:[]};
+  const tree = () => elements(render(instance, () => component.type(component.props)));
+  const button = () => tree().find(node => node.type === 'button');
+  assert.equal(button().props.children, 'Thêm kỹ năng Nghe hiểu');
+  button().props.onClick();
+  assert.equal(button().props.disabled, true);
+  assert.equal(tree().some(node => node.props.role === 'status'), false);
+  confirm(Response.json({skillId:'sk_fixture'}));
+  await flush();
+  assert.equal(tree().find(node => node.props.role === 'status').props.children, 'Đã thêm kỹ năng Nghe hiểu.');
+  assert.equal(requests, 1);
+  assert.equal(refreshes, 1);
 });
