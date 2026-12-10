@@ -156,3 +156,37 @@ test('household browser cannot reconnect or read captions without the owner perm
     expect((await guest.request.post(path,{headers:origin,data:{action:'captions',generation}})).status()).toBe(403);
   } finally {await guest.close();}
 });
+
+test('the owner opens the Speak exercise from the notebook lesson list and returns there; other profiles stay suspended',async({page})=>{
+  await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
+  await fakePeer(page);
+  await page.goto('/');
+  await page.getByRole('button',{name:'Người học thử'}).click();
+  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await page.goto('/?sach='+ownerBook);
+  const lessons=page.getByRole('list',{name:'Bài học hiện có'});
+  const exercise=lessons.getByRole('link',{name:/^Mở bài Nói · Đổi giờ hẹn/});
+  await expect(exercise).toBeVisible();
+  await expect(lessons.getByRole('link',{name:/Cuộc gọi đang tạm tắt/})).toHaveCount(0);
+  await exercise.click();
+  await expect(page).toHaveURL(new RegExp('noi='+assigned));
+  // Step-up comes first; no consent box, start button or microphone before it.
+  await expect(page.getByLabel('Mật khẩu tài khoản',{exact:true})).toBeVisible();
+  await expect(page.getByRole('checkbox')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
+  expect(await page.evaluate(()=>window.__micRequests)).toBe(0);
+  await page.getByRole('link',{name:'Về sổ'}).click();
+  await expect(page).toHaveURL(new RegExp('sach='+ownerBook));
+  await expect(exercise).toBeVisible();
+
+  // A child profile's own Speak row in its own notebook stays suspended and opens without any step-up.
+  await page.goto('/');
+  await page.request.post('/api/profiles',{data:{action:'select',id:'demo-ech'},headers:{Origin:new URL(page.url()).origin}});
+  await page.goto('/?sach=sub_99999999999999999999');
+  const suspended=page.getByRole('list',{name:'Bài học hiện có'}).getByRole('link',{name:/^Cuộc gọi đang tạm tắt · /});
+  await expect(suspended).toBeVisible();
+  await suspended.click();
+  await expect(page.getByText('Cuộc gọi đang tạm tắt.')).toBeVisible();
+  await expect(page.getByLabel('Mật khẩu tài khoản',{exact:true})).toHaveCount(0);
+  expect(await page.evaluate(()=>window.__micRequests)).toBe(0);
+});
