@@ -16,6 +16,7 @@ export type AutomationBindings = {
   AUTOMATION_ACCESS_AUD?: string;
   AUTOMATION_CLIENTS?: string;
   KNOWLEDGE_READER_CLIENT?: string;
+  KNOWLEDGE_READER_ACCESS_AUD?: string;
   APP_ENV?: string;
   ENVIRONMENT?: string;
 };
@@ -23,6 +24,7 @@ export type AutomationBindings = {
 const scopeSet = new Set<AutomationScope>(['runs:create', 'context:read', 'result:write','jobs:plan','jobs:assess','attachments:read','history:read','knowledge:write','knowledge:read']);
 const jwksByIssuer = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 const noStore = { 'Cache-Control': 'no-store' };
+const knowledgeReaderId = /^knowledge-reader(?:-[a-z0-9]{1,16})?$/;
 const bearerPattern = /^Bearer lhk_([A-Za-z0-9-]{3,64})_([A-Za-z0-9._~-]{32,256})$/;
 
 function failure(status: number, error: string) {
@@ -90,7 +92,7 @@ function accessKeySet(issuer: string) {
 
 export async function verifyAccessAssertion(
   token: string,
-  expected: { issuer: string; audience: string; clientId: string },
+  expected: { issuer: string; audience: string; clientId: string; onlyAudience?: boolean },
   keyResolver: JWTVerifyGetKey = accessKeySet(expected.issuer),
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<boolean> {
@@ -103,7 +105,10 @@ export async function verifyAccessAssertion(
     });
     // Cloudflare service JWTs use an empty subject and common_name client ID.
     // service_token_status belongs to identity responses and is not always in JWTs.
-    return payload.type === 'app'
+    const soleAudience = typeof payload.aud === 'string' ? payload.aud :
+      Array.isArray(payload.aud) && payload.aud.length === 1 ? payload.aud[0] : undefined;
+    return (!expected.onlyAudience || soleAudience === expected.audience)
+      && payload.type === 'app'
       && payload.sub === ''
       && (payload.service_token_status === undefined || payload.service_token_status === true)
       && payload.common_name === expected.clientId
@@ -150,7 +155,7 @@ function parseKnowledgeReader(value: string): AutomationClient | null {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
     const { id, keySha256, accessClientId } = row as Record<string, unknown>;
     if (Object.keys(row).sort().join() !== 'accessClientId,id,keySha256') return null;
-    if (typeof id !== 'string' || !/^knowledge-reader(?:-[a-z0-9]{1,16})?$/.test(id)) return null;
+    if (typeof id !== 'string' || !knowledgeReaderId.test(id)) return null;
     if (typeof keySha256 !== 'string' || !/^[a-f0-9]{64}$/.test(keySha256)) return null;
     if (typeof accessClientId !== 'string' || !/^[A-Za-z0-9.-]{8,128}$/.test(accessClientId)) return null;
     return { id, keySha256, accessClientId, scopes: ['knowledge:read'] };
@@ -169,17 +174,27 @@ export async function authorizeKnowledgePreview(
   if (raw === undefined) return authorizeAutomation(request, bindings, 'knowledge:read', keyResolver);
 
   const reader = parseKnowledgeReader(raw);
-  const issuer = parseIssuer(bindings.ACCESS_TEAM_DOMAIN);
-  const audience = bindings.AUTOMATION_ACCESS_AUD?.trim();
-  if (!reader || !issuer || !audience) return { response: failure(503, 'Automation authorization is not configured.') };
-
   const match = bearerPattern.exec(request.headers.get('authorization') ?? '');
-  if (match?.[1] !== reader.id) return authorizeAutomation(request, bindings, 'knowledge:read', keyResolver);
+  // The runner's compatibility path is independent of the dedicated app's setup.
+  // If the reader binding is malformed, reserved reader IDs must not fall through.
+  if (!reader && knowledgeReaderId.test(match?.[1] ?? '')) {
+    return { response: failure(503, 'Automation authorization is not configured.') };
+  }
+  if (!reader || match?.[1] !== reader.id) return authorizeAutomation(request, bindings, 'knowledge:read', keyResolver);
+
+  if (request.method !== 'GET' || new URL(request.url).pathname !== '/api/automation/v2/knowledge/preview') {
+    return { response: failure(401, 'Automation credentials are invalid.') };
+  }
+  const issuer = parseIssuer(bindings.ACCESS_TEAM_DOMAIN);
+  const audience = bindings.KNOWLEDGE_READER_ACCESS_AUD?.trim();
+  if (!issuer || !audience || audience === bindings.AUTOMATION_ACCESS_AUD?.trim()) {
+    return { response: failure(503, 'Automation authorization is not configured.') };
+  }
 
   const assertion = request.headers.get('cf-access-jwt-assertion');
   if (!assertion) return { response: failure(401, 'Automation credentials are required.') };
   if (!equalHash(reader.keySha256, await sha256Hex(match[2]))
-    || !await verifyAccessAssertion(assertion, { issuer, audience, clientId: reader.accessClientId }, keyResolver)) {
+    || !await verifyAccessAssertion(assertion, { issuer, audience, clientId: reader.accessClientId, onlyAudience: true }, keyResolver)) {
     return { response: failure(401, 'Automation credentials are invalid.') };
   }
   return { client: reader };

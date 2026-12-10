@@ -55,7 +55,8 @@ test('the real preview dispatcher isolates the independent reader from legacy au
   const totalChanges = () => db.sqlite.prepare('SELECT total_changes() AS changes').get().changes;
   const initialChanges = totalChanges();
   const issuer = 'https://independent-reader-fixture.cloudflareaccess.com';
-  const audience = 'independent-reader-fixture';
+  const audience = 'legacy-app-fixture';
+  const readerAudience = 'exact-knowledge-preview-app-fixture';
   const readerKey = 'synthetic-independent-reader-key-0123456789';
   const legacyKey = 'synthetic-legacy-automation-key-0123456789';
   const legacyHash = await sha256Hex(legacyKey);
@@ -88,15 +89,16 @@ test('the real preview dispatcher isolates the independent reader from legacy au
     keyRequests++;
     return Response.json({ keys: [publicJwk] });
   });
-  const sign = (principal, extraClaims = {}) => new SignJWT({
+  const sign = (principal, extraClaims = {}, aud = principal === reader ? readerAudience : audience) => new SignJWT({
     type: 'app', sub: '', common_name: principal.accessClientId, ...extraClaims,
-  }).setProtectedHeader({ alg: 'RS256', kid: publicJwk.kid }).setIssuer(issuer).setAudience(audience)
+  }).setProtectedHeader({ alg: 'RS256', kid: publicJwk.kid }).setIssuer(issuer).setAudience(aud)
     .setIssuedAt().setExpirationTime('5m').sign(pair.privateKey);
   const assertions = new Map(await Promise.all(
     [reader, collision, ...clients].map(async (principal) => [principal, await sign(principal)]),
   ));
   Object.assign(runtime, {
     ACCESS_TEAM_DOMAIN: issuer, AUTOMATION_ACCESS_AUD: audience, AUTOMATION_CLIENTS: legacyConfig,
+    KNOWLEDGE_READER_ACCESS_AUD: readerAudience,
     APP_ENV: 'local', ENVIRONMENT: 'local',
   });
   Object.defineProperties(runtime, {
@@ -134,7 +136,10 @@ test('the real preview dispatcher isolates the independent reader from legacy au
     { topic: 'zh-hsk', notebooks: 1, open_gaps: 0, high_gaps: 0 },
   ] });
   await call(401, { jwt: '' }); // localhost with both local flags set
-  await call(401, { jwt: await sign({ accessClientId: 'unknown.access' }) });
+  await call(401, { jwt: await sign({ accessClientId: 'unknown.access' },{},readerAudience) });
+  await call(401, { jwt: await sign(reader,{},audience) }); // same reader ID, wrong signed app
+  await call(401, { jwt: await sign(reader,{},[readerAudience,audience]) });
+  await call(200, { jwt: await sign(reader,{},[readerAudience]) });
   await call(401, { jwt: assertions.get(distinct) });
   await call(401, { key: legacyKey });
   await call(401, { jwt: await sign(reader, { service_token_status: false }) });
@@ -163,6 +168,9 @@ test('the real preview dispatcher isolates the independent reader from legacy au
   const writerRequest = { endpoint: 'knowledge/gaps', principal: writer };
   const plannerRequest = { endpoint: 'schema', principal: planner, jwt: '' };
   await call(200, { principal: distinct });
+  // An edge app targeting the exact route would mint its different audience;
+  // the old credential pair must not silently authenticate with that assertion.
+  await call(401, { principal: distinct, jwt: await sign(distinct,{},readerAudience) });
   await call(200, writerRequest);
   await call(200, plannerRequest);
   for (const principal of invalid) await call(403, { principal });
@@ -180,7 +188,7 @@ test('the real preview dispatcher isolates the independent reader from legacy au
       { accessClientId: undefined }, { accessClientId: 'short' }].map((override) => JSON.stringify({ ...reader, ...override }))]) {
     readerBinding = malformed;
     await call(503);
-    await call(503, { principal: distinct });
+    await call(200, { principal: distinct });
     await call(405, { method: 'POST' });
     await call(200, writerRequest);
     await call(200, plannerRequest);
@@ -206,8 +214,17 @@ test('the real preview dispatcher isolates the independent reader from legacy au
   await call(503);
   runtime.ACCESS_TEAM_DOMAIN = issuer;
   delete runtime.AUTOMATION_ACCESS_AUD;
-  await call(503);
+  await call(200); // The specific app does not depend on the broad audience.
+  await call(503,{ principal:distinct });
   runtime.AUTOMATION_ACCESS_AUD = audience;
+  for (const brokenAudience of [undefined, '', '  ', audience]) {
+    runtime.KNOWLEDGE_READER_ACCESS_AUD = brokenAudience;
+    await call(503);
+    await call(200,{ principal:distinct });
+    await call(200,writerRequest);
+    await call(200,plannerRequest);
+  }
+  runtime.KNOWLEDGE_READER_ACCESS_AUD = readerAudience;
 
   readerBinding = undefined;
   await call(401);

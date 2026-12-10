@@ -561,7 +561,7 @@ MCP dùng scope OAuth `hub:knowledge` và kiểm tra tài khoản admin, app và
 
 Pilot dùng đúng `GET /api/automation/v2/knowledge/preview`, không có query hay body. Client cần JWT dịch vụ Cloudflare Access và bearer `lhk` khớp cấu hình, với duy nhất scope `knowledge:read` và không khai báo `learnerIds`, `purposes` hay `triggers`.
 
-Đặt client pilot trong secret riêng `KNOWLEDGE_READER_CLIENT` sau khi Worker hỗ trợ đã được triển khai. Giữ nguyên `AUTOMATION_CLIENTS`. Khi xoá secret, preview dùng lại cơ chế xác thực cũ. Việc quay lại phiên bản Worker trước không cần gỡ mục nào của reader này khỏi `AUTOMATION_CLIENTS`.
+Đặt client pilot trong secret riêng `KNOWLEDGE_READER_CLIENT` và dùng `KNOWLEDGE_READER_ACCESS_AUD` của ứng dụng Access riêng cho đúng đường dẫn preview. Không thêm token này vào ứng dụng Access chung và giữ nguyên `AUTOMATION_CLIENTS`. Worker vẫn hỗ trợ xác thực reader cũ với audience chung, nhưng ứng dụng Access riêng ưu tiên ở đường dẫn này và có thể chặn caller cũ trước khi tới Worker. Xem [quy trình chuyển đổi](../ops/ACCESS.md#separate-knowledge-preview-application).
 
 Phản hồi có dạng `{"topics":[{"topic":"de-cefr","notebooks":2,"open_gaps":3,"high_gaps":1}]}`. Mảng có tối đa ba dòng, mỗi dòng ứng với một chủ đề có sổ đủ điều kiện trong `de-cefr`, `en-cefr`, `zh-hsk`. Chỉ tính sổ `active`, `normal` của người học không có giám hộ và không có vai trò `child`. `open_gaps` tính cả `open` và `in_progress`. `high_gaps` là số gap ưu tiên cao trong nhóm đó.
 

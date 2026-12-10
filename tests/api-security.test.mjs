@@ -56,7 +56,7 @@ test('only preview auth reads the independent Knowledge reader binding', () => {
   for (const file of files.filter((name) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(name))) {
     if (['lib/auth/automation.ts', 'cloudflare-env.d.ts'].includes(file)) continue;
     const source = readFileSync(join(root, file), 'utf8');
-    assert.doesNotMatch(source, /\bKNOWLEDGE_READER_CLIENT\b/, file);
+    assert.doesNotMatch(source, /\bKNOWLEDGE_READER_(?:CLIENT|ACCESS_AUD)\b/, file);
     if (file !== join('app', 'api', 'automation', 'v2', '[...path]', 'route.ts')) {
       assert.doesNotMatch(source, /\bauthorizeKnowledgePreview\b/, file);
     }

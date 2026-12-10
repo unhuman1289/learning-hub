@@ -33,7 +33,7 @@ This rotation procedure is documentation only until the Access application, audi
 
 ## Independent Knowledge preview reader
 
-Deploy the Worker with reader support before provisioning the staging secret. After the staging checks pass, deploy from the approved production tag before provisioning production separately. The dedicated secret is `KNOWLEDGE_READER_CLIENT`. Keep `AUTOMATION_CLIENTS` as it is.
+Deploy the reviewed Worker before provisioning the reader. Create a separate exact-path Access application as described in [Access for the preview reader](ACCESS.md#separate-knowledge-preview-application). Set that app's audience in the non-secret Worker binding `KNOWLEDGE_READER_ACCESS_AUD` for the intended environment; it must differ from `AUTOMATION_ACCESS_AUD`. Keep the broad app, `AUTOMATION_ACCESS_AUD` and `AUTOMATION_CLIENTS` unchanged. The dedicated secret is `KNOWLEDGE_READER_CLIENT`.
 
 ```json
 {
@@ -43,8 +43,8 @@ Deploy the Worker with reader support before provisioning the staging secret. Af
 }
 ```
 
-The secret accepts one object with exactly those three fields. The ID is `knowledge-reader` or `knowledge-reader-<suffix>`, with 1–16 lowercase letters or digits in the suffix. Hash only the random suffix of the bearer value. Use the existing Access issuer and audience and a dedicated service token. Enter the JSON at the hidden prompt from `wrangler secret put KNOWLEDGE_READER_CLIENT --env <env>`. Store the bearer and Access token secret with the approved caller.
+The secret accepts one object with exactly those three fields. The ID is `knowledge-reader` or `knowledge-reader-<suffix>`, with 1–16 lowercase letters or digits in the suffix. Hash only the random suffix of the bearer value. Use the existing Access issuer, the exact preview application's audience, and its own named service token. Do not copy the dedicated ID, digest or token into the broad configuration. Enter the JSON at the hidden prompt from `wrangler secret put KNOWLEDGE_READER_CLIENT --env <env>`. Store the bearer and Access token secret with the approved caller.
 
-The Worker grants the fixed `knowledge:read` scope only for `GET /api/automation/v2/knowledge/preview`. Verify that request returns the aggregate and the independent credentials get 401 on other routes when legacy auth is configured. A malformed reader secret returns 503 on the exact GET preview, including for legacy readers. With the secret unset, the preview uses legacy auth.
+The Worker grants the fixed `knowledge:read` scope only for `GET /api/automation/v2/knowledge/preview` without query or body. Verify that only the dedicated signed audience, expected service-token common name, and matching bearer digest together return the aggregate. Wrong audience, including a combined broad/dedicated audience, fails. Missing, invalid or shared audience configuration fails closed for this reader. The dedicated credential is never consulted on other routes. The separate Worker fallback still checks eligible legacy readers against the broad audience; it cannot bypass an exact edge app that takes precedence on the preview path.
 
-Rotate by atomically replacing the single object at the hidden prompt, then verify the new pair and revoke the old Access token. There is no overlap between credential pairs. To disable the reader, run `wrangler secret delete KNOWLEDGE_READER_CLIENT --env <env>` and revoke its Access token. The code rollback requires no removal from `AUTOMATION_CLIENTS` for this reader.
+Rotate by atomically replacing the single object at the hidden prompt, then verify the new pair and revoke the old Access token. There is no overlap between credential pairs. To disable the reader, remove its Worker secret and dedicated audience, then revoke its Access token. Disable/remove the exact Access application (not the general app) if the goal is to restore approved legacy preview callers to their prior Access path. Removing the Worker secret alone does not remove edge policy. Code rollback does not require changing `AUTOMATION_CLIENTS`.
