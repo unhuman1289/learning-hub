@@ -73,6 +73,18 @@ test('the owner steps up with the Hub password, gives both consents and reaches 
   await page.evaluate(()=>window.__link('connected'));
   await expect(page.locator('.speaking-state')).toHaveText('Đang nghe');
   expect(await page.evaluate(()=>window.__micRequests)).toBe(1);
+  await page.evaluate(()=>window.__link('failed'));
+  const rejoin=page.getByRole('button',{name:'Nối lại',exact:true});
+  await expect(rejoin).toBeVisible();
+  const second=page.waitForResponse(response=>response.request().method()==='POST'
+    && response.request().postDataJSON()?.action==='reconnect');
+  await rejoin.click();
+  const reconnected=await second;
+  expect(reconnected.status()).toBe(200);
+  expect((await reconnected.json()).generation).toBe(2);
+  await page.evaluate(()=>window.__link('connected'));
+  await expect(page.locator('.speaking-state')).toHaveText('Đang nghe');
+  expect(await page.evaluate(()=>window.__micRequests)).toBe(2);
   await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
   await expect(page.getByRole('button',{name:'Lưu nhận xét'})).toBeVisible();
   expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
