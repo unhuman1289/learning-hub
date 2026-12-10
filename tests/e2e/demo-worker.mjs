@@ -35,6 +35,16 @@ if (process.env.E2E_GOAL_ASSIGNMENT === '1') {
       FROM skills WHERE subject_id='sub_77777777777777777777' AND learner_id='demo-adult' LIMIT 1;
   `]);
 }
+if (process.env.E2E_LISTEN_DEFAULT === '1') {
+  // An active adult German notebook where the removed button candidate offered 'Thêm kỹ năng Nghe hiểu'.
+  runLocalD1(['execute','learning-hub','--command',`
+    INSERT INTO subjects(id,learner_id,title,template,status,goal,learning_purpose,target_language,source_scope,created_by,created_at,updated_at)
+      VALUES('sub_10000000000000000099','demo-adult','Deutsch nghe thử','skill','active','Học tiếng Đức để giao tiếp hằng ngày',
+        'language','de-DE','supplemental','demo-adult','t','t');
+    INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+      VALUES('sk_e2elistendefault01','sub_10000000000000000099','demo-adult','alltag','Giao tiếp hằng ngày','active','user','t','t');
+  `]);
+}
 if (process.env.E2E_TUTOR === '1') process.env.E2E_AI_CONTROLS='1';
 if (process.env.E2E_SPEAKING === '1') {
   const day=berlinDay();

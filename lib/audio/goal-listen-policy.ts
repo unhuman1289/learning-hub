@@ -68,7 +68,7 @@ export function goalListenAllowlisted(ids: string | undefined, id: string): bool
   return id.length > 0 && (ids?.split(',').some(entry => entry.trim() === id) ?? false);
 }
 
-function goalListenLocale(goal: string): GoalListenLocale | null {
+export function strictGoalListenLocale(goal: string): GoalListenLocale | null {
   const text = goal.normalize('NFC').trim().toLowerCase().replace(/\s+/gu, ' ');
   // A bounded intent grammar lets unknown language names fail closed, including bare names.
   const direct = /^(?:(?:tôi|em|mình) muốn )?(?:luyện(?: tập)?|học|ôn) (?:kỹ năng )?nghe(?: hiểu)? tiếng (đức|trung(?: quốc)?|hoa|quan thoại)(?: (?:[abc][12]|qua hội thoại (?:hằng|hàng) ngày|trong giao tiếp (?:hằng|hàng) ngày))?[.!]?$/u.exec(text);
@@ -106,7 +106,7 @@ export function parseGoalListenBookPins(config: string | undefined) {
 export function resolveGoalListenLocale(config: string | undefined, current: {
   learnerId: string; subjectId: string; goal: string; revision: number; goalHash: string;
 }): GoalListenLocale | null {
-  const strict = goalListenLocale(current.goal);
+  const strict = strictGoalListenLocale(current.goal);
   const books = parseGoalListenBookPins(config);
   if (books === null) return null;
   const book = books?.find(book => book.subjectId === current.subjectId);
@@ -139,7 +139,7 @@ export async function goalListenIssuance(
 
   const goalHash = await sha256Hex(JSON.stringify(goal.normalize('NFC')));
   const daily=input.dailyPin;
-  const strict=daily ? goalListenLocale(goal) : null;
+  const strict=daily ? strictGoalListenLocale(goal) : null;
   if (daily===null || daily && (job.purpose!=='daily' || daily.learnerId!==learner.id || daily.subjectId!==subject.id ||
       daily.goalHash!==goalHash || (strict!==null && strict!==daily.locale))) return undefined;
   const locale = daily?.locale ?? resolveGoalListenLocale(input.bookPins, {

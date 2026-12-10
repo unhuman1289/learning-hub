@@ -24,7 +24,7 @@ globalThis.settingsFixtureHooks = {
 const stub = 'data:text/javascript,export const {useState,useRef,useCallback,useEffect,useId}=globalThis.settingsFixtureHooks';
 const hooks = registerHooks({
   resolve(specifier,context,next) {
-    if (specifier==='react' && /(?:settings\.tsx|use-book\.ts|use-live-refresh\.ts|new-notebook\.tsx)$/.test(context.parentURL ?? ''))
+    if (specifier==='react' && /(?:settings\.tsx|subject-settings\.tsx|use-book\.ts|use-live-refresh\.ts|new-notebook\.tsx)$/.test(context.parentURL ?? ''))
       return next(stub,context);
     try {return next(specifier,context);}
     catch (error) {
@@ -42,6 +42,7 @@ const hooks = registerHooks({
   },
 });
 const book = await import('../app/hub/notebook/use-book.ts');
+const {SubjectSettings} = await import('../app/hub/notebook/subject-settings.tsx');
 const {SubjectForm} = await import('../app/hub/notebook/settings.tsx');
 const {NewNotebookDialog} = await import('../app/hub/new-notebook.tsx');
 hooks.deregister();
@@ -168,4 +169,18 @@ test('settings keep the CAS revision when a newer GET beats an older acknowledge
   assert.match(ui.tree().find(node=>node.props.role==='alert').props.children,/Tải lại/);
   assert.equal(ui.server().goal,'Goal B');
   assert.equal(ui.level().props.value,'Level A');
+});
+
+test('notebook settings have no listening knob, even for a cached response from the button candidate', async t => {
+  const subject = {id:'sub_00000000000000000001', title:'Deutsch', status:'active', revision:4, goal:'Học tiếng Đức'};
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('opening settings must not write'));
+  for (const learner of [null, 'other-owner']) {
+    const tree = elements(SubjectSettings({
+      subject, shelf:{learner}, canEdit:true, canDelete:true, canManage:false,
+      listeningCompetency:'available', onSaved(){}, onRefresh:async () => {}, onClose(){}, onDeleted(){},
+    }));
+    assert.deepEqual(tree.filter(node => typeof node.type === 'function').map(node => node.type.name).sort(),
+      ['DeleteNotebook', 'NotebookSettings', 'SubjectForm']);
+    assert.ok(tree.every(node => !('listeningCompetency' in node.props) && !/Nghe hiểu/.test(JSON.stringify(node.props.children ?? ''))));
+  }
 });
