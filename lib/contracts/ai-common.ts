@@ -343,6 +343,9 @@ export const planContext = z
             subjectId: z.string().nullable(),
             text: text(3000),
             urgency: text(20),
+            focus: z.literal('zh-cafe-listen-v1').optional(),
+            fixedSkillId: z.string().regex(/^sk_[A-Za-z0-9]{6,40}$/).optional(),
+            fixedSkillDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
           })
           .strict(),
       )

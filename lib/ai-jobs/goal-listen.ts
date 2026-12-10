@@ -1,3 +1,4 @@
+import { activeFixedListeningSkillSql, fixedGoalListenRequest, fixedListeningSkillArgs, fixedListeningSkillDigest, fixedMandarinSkillPin, verifiedFixedMandarinSkill, type FixedGoalListenBindings } from './fixed-goal-listen.ts';
 import { goalListenAllowlisted, goalListenCapability, goalListenIssuance, resolveGoalListenLocale, validateGoalListenPlacement } from '../audio/goal-listen-policy.ts';
 import { resolveGoalListenAssets, selectGoalListenAssets, type GoalListenAssetBindings, type VerifiedGoalListenAssets } from '../audio/goal-listen-assets.ts';
 import type { LessonAudio } from '../audio/lesson.ts';
@@ -10,7 +11,7 @@ import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { contextHash, type Job } from './context/common.ts';
 import { supplementalGoalAudioSql } from './source-authority.ts';
 
-export type GoalListenBindings = GoalListenAssetBindings & {
+export type GoalListenBindings = GoalListenAssetBindings & FixedGoalListenBindings & {
   OPENAI_ENABLED?: string;
   OPENAI_API_KEY?: string;
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
@@ -132,6 +133,7 @@ type GoalListenProof = Readonly<{
   revision: number;
   manifest: string | undefined;
   inheritedRequestTarget: boolean;
+  fixedSkill?: NonNullable<ReturnType<typeof fixedMandarinSkillPin>>;
   path: string;
 }>;
 
@@ -186,6 +188,12 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
       return { issue: invalidAudio(path) };
   }
 
+  const fixed = fixedGoalListenRequest(context);
+  const fixedSkill = fixed ? await verifiedFixedMandarinSkill(db, env, job.learner_id, context.subjects[0].subjectId) : undefined;
+  if (fixed && (!fixedSkill || fixedSkill.skillId !== fixed.fixedSkillId ||
+      await fixedListeningSkillDigest(fixedSkill) !== fixed.fixedSkillDigest))
+    return { issue: goalAudioMissing(path) };
+
   const eligible = await readGoalListenEligibility(db, job, env);
   const entry = goalListenEntry(listen);
   if (!eligible || !entry || eligible.capability.locale !== listen.locale ||
@@ -215,15 +223,19 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
       hashF: witness.f.row.hash, hashM: witness.m.row.hash, durationMs: witness.durationMs,
     } },
     witness, goal: eligible.row.goal, goalHash: eligible.capability.basis.goalHash, revision: eligible.row.revision, manifest, inheritedRequestTarget, path,
+    ...(fixedSkill ? { fixedSkill } : {}),
   };
   return { proof };
 }
 
 export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalListenBindings) {
   if (!proof) return { sql: '1=1', bindings: [] };
-  const { witness } = proof;
+  const { witness, fixedSkill } = proof;
+  const currentFixed = fixedSkill && env && job.subject_id && fixedMandarinSkillPin(env, job.learner_id, job.subject_id);
+  const skillArgs = fixedSkill ? fixedListeningSkillArgs(fixedSkill) : [];
+  const sameFixed = !fixedSkill || currentFixed && fixedListeningSkillArgs(currentFixed).every((value, index) => value === skillArgs[index]);
   const configured = env?.OPENAI_ENABLED === 'true' && !!env.OPENAI_API_KEY && !!env.UPLOADS &&
-    env.GOAL_LISTEN_AUDIO_MANIFEST === proof.manifest &&
+    env.GOAL_LISTEN_AUDIO_MANIFEST === proof.manifest && sameFixed &&
     goalListenAllowlisted(env.OPENAI_GOAL_LISTEN_LEARNER_IDS, job.learner_id) && !!job.subject_id &&
     goalListenAllowlisted(env.OPENAI_GOAL_LISTEN_SUBJECT_IDS, job.subject_id) &&
     resolveGoalListenLocale(env.OPENAI_GOAL_LISTEN_BOOK_PINS, {
@@ -244,9 +256,11 @@ export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalLis
         AND s.sensitivity='normal' AND coalesce(c.tts_enabled,1)=1
         AND u.status='active' AND ls.role='adult' AND ${noGuardianSql} AND ${supplementalGoalAudioSql('ai_jobs','s')})
       AND ${asset} AND ${asset}
-      ${proof.inheritedRequestTarget ? 'AND ' + extraPracticeTargetSql : ''}`,
+      ${proof.inheritedRequestTarget ? 'AND ' + extraPracticeTargetSql : ''}
+      ${fixedSkill ? 'AND ' + activeFixedListeningSkillSql : ''}`,
     bindings: [Number(Boolean(configured)), job.purpose, job.learning_day, job.dedupe_key, job.learner_id, job.subject_id, job.ref_id, openAiLeaseClientId,
-      job.context_hash, job.context_snapshot, proof.revision, proof.goal, ...assetBindings(witness.f), ...assetBindings(witness.m)],
+      job.context_hash, job.context_snapshot, proof.revision, proof.goal, ...assetBindings(witness.f), ...assetBindings(witness.m),
+      ...skillArgs],
   };
 }
 

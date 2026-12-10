@@ -1,3 +1,4 @@
+import { fixedListeningSkillDigest, mandarinFixedListenFocus, verifiedFixedMandarinSkill, type FixedGoalListenBindings } from '../fixed-goal-listen.ts';
 import { isLegacyDailyGroup, LegacyDailySourceSplit } from '../legacy-daily-sources.ts';
 import { normalizeNotebookSourceScope } from '../../subjects/source-scope-store.ts';
 import type { SubjectRow } from '../../subjects/sql.ts';
@@ -29,7 +30,7 @@ import { goalAssignmentCapability, goalListenDifficulty, goalListenEntry, goalLi
 import { goalListenCapability, goalListenIssuance } from '../../audio/goal-listen-policy.ts';
 const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
-export type GoalListenBindings = SpeakingBindings & {
+export type GoalListenBindings = SpeakingBindings & FixedGoalListenBindings & {
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
   OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
@@ -378,8 +379,12 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
   context.subjects = list;
   // A request job carries one "Hỏi thêm" / "Xin thêm bài" request.
   if (request) {
+    const fixed = request.kind === 'extra_practice' && requested.mode === 'personal' && requested.focus === mandarinFixedListenFocus;
+    const skill = fixed && request.subject_id && request.subject_id === job.subject_id && job.assignment_protocol === 1
+      ? await verifiedFixedMandarinSkill(db, speaking, job.learner_id, request.subject_id) : undefined;
     context.explorations = [
-      { requestId: request.id, kind: request.kind, subjectId: request.subject_id, text: safeText(request.text), urgency: request.urgency },
+      { requestId: request.id, kind: request.kind, subjectId: request.subject_id, text: safeText(request.text), urgency: request.urgency,
+        ...(fixed ? { focus: mandarinFixedListenFocus, ...(skill ? { fixedSkillId: skill.skillId, fixedSkillDigest: await fixedListeningSkillDigest(skill) } : {}) } : {}) },
     ];
   }
   // Prevent IDs/contact data from leaking in user-controlled strings, including preferences.

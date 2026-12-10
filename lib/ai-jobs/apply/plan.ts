@@ -20,6 +20,8 @@ import { prepareExplorations } from './explorations.ts';
 import { primaryBlocksDailySql, primarySnapshotSql } from '../daily-eligibility.ts';
 import { adaptivePrimaryKinds } from '../adaptive.ts';
 import { goalAssignmentWrites, goalLessonInput } from './goal-assignment.ts';
+import { canonical } from '../context/common.ts';
+import { fixedGoalListenRequest, fixedGoalListenResult, fixedGoalListenUnavailable } from '../fixed-goal-listen.ts';
 import { goalListenLessonAudio, type GoalListenReference } from '../goal-listen.ts';
 export type ValidationIssue = { path: string; code: string; message: string };
 export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], goalListen?: GoalListenReference) {
@@ -30,6 +32,14 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
   const issue = (path: string, code: string, message: string) => errors.push({ path, code, message });
   const goalAssignment = job.assignment_protocol === 1;
   const scenario = result.goalAssignment?.scenario;
+  const curatedListen = Boolean(fixedGoalListenRequest(context));
+  if (curatedListen) {
+    const expected = fixedGoalListenResult(context);
+    if (!expected || !goalListen || canonical(expected) !== canonical(result)) {
+      issue('/explorations', 'goal_listen_required', fixedGoalListenUnavailable);
+      return { errors, statements, guards:applyGuards, outcomes, savedIds:[] };
+    }
+  }
   if (goalAssignment !== Boolean(result.goalAssignment) || goalAssignment !== Boolean(context.goalAssignment)) {
     issue('/goalAssignment','goal_protocol','Kết quả không khớp hợp đồng của lượt soạn.');
     return { errors, statements, guards:applyGuards, outcomes, savedIds:[] };
@@ -64,7 +74,9 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     const modern=context.roadmapProtocol===2;
     const initial=modern&&job.purpose==='initial';
     if (!modern&&(s.roadmapChanges||s.openingSteps||s.notebookSetup?.framework)) issue(path,'schema','Runner chưa hỗ trợ lộ trình mới.');
-    if (context.adaptive && job.purpose === 'request' && !modern) {
+    // The pinned exercise is an extra only. Leave unrelated extension/replan
+    // work for a normal planner; the request/subject guards are built above.
+    if (context.adaptive && job.purpose === 'request' && (!modern || curatedListen)) {
       if (s.action !== 'no_action' || s.primaryLesson || s.reviewSet || s.skillChanges.length ||
           s.roadmap || s.notebookSetup || s.requestsHandled.length || s.masteryProposals.length)
         issue(path, 'schema', 'Bài xin thêm chỉ được ghi qua yêu cầu của lượt này.');

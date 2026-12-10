@@ -13,6 +13,7 @@ declare namespace Cloudflare {
     GOAL_LISTEN_RENDER_GRANT?: string;
     GOAL_LISTEN_PUBLISH_GRANT?: string;
     OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
+    GOAL_MANDARIN_CAFE_SKILL_PIN?: string;
     SPEAKING_ENABLED?: string;
     SPEAKING_PRIVACY_VERIFIED?: string;
     SPEAKING_ENDPOINT_ZDR_VERIFIED?: string;

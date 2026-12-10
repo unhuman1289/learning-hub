@@ -1,3 +1,4 @@
+import { fixedGoalListenUnavailable } from '../lib/ai-jobs/fixed-goal-listen.ts';
 import { dailyJobCap } from '../lib/ai-jobs/queue.ts';
 import { groupedCapacityAvailableSql, groupedCapacityPendingSql, isLegacyDailyGroup, splitLegacyDaily } from '../lib/ai-jobs/legacy-daily-sources.ts';
 import { sourceScopeCapability } from '../lib/subjects/source-scope.ts';
@@ -268,7 +269,8 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         fail: async (_lease: unknown, reason: string, retryable: boolean) => {
           if (checkPlan && reason === dailyContextChangedMessage) return finishStaleDailyLease(db, active);
           const count = await db.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').bind(id).first<{openai_calls:number}>();
-          return failLeasedJob(db, await leasedJob(db, client, id, token), retryable && (count?.openai_calls ?? 0) === 0);
+          return failLeasedJob(db, await leasedJob(db, client, id, token), retryable && (count?.openai_calls ?? 0) === 0,
+            new Date(), reason === fixedGoalListenUnavailable ? fixedGoalListenUnavailable : undefined);
         },
       }, lease, engine, {
         getPrompt,

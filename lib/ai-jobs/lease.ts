@@ -1,3 +1,5 @@
+import { mandarinFixedListenFocus } from './fixed-goal-listen.ts';
+import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { LegacyDailySourceSplit, groupedCapacityAvailableSql, splitLegacyDaily } from './legacy-daily-sources.ts';
 import { dailyJobCap, type QueueBindings } from './queue.ts';
 import { notebookSourceJobSql, NotebookSourceHold } from './source-authority.ts';
@@ -93,6 +95,11 @@ export async function leaseJobs(
         WHEN 'recheck' THEN (SELECT a.lesson_id FROM disputes d JOIN attempts a ON a.id=d.attempt_id WHERE d.id=ai_jobs.ref_id AND a.learner_id=ai_jobs.learner_id)
       END
     ))`;
+  // A fixed-bank request needs the built-in queue's trusted audio grant; do not
+  // lease it to other authors, even those advertising ordinary Goal capability.
+  const fixedListenFilter = client.id === openAiLeaseClientId && !input.textOnly ? '' : `AND NOT (
+    kind='plan' AND purpose='request' AND EXISTS(SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id
+      AND r.learner_id=ai_jobs.learner_id AND json_extract(r.metadata,'$.focus')='${mandarinFixedListenFocus}'))`;
   const jobs = [];
   const placeholders = (x: unknown[]) => x.map(() => '?').join(',');
   for (let n = 0; n < input.max; n++) {
@@ -108,6 +115,7 @@ export async function leaseJobs(
               CASE WHEN journey_version=1 THEN json_object('languageJourneyProtocol',1) ELSE '{}' END) ELSE ? END,updated_at=? WHERE id=(SELECT id FROM ai_jobs WHERE status='queued' AND kind IN (${placeholders(kinds)}) AND purpose IN (${placeholders(purposes)}) AND trigger IN (${placeholders(triggers)}) AND expires_at>? AND needs_vision<=? AND (adaptive=0 OR (kind='plan' AND ?=1) OR (kind='assess' AND purpose='submission' AND ?=1) OR (kind='assess' AND purpose='recheck' AND ?=1)) AND NOT (purpose='request' AND trigger='deferred' AND learning_day>=? AND created_at=updated_at AND EXISTS (SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id AND r.kind='extra_practice')) ${client.learnerIds ? 'AND learner_id IN (SELECT value FROM json_each(?))' : ''} ${input.subjectIds ? 'AND subject_id IN (' + placeholders(input.subjectIds) + ')' : ''} ${input.textOnly ? `AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.learner_id=ai_jobs.learner_id AND a.attachment_ids<>'[]' AND (a.submission_id=ai_jobs.ref_id OR a.id=(SELECT attempt_id FROM disputes WHERE id=ai_jobs.ref_id AND learner_id=ai_jobs.learner_id)))` : ''} ${input.jobId ? 'AND id=?' : ''} ${input.excludeSubjectIds?.length ? 'AND (subject_id IS NULL OR subject_id NOT IN (SELECT value FROM json_each(?)))' : ''} ${packageFilter}
           ${kinds.includes('plan') ? 'AND '+groupedCapacityAvailableSql('?') : ''}
           ${supportsSourceScope || !kinds.includes('plan') ? '' : `AND NOT ${notebookSourceJobSql('ai_jobs')}`}
+          ${fixedListenFilter}
           AND (language_plan=0 OR ?=1) AND (journey_version=0 OR ?=1)
           AND (assignment_protocol=0 OR (?=1 AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
             WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND u.status='active'

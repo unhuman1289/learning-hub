@@ -5,10 +5,11 @@ import { ApiError } from '../api-error.ts';
 import { DEFAULT_LIMITS, exploreSubjectId, usesAdaptivePlan } from '../subjects/sql.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { enqueue, type QueueBindings } from '../ai-jobs/queue.ts';
-import { goalWriterCohort } from '../ai-jobs/goal-policy.ts';
+import { goalWriterCohort, goalWriterForBook } from '../ai-jobs/goal-policy.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { containsContactDetails } from '../automation/privacy.ts';
+import { fixedGoalListenUnavailable, mandarinFixedListenFocus, verifiedFixedMandarinSkill, type FixedGoalListenBindings } from '../ai-jobs/fixed-goal-listen.ts';
 
 /**
  * Requests to the planner (DATA-MODEL §2.1 learner_requests, PLAN H6.3).
@@ -17,7 +18,7 @@ import { containsContactDetails } from '../automation/privacy.ts';
  */
 export type RequestKind = 'explore' | 'extra_practice' | 'school_topic' | 'note';
 export type RequestMode = "learn" | "practice" | "personal";
-export type RequestInput = { kind: RequestKind; subjectId: string | null; text: string; urgency: 'tonight' | 'now'; sourceScope?: SourceScope; adaptive?: { mode: RequestMode; clientRequestId: string; stepId?:string } };
+export type RequestInput = { kind: RequestKind; subjectId: string | null; text: string; urgency: 'tonight' | 'now'; sourceScope?: SourceScope; adaptive?: { mode: RequestMode; clientRequestId: string; stepId?:string; focus?: typeof mandarinFixedListenFocus } };
 
 export const REQUESTS_PER_HOUR = 10;
 const kinds = new Set(['explore', 'extra_practice', 'school_topic', 'note']);
@@ -41,7 +42,9 @@ export function parseRequest(body: unknown): RequestInput {
         typeof subjectId !== 'string' || !/^sub_[A-Za-z0-9]{6,40}$/.test(subjectId) ||
         (mode === 'personal' ? !note || note.length > 1000 || containsContactDetails(note) : !!note))
       throw bad('Kiểm tra nội dung yêu cầu và bỏ thông tin liên hệ.');
-    return { kind: 'extra_practice', subjectId, urgency: 'now', text: note || (mode === 'learn' ? 'Học mới' : 'Luyện tập'), sourceScope, adaptive: { mode, clientRequestId,...(typeof stepId==='string'?{stepId}:{}) } };
+    // Exact, visible request only; never infer opt-in from arbitrary learner text.
+    const focus = mode === 'personal' && note.normalize('NFC') === 'Bài nghe mẫu tiếng Trung' ? mandarinFixedListenFocus : undefined;
+    return { kind: 'extra_practice', subjectId, urgency: 'now', text: note || (mode === 'learn' ? 'Học mới' : 'Luyện tập'), sourceScope, adaptive: { mode, clientRequestId,...(typeof stepId==='string'?{stepId}:{}), ...(focus ? {focus} : {}) } };
   }
   if (Object.keys(value).some((key) => !['kind', 'subjectId', 'text', 'urgency', 'sourceScope'].includes(key))) throw bad('Yêu cầu có trường lạ.');
   if (!kinds.has(value.kind as string)) throw bad('Loại yêu cầu không hợp lệ.');
@@ -63,17 +66,17 @@ function requestedScope(input: RequestInput) {
   return input.sourceScope ?? (!needsGoalAccess(input.kind) && detectNotebookOnly(input.text) ? 'notebook' : undefined);
 }
 
-export async function createRequest(db: EvidenceDb, bindings: QueueBindings, learnerId: string, createdBy: string, input: RequestInput, now = new Date()) {
+export async function createRequest(db: EvidenceDb, bindings: QueueBindings & FixedGoalListenBindings, learnerId: string, createdBy: string, input: RequestInput, now = new Date()) {
   const subject = input.subjectId
-    ? await db.prepare("SELECT id,status,legacy_track FROM subjects WHERE id=? AND learner_id=? AND status IN ('setup','active')")
-      .bind(input.subjectId, learnerId).first<{ id: string; status: string; legacy_track: string | null }>()
+    ? await db.prepare("SELECT id,status,legacy_track,source_scope FROM subjects WHERE id=? AND learner_id=? AND status IN ('setup','active')")
+      .bind(input.subjectId, learnerId).first<{ id: string; status: string; legacy_track: string | null; source_scope: SourceScope | null }>()
     : null;
   if (input.subjectId && !subject) throw new ApiError(404, 'Không tìm thấy sổ.');
   const adaptive = !!subject && usesAdaptivePlan(subject.id, subject.legacy_track, bindings.ADAPTIVE_PILOT_SUBJECT_ID);
   if (input.adaptive) {
     if (!adaptive) throw new ApiError(404, 'Chưa mở cách xin bài này cho sổ.');
     if (subject?.status !== 'active') throw new ApiError(409, 'Hãy chờ bài đầu tiên của sổ.');
-    return createAdaptiveRequest(db, bindings, learnerId, createdBy, input, input.adaptive, now);
+    return createAdaptiveRequest(db, bindings, learnerId, createdBy, input, input.adaptive, subject?.source_scope, now);
   }
   if (adaptive && !needsGoalAccess(input.kind))
     throw new ApiError(409, 'Chọn Học mới, Luyện tập hoặc Cá nhân hóa trong sổ.');
@@ -123,7 +126,7 @@ export async function createRequest(db: EvidenceDb, bindings: QueueBindings, lea
   return readRequest(db, learnerId, id);
 }
 
-async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings, learnerId: string, createdBy: string, input: RequestInput, metadata: NonNullable<RequestInput['adaptive']>, now: Date) {
+async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings & FixedGoalListenBindings, learnerId: string, createdBy: string, input: RequestInput, metadata: NonNullable<RequestInput['adaptive']>, defaultScope: SourceScope | null | undefined, now: Date) {
   if(metadata.stepId&&!(await db.prepare("SELECT id FROM roadmap_steps WHERE id=? AND subject_id=? AND learner_id=? AND status IN ('practising','passed','placed')")
    .bind(metadata.stepId,input.subjectId,learnerId).first()))throw bad('Bước học không còn phù hợp.');
   const id = 'req_' + (await sha256Hex(learnerId + ':' + metadata.clientRequestId)).slice(0, 20);
@@ -133,6 +136,10 @@ async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings, le
   const existing = () => db.prepare('SELECT * FROM learner_requests WHERE id=? AND learner_id=?').bind(id, learnerId).first<Record<string, unknown>>();
   let row = await existing();
   if (!row) {
+    if (metadata.focus && (!input.subjectId || (scope ?? defaultScope) === 'notebook' || bindings.OPENAI_ENABLED !== 'true' ||
+        !goalWriterForBook(bindings, berlinDay(now), learnerId, input.subjectId) ||
+        !await verifiedFixedMandarinSkill(db, bindings, learnerId, input.subjectId)))
+      throw new ApiError(409, 'Sổ này chưa mở bài nghe mẫu tiếng Trung hoặc yêu cầu chỉ dùng tài liệu trong sổ.');
     await db.prepare("INSERT OR IGNORE INTO learner_requests(id,learner_id,subject_id,kind,text,urgency,created_by,status,created_at,metadata) SELECT ?,?,?,'extra_practice',?,'now',?,'queued',?,? WHERE (SELECT count(*) FROM learner_requests WHERE learner_id=? AND metadata IS NOT NULL AND created_at>?)<20")
       .bind(id, learnerId, input.subjectId, input.text, createdBy, now.toISOString(), encoded, learnerId, new Date(now.getTime()-600000).toISOString()).run();
     row = await existing();
@@ -166,21 +173,22 @@ function requestView(row: Record<string, unknown>) {
     jobStatus: (row.job_status as string | null) ?? null,
     activeUntil: (row.active_until as string | null) ?? null,
     resultLessonId: (row.result_lesson_id as string | null) ?? null,
-    responseNote: (row.response_note as string | null) ?? null,
+    responseNote: (row.response_note as string | null) ??
+      (row.job_status === 'failed' && row.job_error === fixedGoalListenUnavailable ? fixedGoalListenUnavailable : null),
     createdAt: row.created_at as string,
     processedAt: (row.processed_at as string | null) ?? null,
   };
 }
 
 export async function readRequest(db: EvidenceDb, learnerId: string, id: string) {
-  const row = await db.prepare('SELECT r.*,j.trigger AS job_trigger,j.status AS job_status FROM learner_requests r LEFT JOIN ai_jobs j ON j.id=r.job_id WHERE r.id=? AND r.learner_id=?').bind(id, learnerId).first<Record<string, unknown>>();
+  const row = await db.prepare('SELECT r.*,j.trigger AS job_trigger,j.status AS job_status,j.error AS job_error FROM learner_requests r LEFT JOIN ai_jobs j ON j.id=r.job_id WHERE r.id=? AND r.learner_id=?').bind(id, learnerId).first<Record<string, unknown>>();
   if (!row) throw new ApiError(404, 'Không tìm thấy yêu cầu.');
   return requestView(row);
 }
 
 export async function listRequests(db: EvidenceDb, learnerId: string, subjectId: string | null = null, offset = 0) {
   const { results = [] } = await db
-    .prepare('SELECT r.*,j.trigger AS job_trigger,j.status AS job_status FROM learner_requests r LEFT JOIN ai_jobs j ON j.id=r.job_id WHERE r.learner_id=? AND (? IS NULL OR r.subject_id=?) ORDER BY r.created_at DESC,r.rowid DESC LIMIT 30 OFFSET ?')
+    .prepare('SELECT r.*,j.trigger AS job_trigger,j.status AS job_status,j.error AS job_error FROM learner_requests r LEFT JOIN ai_jobs j ON j.id=r.job_id WHERE r.learner_id=? AND (? IS NULL OR r.subject_id=?) ORDER BY r.created_at DESC,r.rowid DESC LIMIT 30 OFFSET ?')
     .bind(learnerId, subjectId, subjectId, offset)
     .all<Record<string, unknown>>();
   return results.map(requestView);

@@ -1,3 +1,4 @@
+import { fixedGoalListenResult, fixedGoalListenUnavailable, mandarinFixedListenFocus } from '../lib/ai-jobs/fixed-goal-listen.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
@@ -18,18 +19,19 @@ import { playAudio } from '../lib/audio/playback.ts';
 import { pcmWav } from '../lib/audio/wav.ts';
 import { parseSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
-import { createRequest, parseRequest } from '../lib/requests/service.ts';
+import { createRequest, parseRequest, readRequest } from '../lib/requests/service.ts';
 import { memoryDb } from './d1-adapter.mjs';
 import { day, learner, now, openingResult, otherLearner, seedHistorical, seedLibrarySource, writer } from './fixtures/unified-assignment.mjs';
 
 const target = 'sub_05400000000000000072';
 const skill = 'sk_listeningfixture';
+const fixedPin = JSON.stringify({version:1,learnerId:learner,subjectId:target,skillId:skill,skillKey:'dialogue',updatedAt:'t'});
 const midnight = new Date('2026-03-29T22:00:00Z');
 const client = { id: openAiLeaseClientId, scopes: ['jobs:plan'], purposes: ['daily','request'], triggers: ['scheduled','on_demand'] };
 const runner = { name: 'local-fixture', version: '1', model: 'fixture' };
 const capabilities = ['lesson-v3', 'roadmap-v2', 'adaptive-plan', 'goal-assignment-v1', goalListenCapability];
 
-async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false } = {}) {
+async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false } = {}) {
   const db = memoryDb();
   t.after(() => db.sqlite.close());
   seedHistorical(db);
@@ -78,7 +80,16 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
   if (mixed) env.OPENAI_GOAL_LISTEN_BOOK_PINS = JSON.stringify({version:1,books:[{
     learnerId:learner,subjectId:target,locale,revision:0,goalHash:createHash('sha256').update(JSON.stringify(goal.normalize('NFC'))).digest('hex'),
   }]});
-  let id, refId, prior;
+  if (fixed) {
+    env.GOAL_MANDARIN_CAFE_SKILL_PIN = fixedPin;
+    // Intentional mixed curriculum: a generic adaptive shortlist excludes the
+    // real listening skill because unrelated, earlier writing skills fill it.
+    db.sqlite.prepare('UPDATE skills SET path_order=10 WHERE id=?').run(skill);
+    const add = db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,path_order,status,origin,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,'active','user','t','t')`);
+    for (let i=0;i<3;i++) add.run('sk_writingfixture'+i,target,learner,'writing-'+i,'Viết câu '+i,i);
+  }
+  let id, refId, prior, failedRef;
   if (prepared) {
     const lesson = openingResult({ subjects: [{ subjectId: target, goal, revision: 0, slot: { openPrimaryLessonId: null } }] },false).subjects[0].primaryLesson;
     lesson.kind='new'; delete lesson.gradingMode; lesson.items=lesson.items.slice(0,1); lesson.estMinutes=2;
@@ -90,8 +101,14 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
     }),now);
     ({id} = await queuePreparedDaily(db,env,learner,prior,now));
   } else if (purpose === 'request') {
+    if (fixed) {
+      ({ id: failedRef } = await createRequest(db,env,learner,learner,parseRequest({
+        subjectId: target, note: 'Bài nghe tiếng Trung đã gửi trước đó', mode: 'personal', clientRequestId: crypto.randomUUID(),
+      }),now));
+      db.sqlite.prepare("UPDATE ai_jobs SET status='failed',openai_calls=2 WHERE id=(SELECT job_id FROM learner_requests WHERE id=?)").run(failedRef);
+    }
     ({id: refId} = await createRequest(db,env,learner,learner,parseRequest({
-      subjectId: target, note: 'Tập hiểu câu hỏi trong một tình huống thường ngày.',
+      subjectId: target, note: fixed ? 'Bài nghe mẫu tiếng Trung' : 'Tập hiểu câu hỏi trong một tình huống thường ngày.',
       mode: 'personal', clientRequestId: crypto.randomUUID(),
     }),now));
     ({job_id: id} = db.sqlite.prepare('SELECT job_id FROM learner_requests WHERE id=?').get(refId));
@@ -112,7 +129,7 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
       applyResult(db,caller,id,active.leaseToken,body,dry,now,undefined,bucket,[],{ goalListen: bindings });
     return { context, apply, body: draft(context,entry,refId,prepared) };
   };
-  return { db,id,env,entry,objects,hashes,reads,refId,prior,issue,lease,bucket };
+  return { db,id,env,entry,objects,hashes,reads,refId,prior,issue,lease,bucket,failedRef };
 }
 
 function draft(context, entry, refId, prepared = false) {
@@ -613,5 +630,156 @@ test('mixed Goal apply and final guard recheck the same current pin and database
   db.sqlite.prepare("UPDATE subjects SET goal=goal || ' (changed)' WHERE id=?").run(target);
   assert.equal(await goalListenGuardCurrent(db,job,goalListenGuard(job,proof,env)),false);
   assert422(await apply(body,true),'goal_audio_missing');
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
+});
+
+test('explicit Mandarin café request: built-in queue stores exact reviewed audio and rubric without a model call or changing prior work', async t => {
+  const { db,id,env,hashes,refId,failedRef } = await fixture(t,{locale:'zh-CN',purpose:'request',fixed:true,mixed:true});
+  // A previous failed authoring attempt remains in_job but a new UUID can run.
+  const readPrevious = () => ({ ...db.sqlite.prepare('SELECT * FROM learner_requests WHERE id=?').get(failedRef) });
+  const previous = readPrevious();
+  const prior = openingResult({subjects:[{subjectId:target,goal:'old',revision:0,slot:{openPrimaryLessonId:null}}]},false).subjects[0].primaryLesson;
+  prior.targetSkills = [skill];
+  prior.items.forEach(item => { item.skills=[skill]; item.rubric.forEach(criterion=>criterion.skill=skill); });
+  const old = await insertLessonV2(db,{learnerId:learner,subjectId:target,day,lesson:prior,now});
+  const readOld = () => ({...db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(old)});
+  const oldBefore = readOld();
+  t.mock.timers.enable({apis:['Date'],now});
+  db.setSqlClock(now);
+  assert.deepEqual(await leaseJobs(db,{...client,id:'other-author'},
+    {kinds:['plan'],jobId:id,max:1,capabilities,runner},'test',now,env),[]);
+  let ack = 0;
+  await consumeOpenAi({messages:[{body:{jobId:id},ack:()=>ack++,retry:()=>assert.fail('fixed result should not retry')}]},
+    env,()=>assert.fail('no author prompt'),()=>assert.fail('no OpenAI request'));
+  const saved = await readJob(db,id);
+  assert.equal(ack,1);
+  assert.equal(saved.status,'succeeded',JSON.stringify(saved.outcome));
+  const outcome = JSON.parse(saved.outcome);
+  const [lessonId] = outcome.extraLessonIds;
+  assert.deepEqual(outcome.goalAssignment.delivery.audioRefs,[['i1',hashes.f,hashes.m]]);
+  const context = JSON.parse(saved.context_snapshot);
+  assert.equal(context.explorations[0].focus,mandarinFixedListenFocus);
+  assert.equal(context.explorations[0].fixedSkillId,skill);
+  assert.ok(!context.adaptive.targetSkills.includes(skill),JSON.stringify(context.adaptive.targetSkills));
+  assert.equal(db.sqlite.prepare('SELECT slot FROM learning_lessons WHERE id=?').get(lessonId).slot,'extra');
+  assert.equal(db.sqlite.prepare('SELECT result_lesson_id FROM learner_requests WHERE id=?').get(refId).result_lesson_id,lessonId);
+  const item = JSON.parse(db.sqlite.prepare('SELECT payload FROM lesson_items WHERE lesson_id=?').get(lessonId).payload);
+  assert.match(item.solution,/trà nóng và uống tại quán/);
+  assert.deepEqual(item.rubric.map(({points,skill:bound})=>[points,bound]),[[2,skill],[1,skill]]);
+  assert.equal(saved.openai_calls + saved.speech_calls,0);
+  assert.equal(previous.status,'in_job');
+  assert.deepEqual(readPrevious(),previous);
+  assert.deepEqual(readOld(),oldBefore);
+});
+
+test('explicit Mandarin café request blocks text-only, decline and a changed rubric at dry and real apply', async t => {
+  const { db,id,lease } = await fixture(t,{locale:'zh-CN',purpose:'request',fixed:true,mixed:true});
+  const { context,apply } = await lease();
+  const exact = fixedGoalListenResult(context);
+  assert.ok(exact);
+  const changes = [
+    draft => { delete draft.explorations[0].lesson.items[0].audio; draft.goalAssignment.scenario.steps[0].items[0].modality='domain'; },
+    draft => { draft.explorations[0].lesson=null; draft.explorations[0].action='decline'; draft.goalAssignment.scenario=null; },
+    draft => { draft.explorations[0].lesson.items[0].rubric[0].criterion='Viết đúng ngữ pháp'; },
+  ];
+  for (const [index,change] of changes.entries()) {
+    const draft = structuredClone(exact);
+    change(draft);
+    assert422(await apply(draft),'goal_listen_required');
+    if (index === 0) assert422(await apply(draft,false),'goal_listen_required');
+  }
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
+  assert.equal((await apply(exact,false)).status,200);
+});
+
+test('explicit Mandarin café request fails visibly without the audio pair and makes zero provider calls', async t => {
+  const { db,id,env,objects,hashes,refId } = await fixture(t,{locale:'zh-CN',purpose:'request',fixed:true,mixed:true});
+  objects.delete('audio/'+hashes.m+'.wav');
+  t.mock.timers.enable({apis:['Date'],now});
+  db.setSqlClock(now);
+  let ack=0;
+  await consumeOpenAi({messages:[{body:{jobId:id},ack:()=>ack++,retry:()=>assert.fail('fixed result should not retry')}]},
+    env,()=>assert.fail('no author prompt'),()=>assert.fail('no OpenAI request'));
+  assert.equal(ack,1);
+  const job = await readJob(db,id);
+  assert.equal(job.status,'failed');
+  assert.equal(job.error,fixedGoalListenUnavailable);
+  const request = await readRequest(db,learner,refId);
+  assert.equal(request.responseNote,fixedGoalListenUnavailable);
+  assert.equal(request.resultLessonId,null);
+  assert.equal(job.openai_calls + job.speech_calls,0);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
+});
+
+test('fixed Mandarin intent requires the exact fresh opt-in and does not override notebook source or writer scope', async t => {
+  const { db,env,refId } = await fixture(t,{locale:'zh-CN',purpose:'request'});
+  const request = db.sqlite.prepare('SELECT metadata FROM learner_requests WHERE id=?').get(refId);
+  assert.equal(JSON.parse(request.metadata).focus,undefined);
+  const input = {
+    subjectId: target, note: 'Bài nghe mẫu tiếng Trung', mode: 'personal',clientRequestId:crypto.randomUUID(),
+  };
+  assert.equal(parseRequest(input).adaptive.focus,mandarinFixedListenFocus);
+  assert.equal(parseRequest({...input,note:input.note+' hôm nay'}).adaptive.focus,undefined);
+  const count = () => db.sqlite.prepare('SELECT count(*) n FROM learner_requests WHERE subject_id=?').get(target).n;
+  const before = count();
+  await assert.rejects(createRequest(db,env,learner,learner,parseRequest(input),now),{status:409});
+  env.GOAL_MANDARIN_CAFE_SKILL_PIN = fixedPin;
+  await assert.rejects(createRequest(db,{...env,GOAL_ASSIGNMENT_WRITER:undefined},learner,learner,parseRequest(input),now),{status:409});
+  await assert.rejects(createRequest(db,env,learner,learner,parseRequest({...input,sourceScope:'notebook'}),now),{status:409});
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(target);
+  await assert.rejects(createRequest(db,env,learner,learner,parseRequest(input),now),{status:409});
+  assert.equal(count(),before);
+});
+
+for (const state of ['removed','ambiguous','wrong owner','retired']) {
+  test('fixed Mandarin skill is unavailable before the first provider call with a '+state+' pin', async t => {
+    const { db,id,env,refId } = await fixture(t,{locale:'zh-CN',purpose:'request',fixed:true,mixed:true});
+    const pin = JSON.parse(env.GOAL_MANDARIN_CAFE_SKILL_PIN);
+    if (state==='removed') delete env.GOAL_MANDARIN_CAFE_SKILL_PIN;
+    if (state==='ambiguous') env.GOAL_MANDARIN_CAFE_SKILL_PIN = fixedPin.replace(/}$/, ',"skillId":"sk_otherfixture"}');
+    if (state==='wrong owner') env.GOAL_MANDARIN_CAFE_SKILL_PIN = JSON.stringify({...pin,learnerId:otherLearner});
+    if (state==='retired') db.sqlite.prepare("UPDATE skills SET status='retired' WHERE id=?").run(skill);
+    t.mock.timers.enable({apis:['Date'],now});
+    db.setSqlClock(now);
+    let ack=0;
+    await consumeOpenAi({messages:[{body:{jobId:id},ack:()=>ack++,retry:()=>assert.fail('fixed result should not retry')}]},
+      env,()=>assert.fail('no author prompt'),()=>assert.fail('no OpenAI request'));
+    assert.equal(ack,1);
+    const job=await readJob(db,id);
+    assert.equal(job.status,'failed');
+    assert.equal(job.openai_calls + job.speech_calls,0);
+    assert.equal((await readRequest(db,learner,refId)).resultLessonId,null);
+  });
+}
+
+test('fixed Mandarin pin cannot bind a changed row even if reapproved after leasing', async t => {
+  const { db,id,env,lease } = await fixture(t,{locale:'zh-CN',purpose:'request',fixed:true,mixed:true});
+  const { context,apply } = await lease();
+  const result=fixedGoalListenResult(context);
+  assert.ok(result);
+  assert.equal((await apply(result,true)).status,200);
+  db.sqlite.prepare("UPDATE skills SET updated_at='changed' WHERE id=?").run(skill);
+  env.GOAL_MANDARIN_CAFE_SKILL_PIN=JSON.stringify({...JSON.parse(fixedPin),updatedAt:'changed'});
+  assert422(await apply(result,false),'goal_audio_missing');
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
+});
+
+test('fixed Mandarin atomic save rejects retirement after dry validation', async t => {
+  const { db,id,lease } = await fixture(t,{locale:'zh-CN',purpose:'request',fixed:true,mixed:true});
+  const { context,apply } = await lease();
+  const result=fixedGoalListenResult(context);
+  assert.ok(result);
+  assert.equal((await apply(result,true)).status,200);
+  const batch=db.batch.bind(db);
+  let interrupted=false;
+  db.batch=statements=>{
+    if (statements.some(statement=>statement.sql.includes('UPDATE ai_jobs SET apply_token='))) {
+      interrupted=true;
+      db.sqlite.prepare("UPDATE skills SET status='retired' WHERE id=?").run(skill);
+    }
+    return batch(statements);
+  };
+  assert422(await apply(result,false),'goal_audio_missing');
+  assert.equal(interrupted,true);
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
 });
