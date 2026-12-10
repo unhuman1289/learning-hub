@@ -80,7 +80,7 @@ Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
    - Cuộc gọi thật **tốn phí**: khoảng $0.05/phút khi hoạt động, cộng 15 giây khởi tạo cho mỗi phiên.
 3. **Production:**
    - Sao lưu D1 theo quy trình phát hành.
-   - Áp migration `0058_speaking_owner_permits.sql` và `0059_speaking_owner_codes.sql` một cách tường minh (`wrangler d1 migrations apply … --env production --remote`), rồi kiểm tra danh sách migration.
+   - Áp migration `0058_speaking_owner_permits.sql`, `0059_speaking_owner_codes.sql` và `0060_goal_speaking.sql` một cách tường minh (`wrangler d1 migrations apply … --env production --remote`), rồi kiểm tra danh sách migration.
    - Deploy từ checkout đã tag.
    - Đặt secrets bằng `wrangler secret put … --env production`.
 4. **Kiểm tra sau khi bật:**
@@ -89,6 +89,7 @@ Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
    - Hồ sơ Vũ thấy nút "Gửi mã tới email" và nhận thư.
    - Sau một cuộc gọi, `speaking_calls.status='closed'` và D1 không có bản chép lời.
    - Nếu đặt `SPEAKING_OWNER_FIRST_SPEAK`: sau nhịp 5 phút đầu tiên còn trống chỗ, log Worker có `Owner first Speak saved.`; truy vấn chỉ đọc thấy đúng một job `dedupe_key LIKE '%:speaking-first:v1'` ở `succeeded` và một dòng `language_assignments` `skill='speak'` có `job_id` đó; bài hiện trong "Bài học hiện có" của sổ. Các bài, job và điểm khác không đổi.
+   - **Bài Nói trong bài Goal theo lịch:** khi sổ đúng của Vũ dùng Goal (`GOAL_ASSIGNMENT_WRITER`), bật giọng đọc của sổ và không còn bài Nói hay cuộc gọi đang mở, job Goal 00:00 Berlin được đề nghị một bài Nói tùy chọn (đóng vai hoặc thảo luận chủ đề, tối đa 5 phút). Planner có thể trả `speaking: null`. `outcome.goalAssignment.speaking` tách `planned` (planner chọn gì) khỏi `assignmentId` (bài đã lưu thật). Lỗi phần Nói không làm mất bài viết. Hồ sơ khác, sổ khác hoặc sổ tắt giọng đọc không nhận đề nghị.
    - Job kế hoạch kế tiếp của sổ tiếng Đức có `outcome` ghi bài Nói (`language_assignments.skill='speak'`) chỉ khi planner chọn buổi Nói; nếu không, sổ vẫn bình thường và chưa có bài Nói. Các bài và điểm cũ không đổi.
 5. **Tắt khẩn cấp:** xóa secret `SPEAKING_OWNER_PILOT` hoặc đặt khác `true`. Route và Durable Object sẽ từ chối tạo phiên Live mới ngay. Cuộc gọi đang mở vẫn đóng được.
 

@@ -840,4 +840,9 @@ test('C7 default OpenAI citations distinguish duplicate titles without exposing 
   assert.deepEqual(await Promise.all([schemaHash(goal),schemaHash(language)]),[
     'e3196af65d8ae11d97dd3ab64ebc728681461b21b6a7d5367ffe9d142fbe1dbe','c9dd38f068d85ed1ebf8707ff416515deafc19598d055f39ab305be75a11da70',
   ]);
+  const offer = {protocol:1,locale:'de-DE',optional:true,modes:['roleplay','discussion'],maxMinutes:5,
+    history:{offered:0,completed:0,lastOffered:null,lastMode:null}};
+  assert.equal((await capture(goal)).properties.goalAssignment.properties.speaking,undefined);
+  assert.ok((await capture({...goal,goalAssignment:{...goal.goalAssignment,speaking:offer}}))
+    .properties.goalAssignment.properties.speaking);
 });

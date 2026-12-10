@@ -1133,6 +1133,97 @@
           ],
           "additionalProperties": false
         },
+        "speaking": {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "type": "number",
+              "const": 1
+            },
+            "locale": {
+              "type": "string",
+              "enum": [
+                "de-DE",
+                "zh-CN"
+              ]
+            },
+            "optional": {
+              "type": "boolean",
+              "const": true
+            },
+            "modes": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string",
+                  "const": "roleplay"
+                },
+                {
+                  "type": "string",
+                  "const": "discussion"
+                }
+              ],
+              "items": false,
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "maxMinutes": {
+              "type": "number",
+              "const": 5
+            },
+            "history": {
+              "type": "object",
+              "properties": {
+                "offered": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "completed": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "lastOffered": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "lastMode": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "roleplay",
+                        "discussion"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "offered",
+                "completed",
+                "lastOffered",
+                "lastMode"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "protocol",
+            "locale",
+            "optional",
+            "modes",
+            "maxMinutes",
+            "history"
+          ],
+          "additionalProperties": false
+        },
         "openedSources": {
           "maxItems": 6,
           "type": "array",

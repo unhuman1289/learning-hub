@@ -70,12 +70,38 @@ export const goalAssignmentMetadata = z.strictObject({
   })).min(1).max(8),
 });
 
+/**
+ * Optional Speak exercise beside a scheduled Goal lesson. Offered only to the exact owner-pilot book when a call is ready,
+ * the notebook voice control is on and no earlier Speak exercise is still open. The planner picks the mode (or none);
+ * the server builds the scenario and roles, and keeps only safe topic words from a proposed discussion.
+ */
+export const goalSpeakingOffer = z.strictObject({
+  protocol: z.literal(1),
+  locale: z.enum(['de-DE', 'zh-CN']),
+  optional: z.literal(true),
+  modes: z.tuple([z.literal('roleplay'), z.literal('discussion')]),
+  maxMinutes: z.literal(5),
+  history: z.strictObject({
+    offered: z.number().int().min(0),
+    completed: z.number().int().min(0),
+    lastOffered: z.string().nullable(),
+    lastMode: z.enum(['roleplay', 'discussion']).nullable(),
+  }),
+});
+export const goalSpeakingChoice = z.strictObject({
+  mode: z.enum(['roleplay', 'discussion']),
+  topic: z.strictObject({ title: brief(80), situation: brief(400), goal: brief(240) }).optional(),
+}).refine(choice => choice.mode === 'discussion' || !choice.topic, { path: ['topic'], message: 'Chỉ trò chuyện theo chủ đề mới đề xuất chủ đề.' });
+export type GoalSpeakingOffer = z.infer<typeof goalSpeakingOffer>;
+export type GoalSpeakingChoice = z.infer<typeof goalSpeakingChoice>;
+
 export const goalAssignmentContext = z.strictObject({
   protocol: z.literal(1),
   cutoffPolicy: z.enum(['completion', 'submission']),
   maxMinutes: z.number().int().min(1).max(120),
   listeningLanguages: z.array(audioLanguage).max(4),
   listen: goalListenSnapshot.optional(),
+  speaking: goalSpeakingOffer.optional(),
   openedSources: z.array(lessonSource.extend({id}).strict()).max(6),
   languageOpportunities: z.array(z.enum(['read','write'])).max(2).optional(),
   practicePreference: z.array(z.strictObject({modality:z.enum(['read','write','listen']),offered:z.number().int().min(0),
@@ -86,5 +112,6 @@ export const goalAssignmentContext = z.strictObject({
   ? goal.listeningLanguages.length === 1 && goal.listeningLanguages[0] === goal.listen.locale
   : goal.listeningLanguages.length === 0, { path: ['listeningLanguages'] });
 
-export const goalAssignmentResult = z.strictObject({ protocol: z.literal(1), scenario: goalAssignmentMetadata.nullable() });
+export const goalAssignmentResult = z.strictObject({ protocol: z.literal(1), scenario: goalAssignmentMetadata.nullable(),
+  speaking: goalSpeakingChoice.nullable().optional() });
 export type GoalAssignmentMetadata = z.infer<typeof goalAssignmentMetadata>;

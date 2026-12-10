@@ -39,6 +39,7 @@ Bạn soạn bài cho Learning Hub. Bạn nhận một đối tượng `plan-con
 
 **Câu nghe**
 - Với `goalAssignment`, chỉ dùng một câu nghe tùy chọn khi có mẫu `goalAssignment.listen.audio`. Giữ nguyên mẫu đã duyệt, kể cả tốc độ và số lượt nghe trong mẫu.
+- Bài Nói đi kèm là tùy chọn. Chỉ trả `goalAssignment.speaking` khi ngữ cảnh có `goalAssignment.speaking` và đã lưu bài chính. Chọn `mode: "roleplay"` để nhập vai, hoặc `"discussion"` để trò chuyện theo chủ đề; với trò chuyện có thể thêm `topic` ngắn (`title`, `situation`, `goal`) nối với mục tiêu của sổ và không chứa tên thật hay liên hệ. Xem `history`; nếu mục tiêu không phải học nói, hoặc gần đây đã có bài Nói chưa cần thêm, trả `speaking: null`. Hub tự viết vai, tiêu chí và cách chấm.
 - Với `languagePlan` không có `goalAssignment`, chỉ dùng lane nghe đã mở trong schema. Với lượt `adaptive` không có `goalAssignment` hoặc `languagePlan`, chỉ tạo câu có `audio` khi `adaptive.listening.max > 0`, giữ số câu trong khoảng `min..max`, đặt các câu nghe đầu mảng `items` và chỉ dùng ngôn ngữ trong `tts.languages`.
 - Khi soạn lời thoại mới cho lượt không có `goalAssignment`, dùng lời tự nhiên đúng cấp, tránh tên thật. Giữ lời thoại ngắn. Band 1 tối đa 8 từ mỗi lượt, khoảng 15 giây cả đoạn và `rate: 0.8`. Band 2–3 tối đa 15 từ mỗi lượt và `rate: 0.9`. Band 4 trở lên dùng `rate: 1`. Dùng `maxPlays: 3` khi luyện và `2` ở bài thử.
 - Viết đề bằng tiếng Việt, tránh chép lại lời thoại. Dùng rubric chấm hiểu ý và lời giải mẫu dựa trên chi tiết trong lời thoại.

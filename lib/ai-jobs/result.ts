@@ -90,7 +90,7 @@ export async function applyResult(
     ? job.kind === 'plan'
       ? job.language_plan === 1
         ? await prepareLanguagePlan(db, job, JSON.parse(job.context_snapshot!) as PlanContext, parsed.data as typeof planResult._output, token, now, audioBucket, options.speaking ?? {})
-        : await preparePlan(db, job, JSON.parse(job.context_snapshot!) as PlanContext, parsed.data as typeof planResult._output, token, now, false, audioBucket, ttsSubjectIds, goalListen.proof?.reference)
+        : await preparePlan(db, job, JSON.parse(job.context_snapshot!) as PlanContext, parsed.data as typeof planResult._output, token, now, false, audioBucket, ttsSubjectIds, goalListen.proof?.reference, options.speaking ?? {})
       : job.purpose === 'recheck'
         ? await prepareRecheck(db, job, JSON.parse(job.context_snapshot!) as AssessContext, parsed.data as typeof assessResult._output, token, now)
         : await prepareAssess(db, job, JSON.parse(job.context_snapshot!) as AssessContext, parsed.data as typeof assessResult._output, token, now)
@@ -313,6 +313,15 @@ export async function applyResult(
           WHERE lesson_id=delivered.lesson_id AND stimulus='audio' ORDER BY rowid))),
       'itemIds',json((SELECT json_group_array(json_extract(item.value,'$.id'))
         FROM json_each(metadata,'$.steps') step,json_each(step.value,'$.items') item))) FROM (${goalDelivery}) delivered))) )`;
+  // Plan versus actual: what the planner asked for, and the Speak exercise that was really saved (or null).
+  const goalSpeaking = prepared && 'speaking' in prepared ? prepared.speaking : undefined;
+  if (goalAssignment && goalSpeaking) {
+    outcomeSql = `json_set(${outcomeSql},'$.goalAssignment.speaking',json_object('planned',?,'assignmentId',
+      (SELECT a.id FROM language_assignments a WHERE a.job_id=ai_jobs.id AND a.skill='speak' AND a.learner_id=ai_jobs.learner_id
+        AND a.subject_id=ai_jobs.subject_id AND a.learning_day=ai_jobs.learning_day),
+      'mode',(SELECT coalesce(json_extract(a.scenario,'$.mode'),'roleplay') FROM language_assignments a WHERE a.job_id=ai_jobs.id AND a.skill='speak')))`;
+    outcomeParams.push(goalSpeaking.planned);
+  }
   const finalStatus = languageOutcome ? (hasLanguageAssignments ? "'succeeded'" : "'cancelled'") : isDaily ? `CASE WHEN ${goalAssignment ? `EXISTS(${goalDelivery})` : savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END`
     : goalAssignment && job.purpose==='initial' ? `CASE WHEN EXISTS(${goalDelivery}) THEN 'succeeded' ELSE 'failed' END`
     : classifiedOpening ? `CASE WHEN ${savedOpening} THEN 'succeeded' ELSE 'failed' END` : "'succeeded'";

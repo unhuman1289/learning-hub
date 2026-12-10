@@ -20,11 +20,13 @@ import { prepareExplorations } from './explorations.ts';
 import { primaryBlocksDailySql, primarySnapshotSql } from '../daily-eligibility.ts';
 import { adaptivePrimaryKinds } from '../adaptive.ts';
 import { goalAssignmentWrites, goalLessonInput } from './goal-assignment.ts';
+import { goalSpeakingWrite, type GoalSpeakingPlan } from '../../speaking/goal-speaking.ts';
+import type { SpeakingBindings } from '../../speaking/store.ts';
 import { canonical } from '../context/common.ts';
 import { fixedGoalListenError, fixedGoalListenRequest, fixedGoalListenResult } from '../fixed-goal-listen.ts';
 import { goalListenLessonAudio, type GoalListenReference } from '../goal-listen.ts';
 export type ValidationIssue = { path: string; code: string; message: string };
-export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], goalListen?: GoalListenReference) {
+export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], goalListen?: GoalListenReference, speaking: SpeakingBindings = {}) {
   const errors: ValidationIssue[] = [],
     statements: ReturnType<EvidenceDb['prepare']>[] = [],
     applyGuards: ReturnType<EvidenceDb['prepare']>[] = [],
@@ -32,6 +34,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
   const issue = (path: string, code: string, message: string) => errors.push({ path, code, message });
   const goalAssignment = job.assignment_protocol === 1;
   const scenario = result.goalAssignment?.scenario;
+  let speakingPlan: GoalSpeakingPlan | undefined;
   const curatedListen = fixedGoalListenRequest(context)?.focus;
   if (curatedListen) {
     const expected = fixedGoalListenResult(context);
@@ -497,6 +500,12 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
         );
       if (goalAssignment && scenario)
         statements.push(...await goalAssignmentWrites(db,job,id,resolved,scenario,resolve,token,issue,path+'/goalAssignment'));
+      // An optional Speak exercise follows the saved Goal lesson in the same batch; it never replaces the lesson.
+      if (goalAssignment && scenario && job.purpose==='daily' && slotKind==='primary' && result.goalAssignment?.speaking) {
+        const spoken = await goalSpeakingWrite(db,speaking,job,context,result.goalAssignment.speaking,id,token,now,issue);
+        speakingPlan = spoken.plan;
+        if (spoken.statement) statements.push(spoken.statement);
+      }
     }
     for (const p of s.masteryProposals) {
       if (!skillMap.has(p.skillId)) issue(path + '/masteryProposals', 'unknown_reference', 'Kỹ năng ngoài ngữ cảnh.');
@@ -560,5 +569,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     }
     outcomes.push({ subjectId: s.subjectId, status: s.action === 'no_action' ? 'no_action' : 'applied', lessonIds, reason: s.reason });
   }
-  return { errors, statements, guards:applyGuards, outcomes, savedIds };
+    if (result.goalAssignment?.speaking && !speakingPlan)
+    issue('/goalAssignment/speaking','goal_speaking','Bài Nói chỉ đi kèm bài chính theo lịch của sổ.');
+  return { errors, statements, guards:applyGuards, outcomes, savedIds, ...(goalAssignment && job.purpose==='daily' ? {speaking:speakingPlan ?? {planned:null,assignmentId:null}} : {}) };
 }

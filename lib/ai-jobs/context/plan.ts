@@ -25,6 +25,7 @@ import { addDays } from '../../learner-model/rules.ts';
 import { planContext, type PlanContext } from '../../contracts/ai-common.ts';
 import { contextHash, learnerContext, skillContext, slots, safeText, type Job } from './common.ts';
 import { findPendingSpeakingCall, readySpeakingLocale, type SpeakingBindings } from '../../speaking/store.ts';
+import { readGoalSpeakingOffer } from '../../speaking/goal-speaking.ts';
 import { learningPreferences } from '../../learners/settings.ts';
 import { goalDailyEligible, goalPreparedEvidenceSql } from '../goal-policy.ts';
 import { goalAssignmentCapability, goalListenDifficulty, goalListenEntry, goalListenSnapshot, type VerifiedGoalListenGrant } from '../../contracts/goal-assignment.ts';
@@ -337,7 +338,11 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
           }).sort((a,b)=>a.offered-b.offered || (a.lastOffered ?? '').localeCompare(b.lastOffered ?? '') || a.modality.localeCompare(b.modality)) : [];
       const recall = allowRecall && practicePreference[0]?.modality==='write'
         ? await dueGoalRecall(db,job.learner_id,id,job.learning_day,targets,['write']) : null;
+      // Exact owner-pilot book only; the planner may still choose no Speak (e.g. for a non-language goal).
+      const speakingOffer = authorsSpeaking && !restricted && job.purpose==='daily' && slot.eligibleForPrimary
+        ? await readGoalSpeakingOffer(db,speaking,job,id) : null;
       context.goalAssignment = {
+        ...(speakingOffer ? {speaking:speakingOffer} : {}),
         protocol:1, cutoffPolicy:s.legacy_track === null || job.adaptive ? 'submission' : 'completion',
         maxMinutes:Math.max(1,Math.min(target,job.purpose==='initial' ? 20 : job.purpose==='request' ? EXTRA_LESSON_MINUTES : DAILY_LESSON_MINUTES)),
         listeningLanguages:[], openedSources, languageOpportunities:opportunities, practicePreference, ...(recall ? {dueRecall:recall} : {}),
