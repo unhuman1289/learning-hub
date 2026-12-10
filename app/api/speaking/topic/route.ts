@@ -21,7 +21,7 @@ export async function GET(request:Request) {
     const callAvailable=new URL(request.url).searchParams.get('preflight')==='1'
       ? await canStartSpeaking(db,env,user.id,berlinDay()) : !!await readySpeakingLocale(db,env,user.id,id);
     const owner=callAvailable ? await ownerCallState(db,env,user.id,request.headers.get('cookie')) : null;
-    return Response.json({subjectId:id,completedAt:null,assessmentAvailable:true,scenario,callAvailable,...(owner && {owner})},{headers:privateHeaders});
+    return Response.json({subjectId:id,completedAt:null,assessmentAvailable:true,completable:true,mode:'roleplay',scenario,callAvailable,...(owner && {owner})},{headers:privateHeaders});
   } catch (error) {
     return apiFailure(error,'Chưa mở được chủ đề tự chọn.',privateHeaders);
   }

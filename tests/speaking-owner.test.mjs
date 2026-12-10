@@ -20,7 +20,7 @@ const consent={microphone:true,retention:'openai-standard-30d'};
 const pilotEnv={
   HOUSEHOLD_GATE:'passphrase',HOUSEHOLD_LEGACY_PROFILE_IDS:owner,PROFILE_COOKIE_SECRET:secret,
   OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-shared-fixture',SPEAKING_ENABLED:'false',
-  SPEAKING_OWNER_PILOT:'true',SPEAKING_OWNER_PROFILE_ID:owner,SPEAKING_OWNER_ACCOUNT_ID:owner,
+  SPEAKING_OWNER_PILOT:'true',SPEAKING_OWNER_PROFILE_ID:owner,SPEAKING_OWNER_ACCOUNT_ID:owner,SPEAKING_OWNER_SUBJECT_ID:ownerSubject,
   SPEAKING_OWNER_OPENAI_PROJECT:'proj_SyntheticFixture01',SPEAKING_OWNER_RETENTION:'openai-standard-30d',SPEAKING_OWNER_PER_DAY:'2',
   SPEAKING_ROOM:{},
 };
@@ -46,13 +46,13 @@ const start=(subjectId=ownerSubject,extra={})=>startSpeakingInput.parse({request
 const cookieHeader=setCookie=>setCookie.split(';')[0];
 
 test('owner pilot fails closed for every missing, unsupported or malformed binding',()=>{
-  assert.deepEqual(ownerPilot(pilotEnv),{profile:owner,account:owner,project:'proj_SyntheticFixture01',quota:{owner:2,total:2}});
+  assert.deepEqual(ownerPilot(pilotEnv),{profile:owner,account:owner,subject:ownerSubject,project:'proj_SyntheticFixture01',quota:{owner:2,total:2}});
   assert.deepEqual(ownerPilot({...pilotEnv,SPEAKING_OWNER_PER_DAY:'50'}).quota,{owner:3,total:3});
   for (const [key,value] of [
     ['SPEAKING_OWNER_PILOT','1'],['SPEAKING_OWNER_PILOT',undefined],['HOUSEHOLD_GATE',undefined],['OPENAI_ENABLED','false'],
     ['OPENAI_API_KEY',''],['PROFILE_COOKIE_SECRET','short'],['SPEAKING_OWNER_RETENTION','zero-data-retention'],
     ['SPEAKING_OWNER_RETENTION',undefined],['SPEAKING_OWNER_PROFILE_ID',''],['SPEAKING_OWNER_PROFILE_ID','owner;drop'],
-    ['SPEAKING_OWNER_ACCOUNT_ID',undefined],['SPEAKING_OWNER_OPENAI_PROJECT','project-1'],['SPEAKING_OWNER_OPENAI_PROJECT',undefined],
+    ['SPEAKING_OWNER_ACCOUNT_ID',undefined],['SPEAKING_OWNER_SUBJECT_ID',undefined],['SPEAKING_OWNER_SUBJECT_ID','sub_1'],['SPEAKING_OWNER_OPENAI_PROJECT','project-1'],['SPEAKING_OWNER_OPENAI_PROJECT',undefined],
     ['SPEAKING_OWNER_PER_DAY','0'],['SPEAKING_OWNER_PER_DAY','1.5'],['SPEAKING_OWNER_PER_DAY',undefined],
   ]) assert.equal(ownerPilot({...pilotEnv,[key]:value}),null,key+'='+value);
 });
@@ -117,7 +117,12 @@ test('step-up cookie is short-lived, path-scoped, HttpOnly and bound to profile,
 
 test('with the household path off only the owner has access, and the household path keeps its own rules',async t=>{
   const db=await setup(t);
-  assert.deepEqual(await speakingAccess(db,pilotEnv,owner),{quota:{owner:2,total:2},owner:true});
+  assert.deepEqual(await speakingAccess(db,pilotEnv,owner),{quota:{owner:2,total:2},owner:true,subject:ownerSubject});
+  // Exactly one notebook: another notebook of the same owner has no call.
+  db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
+    VALUES('sub_cccccccccccccccccccc',?,'Sổ tiếng Đức khác','skill','active','language','de-DE',?,'t','t')`).run(owner,owner);
+  assert.equal(await readySpeakingLocale(db,pilotEnv,owner,ownerSubject),'de-DE');
+  assert.equal(await readySpeakingLocale(db,pilotEnv,owner,'sub_cccccccccccccccccccc'),null);
   assert.equal(await speakingAccess(db,pilotEnv,other),null);
   assert.equal(await speakingAccess(db,{...pilotEnv,SPEAKING_OWNER_PILOT:'false'},owner),null);
   assert.equal(await readySpeakingLocale(db,pilotEnv,owner,ownerSubject),'de-DE');

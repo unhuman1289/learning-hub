@@ -57,7 +57,55 @@ export function practiceTopic(locale:SpeakingLocale,setting:keyof typeof situati
   };
 }
 
+export const speakingModeOf = (scenario:Pick<SpeakingScenario,'mode'>) => scenario.mode ?? 'roleplay';
+
+/** Server-defined everyday topics for the discussion mode. Roles, criteria and length are fixed by the server. */
+const discussionTopics={
+  weekend:{title:'Trò chuyện: cuối tuần của bạn',situation:'Bạn trò chuyện với một người quen về việc bạn đã làm cuối tuần trước và dự định cho cuối tuần tới.'},
+  study:{title:'Trò chuyện: việc học ngôn ngữ',situation:'Bạn trò chuyện với một người quen về cách bạn học ngôn ngữ này trong tuần và điều bạn muốn luyện thêm.'},
+} as const;
+export type DiscussionTopic = keyof typeof discussionTopics;
+const discussionFrame={
+  learnerRole:'Người học',partnerRole:'Người quen',goal:'Trả lời câu hỏi bằng câu đầy đủ, kể thêm một chi tiết và giữ ít nhất ba lượt trao đổi.',
+  criteria:['Trả lời sau khi nghe câu hỏi','Giữ ít nhất ba lượt trao đổi'],maxSeconds:300,
+} as const;
+
+export function discussionTopic(locale:SpeakingLocale,topic:DiscussionTopic='weekend'):SpeakingScenario {
+  return {locale,mode:'discussion',assessmentVersion:1,...discussionTopics[topic],...discussionFrame,criteria:[...discussionFrame.criteria]};
+}
+
+/**
+ * A planner-proposed discussion keeps only its topic words (title, situation, goal); the server sets the roles,
+ * criteria, length and assessment, so the participation check means the same thing for every topic.
+ */
+export function plannedDiscussion(locale:SpeakingLocale,planned:Pick<SpeakingScenario,'title'|'situation'|'goal'>):SpeakingScenario {
+  return {...discussionTopic(locale),title:planned.title,situation:planned.situation,goal:planned.goal};
+}
+
+/** The activity the server assigns when the planner does not propose a discussion: four fixed options. */
+export function serverSpeakingActivity(locale:SpeakingLocale,pick:number):SpeakingScenario {
+  switch (pick%4) {
+    case 0: return practiceTopic(locale,'library');
+    case 1: return practiceTopic(locale,'community');
+    case 2: return discussionTopic(locale,'weekend');
+    default: return discussionTopic(locale,'study');
+  }
+}
+
+/** Discussion completion counts listened-to exchanges; it needs the server frame, not a particular topic. */
+export function assessesDiscussion(scenario:SpeakingScenario) {
+  return scenario.mode==='discussion' && scenario.assessmentVersion===1 && scenario.maxSeconds===discussionFrame.maxSeconds &&
+    scenario.learnerRole===discussionFrame.learnerRole && scenario.partnerRole===discussionFrame.partnerRole &&
+    scenario.criteria.length===discussionFrame.criteria.length && scenario.criteria.every((criterion,index)=>criterion===discussionFrame.criteria[index]);
+}
+
+/** Which server-defined check can complete this Speak exercise, if any. */
+export function speakingAssessment(scenario:SpeakingScenario):'rescheduling'|'discussion'|null {
+  return assessesRescheduling(scenario) ? 'rescheduling' : assessesDiscussion(scenario) ? 'discussion' : null;
+}
+
 export function assessesRescheduling(scenario:SpeakingScenario) {
+  if (speakingModeOf(scenario)!=='roleplay') return false;
   return scenario.assessmentVersion===1 && (Object.keys(situations) as (keyof typeof situations)[]).some(setting=>{
     const checked=practiceTopic(scenario.locale,setting);
     return checked.title===scenario.title && checked.situation===scenario.situation &&

@@ -215,7 +215,7 @@ if (testGoal) {
 // Owner-only pilot fixture: the household path stays off and only demo-adult can step up, with a code from the captured fixture e-mail.
 if (testSpeaking && process.env.E2E_SPEAKING_OWNER === '1') args.push(
   '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture','--var','SPEAKING_ENABLED:false',
-  '--var','SPEAKING_OWNER_PILOT:true','--var','SPEAKING_OWNER_PROFILE_ID:demo-adult','--var','SPEAKING_OWNER_ACCOUNT_ID:demo-adult',
+  '--var','SPEAKING_OWNER_PILOT:true','--var','SPEAKING_OWNER_PROFILE_ID:demo-adult','--var','SPEAKING_OWNER_ACCOUNT_ID:demo-adult','--var','SPEAKING_OWNER_SUBJECT_ID:sub_88888888888888888888',
   '--var','SPEAKING_OWNER_OPENAI_PROJECT:proj_SyntheticFixture01','--var','SPEAKING_OWNER_RETENTION:openai-standard-30d',
   '--var','SPEAKING_OWNER_PER_DAY:3',
   '--var','RESEND_API_KEY:synthetic-mail-fixture','--var','EMAIL_FROM:Learning Hub <no-reply@example.test>',

@@ -30,12 +30,20 @@
   - Mỗi cuộc gọi dài tối đa 5 phút và có tối đa 2 phiên kết nối.
   - "Nối lại" trong cùng cuộc gọi không hỏi lại mã, vì nó vẫn thuộc cuộc gọi đã được phép.
 
+- **Hai kiểu bài Nói trong cùng loại Speak** (`lib/speaking/contracts.ts`):
+  - *Nhập vai* (`mode` vắng hoặc `roleplay`): kịch bản do server chọn (thư viện, cộng đồng). Tình huống đổi lịch giữ cách chấm cũ (`assessesRescheduling`).
+  - *Trò chuyện theo chủ đề* (`mode:'discussion'`, `assessmentVersion:1`): chủ đề do server chọn (cuối tuần, việc học ngôn ngữ) hoặc do planner đề xuất. Với đề xuất của planner, server chỉ giữ chữ của tiêu đề, tình huống và mục tiêu sau khi qua kiểm tra an toàn hiện có. Vai, tiêu chí và thời lượng luôn là khung server; trình duyệt không gửi chữ nào vào chỉ dẫn của Live.
+  - Kiểm tra trò chuyện: một lượt hỏi của bạn gọi chỉ được tính khi provider có âm thanh cho nó và trình duyệt đã phát nó; câu trả lời của người học phải bắt đầu sau câu hỏi (de ≥ 3 từ, zh ≥ 4 chữ Hán). Cần ít nhất 3 lượt như vậy. Hỏi lại kiểu "Wie bitte?" được ghi là có hỗ trợ. Nhận xét nói rõ không chấm ngữ pháp hay phát âm.
+  - Bài chỉ hoàn thành sau khi `speaking_calls.status='closed'` và bằng chứng đạt. Kịch bản không có cách chấm thì không có nút "Xong bài". JSON kịch bản cũ không đổi; điểm và bài đã hoàn thành không bị ghi lại.
+- **Tạo bài Nói cho đúng sổ.** Bài được tạo bằng đường planner hiện có (`lib/ai-jobs/apply/language-plan.ts`): job kế hoạch ngôn ngữ hằng ngày hoặc yêu cầu từ sổ, khi kết quả planner có mục `call`. Server chọn kịch bản; planner chỉ quyết định có buổi Nói hay không. ID bài là `stableId('la_', job.id, skill)` và có ràng buộc UNIQUE, nên phát lại cùng kết quả không tạo bài trùng và không đổi job đã xong. Làn Nói chỉ mở khi `readySpeakingLocale` thấy đúng hồ sơ và đúng `SPEAKING_OWNER_SUBJECT_ID`; sổ khác nhận `call_unavailable`, và vào phòng gọi của sổ khác trả 404. Không có lối tạo bài không qua AI và không cần SQL tay.
+
 ## Biến cần đặt (Worker secrets, không commit)
 
 | Biến | Giá trị | Bằng chứng cần có trước khi đặt |
 |---|---|---|
 | `SPEAKING_OWNER_PILOT` | `true` | Owner duyệt bật thử. |
 | `SPEAKING_OWNER_PROFILE_ID` | `user.id` của hồ sơ Vũ | Truy vấn D1 chỉ đọc cho thấy hồ sơ đó `active` và hiển thị trong nhà (có trong `HOUSEHOLD_LEGACY_PROFILE_IDS` hoặc là `prf_…`), `learner_settings.role='adult'`, và không có dòng `guardians` nào. |
+| `SPEAKING_OWNER_SUBJECT_ID` | `subjects.id` của sổ tiếng Đức của Vũ | Truy vấn chỉ đọc cho thấy sổ thuộc hồ sơ Vũ, `status='active'`, `learning_purpose='language'`, `target_language` là tiếng Đức. Cuộc gọi, bài Nói và làn Nói của planner chỉ mở cho đúng sổ này. |
 | `SPEAKING_OWNER_ACCOUNT_ID` | `user.id` của tài khoản Hub có email đã xác minh | Truy vấn chỉ đọc cho thấy tài khoản có `email_verified=1`, `status='active'` và email là hộp thư Vũ dùng. Nếu hồ sơ Vũ chính là tài khoản cũ thì hai ID trùng nhau. Không cần mật khẩu. |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Giữ nguyên binding thư hiện có | Gửi thư thật chưa được kiểm tra; lượt staging đầu tiên phải xác nhận thư tới hộp thư Vũ. |
 | `SPEAKING_OWNER_OPENAI_PROJECT` | `proj_…` | Dashboard OpenAI cho thấy khóa production thuộc project này, có quyền Live và project dùng đúng chế độ lưu giữ. Worker không suy ra project từ key và không ghi key vào dữ liệu. |
@@ -68,6 +76,7 @@ Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
    - Cuộc gọi thật **tốn phí**: khoảng $0.05/phút khi hoạt động, cộng 15 giây khởi tạo cho mỗi phiên.
 3. **Production:**
    - Sao lưu D1 theo quy trình phát hành.
+   - Áp migration `0058_speaking_owner_permits.sql` và `0059_speaking_owner_codes.sql` một cách tường minh (`wrangler d1 migrations apply … --env production --remote`), rồi kiểm tra danh sách migration.
    - Deploy từ checkout đã tag.
    - Đặt secrets bằng `wrangler secret put … --env production`.
 4. **Kiểm tra sau khi bật:**
@@ -75,6 +84,7 @@ Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
    - Hồ sơ khác thấy "Cuộc gọi đang tạm tắt".
    - Hồ sơ Vũ thấy nút "Gửi mã tới email" và nhận thư.
    - Sau một cuộc gọi, `speaking_calls.status='closed'` và D1 không có bản chép lời.
+   - Job kế hoạch kế tiếp của sổ tiếng Đức có `outcome` ghi bài Nói (`language_assignments.skill='speak'`) chỉ khi planner chọn buổi Nói; nếu không, sổ vẫn bình thường và chưa có bài Nói. Các bài và điểm cũ không đổi.
 5. **Tắt khẩn cấp:** xóa secret `SPEAKING_OWNER_PILOT` hoặc đặt khác `true`. Route và Durable Object sẽ từ chối tạo phiên Live mới ngay. Cuộc gọi đang mở vẫn đóng được.
 
 ## Kiểm thử local (chỉ dữ liệu và kết nối giả)

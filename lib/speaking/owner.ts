@@ -18,11 +18,12 @@ export type OwnerBindings = {
   SPEAKING_OWNER_PILOT?: string;
   SPEAKING_OWNER_PROFILE_ID?: string;
   SPEAKING_OWNER_ACCOUNT_ID?: string;
+  SPEAKING_OWNER_SUBJECT_ID?: string;
   SPEAKING_OWNER_OPENAI_PROJECT?: string;
   SPEAKING_OWNER_RETENTION?: string;
   SPEAKING_OWNER_PER_DAY?: string;
 };
-export type OwnerPilot = { profile: string; account: string; project: string; quota: { owner: number; total: number } };
+export type OwnerPilot = { profile: string; account: string; subject: string; project: string; quota: { owner: number; total: number } };
 type Db = { prepare(sql: string): { bind(...values: unknown[]): { first<T>(): Promise<T | null> } } };
 
 /** The only retention mode this pilot discloses. It is OpenAI's documented default, not Zero Data Retention. */
@@ -38,12 +39,13 @@ const maxPerDay = 3;
 export function ownerPilot(env: OwnerBindings): OwnerPilot | null {
   const profile = env.SPEAKING_OWNER_PROFILE_ID ?? '', account = env.SPEAKING_OWNER_ACCOUNT_ID ?? '';
   const project = env.SPEAKING_OWNER_OPENAI_PROJECT ?? '', perDay = Number(env.SPEAKING_OWNER_PER_DAY);
+  const subject = env.SPEAKING_OWNER_SUBJECT_ID ?? '';
   if (env.SPEAKING_OWNER_PILOT !== 'true' || !householdMode(env) || env.OPENAI_ENABLED !== 'true' || !env.OPENAI_API_KEY
     || !env.PROFILE_COOKIE_SECRET || env.PROFILE_COOKIE_SECRET.length < 32 || env.SPEAKING_OWNER_RETENTION !== OWNER_RETENTION
-    || !idPattern.test(profile) || !idPattern.test(account) || !projectPattern.test(project)
+    || !idPattern.test(profile) || !idPattern.test(account) || !/^sub_[0-9a-f]{20}$/.test(subject) || !projectPattern.test(project)
     || !Number.isSafeInteger(perDay) || perDay < 1) return null;
   const capped = Math.min(perDay, maxPerDay);
-  return { profile, account, project, quota: { owner: capped, total: capped } };
+  return { profile, account, subject, project, quota: { owner: capped, total: capped } };
 }
 
 /**

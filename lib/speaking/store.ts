@@ -40,12 +40,13 @@ export function speakingReady(env:SpeakingBindings) {
  * Who may use Speaking: everyone eligible on the household path, or, with that path off, only the configured
  * owner profile while it is still an eligible adult (lib/speaking/owner.ts). `owner` calls need a fresh step-up to start.
  */
-export async function speakingAccess(db:EvidenceDb,env:SpeakingBindings,learner:string):Promise<{quota:Quota;owner:boolean}|null> {
+export async function speakingAccess(db:EvidenceDb,env:SpeakingBindings,learner:string):Promise<{quota:Quota;owner:boolean;subject?:string}|null> {
   const household=speakingQuota(env);
   if (household) return {quota:household,owner:false};
   const pilot=ownerPilot(env);
   if (!pilot || learner!==pilot.profile || !await ownerEligible(db,pilot,env)) return null;
-  return {quota:pilot.quota,owner:true};
+  // The owner pilot covers exactly one configured notebook.
+  return {quota:pilot.quota,owner:true,subject:pilot.subject};
 }
 
 /** Null unless this learner is on the owner-only path; then whether this browser holds a current step-up. */
@@ -89,7 +90,8 @@ export async function resolveSpeakingNotebook(db:EvidenceDb,learner:string,subje
 }
 
 export async function readySpeakingLocale(db:EvidenceDb,env:SpeakingBindings,learner:string,subjectId:string) {
-  if (!env.SPEAKING_ROOM || !await speakingAccess(db,env,learner)) return null;
+  const access=env.SPEAKING_ROOM ? await speakingAccess(db,env,learner) : null;
+  if (!access || (access.owner && access.subject!==subjectId)) return null;
   try { return (await resolveSpeakingNotebook(db,learner,subjectId)).locale; }
   catch (error) {
     if (error instanceof ApiError && error.status===404) return null;
@@ -132,6 +134,7 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   const access=await speakingAccess(db,env,learner);
   if (!access) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
   const {quota}=access;
+  if (access.owner && input.subjectId!==access.subject) throw new ApiError(404,'Sổ này chưa có cuộc gọi.');
   if (input.consentVersion!==speakingConsentVersion) throw new ApiError(400,'Cần đồng ý với thông báo quyền riêng tư hiện tại.');
   const pilot=access.owner ? ownerPilot(env) : null;
   if (access.owner) {

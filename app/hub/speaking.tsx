@@ -11,6 +11,8 @@ type Briefing = Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignmen
   scenario: Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignment>>>["scenario"], "criteria">;
   callAvailable?:boolean;
   assessmentAvailable?:boolean;
+  completable?:boolean;
+  mode?:"roleplay"|"discussion";
   owner?:{steppedUp:boolean};
 };
 const SpeakingPractice=lazy(()=>import("./speaking-practice").then(module=>({default:module.SpeakingPractice})));
@@ -39,12 +41,12 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
       <section className="lh-panel lh-sheet lh-call-brief">
         <header className="lh-call-brief-title">
           <h1 ref={title} tabIndex={-1} className="lh-title">{topic ? "Luyện nói" : task.title}</h1>
-          <p>{language} · {task.maxSeconds/60} phút</p>
+          <p>{language} · {briefing.mode==="discussion" ? "Trò chuyện" : "Nhập vai"} · {task.maxSeconds/60} phút</p>
         </header>
         {topic && <h2>{task.title}</h2>}
         <p>{task.situation}</p>
         <details className="lh-call-roles">
-          <summary className="lh-text-button">Vai trò và mục tiêu</summary>
+          <summary className="lh-text-button">{briefing.mode==="discussion" ? "Chủ đề và mục tiêu" : "Vai trò và mục tiêu"}</summary>
           <p>{task.goal}</p>
           <ul>
             <li><b>Bạn:</b> {task.learnerRole}</li>
@@ -54,7 +56,7 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
         {briefing.callAvailable && !briefing.completedAt && !learner
           ? <Suspense fallback={<p role="status">Đang tải…</p>}>
             <SpeakingPractice subjectId={briefing.subjectId} assignmentId={topic ? null : id} owner={briefing.owner}
-              assessmentAvailable={!!briefing.assessmentAvailable} role={task.partnerRole} language={language} />
+              assessmentAvailable={!!briefing.assessmentAvailable} completable={!!briefing.completable} role={task.partnerRole} language={language} />
           </Suspense>
           : <p className="mt-3 text-sm text-muted">{briefing.completedAt ? "Đã hoàn thành." : learner ? "Chỉ xem." : speakingUnavailable + "."}</p>}
       </section>

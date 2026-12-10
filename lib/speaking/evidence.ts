@@ -1,6 +1,12 @@
-import type { SpeakingFeedbackLevel, SpeakingLocale } from './contracts.ts';
+import type { SpeakingFeedbackLevel, SpeakingLocale, SpeakingScenario } from './contracts.ts';
 
-export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean; spoke?:boolean };
+type Mode = NonNullable<SpeakingScenario['mode']>;
+
+/**
+ * Role-play fills the rescheduling fields. Discussion reuses them for "the partner asked" (requestedChange), "a heard
+ * question got an answer" (replied) and counts heard-and-answered partner turns in `exchanges`.
+ */
+export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean; spoke?:boolean; exchanges?:number };
 export const emptySpeakingEvidence = ():SpeakingEvidence =>
   ({heard:false,requestedChange:false,replied:false,assisted:false,observed:false,playback:false});
 
@@ -122,10 +128,45 @@ function substantiveClauses(text:string,locale:SpeakingLocale) {
 const confirmsSchedule=(text:string,locale:SpeakingLocale)=>
   !/[?？]/u.test(text) && !rejection[locale].test(text) && confirms[locale].test(text.trim());
 
-type SpeakingCheckpoint={offers:(AudioWindow & {confirmed:boolean})[]; assisted:boolean; observed:boolean};
+type SpeakingCheckpoint={offers:(AudioWindow & {confirmed:boolean})[]; assisted:boolean; observed:boolean; mode?:'discussion'; exchangesBefore?:number};
+
+/** A reply long enough to count as an answer, not a one-word acknowledgement. */
+const answers:Record<SpeakingLocale,(text:string)=>boolean>={
+  'de-DE':text=>(text.match(/\p{L}+/gu) ?? []).length>=3,
+  'zh-CN':text=>(text.match(/\p{Script=Han}/gu) ?? []).length>=4,
+};
+export const discussionExchangesNeeded=3;
+
+/**
+ * Discussion: each partner turn that the provider voiced is a prompt; the next learner turn that starts after it and
+ * is a real answer confirms it. Only prompts the browser also played count (evidenceAtCheckpoint). Fragments are a
+ * rolling window, so the count never drops below what an earlier checkpoint already proved.
+ */
+function discussionCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
+  providerAudio:readonly AudioWindow[]):SpeakingCheckpoint {
+  const offers:(AudioWindow & {confirmed:boolean})[]=[];
+  let assisted=previous.assisted;
+  let open:(AudioWindow & {confirmed:boolean})|null=null;
+  for (const turn of captionLines(fragments)) {
+    if (turn.who==='bot') {
+      if (substantiveClauses(turn.text,locale).length && turn.end-turn.at>=120 && covers(turn,providerAudio,40)) {
+        open={fromMs:turn.at,toMs:turn.end,confirmed:false};
+        offers.push(open);
+      }
+      continue;
+    }
+    if (repeatRequest[locale].test(turn.text.trim())) { assisted=true; continue; }
+    if (open && turn.at>=open.toMs-200 && answers[locale](substantiveClauses(turn.text,locale).join(' '))) {
+      open.confirmed=true;
+      open=null;
+    }
+  }
+  return {offers:offers.slice(-24),assisted,observed:previous.observed,mode:'discussion',exchangesBefore:previous.exchanges ?? 0};
+}
 
 export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
-  providerAudio:readonly AudioWindow[]):SpeakingCheckpoint {
+  providerAudio:readonly AudioWindow[],mode:Mode='roleplay'):SpeakingCheckpoint {
+  if (mode==='discussion') return discussionCheckpoint(previous,fragments,locale,providerAudio);
   const turns=captionLines(fragments);
   const reply=turns.findLast(turn=>turn.who==='learner' && substantiveClauses(turn.text,locale).length>0);
   const acknowledgments=reply ? turns.slice(turns.indexOf(reply)+1)
@@ -184,14 +225,19 @@ export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly 
 export function evidenceAtCheckpoint(checkpoint:SpeakingCheckpoint,playback:readonly AudioWindow[]):SpeakingEvidence {
   const {offers,assisted,observed}=checkpoint;
   const played=offers.filter(offer=>covers({at:offer.fromMs,end:offer.toMs},playback,60));
+  if (checkpoint.mode==='discussion') {
+    const exchanges=Math.max(checkpoint.exchangesBefore ?? 0,played.filter(offer=>offer.confirmed).length);
+    return {assisted,observed,heard:!!played.length,requestedChange:!!offers.length,replied:exchanges>0,
+      playback:!!played.length,spoke:offers.some(offer=>offer.confirmed),exchanges};
+  }
   return {assisted,observed,heard:!!played.length,requestedChange:!!offers.length,
     replied:played.some(offer=>offer.confirmed),playback:!!played.length,spoke:offers.some(offer=>offer.confirmed)};
 }
 
 /** Deltas have no completed-turn event. Require the next opposite turn and re-evaluate on corrections. */
 export function markSpeakingEvidence(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
-  playback:readonly AudioWindow[]=[],providerAudio:readonly AudioWindow[]=[]):SpeakingEvidence {
-  return evidenceAtCheckpoint(speakingCheckpoint(previous,fragments,locale,providerAudio),playback);
+  playback:readonly AudioWindow[]=[],providerAudio:readonly AudioWindow[]=[],mode:Mode='roleplay'):SpeakingEvidence {
+  return evidenceAtCheckpoint(speakingCheckpoint(previous,fragments,locale,providerAudio,mode),playback);
 }
 
 export function classifySpeakingEvidence(evidence:SpeakingEvidence,answer:string|null):SpeakingFeedbackLevel {
@@ -211,4 +257,19 @@ export function speakingFeedback(locale:SpeakingLocale,evidence:SpeakingEvidence
     ? 'Bạn đã đề nghị đổi giờ và xác nhận lịch.'
     : 'Hãy đề nghị đổi giờ và nhắc lại ngày, giờ khi xác nhận.';
   return `Nghe · ${listening}\nNói · ${speaking} Ví dụ: ${example}`;
+}
+
+/** Participation only: heard partner turns that got a real answer. It does not grade grammar or pronunciation. */
+export function classifyDiscussionEvidence(evidence:SpeakingEvidence):SpeakingFeedbackLevel {
+  if (!evidence.observed || !evidence.playback || !evidence.heard || (evidence.exchanges ?? 0)<discussionExchangesNeeded)
+    return 'insufficient';
+  return evidence.assisted ? 'assisted' : 'independent';
+}
+
+export function discussionFeedback(evidence:SpeakingEvidence) {
+  const exchanges=evidence.observed && evidence.playback ? evidence.exchanges ?? 0 : 0;
+  const counted=exchanges>=discussionExchangesNeeded
+    ? `Bạn đã trả lời ${exchanges} câu hỏi sau khi nghe${evidence.assisted ? ', có lúc cần nhắc lại' : ''}.`
+    : `Chưa đủ dữ liệu: cần ít nhất ${discussionExchangesNeeded} lượt trả lời sau khi nghe câu hỏi (đã ghi nhận ${exchanges}).`;
+  return `Trao đổi · ${counted}\nNhận xét này chỉ đếm lượt trao đổi đã nghe và trả lời; không chấm ngữ pháp hay phát âm.`;
 }

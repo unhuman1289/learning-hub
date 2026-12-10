@@ -1,8 +1,8 @@
 import { notebookLanguageSql } from '../subjects/intent.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { ApiError } from '../api-error.ts';
-import { assessesRescheduling, type SpeakingScenario } from './contracts.ts';
-import { classifySpeakingEvidence, speakingFeedback, type SpeakingEvidence } from './evidence.ts';
+import { assessesRescheduling, speakingAssessment, type SpeakingScenario } from './contracts.ts';
+import { classifyDiscussionEvidence, classifySpeakingEvidence, discussionFeedback, speakingFeedback, type SpeakingEvidence } from './evidence.ts';
 import { resolveSpeakingNotebook, type StoredCall } from './store.ts';
 
 type Summary = {
@@ -31,7 +31,12 @@ export async function saveSpeakingResult(db:EvidenceDb,call:StoredCall,evidence:
   const scenario=JSON.parse(call.scenario) as SpeakingScenario;
   const notebook=await resolveSpeakingNotebook(db,call.learner_id,call.subject_id);
   if (notebook.locale!==scenario.locale) throw new ApiError(409,'Ngôn ngữ của sổ vừa thay đổi.');
-  const level=assessesRescheduling(scenario) ? classifySpeakingEvidence(evidence,answer) : 'insufficient';
+  const assessment=speakingAssessment(scenario);
+  // Discussion has no listening question; an answer cannot change its participation count.
+  const level=assessment==='rescheduling' ? classifySpeakingEvidence(evidence,answer)
+    : assessment==='discussion' && answer===null ? classifyDiscussionEvidence(evidence) : 'insufficient';
+  const feedback=assessment==='discussion' ? discussionFeedback(evidence)
+    : speakingFeedback(scenario.locale,evidence,answer,assessesRescheduling(scenario));
   const completeAssignment=Boolean(complete && call.assignment_id && level!=='insufficient');
   const finishedAt=now.toISOString();
   await db.batch([
@@ -46,7 +51,7 @@ export async function saveSpeakingResult(db:EvidenceDb,call:StoredCall,evidence:
       WHERE c.id=? AND c.learner_id=? AND c.status='closed' AND u.status='active'
         AND s.status='active' AND s.sensitivity='normal' AND s.system_kind IS NOT 'explore'
         AND (${notebookLanguageSql('s')})=?`)
-      .bind(scenario.locale,scenario.title,level,speakingFeedback(scenario.locale,evidence,answer,assessesRescheduling(scenario)),finishedAt,Number(completeAssignment),call.id,call.learner_id,notebook.targetLanguage),
+      .bind(scenario.locale,scenario.title,level,feedback,finishedAt,Number(completeAssignment),call.id,call.learner_id,notebook.targetLanguage),
     db.prepare(`UPDATE language_assignments SET completed_at=?
       WHERE skill='speak' AND completed_at IS NULL AND EXISTS(
         SELECT 1 FROM speaking_history h WHERE h.id=? AND h.learner_id=? AND h.assignment_id=language_assignments.id

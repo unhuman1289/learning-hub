@@ -7,7 +7,7 @@ import { sha256Hex } from '../../hash.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { promptHash } from '../../lesson-v2/store.ts';
 import { validateLessonPackage } from '../../lesson-v2/validate.ts';
-import { assessesRescheduling, practiceTopic } from '../../speaking/contracts.ts';
+import { assessesRescheduling, plannedDiscussion, serverSpeakingActivity } from '../../speaking/contracts.ts';
 import { findPendingSpeakingCall, readySpeakingLocale, type SpeakingBindings } from '../../speaking/store.ts';
 import { itemPolicy } from '../../subjects/item-kinds.ts';
 import { canonical, type Job } from '../context/common.ts';
@@ -151,9 +151,12 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
         continue;
       }
       if (speakingWithdrawn) continue;
-      // A completion rubric is tied to a server-defined activity, while the planner selects when Speak is useful.
-      const setting=Number.parseInt(id.at(-1)!,16)%2 ? 'community' : 'library';
-      const scenario=journey?.context.speakingTopic ?? practiceTopic(language.speakingLocale,setting);
+      // A completion check is tied to a server-defined activity, while the planner selects when Speak is useful.
+      // A planner-proposed discussion keeps only its topic words; otherwise the server picks one of its own
+      // role-plays or discussions. Journeys keep their prepared role-play.
+      const scenario=journey?.context.speakingTopic ?? (entry.scenario.mode==='discussion'
+        ? plannedDiscussion(language.speakingLocale,entry.scenario)
+        : serverSpeakingActivity(language.speakingLocale,Number.parseInt(id.at(-1)!,16)));
       planned.push({id,skill:entry.skill,readerId:null,scenario:JSON.stringify(scenario),minutes:speakingMinutes,itemIds:[],audioRefs:[],label:journey?.plan.assignments[index]?.label});
       continue;
     }

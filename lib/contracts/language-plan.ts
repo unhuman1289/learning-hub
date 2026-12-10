@@ -12,8 +12,11 @@ export type LanguageSkill = z.infer<typeof languageSkill>;
 
 export const speakingLocale = z.enum(['de-DE','zh-CN']);
 
+// One Speak kind with two modes. Rows saved before modes existed are role-play.
+export const speakingMode = z.enum(['roleplay','discussion']);
 export const speakingScenario = z.strictObject({
   locale: speakingLocale,
+  mode: speakingMode.optional(),
   assessmentVersion: z.literal(1).optional(),
   title: z.string().trim().min(1).max(120),
   situation: z.string().trim().min(1).max(500),

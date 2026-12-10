@@ -1,5 +1,5 @@
 import { callControl, newCallControl, type CallControl } from '../lib/speaking/control.ts';
-import { assessesRescheduling, speakingCallId, speakingConsentVersion, type SpeakingScenario } from '../lib/speaking/contracts.ts';
+import { speakingAssessment, speakingCallId, speakingConsentVersion, type SpeakingScenario } from '../lib/speaking/contracts.ts';
 import { addAudioWindow, captionFragments, emptySpeakingEvidence, evidenceAtCheckpoint, markSpeakingEvidence, readCaption, reflectedAudioWindow, speakingCheckpoint, type AudioWindow } from '../lib/speaking/evidence.ts';
 import { LiveCreateError, confirmLiveSideband, liveProvider, type LiveProvider } from '../lib/speaking/live.ts';
 import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, callScopeAllowed, scopedCallCredential, type StoredCall } from '../lib/speaking/store.ts';
@@ -199,8 +199,10 @@ export class SpeakingCallRoom {
   private finalizeEvidence(generation:number) {
     if (this.evidenceGeneration!==generation || !this.evidenceDeadlineAt) return null;
     let sealed:SealedEvidence|undefined;
-    if (this.scenario && assessesRescheduling(this.scenario)) {
-      const checkpoint=speakingCheckpoint(this.evidence,this.fragments,this.scenario.locale,this.outputWindows);
+    const assessment=this.scenario ? speakingAssessment(this.scenario) : null;
+    if (this.scenario && assessment) {
+      const checkpoint=speakingCheckpoint(this.evidence,this.fragments,this.scenario.locale,this.outputWindows,
+        assessment==='discussion' ? 'discussion' : 'roleplay');
       const playback=this.audibleWindows.filter(window=>
         checkpoint.offers.some(offer=>window.toMs>=offer.fromMs && window.fromMs<=offer.toMs));
       this.evidence=evidenceAtCheckpoint(checkpoint,playback);
@@ -215,8 +217,10 @@ export class SpeakingCallRoom {
   }
 
   private refreshEvidence() {
-    if (!this.scenario || !assessesRescheduling(this.scenario)) return Promise.resolve();
-    const next=markSpeakingEvidence(this.evidence,this.fragments,this.scenario.locale,this.audibleWindows,this.outputWindows);
+    const assessment=this.scenario ? speakingAssessment(this.scenario) : null;
+    if (!this.scenario || !assessment) return Promise.resolve();
+    const next=markSpeakingEvidence(this.evidence,this.fragments,this.scenario.locale,this.audibleWindows,this.outputWindows,
+      assessment==='discussion' ? 'discussion' : 'roleplay');
     if (!Object.keys(next).some(key=>next[key as keyof typeof next]!==this.evidence[key as keyof typeof next]))
       return Promise.resolve();
     this.evidence=next;

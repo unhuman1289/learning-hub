@@ -36,7 +36,7 @@ const env={
   HOUSEHOLD_LIMITER:{async limit(){return {success:true};}},
   RESEND_API_KEY:'synthetic-mail-key',EMAIL_FROM:'Learning Hub <no-reply@example.test>',
   OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-shared-fixture',SPEAKING_ENABLED:'false',
-  SPEAKING_OWNER_PILOT:'true',SPEAKING_OWNER_PROFILE_ID:owner,SPEAKING_OWNER_ACCOUNT_ID:owner,
+  SPEAKING_OWNER_PILOT:'true',SPEAKING_OWNER_PROFILE_ID:owner,SPEAKING_OWNER_ACCOUNT_ID:owner,SPEAKING_OWNER_SUBJECT_ID:'sub_cccccccccccccccccccc',
   SPEAKING_OWNER_OPENAI_PROJECT:'proj_SyntheticFixture01',SPEAKING_OWNER_RETENTION:'openai-standard-30d',SPEAKING_OWNER_PER_DAY:'2',
   SPEAKING_ROOM:{},
 };

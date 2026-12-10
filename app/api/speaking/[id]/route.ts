@@ -6,7 +6,7 @@ import { berlinDay } from '../../../../lib/daily-policy';
 import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { readSpeakingAssignment } from '../../../../lib/lesson-v2/language-assignments';
 import { env } from 'cloudflare:workers';
-import { assessesRescheduling } from '../../../../lib/speaking/contracts';
+import { assessesRescheduling, speakingAssessment, speakingModeOf } from '../../../../lib/speaking/contracts';
 import { journeyCallDeferred } from '../../../../lib/lesson-v2/journey';
 import { canStartSpeaking,ownerCallState,readySpeakingLocale } from '../../../../lib/speaking/store';
 
@@ -31,7 +31,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       !await journeyCallDeferred(db,learner,assignmentId) &&
       (new URL(req.url).searchParams.get('preflight')!=='1' || await canStartSpeaking(db,env,learner,day));
     const owner = callAvailable ? await ownerCallState(db,env,learner,req.headers.get('cookie')) : null;
-    return Response.json({id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,callAvailable,...(owner && {owner}),assessmentAvailable:assessesRescheduling(scenario),scenario:{
+    return Response.json({id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,callAvailable,...(owner && {owner}),assessmentAvailable:assessesRescheduling(scenario),
+      completable:!!speakingAssessment(scenario),mode:speakingModeOf(scenario),scenario:{
       locale:scenario.locale,title:scenario.title,situation:scenario.situation,learnerRole:scenario.learnerRole,
       partnerRole:scenario.partnerRole,goal:scenario.goal,maxSeconds:scenario.maxSeconds,
     }}, {headers:privateHeaders});

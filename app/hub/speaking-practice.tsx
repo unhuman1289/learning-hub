@@ -22,8 +22,8 @@ async function readPrevious(options?: Parameters<typeof apiJson>[1]) {
 }
 const monthFormat=new Intl.DateTimeFormat("en",{timeZone:"Europe/Berlin",month:"numeric"});
 
-export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,role,language,owner}:{
-  subjectId:string;assignmentId:string|null;assessmentAvailable:boolean;role:string;language:string;owner?:{steppedUp:boolean};
+export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,completable=assessmentAvailable,role,language,owner}:{
+  subjectId:string;assignmentId:string|null;assessmentAvailable:boolean;completable?:boolean;role:string;language:string;owner?:{steppedUp:boolean};
 }) {
   const [steppedUp,setSteppedUp]=useState(owner?.steppedUp===true);
   const needStepUp=useCallback(()=>setSteppedUp(false),[]);
@@ -175,7 +175,7 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,rol
           checked={answer==="unsure"} onChange={()=>setAnswer("unsure")} />Chưa nghe rõ</label>
       </fieldset>}
       <div className="flex flex-wrap gap-2">
-        {assignmentId && assessmentAvailable && <button type="button" disabled={call.saving || !answer} className={buttonClass("primary",glass)}
+        {assignmentId && completable && <button type="button" disabled={call.saving || (assessmentAvailable && !answer)} className={buttonClass("primary",glass)}
           onClick={()=>void call.save(answer==="unsure" ? null : answer,true)}>Xong bài</button>}
         <button type="button" disabled={call.saving} className={buttonClass("secondary",glass)}
           onClick={()=>void call.save(answer==="unsure" ? null : answer,false)}>Lưu nhận xét</button>
