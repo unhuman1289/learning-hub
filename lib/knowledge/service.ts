@@ -130,18 +130,21 @@ export async function scoreNotes(db: Db, query: string, subjectId: string|null, 
   const keys = terms(query, 32);
   const focus = learnerId ? publicBundleQueryMatches(query) : [];
   if (!keys.length && !focus.length) return [];
+  // Bound the term index lookup before applying the source-specific scoring rules.
+  const lookupTerms = [...new Set([...keys, ...focus.map(match => match.anchor)])];
   const { results = [] } = await db.prepare(`${lineage}
     SELECT n.id,n.heading,n.body,s.id AS sourceId,s.url,s.title,s.publisher,s.published_at,s.read_scope,
       sum(t.weight) AS score
     FROM knowledge_terms t JOIN knowledge_notes n ON n.id=t.note_id JOIN knowledge_sources s ON s.id=n.source_id
     ${learnerId ? 'JOIN subjects subject ON subject.id=? AND subject.learner_id=?' : ''}
     WHERE ${visibleSource} AND ${visibleNote('n')}
+      AND t.term IN (SELECT value FROM json_each(?))
       AND ((s.created_by NOT LIKE 'reviewed-public:%' AND t.term IN (SELECT value FROM json_each(?)))
         OR EXISTS(SELECT 1 FROM json_each(?) focus WHERE json_extract(focus.value,'$.principal')=s.created_by
           AND json_extract(focus.value,'$.heading')=n.heading AND json_extract(focus.value,'$.anchor')=t.term))
       AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink('l')} AND ${learnerId ? notebookLink('subject','l','s') : '(l.subject_id=? OR l.topic_key=coalesce(?,(SELECT topic_key FROM subjects WHERE id=?)))'})
     GROUP BY n.id ORDER BY score DESC,s.retrieved_at DESC,n.id LIMIT ?`)
-    .bind(seq, ...(learnerId ? [subjectId,learnerId] : []), JSON.stringify(keys), JSON.stringify(focus),
+    .bind(seq, ...(learnerId ? [subjectId,learnerId] : []), JSON.stringify(lookupTerms), JSON.stringify(keys), JSON.stringify(focus),
       ...(learnerId ? [] : [subjectId,topicKey??null,subjectId]), Math.max(1,Math.min(20,k))).all<{
       id: string; heading: string; body: string; sourceId: string; url: string; title: string;
       publisher: string; published_at: string | null; read_scope: string; score: number;

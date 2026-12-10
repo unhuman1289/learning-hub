@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {countNotebookKnowledgeCoverage, contextExcerpt, jobKnowledgeAllowedSql, notebookKnowledgeCoverage, publishPublicBundle, readExcerptSources, rollback, upsertSource, stage} from '../lib/knowledge/service.ts';
+import {countNotebookKnowledgeCoverage, contextExcerpt, jobKnowledgeAllowedSql, notebookKnowledgeCoverage, publishPublicBundle, readExcerptSources, rollback, scoreNotes, upsertSource, stage} from '../lib/knowledge/service.ts';
 import {publicBundles, bundlePrincipal} from '../lib/knowledge/public-bundles.ts';
 import {bundleGrantProfiles,bundleOwnerSetup,requireBundleOwner,setBundleGrant,setBundleUsePaused} from '../lib/knowledge/public-bundle-owner.ts';
 import {sha256Hex} from '../lib/hash.ts';
@@ -25,6 +25,18 @@ function fixtures(t) {
 }
 const catalog='python-control-flow-r1';
 const query='Python for range break';
+
+test('scoreNotes searches the term index with and without a managed focus match', async t => {
+  const {db} = fixtures(t);
+  const explain = {prepare: sql => db.prepare('EXPLAIN QUERY PLAN ' + sql)};
+  for (const query of ['Python said something', 'Python for range']) {
+    const plan = await scoreNotes(explain, query, 'b1', 1, 5, undefined, 'member-a');
+    const termAccess = plan.map(row => row.detail).filter(detail => /^(SEARCH|SCAN) t\b/.test(detail));
+    t.diagnostic(query + ' — ' + termAccess.join(', '));
+    assert.equal(termAccess.length, 1);
+    assert.match(termAccess[0], /^SEARCH t USING (?:COVERING )?INDEX .*\(term=\?\)/);
+  }
+});
 
 test('approved public catalog publication is fixed, audited, and idempotent without any current same-topic book',async t=>{
   const {db,sql,book}=fixtures(t);
