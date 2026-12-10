@@ -30,6 +30,8 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
   const {ui:call,audio,remoteLevel}=useSpeakingCall(subjectId,assignmentId,owner ? needStepUp : undefined);
   const [consent,setConsent]=useState(false);
   const [retention,setRetention]=useState(false);
+  // A new or renewed permit always starts at unticked consent; it never opens the mic by itself.
+  const ownerReady=useCallback(()=>{setSteppedUp(true);setConsent(false);setRetention(false);},[]);
   const [lockError,setLockError]=useState("");
   const [answer,setAnswer]=useState<string|null>(null);
   const [previous,setPrevious]=useState<PreviousCall>();
@@ -67,7 +69,7 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
   },[inCall]);
   return <section aria-label="Gọi Bột" className="mt-4 border-t border-rule pt-4">
     <audio ref={audio} autoPlay playsInline aria-hidden="true" />
-    {call.phase==="ready" && owner && !steppedUp && <OwnerStepUp onDone={()=>{setSteppedUp(true);setConsent(false);setRetention(false);}} />}
+    {call.phase==="ready" && owner && !steppedUp && <OwnerStepUp resume onDone={ownerReady} />}
     {call.phase==="ready" && (!owner || steppedUp) && <div className="space-y-3">
       {owner ? <>
         <label className="flex min-h-11 items-start gap-3 leading-6">

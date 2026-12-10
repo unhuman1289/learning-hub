@@ -6,21 +6,41 @@ import { buttonClass } from "./ui";
 
 const stepUpUrl="/api/speaking/owner";
 
-/** Owner-only pilot: a one-time code e-mailed to the account's verified address opens the mic step on this browser. */
-export function OwnerStepUp({onDone}:{onDone:()=>void}) {
+export type OwnerState={codePending:boolean;remembered:boolean;rememberedUntil:number|null};
+
+/**
+ * Owner-only pilot: a one-time code e-mailed to the account's verified address opens the mic step on this browser.
+ * With resume, a browser the owner chose to remember renews the short permit by itself. That only shows the consent
+ * step again; the mic still waits for consent and "Bắt đầu gọi".
+ */
+export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>void;resume?:boolean}) {
   const [code,setCode]=useState("");
   const [sent,setSent]=useState(false);
-  const [busy,setBusy]=useState<"send"|"verify"|null>(null);
+  const [remember,setRemember]=useState(false);
+  const [busy,setBusy]=useState<"send"|"verify"|"resume"|null>(null);
   const [error,setError]=useState("");
   // Returning from the mail app can reload the tab (iOS Safari). A code this browser already asked for stays usable,
   // so show the field again rather than a fresh "send" that the one-minute hold would refuse.
   useEffect(()=>{
     const request=new AbortController();
-    apiJson<{codePending:boolean}>(stepUpUrl,{signal:request.signal})
-      .then(state=>{ if (!request.signal.aborted && state.codePending) setSent(true); })
+    apiJson<OwnerState>(stepUpUrl,{signal:request.signal})
+      .then(async state=>{
+        if (request.signal.aborted) return;
+        if (state.codePending) setSent(true);
+        if (!resume || !state.remembered) return;
+        setBusy("resume");
+        try {
+          await apiJson<{steppedUp:boolean}>(stepUpUrl,{method:"POST",json:{action:"resume"},signal:request.signal});
+          if (!request.signal.aborted) onDone(true);
+        } catch (cause) {
+          if (!request.signal.aborted) setError((cause as Error).message);
+        } finally {
+          if (!request.signal.aborted) setBusy(null);
+        }
+      })
       .catch(()=>{});
     return ()=>request.abort();
-  },[]);
+  },[resume,onDone]);
   async function send() {
     if (busy) return;
     setBusy("send");
@@ -38,20 +58,25 @@ export function OwnerStepUp({onDone}:{onDone:()=>void}) {
     setBusy("verify");
     setError("");
     try {
-      await apiJson<{steppedUp:boolean}>(stepUpUrl,{method:"POST",json:{action:"verify",code}});
+      await apiJson<{steppedUp:boolean}>(stepUpUrl,{method:"POST",json:{action:"verify",code,remember}});
       setCode("");
-      onDone();
+      onDone(remember);
     } catch (cause) {setError((cause as Error).message);}
     finally {setBusy(null);}
   }
+  if (busy==="resume") return <p role="status" className="leading-6">Đang mở bằng thiết bị đã ghi nhớ…</p>;
   return <div className="space-y-3">
-    <p className="leading-6">Bài Nói đang thử riêng cho hồ sơ này. Gửi một mã dùng một lần tới email đã xác minh của tài khoản, rồi nhập mã để mở trong 15 phút trên trình duyệt này.</p>
+    <p className="leading-6">Bài Nói đang thử riêng cho hồ sơ này. Gửi một mã dùng một lần tới email đã xác minh của tài khoản, rồi nhập mã để mở trong 15 phút trên trình duyệt này. Cũng có thể xác minh trong menu hồ sơ, mục “Xác minh bài Nói”.</p>
     {sent && <form className="space-y-3" onSubmit={event=>void verify(event)}>
       <p role="status" className="leading-6">Đã gửi mã. Mã dùng được trong 10 phút.</p>
       <label className="block leading-6">Mã trong email
         <input inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} required value={code}
           className="mt-1 block min-h-11 w-full rounded border border-rule bg-paper px-3"
           onChange={event=>setCode(event.target.value.replace(/\D/g,"").slice(0,6))} />
+      </label>
+      <label className="flex min-h-11 items-start gap-3 leading-6">
+        <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={remember} onChange={event=>setRemember(event.target.checked)} />
+        <span>Ghi nhớ thiết bị này trong 30 ngày. Chỉ chọn trên điện thoại hoặc máy riêng của bạn, không chọn trên máy dùng chung. Đổi hồ sơ trên trình duyệt này sẽ quên thiết bị.</span>
       </label>
       <button type="submit" disabled={!!busy || code.length!==6} className={buttonClass("primary","lh-cta")}>{busy==="verify" ? "Đang xác minh…" : "Xác minh"}</button>
     </form>}
@@ -61,7 +86,15 @@ export function OwnerStepUp({onDone}:{onDone:()=>void}) {
   </div>;
 }
 
-/** Ends the step-up early, for example before handing the device to someone else. */
+/** Ends the step-up early and forgets this browser, for example before handing the device to someone else. */
 export async function lockOwnerStepUp() {
   await apiJson<{steppedUp:boolean}>(stepUpUrl,{method:"DELETE"});
+}
+
+/** Server-authorized: the owner state for the current profile, or null when this profile is not the pilot owner. */
+export async function readOwnerState(signal?:AbortSignal) {
+  const response=await fetch(stepUpUrl,{cache:"no-store",signal});
+  if (response.status===404) return null;
+  if (!response.ok) throw new Error("Chưa đọc được trạng thái bài Nói.");
+  return await response.json() as OwnerState;
 }

@@ -6,6 +6,7 @@ import { SketchIcon } from "../app/hub/sketch-icons";
 import { PaperDialog } from "../app/hub/paper-dialog";
 import { LazyProfileSettings } from "../app/hub/profile-settings-loader";
 import { SpeakingDeclarationSettings } from "../app/hub/speaking-declaration-settings";
+import { OwnerSpeakingMenuEntry, OwnerSpeakingVerification } from "../app/hub/speaking-owner-device";
 
 type Profile = { id: string; displayName: string; avatar: string };
 
@@ -284,6 +285,8 @@ export function ProfileControls({ name, manage, initialAvatar, settingsLearner }
   const editorId = useId();
   const [settings, setSettings] = useState(false);
   const closeSettings = useCallback(() => setSettings(false), []);
+  const [speaking, setSpeaking] = useState(false);
+  const closeSpeaking = useCallback(() => setSpeaking(false), []);
   const avatarButton = useRef<HTMLButtonElement>(null);
   function closeEditor() {
     setEditing(false);
@@ -322,8 +325,12 @@ export function ProfileControls({ name, manage, initialAvatar, settingsLearner }
             onClose={closeEditor}
           />
           {settingsLearner && <button type="button" className="mt-2 min-h-11 text-sm text-accent underline" onClick={() => {setEditing(false); setSettings(true);}}>Hồ sơ</button>}
+          <OwnerSpeakingMenuEntry onOpen={() => {setEditing(false); setSpeaking(true);}} />
         </div>
       )}
+      {speaking && <PaperDialog title="Xác minh bài Nói" labelId={editorId + "-speaking"} onClose={closeSpeaking}>
+        <OwnerSpeakingVerification />
+      </PaperDialog>}
       {settings && settingsLearner && <PaperDialog title="Hồ sơ" labelId={editorId + "-settings"} onClose={closeSettings}>
         <div className="text-ink"><LazyProfileSettings learner={settingsLearner} title="Cài đặt cá nhân" /></div>
         {!manage && <SpeakingDeclarationSettings key={settingsLearner} ownProfile={settingsLearner} ownName={name} />}

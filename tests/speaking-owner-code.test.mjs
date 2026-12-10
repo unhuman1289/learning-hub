@@ -139,8 +139,9 @@ test('the owner receives a code at the account address, exchanges it once for th
   const ok=await me.verify(code);
   assert.equal(ok.status,200);
   const okText=await ok.text();
-  assert.deepEqual(JSON.parse(okText),{steppedUp:true,expiresInSeconds:900});
+  assert.deepEqual(JSON.parse(okText),{steppedUp:true,expiresInSeconds:900,remembered:false});
   const cookies=ok.headers.getSetCookie();
+  assert.ok(!cookies.some(line=>line.startsWith('lh_speaking_device=')),'a browser is never remembered without the explicit box');
   assert.ok(cookies.some(line=>line.startsWith(OWNER_COOKIE+'=')));
   assert.ok(cookies.some(line=>line.startsWith(OWNER_CODE_COOKIE+'=;')),'code cookie cleared');
   assert.match(await ownerPermitHash(db,me.header(),secret,ownerPilot(runtime.env),owner),/^[a-f0-9]{64}$/);

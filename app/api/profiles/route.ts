@@ -15,6 +15,7 @@ import { changeDeclarationContext } from '../../../lib/speaking/self-declaration
 import { revokeBrowserSpeaking } from '../../../lib/speaking/http';
 import { clearOwnerStepUp } from '../../../lib/speaking/owner';
 import { clearOwnerCode } from '../../../lib/speaking/owner-code';
+import { clearOwnerDevice } from '../../../lib/speaking/owner-device';
 import { activeProfile, archiveProfile, checkManagePin, createProfile, listProfiles, setManagePin, updateProfileAvatar } from '../../../lib/profiles';
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -68,23 +69,23 @@ export async function POST(req: Request) {
           cookie(PROFILE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, id), 365 * 86400, secure),
           cookie(MANAGE_COOKIE, '', 0, secure),
           await formCookie(id),
-          clearOwnerStepUp(secure), clearOwnerCode(secure),
+          clearOwnerStepUp(secure), clearOwnerCode(secure), clearOwnerDevice(secure),
         );
       }
       case 'leave':
         await revokeBrowserSpeaking(db,req);
         return reply({ current: null }, cookie(PROFILE_COOKIE, '', 0, secure),
-          cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(null), clearOwnerStepUp(secure), clearOwnerCode(secure));
+          cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(null), clearOwnerStepUp(secure), clearOwnerCode(secure), clearOwnerDevice(secure));
       case 'manage': {
         if (!(await checkManagePin(db, body.pin))) throw new ApiError(403, 'PIN chưa đúng.');
         await revokeBrowserSpeaking(db,req);
         const until = String(Math.floor(Date.now() / 1000) + MANAGE_HOURS * 3600);
-        return reply({ manage: true }, cookie(MANAGE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, until), MANAGE_HOURS * 3600, secure), await formCookie(null), clearOwnerStepUp(secure), clearOwnerCode(secure));
+        return reply({ manage: true }, cookie(MANAGE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, until), MANAGE_HOURS * 3600, secure), await formCookie(null), clearOwnerStepUp(secure), clearOwnerCode(secure), clearOwnerDevice(secure));
       }
       case 'unmanage': {
         await revokeBrowserSpeaking(db,req);
         const current = await profileFromCookie(cookies, env.PROFILE_COOKIE_SECRET);
-        return reply({ manage: false }, cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(current), clearOwnerStepUp(secure), clearOwnerCode(secure));
+        return reply({ manage: false }, cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(current), clearOwnerStepUp(secure), clearOwnerCode(secure), clearOwnerDevice(secure));
       }
       case 'create':
         if (!manage) throw new ApiError(403, 'Bật chế độ quản lý để thêm hồ sơ.');

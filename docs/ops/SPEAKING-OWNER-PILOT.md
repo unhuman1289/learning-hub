@@ -12,11 +12,18 @@
   - `POST /api/speaking/owner {action:'verify',code}` đếm lượt thử trước khi so (tối đa 5 lượt mỗi mã), so digest trong thời gian hằng, rồi dùng mã bằng một lệnh ghi có điều kiện; hai yêu cầu song song chỉ mở một permit. Sai, hết hạn, đã dùng, bị thay, khác trình duyệt hoặc khác phiên nhà đều nhận cùng câu trả lời. Mã và địa chỉ không bao giờ có trong response hay log.
   - Khi đúng, server đặt cookie ký `lh_speaking_owner`. Cookie sống 15 phút, có `Path=/api; HttpOnly; SameSite=Strict; Secure` và gắn với hồ sơ, tài khoản, project.
   - D1 giữ đúng một băm permit còn hiệu lực; mỗi cuộc gọi gắn với permit duy nhất. Khóa lại hoặc chuyển hồ sơ thu hồi permit ở server và yêu cầu room kết thúc; đóng thành công vẫn cần bằng chứng từ provider. Mỗi lần nối lại, xem phụ đề hay trả SDP answer đều kiểm lại permit.
-  - `GET /api/speaking/owner` chỉ đọc `{codePending}`: trình duyệt này, trong phiên nhà này, còn mã đã gửi và chưa dùng. Khi Safari trên iPhone tải lại thẻ sau khi mở app Mail, ô nhập mã hiện lại mà không gửi thư mới. Không có mic hay kết nối nào trước khi bấm "Bắt đầu gọi"; ẩn trang khi đang mở hoặc đang gọi vẫn kết thúc cuộc gọi.
+  - `GET /api/speaking/owner` chỉ đọc `{codePending,remembered,rememberedUntil}`: trình duyệt này, trong phiên nhà này, còn mã đã gửi và chưa dùng. Khi Safari trên iPhone tải lại thẻ sau khi mở app Mail, ô nhập mã hiện lại mà không gửi thư mới. Không có mic hay kết nối nào trước khi bấm "Bắt đầu gọi"; ẩn trang khi đang mở hoặc đang gọi vẫn kết thúc cuộc gọi.
   - Cookie bị xóa khi chọn hồ sơ khác (kể cả chọn lại chính hồ sơ này), khi rời hồ sơ, khi bật hoặc tắt "Chế độ quản lý", hoặc khi bấm "Khóa lại".
   - Mỗi yêu cầu gửi hoặc nhập mã còn bị giới hạn bằng `HOUSEHOLD_LIMITER` (khóa `speaking-owner:<account>`). Thiếu limiter ngoài local thì trả 503 trước khi tạo mã.
   - Chọn hồ sơ, rời hồ sơ, bật/tắt "Chế độ quản lý" hoặc "Khóa lại" cũng vô hiệu mã đang chờ của trình duyệt này.
   - Mọi hồ sơ khác, và mọi deploy chưa cấu hình, đều nhận cùng câu trả lời 404.
+- **Menu hồ sơ → "Xác minh bài Nói" và "Ghi nhớ thiết bị này"** (`lib/speaking/owner-device.ts`, migration `0061_speaking_owner_devices.sql`).
+  - Mục chỉ hiện khi server trả 200 cho `GET /api/speaking/owner`, tức đúng hồ sơ pilot đủ điều kiện; hồ sơ khác không thấy. Bài Nói vẫn có đường xác minh ngay trong bài như trước.
+  - Sau khi nhập đúng mã email, người dùng **tự tick** "Ghi nhớ thiết bị này" (mặc định không tick; lời nhắc: chỉ trên máy riêng, không trên máy dùng chung). Server đặt cookie `lh_speaking_device`: token ngẫu nhiên 256 bit, `Path=/api; HttpOnly; SameSite=Strict; Secure`, sống 30 ngày, **không gia hạn khi dùng**. D1 chỉ lưu HMAC của token (khóa `PROFILE_COOKIE_SECRET`), cùng hồ sơ, tài khoản, project và hạn. Mỗi hồ sơ giữ tối đa 3 trình duyệt; ghi nhớ trình duyệt thứ tư sẽ kết thúc trình duyệt cũ nhất.
+  - Trình duyệt đã ghi nhớ **không mở cuộc gọi**. Nó chỉ gọi `POST /api/speaking/owner {action:'resume'}` để lấy lại đúng permit 15 phút như trên. Server vẫn kiểm cổng nhà, hồ sơ hiện tại, điều kiện chủ tài khoản và `HOUSEHOLD_LIMITER`. Sau đó bài Nói hiện lại hai ô đồng ý chưa tick và nút "Bắt đầu gọi"; mic chỉ bật sau khi người dùng đồng ý và bấm.
+  - Trình duyệt bị quên khi: bấm "Quên thiết bị" hoặc "Khóa lại"; chọn hồ sơ khác hoặc rời hồ sơ, bật/tắt "Chế độ quản lý" trên trình duyệt này (hồ sơ trong nhà không có mật khẩu, nên tin cậy không được giữ qua lần đổi hồ sơ); xác minh lại mà không tick ô; quá 30 ngày; email, trạng thái xác minh, vai trò hoặc trạng thái của hồ sơ hay tài khoản thay đổi, `learner_settings.role` đổi, hoặc có liên kết `guardians` (trigger trong 0061). Dòng đã kết thúc giữ `revoked_at` đến hạn và không bao giờ được mở lại; đổi ngược email hay vai trò cũng không mở lại.
+  - Xoá dữ liệu trang, mất cookie, đổi trình duyệt hoặc hết hạn: xác minh lại bằng mã email rồi tick lại ô. Log không có token, mã hay địa chỉ email.
+  - Thu hồi mọi trình duyệt đã ghi nhớ của pilot: `UPDATE speaking_owner_devices SET revoked_at=<ms> WHERE revoked_at IS NULL` (hoặc đổi `PROFILE_COOKIE_SECRET`, việc này cũng đăng xuất mọi cookie khác).
 - **Đồng ý cho từng cuộc gọi.** Nút bắt đầu chỉ mở khi người dùng tick hai ô riêng:
   - bật mic và gửi giọng nói tới OpenAI;
   - lưu giữ mặc định của OpenAI, tức nhật ký giám sát lạm dụng tối đa 30 ngày và **không phải ZDR**.
@@ -80,7 +87,7 @@ Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
    - Cuộc gọi thật **tốn phí**: khoảng $0.05/phút khi hoạt động, cộng 15 giây khởi tạo cho mỗi phiên.
 3. **Production:**
    - Sao lưu D1 theo quy trình phát hành.
-   - Áp migration `0058_speaking_owner_permits.sql`, `0059_speaking_owner_codes.sql` và `0060_goal_speaking.sql` một cách tường minh (`wrangler d1 migrations apply … --env production --remote`), rồi kiểm tra danh sách migration.
+   - Áp migration `0058_speaking_owner_permits.sql`, `0059_speaking_owner_codes.sql`, `0060_goal_speaking.sql` và `0061_speaking_owner_devices.sql` một cách tường minh (`wrangler d1 migrations apply … --env production --remote`), rồi kiểm tra danh sách migration.
    - Deploy từ checkout đã tag.
    - Đặt secrets bằng `wrangler secret put … --env production`.
 4. **Kiểm tra sau khi bật:**
