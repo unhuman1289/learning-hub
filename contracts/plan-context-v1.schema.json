@@ -794,6 +794,13 @@
                         "zh-CN"
                       ]
                     },
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "roleplay",
+                        "discussion"
+                      ]
+                    },
                     "assessmentVersion": {
                       "type": "number",
                       "const": 1
