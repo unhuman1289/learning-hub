@@ -9,7 +9,7 @@ import { goalWriterCohort, goalWriterForBook } from '../ai-jobs/goal-policy.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { containsContactDetails } from '../automation/privacy.ts';
-import { fixedGoalListenUnavailable, mandarinFixedListenFocus, verifiedFixedMandarinSkill, type FixedGoalListenBindings } from '../ai-jobs/fixed-goal-listen.ts';
+import { fixedGoalListenError, fixedGoalListenFocusForNote, isFixedGoalListenError, mandarinFixedListenFocus, verifiedFixedListeningSkill, type FixedGoalListenBindings, type FixedGoalListenFocus } from '../ai-jobs/fixed-goal-listen.ts';
 
 /**
  * Requests to the planner (DATA-MODEL §2.1 learner_requests, PLAN H6.3).
@@ -18,7 +18,7 @@ import { fixedGoalListenUnavailable, mandarinFixedListenFocus, verifiedFixedMand
  */
 export type RequestKind = 'explore' | 'extra_practice' | 'school_topic' | 'note';
 export type RequestMode = "learn" | "practice" | "personal";
-export type RequestInput = { kind: RequestKind; subjectId: string | null; text: string; urgency: 'tonight' | 'now'; sourceScope?: SourceScope; adaptive?: { mode: RequestMode; clientRequestId: string; stepId?:string; focus?: typeof mandarinFixedListenFocus } };
+export type RequestInput = { kind: RequestKind; subjectId: string | null; text: string; urgency: 'tonight' | 'now'; sourceScope?: SourceScope; adaptive?: { mode: RequestMode; clientRequestId: string; stepId?:string; focus?: FixedGoalListenFocus } };
 
 export const REQUESTS_PER_HOUR = 10;
 const kinds = new Set(['explore', 'extra_practice', 'school_topic', 'note']);
@@ -43,7 +43,7 @@ export function parseRequest(body: unknown): RequestInput {
         (mode === 'personal' ? !note || note.length > 1000 || containsContactDetails(note) : !!note))
       throw bad('Kiểm tra nội dung yêu cầu và bỏ thông tin liên hệ.');
     // Exact, visible request only; never infer opt-in from arbitrary learner text.
-    const focus = mode === 'personal' && note.normalize('NFC') === 'Bài nghe mẫu tiếng Trung' ? mandarinFixedListenFocus : undefined;
+    const focus = mode === 'personal' ? fixedGoalListenFocusForNote(note) : undefined;
     return { kind: 'extra_practice', subjectId, urgency: 'now', text: note || (mode === 'learn' ? 'Học mới' : 'Luyện tập'), sourceScope, adaptive: { mode, clientRequestId,...(typeof stepId==='string'?{stepId}:{}), ...(focus ? {focus} : {}) } };
   }
   if (Object.keys(value).some((key) => !['kind', 'subjectId', 'text', 'urgency', 'sourceScope'].includes(key))) throw bad('Yêu cầu có trường lạ.');
@@ -138,8 +138,9 @@ async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings & F
   if (!row) {
     if (metadata.focus && (!input.subjectId || (scope ?? defaultScope) === 'notebook' || bindings.OPENAI_ENABLED !== 'true' ||
         !goalWriterForBook(bindings, berlinDay(now), learnerId, input.subjectId) ||
-        !await verifiedFixedMandarinSkill(db, bindings, learnerId, input.subjectId)))
-      throw new ApiError(409, 'Sổ này chưa mở bài nghe mẫu tiếng Trung hoặc yêu cầu chỉ dùng tài liệu trong sổ.');
+        !await verifiedFixedListeningSkill(db, bindings, learnerId, input.subjectId, metadata.focus)))
+      throw new ApiError(409, metadata.focus === mandarinFixedListenFocus
+        ? 'Sổ này chưa mở bài nghe mẫu tiếng Trung hoặc yêu cầu chỉ dùng tài liệu trong sổ.' : fixedGoalListenError(metadata.focus));
     await db.prepare("INSERT OR IGNORE INTO learner_requests(id,learner_id,subject_id,kind,text,urgency,created_by,status,created_at,metadata) SELECT ?,?,?,'extra_practice',?,'now',?,'queued',?,? WHERE (SELECT count(*) FROM learner_requests WHERE learner_id=? AND metadata IS NOT NULL AND created_at>?)<20")
       .bind(id, learnerId, input.subjectId, input.text, createdBy, now.toISOString(), encoded, learnerId, new Date(now.getTime()-600000).toISOString()).run();
     row = await existing();
@@ -174,7 +175,7 @@ function requestView(row: Record<string, unknown>) {
     activeUntil: (row.active_until as string | null) ?? null,
     resultLessonId: (row.result_lesson_id as string | null) ?? null,
     responseNote: (row.response_note as string | null) ??
-      (row.job_status === 'failed' && row.job_error === fixedGoalListenUnavailable ? fixedGoalListenUnavailable : null),
+      (row.job_status === 'failed' && isFixedGoalListenError(row.job_error) ? String(row.job_error) : null),
     createdAt: row.created_at as string,
     processedAt: (row.processed_at as string | null) ?? null,
   };

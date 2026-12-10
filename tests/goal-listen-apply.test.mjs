@@ -1,4 +1,4 @@
-import { fixedGoalListenResult, fixedGoalListenUnavailable, mandarinFixedListenFocus } from '../lib/ai-jobs/fixed-goal-listen.ts';
+import { fixedGoalListenError, fixedGoalListenResult, fixedGoalListenUnavailable, germanFixedListenFocus, mandarinFixedListenFocus } from '../lib/ai-jobs/fixed-goal-listen.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
@@ -18,7 +18,7 @@ import { audioVariant } from '../lib/audio/hash.mjs';
 import { playAudio } from '../lib/audio/playback.ts';
 import { pcmWav } from '../lib/audio/wav.ts';
 import { parseSubmission, submitLesson } from '../lib/evidence/submit.ts';
-import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
+import { insertLessonV2, readLessonV2 } from '../lib/lesson-v2/store.ts';
 import { createRequest, parseRequest, readRequest } from '../lib/requests/service.ts';
 import { parseSubjectPatch } from '../lib/subjects/policy.ts';
 import { updateSubject } from '../lib/subjects/service.ts';
@@ -87,7 +87,10 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
     learnerId:learner,subjectId:target,locale,revision:0,goalHash:createHash('sha256').update(JSON.stringify(goal.normalize('NFC'))).digest('hex'),
   }]});
   if (fixed) {
-    env.GOAL_MANDARIN_CAFE_SKILL_PIN = fixedPin;
+    if (locale === 'de-DE') {
+      env.GOAL_GERMAN_BAKERY_SKILL_PIN = fixedPin;
+      db.sqlite.prepare("UPDATE subjects SET learning_purpose='language',target_language='de-DE' WHERE id=?").run(target);
+    } else env.GOAL_MANDARIN_CAFE_SKILL_PIN = fixedPin;
     // Intentional mixed curriculum: a generic adaptive shortlist excludes the
     // real listening skill because unrelated, earlier writing skills fill it.
     db.sqlite.prepare('UPDATE skills SET path_order=10 WHERE id=?').run(skill);
@@ -108,7 +111,7 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
       basis:{epoch,skillId:dailySkillId,skillKey:dailySkill.key,skillUpdatedAt:dailySkill.updated_at},
     }]});
   }
-  let id, refId, prior, failedRef;
+  let id, refId, prior, failedRef, requestInput;
   if (prepared) {
     const lesson = openingResult({ subjects: [{ subjectId: target, goal, revision: 0, slot: { openPrimaryLessonId: null } }] },false).subjects[0].primaryLesson;
     lesson.kind='new'; delete lesson.gradingMode; lesson.items=lesson.items.slice(0,1); lesson.estMinutes=2;
@@ -126,10 +129,11 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
       }),now));
       db.sqlite.prepare("UPDATE ai_jobs SET status='failed',openai_calls=2 WHERE id=(SELECT job_id FROM learner_requests WHERE id=?)").run(failedRef);
     }
-    ({id: refId} = await createRequest(db,env,learner,learner,parseRequest({
-      subjectId: target, note: fixed ? 'Bài nghe mẫu tiếng Trung' : 'Tập hiểu câu hỏi trong một tình huống thường ngày.',
+    requestInput = {
+      subjectId: target, note: fixed ? (locale === 'de-DE' ? 'Bài nghe mẫu tiếng Đức' : 'Bài nghe mẫu tiếng Trung') : 'Tập hiểu câu hỏi trong một tình huống thường ngày.',
       mode: 'personal', clientRequestId: crypto.randomUUID(),
-    }),now));
+    };
+    ({id: refId} = await createRequest(db,env,learner,learner,parseRequest(requestInput),now));
     ({job_id: id} = db.sqlite.prepare('SELECT job_id FROM learner_requests WHERE id=?').get(refId));
   } else {
     ({id} = await requestGoalDailyPlan(db,env,learner,target,now));
@@ -148,7 +152,7 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
       applyResult(db,caller,id,active.leaseToken,body,dry,now,undefined,bucket,[],{ goalListen: bindings });
     return { context, apply, body: draft(context,entry,refId,prepared) };
   };
-  return { db,id,env,entry,objects,hashes,reads,refId,prior,issue,lease,bucket,failedRef,dailySkillId,goal };
+  return { db,id,env,entry,objects,hashes,reads,refId,prior,issue,lease,bucket,failedRef,dailySkillId,goal,requestInput };
 }
 
 function draft(context, entry, refId, prepared = false) {
@@ -721,6 +725,146 @@ test('explicit Mandarin café request: built-in queue stores exact reviewed audi
   assert.equal(previous.status,'in_job');
   assert.deepEqual(readPrevious(),previous);
   assert.deepEqual(readOld(),oldBefore);
+});
+
+test('explicit German bakery request saves one extra with two playable URLs and leaves prior lessons and the daily plan intact', async t => {
+  const { db,id,env,entry,hashes,refId,bucket,requestInput } = await fixture(t,{purpose:'request',fixed:true,mixed:true});
+  const prior = openingResult({subjects:[{subjectId:target,goal:'old',revision:0,slot:{openPrimaryLessonId:null}}]},false).subjects[0].primaryLesson;
+  prior.targetSkills = [skill];
+  prior.items.forEach(item => { item.skills=[skill]; item.rubric.forEach(criterion=>criterion.skill=skill); });
+  const primaryId = await insertLessonV2(db,{learnerId:learner,subjectId:target,day,lesson:prior,now});
+  const historyId = await insertLessonV2(db,{learnerId:learner,subjectId:target,day:'2026-03-28',lesson:{...prior,kind:'exploration'},now});
+  db.sqlite.prepare("UPDATE learning_lessons SET draft=?,draft_revision=2 WHERE id=?").run(JSON.stringify({i1:{answer:'Nháp thử'}}),primaryId);
+  db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,assignment_protocol,
+    created_at,updated_at,expires_at) VALUES('fixture-scheduled','plan','daily','scheduled',?,?,?,40,'queued','fixture-scheduled',1,?,?,'2099')`)
+    .run(learner,target,day,now.toISOString(),now.toISOString());
+  const priorRows = () => db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id IN (?,?) ORDER BY id').all(primaryId,historyId);
+  const notebook = () => db.sqlite.prepare('SELECT * FROM subjects WHERE id=?').get(target);
+  const schedule = () => db.sqlite.prepare("SELECT * FROM ai_jobs WHERE subject_id=? AND purpose='daily' ORDER BY id").all(target);
+  const before = [priorRows(),notebook(),schedule()];
+  t.mock.timers.enable({apis:['Date'],now});
+  for (const [author, options] of [[{...client,id:'other-author'},{}],[client,{textOnly:true}]])
+    assert.deepEqual(await leaseJobs(db,author,{kinds:['plan'],jobId:id,max:1,capabilities,runner,...options},'test',now,env),[]);
+  const consume = async jobId => {
+    let ack = 0;
+    db.setSqlClock(now);
+    try {
+      await consumeOpenAi({messages:[{body:{jobId},ack:()=>ack++,retry:()=>assert.fail('fixed result should not retry')}]},
+        env,()=>assert.fail('no author prompt'),()=>assert.fail('no OpenAI request'));
+    } finally {
+      db.setSqlClock(undefined);
+    }
+    assert.equal(ack,1);
+  };
+  await consume(id);
+  const saved = await readJob(db,id);
+  assert.equal(saved.status,'succeeded',JSON.stringify(saved.outcome));
+  assert.equal(saved.openai_calls + saved.speech_calls,0);
+  const outcome = JSON.parse(saved.outcome);
+  const [lessonId] = outcome.extraLessonIds;
+  assert.deepEqual(outcome.extraLessonIds,[lessonId]);
+  assert.equal(outcome.goalAssignment.delivery.lessonId,lessonId);
+  assert.deepEqual(outcome.goalAssignment.delivery.audioRefs,[['i1',hashes.f,hashes.m]]);
+  const request = await readRequest(db,learner,refId);
+  assert.equal(request.status,'done');
+  assert.equal(request.resultLessonId,lessonId);
+  const view = await readLessonV2(db,learner,lessonId,new Set(),true);
+  assert.equal(view.slot,'extra');
+  assert.equal(view.assignedDate,day);
+  assert.deepEqual(view.assignment.steps.map(({id,itemIds})=>[id,itemIds]),[['listen',['i1']]]);
+  const [item] = view.items;
+  assert.equal(item.audio.lang,'de-DE');
+  assert.equal(item.audio.lines,undefined);
+  assert.deepEqual(item.audio.src,{f:'/api/audio/'+hashes.f,m:'/api/audio/'+hashes.m});
+  const stored = JSON.parse(db.sqlite.prepare('SELECT payload FROM lesson_items WHERE lesson_id=?').get(lessonId).payload);
+  assert.deepEqual(stored.audio.lines,entry.audio.lines);
+  assert.deepEqual(stored.rubric.map(criterion=>criterion.skill),[skill,skill]);
+  assert.match(stored.solution,/cả hai chiếc.*thanh toán bằng thẻ/);
+  for (const [voice,path] of Object.entries(item.audio.src)) {
+    const range = new Request('https://example.test'+path,{headers:{Range:'bytes=0-43'}});
+    const playback = await playAudio(db,bucket,{id:learner,role:'learner'},range,hashes[voice]);
+    assert.equal(playback.status,206);
+    assert.equal((await playback.arrayBuffer()).byteLength,44);
+    await assert.rejects(playAudio(db,bucket,{id:otherLearner,role:'learner'},range,hashes[voice]),{status:404});
+  }
+
+  const replay = await createRequest(db,env,learner,learner,parseRequest(requestInput),now);
+  assert.equal(replay.id,refId);
+  assert.equal(replay.resultLessonId,lessonId);
+  const duplicate = await createRequest(db,env,learner,learner,parseRequest({...requestInput,clientRequestId:crypto.randomUUID()}),now);
+  const duplicateJobId = db.sqlite.prepare('SELECT job_id FROM learner_requests WHERE id=?').get(duplicate.id).job_id;
+  await consume(duplicateJobId);
+  const refused = await readRequest(db,learner,duplicate.id);
+  assert.equal(refused.jobStatus,'failed');
+  assert.equal(refused.resultLessonId,null);
+  assert.equal(refused.responseNote,fixedGoalListenError(germanFixedListenFocus));
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE subject_id=?').get(target).n,3);
+  assert.deepEqual([priorRows(),notebook(),schedule()],before);
+});
+
+test('German fixed opt-in requires current German locale and supplemental scope', async t => {
+  const { db,env,requestInput } = await fixture(t,{purpose:'request',fixed:true,mixed:true});
+  const submit = (updates = {}, bindings = env) => createRequest(db,bindings,learner,learner,
+    parseRequest({...requestInput,clientRequestId:crypto.randomUUID(),...updates}),now);
+  const count = () => db.sqlite.prepare('SELECT count(*) n FROM learner_requests WHERE subject_id=?').get(target).n;
+  const before = count();
+  assert.equal(parseRequest(requestInput).adaptive.focus,germanFixedListenFocus);
+  assert.equal(parseRequest({...requestInput,note:'Bài nghe mẫu tiếng Đức hôm nay'}).adaptive.focus,undefined);
+  assert.throws(()=>parseRequest({...requestInput,focus:germanFixedListenFocus}),{status:400});
+  await assert.rejects(submit({}, {...env,GOAL_GERMAN_BAKERY_SKILL_PIN:undefined}),{status:409});
+  await assert.rejects(submit({sourceScope:'notebook'}),{status:409});
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(target);
+  await assert.rejects(submit(),{status:409});
+  db.sqlite.prepare("UPDATE subjects SET source_scope='supplemental',target_language='zh-CN' WHERE id=?").run(target);
+  await assert.rejects(submit(),{status:409});
+  assert.equal(count(),before);
+  const ordinary = await submit({note:'Bài nghe mẫu tiếng Đức hôm nay'});
+  const metadata = db.sqlite.prepare('SELECT metadata FROM learner_requests WHERE id=?').get(ordinary.id).metadata;
+  assert.equal(JSON.parse(metadata).focus,undefined);
+});
+
+for (const missing of ['audio variant','mixed-goal authorization']) {
+  test('German fixed request fails without '+missing+' and makes zero provider calls', async t => {
+    const { db,id,env,refId,objects,hashes } = await fixture(t,{purpose:'request',fixed:true,mixed:true});
+    if (missing === 'audio variant') objects.delete('audio/'+hashes.m+'.wav');
+    else delete env.OPENAI_GOAL_LISTEN_BOOK_PINS;
+    t.mock.timers.enable({apis:['Date'],now});
+    db.setSqlClock(now);
+    await consumeOpenAi({messages:[{body:{jobId:id},ack:()=>{},retry:()=>assert.fail('fixed result should not retry')}]},
+      env,()=>assert.fail('no author prompt'),()=>assert.fail('no OpenAI request'));
+    const job = await readJob(db,id);
+    assert.equal(job.status,'failed');
+    assert.equal(job.openai_calls + job.speech_calls,0);
+    assert.equal((await readRequest(db,learner,refId)).resultLessonId,null);
+  });
+}
+
+test('only one German fixed duplicate saves when two validated jobs race for the same notebook', async t => {
+  const { db,id,env,requestInput,bucket,lease } = await fixture(t,{purpose:'request',fixed:true,mixed:true});
+  const second = await createRequest(db,env,learner,learner,
+    parseRequest({...requestInput,clientRequestId:crypto.randomUUID()}),now);
+  const secondId = db.sqlite.prepare('SELECT job_id FROM learner_requests WHERE id=?').get(second.id).job_id;
+  const { context,apply } = await lease();
+  const grant = await issueGoalListen(db,await readJob(db,secondId),env);
+  const [active] = await leaseJobs(db,client,{kinds:['plan'],jobId:secondId,max:1,capabilities,runner},'test',now,env,{goalListenGrant:grant});
+  const secondContext = JSON.parse((await readJob(db,secondId)).context_snapshot);
+  const firstResult = fixedGoalListenResult(context);
+  const secondResult = fixedGoalListenResult(secondContext);
+  assert.ok(firstResult);
+  assert.ok(secondResult);
+  const batch = db.batch.bind(db);
+  let winner;
+  db.batch = async statements => {
+    if (!winner && statements.some(s=>s.sql.includes('UPDATE ai_jobs SET apply_token='))) {
+      db.batch = batch;
+      winner = await applyResult(db,client,secondId,active.leaseToken,secondResult,false,now,undefined,bucket,[],{goalListen:env});
+    }
+    return batch(statements);
+  };
+  assert422(await apply(firstResult,false),'goal_audio_missing');
+  assert.equal(winner?.status,200);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE subject_id=? AND slot='extra'").get(target).n,1);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
 });
 
 test('explicit Mandarin café request blocks text-only, decline and a changed rubric at dry and real apply', async t => {

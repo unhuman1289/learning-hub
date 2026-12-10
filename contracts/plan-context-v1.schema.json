@@ -2144,7 +2144,10 @@
           },
           "focus": {
             "type": "string",
-            "const": "zh-cafe-listen-v1"
+            "enum": [
+              "zh-cafe-listen-v1",
+              "de-bakery-listen-v1"
+            ]
           },
           "fixedSkillId": {
             "type": "string",

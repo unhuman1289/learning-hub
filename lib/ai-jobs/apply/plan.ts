@@ -21,7 +21,7 @@ import { primaryBlocksDailySql, primarySnapshotSql } from '../daily-eligibility.
 import { adaptivePrimaryKinds } from '../adaptive.ts';
 import { goalAssignmentWrites, goalLessonInput } from './goal-assignment.ts';
 import { canonical } from '../context/common.ts';
-import { fixedGoalListenRequest, fixedGoalListenResult, fixedGoalListenUnavailable } from '../fixed-goal-listen.ts';
+import { fixedGoalListenError, fixedGoalListenRequest, fixedGoalListenResult } from '../fixed-goal-listen.ts';
 import { goalListenLessonAudio, type GoalListenReference } from '../goal-listen.ts';
 export type ValidationIssue = { path: string; code: string; message: string };
 export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], goalListen?: GoalListenReference) {
@@ -32,11 +32,11 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
   const issue = (path: string, code: string, message: string) => errors.push({ path, code, message });
   const goalAssignment = job.assignment_protocol === 1;
   const scenario = result.goalAssignment?.scenario;
-  const curatedListen = Boolean(fixedGoalListenRequest(context));
+  const curatedListen = fixedGoalListenRequest(context)?.focus;
   if (curatedListen) {
     const expected = fixedGoalListenResult(context);
     if (!expected || !goalListen || canonical(expected) !== canonical(result)) {
-      issue('/explorations', 'goal_listen_required', fixedGoalListenUnavailable);
+      issue('/explorations', 'goal_listen_required', fixedGoalListenError(curatedListen));
       return { errors, statements, guards:applyGuards, outcomes, savedIds:[] };
     }
   }

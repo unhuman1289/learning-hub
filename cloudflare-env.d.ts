@@ -15,6 +15,7 @@ declare namespace Cloudflare {
     OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
     OPENAI_GOAL_LISTEN_DAILY_PINS?: string;
     GOAL_MANDARIN_CAFE_SKILL_PIN?: string;
+    GOAL_GERMAN_BAKERY_SKILL_PIN?: string;
     SPEAKING_ENABLED?: string;
     SPEAKING_PRIVACY_VERIFIED?: string;
     SPEAKING_ENDPOINT_ZDR_VERIFIED?: string;

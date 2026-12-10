@@ -1,5 +1,5 @@
 import { verifiedDailyListeningPin, type DailyListeningBindings } from '../daily-listen-authority.ts';
-import { fixedListeningSkillDigest, mandarinFixedListenFocus, verifiedFixedMandarinSkill, type FixedGoalListenBindings } from '../fixed-goal-listen.ts';
+import { fixedGoalListenFocuses, fixedListeningSkillDigest, verifiedFixedListeningSkill, type FixedGoalListenBindings } from '../fixed-goal-listen.ts';
 import { isLegacyDailyGroup, LegacyDailySourceSplit } from '../legacy-daily-sources.ts';
 import { normalizeNotebookSourceScope } from '../../subjects/source-scope-store.ts';
 import type { SubjectRow } from '../../subjects/sql.ts';
@@ -381,12 +381,13 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
   context.subjects = list;
   // A request job carries one "Hỏi thêm" / "Xin thêm bài" request.
   if (request) {
-    const fixed = request.kind === 'extra_practice' && requested.mode === 'personal' && requested.focus === mandarinFixedListenFocus;
+    const fixed = request.kind === 'extra_practice' && requested.mode === 'personal'
+      ? fixedGoalListenFocuses.find(focus => focus === requested.focus) : undefined;
     const skill = fixed && request.subject_id && request.subject_id === job.subject_id && job.assignment_protocol === 1
-      ? await verifiedFixedMandarinSkill(db, speaking, job.learner_id, request.subject_id) : undefined;
+      ? await verifiedFixedListeningSkill(db, speaking, job.learner_id, request.subject_id, fixed) : undefined;
     context.explorations = [
       { requestId: request.id, kind: request.kind, subjectId: request.subject_id, text: safeText(request.text), urgency: request.urgency,
-        ...(fixed ? { focus: mandarinFixedListenFocus, ...(skill ? { fixedSkillId: skill.skillId, fixedSkillDigest: await fixedListeningSkillDigest(skill) } : {}) } : {}) },
+        ...(fixed ? { focus: fixed, ...(skill ? { fixedSkillId: skill.skillId, fixedSkillDigest: await fixedListeningSkillDigest(skill) } : {}) } : {}) },
     ];
   }
   // Prevent IDs/contact data from leaking in user-controlled strings, including preferences.

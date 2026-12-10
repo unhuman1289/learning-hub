@@ -1,4 +1,4 @@
-import { mandarinFixedListenFocus } from './fixed-goal-listen.ts';
+import { fixedGoalListenFocuses } from './fixed-goal-listen.ts';
 import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { LegacyDailySourceSplit, groupedCapacityAvailableSql, splitLegacyDaily } from './legacy-daily-sources.ts';
 import { dailyJobCap, type QueueBindings } from './queue.ts';
@@ -99,7 +99,7 @@ export async function leaseJobs(
   // lease it to other authors, even those advertising ordinary Goal capability.
   const fixedListenFilter = client.id === openAiLeaseClientId && !input.textOnly ? '' : `AND NOT (
     kind='plan' AND purpose='request' AND EXISTS(SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id
-      AND r.learner_id=ai_jobs.learner_id AND json_extract(r.metadata,'$.focus')='${mandarinFixedListenFocus}'))`;
+      AND r.learner_id=ai_jobs.learner_id AND json_extract(r.metadata,'$.focus') IN (${fixedGoalListenFocuses.map(focus => "'"+focus+"'").join(',')})))`;
   const jobs = [];
   const placeholders = (x: unknown[]) => x.map(() => '?').join(',');
   for (let n = 0; n < input.max; n++) {

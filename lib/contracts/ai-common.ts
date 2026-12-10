@@ -11,6 +11,7 @@ z.config({ jitless: true });
 export const text = (max: number) => z.string().max(max);
 export const ref = z.string().regex(/^(sk_|key:)[a-zA-Z0-9_-]{1,80}$/);
 export const mastery = z.enum(['not_assessed', 'introduced', 'developing', 'demonstrated', 'needs_review']);
+export const fixedGoalListenFocus = z.enum(['zh-cafe-listen-v1', 'de-bakery-listen-v1']);
 export const usage = z
   .object({
     model: text(120),
@@ -343,7 +344,7 @@ export const planContext = z
             subjectId: z.string().nullable(),
             text: text(3000),
             urgency: text(20),
-            focus: z.literal('zh-cafe-listen-v1').optional(),
+            focus: fixedGoalListenFocus.optional(),
             fixedSkillId: z.string().regex(/^sk_[A-Za-z0-9]{6,40}$/).optional(),
             fixedSkillDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
           })
