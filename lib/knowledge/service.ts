@@ -3,9 +3,10 @@ import { jobSubjectScopeSql, sourceScopeUnchangedSql } from '../ai-jobs/source-a
 import { sha256Hex } from '../hash.ts';
 import { ApiError } from '../api-error.ts';
 import type { EvidenceDb as Db } from '../evidence/submit.ts';
-import { parse, requirePublicText, sourceInput, text, validateSource } from './policy.ts';
+import { parse, requirePublicText, sourceInput, sourceSchema, text, validateSource } from './policy.ts';
 import { terms } from './terms.ts';
 import { lessonSource } from '../contracts/lesson-items.ts';
+import { bundleForPrincipal, bundlePrincipal, publicBundleAllowedSql, publicBundles, type PublicBundleId } from './public-bundles.ts';
 
 export type KnowledgePrincipal = { clientId: string };
 type Version = { seq: number; id: string; status: string; parent_seq: number | null; created_by: string; created_at: string };
@@ -22,8 +23,11 @@ const visibleNote = (note:string) => `${note}.added_seq IN (SELECT seq FROM line
 const visibleLink = (link:string) => `${link}.added_seq IN (SELECT seq FROM lineage)
   AND (${link}.removed_seq IS NULL OR ${link}.removed_seq NOT IN (SELECT seq FROM lineage))`;
 // A notebook link cannot grant topic-wide access. Explicit topic-only links are shared with normal notebooks.
-export const notebookLink = (subject:string, link:string) => `(${link}.subject_id=${subject}.id OR
-  (${link}.subject_id IS NULL AND ${subject}.sensitivity='normal' AND ${link}.topic_key=${subject}.topic_key))`;
+const allowedBundleLink = (subject:string, source:string) =>
+  `(${source}.created_by NOT LIKE 'reviewed-public:%' OR ${publicBundleAllowedSql(subject)})`;
+export const notebookLink = (subject:string, link:string, source?:string) => `(${link}.subject_id=${subject}.id OR
+  (${link}.subject_id IS NULL AND ${subject}.sensitivity='normal' AND ${link}.topic_key=${subject}.topic_key
+   ${source ? "AND "+allowedBundleLink(subject,source) : ""}))`;
 
 // A roadmap excerpt may replace knowledge.notes without replacing the reading list.
 // Check both dependencies within the same call reservation or result claim.
@@ -38,7 +42,7 @@ export const jobKnowledgeAllowedSql = `NOT EXISTS(
   SELECT 1 FROM dependencies d
   WHERE NOT EXISTS(
     SELECT 1 FROM subjects subject
-    JOIN knowledge_sources s ON s.id=d.source_id
+    JOIN knowledge_sources s ON s.id=d.source_id AND ${allowedBundleLink('subject','s')}
     JOIN knowledge_notes n ON n.source_id=s.id AND (d.reading=1 OR n.id=d.note_id)
     WHERE subject.id=coalesce(ai_jobs.subject_id,
       CASE WHEN ai_jobs.kind='plan' AND json_array_length(ai_jobs.context_snapshot,'$.subjects')=1
@@ -126,7 +130,7 @@ export async function scoreNotes(db: Db, query: string, subjectId: string|null, 
     FROM knowledge_terms t JOIN knowledge_notes n ON n.id=t.note_id JOIN knowledge_sources s ON s.id=n.source_id
     ${learnerId ? 'JOIN subjects subject ON subject.id=? AND subject.learner_id=?' : ''}
     WHERE ${visibleSource} AND ${visibleNote('n')} AND t.term IN (SELECT value FROM json_each(?))
-      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink('l')} AND ${learnerId ? notebookLink('subject','l') : '(l.subject_id=? OR l.topic_key=coalesce(?,(SELECT topic_key FROM subjects WHERE id=?)))'})
+      AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink('l')} AND ${learnerId ? notebookLink('subject','l','s') : '(l.subject_id=? OR l.topic_key=coalesce(?,(SELECT topic_key FROM subjects WHERE id=?)))'})
     GROUP BY n.id ORDER BY score DESC,s.retrieved_at DESC,n.id LIMIT ?`)
     .bind(seq, ...(learnerId ? [subjectId,learnerId] : []), JSON.stringify(keys),
       ...(learnerId ? [] : [subjectId,topicKey??null,subjectId]), Math.max(1,Math.min(20,k))).all<{
@@ -204,7 +208,7 @@ export async function readExcerptSources(db:Db, excerpt:{versionSeq:number|null;
     ${currentGoalSubject ? `${requireActive ? "AND EXISTS(SELECT 1 FROM knowledge_versions WHERE seq=? AND status='active')" : ''}
       AND EXISTS(SELECT 1 FROM knowledge_notes n JOIN knowledge_links l ON l.note_id=n.id
         JOIN subjects subject ON subject.id=? WHERE n.source_id=s.id AND n.id IN (SELECT value FROM json_each(?))
-        AND ${owned ? 'l.subject_id=subject.id' : notebookLink('subject','l')}
+        AND ${owned ? 'l.subject_id=subject.id' : notebookLink('subject','l','s')}
         AND ${visibleNote('n')} AND ${visibleLink('l')})` : ''}
     AND s.id IN (SELECT value FROM json_each(?)) ORDER BY s.id`)
     .bind(excerpt.versionSeq,...(currentGoalSubject ? [...(requireActive ? [excerpt.versionSeq] : []),currentGoalSubject,JSON.stringify(excerpt.notes.map(note=>note.id))] : []),
@@ -258,14 +262,21 @@ export async function upsertSource(db: Db, principal: KnowledgePrincipal, input:
     ...data.notes.flatMap(note => [note.heading,note.body,note.quote]),...data.links.map(link=>link.skillKey)]);
   const subjects = [...new Set(data.links.flatMap(link=>link.subjectId?[link.subjectId]:[]))];
   const topics = [...new Set(data.links.flatMap(link=>link.topicKey?[link.topicKey]:[]))];
-  const {results: matching=[]} = await db.prepare(`SELECT id,sensitivity,title,legacy_track,topic_key FROM subjects WHERE status<>'archived'
+  const bundleId = bundleForPrincipal(principal.clientId);
+  const {results: matching=[]} = bundleId ? {} : await db.prepare(`SELECT id,sensitivity,title,legacy_track,topic_key FROM subjects WHERE status<>'archived'
    AND (id IN (SELECT value FROM json_each(?)) OR topic_key IN (SELECT value FROM json_each(?)) OR topic_key IN
     (SELECT topic_key FROM subjects WHERE id IN (SELECT value FROM json_each(?))))`)
    .bind(JSON.stringify(subjects),JSON.stringify(topics),JSON.stringify(subjects)).all<{id:string;topic_key:string|null;sensitivity:string;title:string;legacy_track:string|null}>();
-  if(subjects.some(id=>!matching.some(row=>row.id===id))||topics.some(topic=>!matching.some(row=>row.topic_key===topic))||
-     data.links.some(link=>link.subjectId&&link.topicKey&&!matching.some(row=>row.id===link.subjectId&&row.topic_key===link.topicKey)))
+  if (bundleId) {
+    const bundle = publicBundles[bundleId];
+    if (subjects.length || data.links.length !== 1 || data.links[0].topicKey !== bundle.topicKey || data.links[0].skillKey ||
+      JSON.stringify(source) !== JSON.stringify(parse(sourceSchema,bundle.source)) || JSON.stringify(data.notes) !== JSON.stringify(bundle.notes) || data.gapIds?.length)
+      throw new ApiError(422,'Dữ liệu không khớp gói nguồn đã duyệt.');
+  } else if (subjects.some(id=>!matching.some(row=>row.id===id))||topics.some(topic=>!matching.some(row=>row.topic_key===topic))||
+     data.links.some(link=>link.subjectId&&link.topicKey&&!matching.some(row=>row.id===link.subjectId&&row.topic_key===link.topicKey))) {
     throw new ApiError(422,'Sổ hoặc chủ đề không hợp lệ.');
-  validateSource(source, matching.some(row=>row.sensitivity==='clinical' || /\b(?:MTB|Cardio|PGx|Onco)\b/i.test(row.legacy_track ?? row.title)));
+  }
+  validateSource(source, !bundleId && matching.some(row=>row.sensitivity==='clinical' || /\b(?:MTB|Cardio|PGx|Onco)\b/i.test(row.legacy_track ?? row.title)));
   const now = new Date().toISOString(), sourceId = crypto.randomUUID(), change = crypto.randomUUID();
   const gate = 'EXISTS(SELECT 1 FROM knowledge_changes WHERE id=?)';
   const statements = [
@@ -356,8 +367,25 @@ export async function activate(db:Db, principal:KnowledgePrincipal, id:string) {
     }
     if (!matches.some(row=>row.sourceId===expected)) failed.push(probe.id);
   }
-  const ok=probes.length>0&&!failed.length;
-  const report={checked:probes.length,failed};
+  const bundleId=bundleForPrincipal(principal.clientId);
+  if(bundleId) {
+    const bundle=publicBundles[bundleId];
+    // This probe uses only the new, fixed public corpus. A later owner withdrawal
+    // must not invalidate an unrelated global activation or open their notebook.
+    const expected=await db.prepare(`SELECT s.id FROM knowledge_sources s
+      JOIN knowledge_notes n ON n.source_id=s.id JOIN knowledge_links l ON l.note_id=n.id
+      JOIN knowledge_terms t ON t.note_id=n.id
+      WHERE s.created_by=? AND s.added_seq=? AND s.url=? AND s.read_scope='full'
+        AND l.subject_id IS NULL AND l.topic_key=? AND l.added_seq=?
+        AND t.term IN (SELECT value FROM json_each(?)) GROUP BY s.id
+      HAVING count(DISTINCT t.term)=?`)
+      .bind(principal.clientId,v.seq,bundle.source.url,bundle.topicKey,v.seq,
+        JSON.stringify(terms(bundle.probe,32)),terms(bundle.probe,32).length).first();
+    if(!expected) failed.push('reviewed-public-bundle');
+  }
+  const checked=probes.length+Number(!!bundleId);
+  const ok=checked>0&&!failed.length;
+  const report={checked,failed};
   const now=new Date().toISOString();
   const stamp=crypto.randomUUID();
   const activation=db.prepare(`INSERT INTO knowledge_changes
@@ -551,4 +579,72 @@ export async function resolveGap(db:Db,principal:KnowledgePrincipal,input:{gapId
   const saved=await replay(db,principal,input.clientChangeId,input);
   if(!saved.target)throw conflict('Câu hỏi hoặc bản đang dùng vừa đổi.');
   return {id:saved.target,replayed:false};
+}
+
+
+/** Idempotent publication of a fixed, already reviewed source, after a same-origin admin action.
+ * No notebook text or identifier enters the bundle; stage and activation retain native audit/rollback.
+ */
+export async function publishPublicBundle(db:Db,id:PublicBundleId,actorId:string) {
+  const bundle=publicBundles[id], principal={clientId:bundlePrincipal(id)};
+  const found=async()=>await db.prepare(`${lineageSql("status='active'")} SELECT s.id,s.added_seq AS seq
+    FROM knowledge_sources s WHERE s.created_by=? AND s.url=? AND ${visibleSource}`)
+    .bind(principal.clientId,bundle.source.url).first<{id:string;seq:number}>();
+  const current=await found();
+  if(current)return {status:'already-active' as const,seq:current.seq};
+  await expire(db);
+  const draftId=crypto.randomUUID(), reason=`Gói nguồn công khai ${id} · quản trị ${actorId}`;
+  await db.prepare(`${lineageSql("status='active'")}
+    INSERT OR IGNORE INTO knowledge_versions(id,status,parent_seq,created_by,reason,created_at)
+    SELECT ?,'staged',(SELECT seq FROM knowledge_versions WHERE status='active'),?,?,?
+    WHERE NOT EXISTS(SELECT 1 FROM knowledge_sources s WHERE s.created_by=? AND s.url=? AND ${visibleSource})`)
+    .bind(draftId,principal.clientId,reason,new Date().toISOString(),principal.clientId,bundle.source.url).run();
+  const draft=await db.prepare("SELECT * FROM knowledge_versions WHERE status='staged' AND created_by=?")
+    .bind(principal.clientId).first<Version>();
+  if(!draft) {
+    const complete=await found();
+    if(complete)return {status:'already-active' as const,seq:complete.seq};
+    throw conflict('Chưa tạo được bản nguồn.');
+  }
+  try {
+    await upsertSource(db,principal,{versionId:draft.id,clientChangeId:'public-bundle-'+draft.id,
+      source:bundle.source,notes:bundle.notes,links:[{topicKey:bundle.topicKey}]});
+    return await activate(db,principal,draft.id);
+  } catch(error) {
+    // Another admin may have finished the identical draft. Re-read before
+    // reporting failure; version/active guards still protect concurrent bundles.
+    const complete=await found();
+    if(complete)return {status:'already-active' as const,seq:complete.seq};
+    throw error;
+  }
+}
+
+export type NotebookKnowledgeCoverage = 'owned-source' | 'shared-source' | 'needs-owned-source' | 'needs-topic' | 'needs-public-source';
+function sourceExists(scope:string) {
+  return `EXISTS(SELECT 1 FROM knowledge_links l JOIN knowledge_notes n ON n.id=l.note_id
+    JOIN knowledge_sources s ON s.id=n.source_id
+    WHERE ${scope} AND s.read_scope IN ('full','partial') AND ${visibleLink('l')} AND ${visibleNote('n')} AND ${visibleSource})`;
+}
+const coverageSql = `CASE
+  WHEN ${sourceExists('l.subject_id=subject.id')} THEN 'owned-source'
+  WHEN subject.sensitivity IS NOT 'normal' OR subject.source_scope='notebook' OR subject.source_scope_review_pending=1
+    OR NOT EXISTS(SELECT 1 FROM learner_settings cfg WHERE cfg.user_id=subject.learner_id AND cfg.role='adult')
+    OR EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=subject.learner_id) THEN 'needs-owned-source'
+  WHEN ${sourceExists("l.subject_id IS NULL AND l.topic_key=subject.topic_key AND "+allowedBundleLink('subject','s'))} THEN 'shared-source'
+  WHEN subject.topic_key IS NULL OR subject.topic_key LIKE 'custom:%' THEN 'needs-topic'
+  ELSE 'needs-public-source' END`;
+// For the activity sheet: no titles, source text, identifiers, or cross-profile status.
+export async function notebookKnowledgeCoverage(db:Db,learnerId:string,subjectId:string) {
+  const row=await db.prepare(`${lineageSql("status='active'")}
+    SELECT ${coverageSql} AS status FROM subjects subject WHERE subject.id=? AND subject.learner_id=? AND subject.status='active'`)
+    .bind(subjectId,learnerId).first<{status:NotebookKnowledgeCoverage}>();
+  return row?.status??null;
+}
+// Admin-only overview. It does not go through the external aggregate reader.
+export async function countNotebookKnowledgeCoverage(db:Db) {
+  const {results=[]}=await db.prepare(`${lineageSql("status='active'")}
+    SELECT ${coverageSql} AS status,count(*) AS books FROM subjects subject
+    JOIN user u ON u.id=subject.learner_id
+    WHERE subject.status='active' AND subject.system_kind IS NOT 'explore' AND u.status='active' GROUP BY 1`).all<{status:NotebookKnowledgeCoverage;books:number}>();
+  return results;
 }

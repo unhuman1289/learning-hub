@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { NotebookKnowledgeCoverage } from "../../../lib/knowledge/service";
 import type { TodayItem } from "../../../lib/today";
 import type { readDailyNotebookPlan } from "../../../lib/ai-jobs/request-daily-plan";
 import type { readLanguageDayPlan } from "../../../lib/ai-jobs/request-language-plan";
@@ -14,6 +15,7 @@ export type BookLessons = {
   lessons: NotebookLessonRow[]; nextOffset: number | null; adaptive: boolean; day: string;
   nightly: Awaited<ReturnType<typeof readDailyNotebookPlan>>; initial: { status: string } | null; setup: boolean; setupState: 'pending' | 'error' | null;
   sourceHold?: string | null;
+  knowledgeCoverage?: NotebookKnowledgeCoverage | null;
   week?: { assigned: number; completed: number } | null;
   speakingNotebook?:boolean;
   speakingAvailable?:boolean;

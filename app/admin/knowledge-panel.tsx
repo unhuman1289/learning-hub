@@ -13,6 +13,8 @@ type Knowledge = {
   };
   gaps:{id:string;subject_id:string;question:string;priority:string}[];
   weekly:{action:string;count:number}[];
+  coverage?:{status:string;books:number}[];
+  publicBundleCatalog?:{id:string;title:string;url:string}[];
 };
 const labels:Record<string,string>={
   staged:"Bản nháp",active:"Đang dùng",superseded:"Đã thay",failed:"Kiểm tra chưa đạt",rolled_back:"Đã lùi",
@@ -20,11 +22,20 @@ const labels:Record<string,string>={
   activate:"Kiểm tra phiên bản",rollback:"Khôi phục",add_probe:"Thêm câu kiểm tra",
 };
 
+const coverageLabels:Record<string,string>={
+  'owned-source':'Nguồn của sổ',
+  'shared-source':'Nguồn công khai phù hợp',
+  'needs-owned-source':'Cần nguồn riêng',
+  'needs-topic':'Chưa có chủ đề khớp',
+  'needs-public-source':'Cần nguồn công khai đã duyệt',
+};
+
 export function KnowledgePanel() {
   const [data,setData]=useState<Knowledge>();
   const [busy,setBusy]=useState(true),[error,setError]=useState("");
   const [target,setTarget]=useState<number>();
   const [reason,setReason]=useState("");
+  const [bundle,setBundle]=useState<string>();
   const url="/api/admin/knowledge";
   useEffect(() => {
     const request = new AbortController();
@@ -47,7 +58,7 @@ export function KnowledgePanel() {
     setBusy(true);setError("");
     try {
       await apiJson(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
-      setTarget(undefined);setReason("");
+      setTarget(undefined);setReason("");setBundle(undefined);
       await load();
     } catch(error){setError((error as Error).message);}
     finally{setBusy(false);}
@@ -63,6 +74,22 @@ export function KnowledgePanel() {
     {error&&<p role="alert">{error}</p>}
     {data&&<>
       <p>{data.summary.activeSeq?("Đang dùng bản "+data.summary.activeSeq):"Chưa có bản đang dùng"} · {data.summary.sources.length} nguồn · {data.summary.openGaps} câu hỏi mở</p>
+      <details>
+        <summary className="min-h-11 cursor-pointer content-center text-accent-paper">Phạm vi nguồn tri thức</summary>
+        <ul>{data.coverage?.map(row=><li key={row.status}>{coverageLabels[row.status]??row.status} · {row.books} sổ</li>)}</ul>
+      </details>
+      <details>
+        <summary className="min-h-11 cursor-pointer content-center text-accent-paper">Gói nguồn công khai đã duyệt</summary>
+        <ul className="space-y-2">{data.publicBundleCatalog?.map(source=><li key={source.id}>
+          <a className={pencilLink} href={source.url} target="_blank" rel="noreferrer">{source.title}</a>{" "}
+          {bundle===source.id ? <>
+            <span className="text-sm">Thêm cho sổ cùng chủ đề cho phép nguồn bổ sung?</span>{" "}
+            <button type="button" className={buttonClass("primary")} disabled={busy}
+              onClick={()=>void save({action:"publish_reviewed_bundle",bundleId:source.id})}>Xác nhận thêm</button>{" "}
+            <button type="button" className={pencilLink} onClick={()=>setBundle(undefined)} disabled={busy}>Hủy</button>
+          </> : <button type="button" className={pencilLink} onClick={()=>setBundle(source.id)} disabled={busy}>Thêm gói nguồn</button>}
+        </li>)}</ul>
+      </details>
       <details className="border-t border-rule">
         <summary className="min-h-11 cursor-pointer content-center font-hand text-xl text-accent-paper">Nguồn đang dùng</summary>
         {data.summary.sources.length

@@ -57,6 +57,10 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
     </RouteLink>;
   return <section aria-labelledby="notebook-today" className="lh-folio-work">
       <h2 id="notebook-today" className="sr-only">Bài cần học</h2>
+      {!learner && !offline && !book.sourceHold && book.knowledgeCoverage==="needs-owned-source" &&
+        <p className="text-sm text-muted-paper">Chưa có nguồn dùng được của sổ này.</p>}
+      {!learner && !offline && !book.sourceHold && (book.knowledgeCoverage==="needs-topic" || book.knowledgeCoverage==="needs-public-source") &&
+        <p className="text-sm text-muted-paper">Chưa có nguồn tri thức phù hợp cho sổ này.</p>}
       {(book.setup || subject.status === "paused" || writing || book.sourceHold || !tasks.length) &&
         <p role="status" className="lh-empty flex items-center gap-2">
           {book.sourceHold ? book.sourceHold + "." : book.setupState === "pending" ? <><SketchIcon name="hourglass" size={20} />Đang chuẩn bị bài đầu tiên.</>
