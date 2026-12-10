@@ -106,10 +106,10 @@ export const goalUseSubmissionSql = (subject: string, pilot: string) => `(${subj
 export const goalDailyEligibilitySql = (day: string, cutoff: string, pilot: string) => `${activeDailySubjectSql} AND ${goalPrimaryAvailableSql('s.learner_id','s.id',day,cutoff,goalUseSubmissionSql('s',pilot))}`;
 
 export const goalPreparedEvidenceSql = (lesson: string, learner: string, subject: string) => `SELECT json_array(l.updated,l.completed_at,
-    sub.id,sub.status,sub.graded_at,(SELECT json_group_array(json_array(i.item_id,
-      (SELECT json_array(a.id,a.current_grade_id,a.status) FROM attempts a WHERE a.learner_id=l.user_id
-        AND a.lesson_id=l.id AND a.item_id=i.item_id ORDER BY a.attempt_no DESC LIMIT 1)))
-      FROM (SELECT item_id FROM lesson_items WHERE lesson_id=l.id ORDER BY item_id LIMIT 25) i))
+    sub.id,sub.status,sub.graded_at,json((SELECT json_group_array(json_array(i.item_id,
+      json((SELECT json_array(a.id,a.current_grade_id,a.status) FROM attempts a WHERE a.learner_id=l.user_id
+        AND a.lesson_id=l.id AND a.item_id=i.item_id ORDER BY a.attempt_no DESC LIMIT 1))))
+      FROM (SELECT item_id FROM lesson_items WHERE lesson_id=l.id ORDER BY item_id LIMIT 25) i)))
   FROM learning_lessons l LEFT JOIN submissions sub ON sub.id=(SELECT recent.id FROM submissions recent
     WHERE recent.lesson_id=l.id AND recent.learner_id=l.user_id ORDER BY recent.created_at DESC,recent.id DESC LIMIT 1)
   WHERE l.id=${lesson} AND l.user_id=${learner} AND l.subject_id=${subject} AND l.slot='primary'`;

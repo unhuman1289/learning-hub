@@ -69,17 +69,39 @@ const journeyContextMatchesSql = `ai_jobs.journey_version=1
       AND s.revision=json_extract(ai_jobs.context_snapshot,'$.subjects[0].revision'))
   AND (json_type(ai_jobs.context_snapshot,'$.languagePlan.priority')='null' OR (${journeyApplyEligibleSql}))`;
 
+// Older SQLite versions disagreed on whether JSON from a scalar subquery was
+// text or an array. Keep every field in the original comparison, including the
+// frozen snapshot, while accepting either encoding of these two nested arrays.
+function preparedEvidenceGuard(job: Job) {
+  if (!job.ref_id) return {sql:'',bindings:[]};
+  const field = "json_extract(ai_jobs.context_snapshot,'$.goalAssignment.priorEvidence')";
+  const stored = JSON.parse(job.context_snapshot ?? '{}')?.goalAssignment?.priorEvidence;
+  let canonical = stored;
+  try {
+    const evidence = JSON.parse(stored);
+    const items = typeof evidence[5] === 'string' ? JSON.parse(evidence[5]) : evidence[5];
+    evidence[5] = items.map((item: unknown[]) => {
+      if (typeof item[1] === 'string') item[1] = JSON.parse(item[1]);
+      return item;
+    });
+    canonical = JSON.stringify(evidence);
+  } catch {
+    return {sql:'AND 0',bindings:[]};
+  }
+  return {sql:`AND ${field}=? AND (${goalPreparedEvidenceSql('ai_jobs.ref_id','ai_jobs.learner_id','ai_jobs.subject_id')})=?`,
+    bindings:[stored,canonical] as string[]};
+}
+
 /** Compile the version-specific guard so the legacy predicates do not increase D1 expression depth. */
 export function dailyContextGuard(job: Job) {
   const cutoff = cutoffFor(job.learning_day);
   if (job.assignment_protocol === 1) {
     const submission = "json_extract(ai_jobs.context_snapshot,'$.goalAssignment.cutoffPolicy')='submission'";
     const snapshot = (usesSubmission: boolean) => primarySnapshotSql(usesSubmission,'s.learner_id','s.id');
+    const evidence = preparedEvidenceGuard(job);
     return {sql:`json_extract(ai_jobs.context_snapshot,'$.goalAssignment.protocol')=1
       AND json_extract(ai_jobs.context_snapshot,'$.subjects[0].subjectId')=ai_jobs.subject_id
-      ${job.ref_id ? `AND json_type(ai_jobs.context_snapshot,'$.goalAssignment.priorEvidence')='text'
-        AND (${goalPreparedEvidenceSql('ai_jobs.ref_id','ai_jobs.learner_id','ai_jobs.subject_id')})
-          =json_extract(ai_jobs.context_snapshot,'$.goalAssignment.priorEvidence')` : ''}
+      ${evidence.sql}
       AND NOT (${pendingPrimaryAssessmentSql}) AND EXISTS(
         SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
         CROSS JOIN (SELECT ? AS day,? AS cutoff) cfg
@@ -89,7 +111,7 @@ export function dailyContextGuard(job: Job) {
           AND (CASE WHEN ${submission} THEN (${snapshot(true)}) ELSE (${snapshot(false)}) END)
             IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].slot.openPrimaryLessonId')
           AND (${goalPrimaryAvailableSql('s.learner_id','s.id','cfg.day','cfg.cutoff',submission)})
-            IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].slot.eligibleForPrimary'))`,bindings:[job.learning_day,cutoff]};
+            IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].slot.eligibleForPrimary'))`,bindings:[...evidence.bindings,job.learning_day,cutoff]};
   }
   return job.journey_version===1
     ? {sql:journeyContextMatchesSql,bindings:[cutoff]}

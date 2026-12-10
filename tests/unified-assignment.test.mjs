@@ -802,6 +802,22 @@ test('prepared goal result drains on workerd after a local restore with creation
   assert.ok(prepared.id);
   const [lease]=await leaseJobs(source,client,{...leaseInput,jobId:prepared.id},'test',now);
   const context=JSON.parse((await readJob(source,prepared.id)).context_snapshot);
+  // Legacy SQLite stored nested subquery arrays as escaped JSON strings.
+  const frozen=JSON.parse(context.goalAssignment.priorEvidence);
+  assert.ok(Array.isArray(frozen[5]) && Array.isArray(frozen[5][0][1]));
+  const {assertDailyContext}=await import('../lib/ai-jobs/daily-context.ts');
+  for(const stale of [false,true]) {
+    const legacy=structuredClone(frozen);
+    if(stale) legacy[5][0][1][1]='different-grade';
+    legacy[5]=JSON.stringify(legacy[5].map(([id,attempt])=>[id,JSON.stringify(attempt)]));
+    source.sqlite.exec('SAVEPOINT legacy_evidence');
+    source.sqlite.prepare("UPDATE ai_jobs SET context_snapshot=json_set(context_snapshot,'$.goalAssignment.priorEvidence',?) WHERE id=?")
+      .run(JSON.stringify(legacy),prepared.id);
+    const check=assertDailyContext(source,await readJob(source,prepared.id));
+    if(stale) await assert.rejects(check,{name:'DailyContextChanged'});
+    else await check;
+    source.sqlite.exec('ROLLBACK TO legacy_evidence; RELEASE legacy_evidence');
+  }
   const result=laterResult(context,skill,'Buổi ôn tiếp theo');
   const s=result.subjects[0];
   assert.equal(context.adaptive.mode,'practice');
@@ -838,7 +854,7 @@ test('prepared goal result drains on workerd after a local restore with creation
   assert.deepEqual((await restored.prepare('PRAGMA foreign_key_check').all()).results,[]);
   assert.deepEqual(await applyPreparedDaily(restored,next),{failed:0});
   const saved=await readJob(restored,prepared.id);
-  assert.equal(saved.status,'succeeded');
+  assert.equal(saved.status,'succeeded',JSON.stringify([saved.error,saved.outcome]));
   const delivered=JSON.parse(saved.outcome).goalAssignment.delivery.lessonId;
   assert.deepEqual((await readGoalDailyPlan(restored,learner,target,context.learningDay)).lessonIds,[delivered]);
   assert.equal(JSON.parse(saved.outcome).goalAssignment.protocol,1);
