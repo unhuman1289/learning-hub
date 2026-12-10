@@ -9,7 +9,7 @@ import { goalWriterCohort, goalWriterForBook } from '../ai-jobs/goal-policy.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { containsContactDetails } from '../automation/privacy.ts';
-import { fixedGoalListenError, fixedGoalListenFocusForNote, isFixedGoalListenError, mandarinFixedListenFocus, verifiedFixedListeningSkill, type FixedGoalListenBindings, type FixedGoalListenFocus } from '../ai-jobs/fixed-goal-listen.ts';
+import { fixedGoalListenError, fixedGoalListenFocusForNote, germanFixedListenFocus, germanListeningSeedPin, isFixedGoalListenError, mandarinFixedListenFocus, verifiedFixedListeningSkill, type FixedGoalListenBindings, type FixedGoalListenFocus } from '../ai-jobs/fixed-goal-listen.ts';
 
 /**
  * Requests to the planner (DATA-MODEL §2.1 learner_requests, PLAN H6.3).
@@ -136,9 +136,11 @@ async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings & F
   const existing = () => db.prepare('SELECT * FROM learner_requests WHERE id=? AND learner_id=?').bind(id, learnerId).first<Record<string, unknown>>();
   let row = await existing();
   if (!row) {
+    const seedAuthorized = metadata.focus === germanFixedListenFocus && input.subjectId && defaultScope !== 'notebook' &&
+      germanListeningSeedPin(bindings, learnerId, input.subjectId);
     if (metadata.focus && (!input.subjectId || (scope ?? defaultScope) === 'notebook' || bindings.OPENAI_ENABLED !== 'true' ||
         !goalWriterForBook(bindings, berlinDay(now), learnerId, input.subjectId) ||
-        !await verifiedFixedListeningSkill(db, bindings, learnerId, input.subjectId, metadata.focus)))
+        (!seedAuthorized && !await verifiedFixedListeningSkill(db, bindings, learnerId, input.subjectId, metadata.focus))))
       throw new ApiError(409, metadata.focus === mandarinFixedListenFocus
         ? 'Sổ này chưa mở bài nghe mẫu tiếng Trung hoặc yêu cầu chỉ dùng tài liệu trong sổ.' : fixedGoalListenError(metadata.focus));
     await db.prepare("INSERT OR IGNORE INTO learner_requests(id,learner_id,subject_id,kind,text,urgency,created_by,status,created_at,metadata) SELECT ?,?,?,'extra_practice',?,'now',?,'queued',?,? WHERE (SELECT count(*) FROM learner_requests WHERE learner_id=? AND metadata IS NOT NULL AND created_at>?)<20")

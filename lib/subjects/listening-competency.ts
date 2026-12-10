@@ -1,6 +1,7 @@
 import { skillIdForKey } from '../hash.ts';
 import { notebookLanguageSql } from './intent.ts';
 import type { Db } from './service.ts';
+import { supplementalGoalAudioSql } from '../ai-jobs/source-authority.ts';
 
 /**
  * Owner-authored listening competencies, keyed by the notebook's declared language.
@@ -14,6 +15,7 @@ const seeded = {
   },
 } as const;
 
+export const germanListeningCompetency = seeded['de-DE'];
 export type SeededListeningCompetency = (typeof seeded)[keyof typeof seeded];
 
 export function seededListeningCompetency(locale: string | null | undefined): SeededListeningCompetency | null {
@@ -89,6 +91,12 @@ async function readSeed(db: Db, job: SeedJob & { subject_id: string }) {
 }
 
 type MutationDb = Db & { batch(statements: ReturnType<Db['prepare']>[]): Promise<{ meta: { changes?: number } }[]> };
+const insertCompetency = `WITH candidate(id,key) AS (VALUES (?,?))
+  INSERT INTO skills(id,subject_id,learner_id,key,name,description,path_order,prerequisites,status,origin,created_at,updated_at)
+  SELECT candidate.id,s.id,s.learner_id,candidate.key,?,?,
+    min(120,coalesce((SELECT max(sk.path_order) FROM skills sk WHERE sk.subject_id=s.id),0)+1),
+    '[]','active','user',?,? ${eligibleSubject} CROSS JOIN candidate ${eligibility}
+  AND ${localeSql}=? AND s.revision=? AND ${skillCount}<120 AND NOT (${historicalSkillReference})`;
 
 /**
  * Server-side, idempotent seeding for one queued daily job. The caller decides authorization;
@@ -104,12 +112,7 @@ export async function seedListeningCompetency(db: MutationDb, job: SeedJob, now 
   const { id, competency, revision } = current;
   const stamp = now.toISOString();
   const [insert] = await db.batch([
-    db.prepare(`WITH candidate(id,key) AS (VALUES (?,?))
-      INSERT INTO skills(id,subject_id,learner_id,key,name,description,path_order,prerequisites,status,origin,created_at,updated_at)
-      SELECT candidate.id,s.id,s.learner_id,candidate.key,?,?,
-        min(120,coalesce((SELECT max(sk.path_order) FROM skills sk WHERE sk.subject_id=s.id),0)+1),
-        '[]','active','user',?,? ${eligibleSubject} CROSS JOIN candidate ${eligibility}
-      AND ${localeSql}=? AND s.revision=? AND ${skillCount}<120 AND NOT ${busy} AND NOT (${historicalSkillReference})
+    db.prepare(`${insertCompetency} AND NOT ${busy}
       ON CONFLICT(subject_id,key) DO NOTHING`)
       .bind(id, competency.key, competency.name, competency.description, stamp, stamp,
         scoped.subject_id, scoped.learner_id, current.locale, revision, job.id, job.id),
@@ -123,4 +126,24 @@ export async function seedListeningCompetency(db: MutationDb, job: SeedJob, now 
   if (latest?.state === 'present') return 'present';
   if (latest?.state === 'available' && latest.revision === revision) return 'history';
   return !latest || latest.state === 'available' ? 'changed' : latest.state;
+}
+
+/** Add one canonical row under the fixed request's already verified book and audio authority. */
+export async function seedGermanListeningForRequest(db: Db, job: SeedJob & { subject_id: string }, revision: number,
+  request: { text: string; metadata: string }, now: Date) {
+  const stamp = now.toISOString();
+  // Queued plans have no snapshot. Any leased plan for this book can already
+  // depend on its skill list. Keep the notebook revision and its existing book pin.
+  await db.prepare(`${insertCompetency}
+    AND EXISTS(SELECT 1 FROM ai_jobs own JOIN learner_requests r ON r.id=own.ref_id AND r.job_id=own.id
+      WHERE own.id=? AND own.subject_id=s.id AND own.learner_id=s.learner_id AND own.status='queued'
+        AND own.expires_at>? AND own.kind='plan' AND own.purpose='request' AND own.assignment_protocol=1
+        AND own.language_plan=0 AND own.adaptive=1 AND r.subject_id=s.id AND r.learner_id=s.learner_id
+        AND r.kind='extra_practice' AND r.status='in_job' AND r.text=? AND r.metadata=?
+        AND ${supplementalGoalAudioSql('own','s')})
+    AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE j.learner_id=s.learner_id AND (j.subject_id=s.id OR j.subject_id IS NULL)
+      AND j.kind='plan' AND j.status='leased')
+    ON CONFLICT(subject_id,key) DO NOTHING`)
+    .bind(...await exactSeededSkillArgs(job.subject_id, germanListeningCompetency), stamp, stamp,
+      job.subject_id, job.learner_id, 'de-DE', revision, job.id, stamp, request.text, request.metadata).run();
 }

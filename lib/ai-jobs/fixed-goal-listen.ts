@@ -4,11 +4,16 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 import { fixedGoalListenFocus, type PlanContext, type PlanResult } from '../contracts/ai-common.ts';
 import { goalListenDifficulty, goalListenEntry } from '../contracts/goal-assignment.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
+import { exactSeededSkillArgs, exactSeededSkillSql, germanListeningCompetency } from '../subjects/listening-competency.ts';
 
 export const mandarinFixedListenFocus = 'zh-cafe-listen-v1' as const;
 export const germanFixedListenFocus = 'de-bakery-listen-v1' as const;
 export type FixedGoalListenFocus = z.infer<typeof fixedGoalListenFocus>;
-export type FixedGoalListenBindings = { GOAL_MANDARIN_CAFE_SKILL_PIN?: string; GOAL_GERMAN_BAKERY_SKILL_PIN?: string };
+export type FixedGoalListenBindings = {
+  GOAL_MANDARIN_CAFE_SKILL_PIN?: string;
+  GOAL_GERMAN_BAKERY_SKILL_PIN?: string;
+  GOAL_GERMAN_BAKERY_SEED_PIN?: string;
+};
 export const fixedGoalListenFocuses = fixedGoalListenFocus.options;
 
 const exercises = {
@@ -66,32 +71,56 @@ const skillPinSchema = z.strictObject({
   skillKey: z.string().regex(/^[a-z0-9-]{1,80}$/),
   updatedAt: z.string().regex(/^[A-Za-z0-9.:+_-]{1,50}$/),
 });
-type SkillPin = z.infer<typeof skillPinSchema>;
+type SkillPin = z.infer<typeof skillPinSchema> & { seeded?: true };
+const seedPinSchema = skillPinSchema.pick({ version: true, learnerId: true, subjectId: true });
 
-/** Owner config attests that the exact skill was reviewed for this listening exercise. */
-export function fixedListeningSkillPin(bindings: FixedGoalListenBindings, learnerId: string, subjectId: string, focus: FixedGoalListenFocus) {
-  const raw = bindings[exercises[focus].pin];
+function scopedPin<T extends z.ZodType<{ learnerId: string; subjectId: string }>>(schema: T, raw: string | undefined, learnerId: string, subjectId: string) {
   if (!raw || raw.length > 1024) return;
   try {
     const value = JSON.parse(raw);
-    const parsed = skillPinSchema.safeParse(value);
+    const parsed = schema.safeParse(value);
     // Canonical tokens are whitespace-free; reject duplicate JSON fields and ambiguous encodings.
     if (parsed.success && raw.replace(/[ \t\r\n]+/g, '') === JSON.stringify(value) &&
         parsed.data.learnerId === learnerId && parsed.data.subjectId === subjectId) return parsed.data;
   } catch { /* malformed config falls closed */ }
 }
 
-export const activeFixedListeningSkillSql = `EXISTS(SELECT 1 FROM skills sk
-  WHERE sk.id=? AND sk.learner_id=? AND sk.subject_id=? AND sk.key=? AND sk.updated_at=? AND sk.status='active')`;
-export const fixedListeningSkillArgs = (pin: SkillPin) => [pin.skillId, pin.learnerId, pin.subjectId, pin.skillKey, pin.updatedAt];
-export const fixedListeningSkillDigest = (pin: SkillPin) => sha256Hex(JSON.stringify(fixedListeningSkillArgs(pin)));
+/** Owner config attests that the exact skill was reviewed for this listening exercise. */
+export function fixedListeningSkillPin(bindings: FixedGoalListenBindings, learnerId: string, subjectId: string, focus: FixedGoalListenFocus) {
+  return scopedPin(skillPinSchema, bindings[exercises[focus].pin], learnerId, subjectId);
+}
 
-export async function verifiedFixedListeningSkill(db: EvidenceDb, bindings: FixedGoalListenBindings, learnerId: string, subjectId: string, focus: FixedGoalListenFocus) {
+/** Separate authority for the canonical skill, scoped to only one German book. */
+export function germanListeningSeedPin(bindings: FixedGoalListenBindings, learnerId: string, subjectId: string) {
+  if (bindings.GOAL_GERMAN_BAKERY_SKILL_PIN !== undefined) return;
+  return scopedPin(seedPinSchema, bindings.GOAL_GERMAN_BAKERY_SEED_PIN, learnerId, subjectId);
+}
+
+export const activeFixedListeningSkillSql = (pin: SkillPin) => `EXISTS(SELECT 1 FROM skills sk
+  WHERE sk.id=? AND sk.learner_id=? AND sk.subject_id=? AND sk.key=? AND sk.updated_at=? AND sk.status='active'
+  ${pin.seeded ? "AND sk.name=? AND sk.description=? AND sk.origin='user' AND sk.prerequisites='[]' AND sk.created_at=sk.updated_at" : ''})`;
+export const fixedListeningSkillArgs = (pin: SkillPin) => [pin.skillId, pin.learnerId, pin.subjectId, pin.skillKey, pin.updatedAt];
+export const fixedListeningSkillGuardArgs = (pin: SkillPin) =>
+  [...fixedListeningSkillArgs(pin), ...(pin.seeded ? [germanListeningCompetency.name, germanListeningCompetency.description] : [])];
+export const fixedListeningSkillDigest = (pin: SkillPin) => sha256Hex(JSON.stringify(fixedListeningSkillGuardArgs(pin)));
+
+export async function verifiedFixedListeningSkill(db: EvidenceDb, bindings: FixedGoalListenBindings, learnerId: string, subjectId: string, focus: FixedGoalListenFocus): Promise<SkillPin | undefined> {
+  const german = focus === germanFixedListenFocus;
+  const seeded = german ? germanListeningSeedPin(bindings, learnerId, subjectId) : undefined;
+  if (seeded) {
+    const row = await db.prepare(`SELECT sk.id,sk.updated_at FROM skills sk JOIN subjects s ON s.id=sk.subject_id AND s.learner_id=sk.learner_id
+      WHERE sk.subject_id=? AND sk.learner_id=? AND ${notebookLanguageSql('s')}='de-DE'
+        AND coalesce(s.source_scope,'supplemental')='supplemental'
+        AND ${exactSeededSkillSql('sk')} AND sk.created_at=sk.updated_at`)
+      .bind(subjectId, learnerId, ...await exactSeededSkillArgs(subjectId, germanListeningCompetency))
+      .first<{ id: string; updated_at: string }>();
+    if (row) return { ...seeded, skillId: row.id, skillKey: germanListeningCompetency.key, updatedAt: row.updated_at, seeded: true };
+    return;
+  }
   const pin = fixedListeningSkillPin(bindings, learnerId, subjectId, focus);
   if (!pin) return;
-  const german = focus === germanFixedListenFocus;
   const declaredLocale = german ? `AND EXISTS(SELECT 1 FROM subjects s WHERE s.id=? AND s.learner_id=? AND ${notebookLanguageSql('s')}='de-DE')` : '';
-  return await db.prepare(`SELECT 1 WHERE ${activeFixedListeningSkillSql} ${declaredLocale}`)
+  return await db.prepare(`SELECT 1 WHERE ${activeFixedListeningSkillSql(pin)} ${declaredLocale}`)
     .bind(...fixedListeningSkillArgs(pin), ...(german ? [subjectId, learnerId] : [])).first() ? pin : undefined;
 }
 

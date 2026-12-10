@@ -18,7 +18,7 @@ import { failLeasedJob, heartbeat, leasedJob, leaseJobs, readJob } from '../lib/
 import { languageJourneyCapability, languageScenarioCapability, languagePlanCapability } from '../lib/contracts/language-plan.ts';
 import { goalAssignmentCapability } from '../lib/contracts/goal-assignment.ts';
 import { goalListenCapability } from '../lib/audio/goal-listen-policy.ts';
-import { issueGoalListen, seedDefaultGoalListening } from '../lib/ai-jobs/goal-listen.ts';
+import { issueGoalListen, seedDefaultGoalListening, seedFixedGermanListening } from '../lib/ai-jobs/goal-listen.ts';
 import { isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
 import { aiSubjectEnabled, aiSubjects, queuePlanSubject } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
@@ -162,6 +162,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
           console.info(JSON.stringify({ component: 'goal-listen', jobId: id, event: 'default_competency', state: seeded }));
       }
       const goalListenGrant = goalAssignment ? await issueGoalListen(db, job, env) : undefined;
+      if (goalListenGrant) await seedFixedGermanListening(db, job, env, goalListenGrant, leaseAt);
       const tts = goalAssignment ? null : listeningSpeech({
         languagePlan: job.language_plan === 1,
         goalV1: false,

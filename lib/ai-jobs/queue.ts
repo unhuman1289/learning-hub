@@ -264,6 +264,12 @@ export async function enqueue(
     throw new ApiError(409,'Sổ đang có bài cần học tiếp. Chưa cần xin bài mới.');
   if (!saved) throw new ApiError(429, 'Hết ngân sách công việc trong ngày; không thay bài đang học.');
   const created = !!result.meta.changes;
+  // The consumer checks the saved request-to-job association before seeding or saving.
+  if (input.purpose === 'request' && input.adaptiveRequest && input.refId) {
+    await db.prepare(`UPDATE learner_requests SET status='in_job',job_id=?
+      WHERE id=? AND learner_id=? AND subject_id=? AND status='queued' AND job_id IS NULL`)
+      .bind(saved.id, input.refId, input.learnerId, input.subjectId).run();
+  }
   if (input.subjectId && await aiSubjectEnabled(db, bindings, input.subjectId) && saved.status === 'queued' &&
       (saved.trigger !== 'deferred' || input.purpose === 'submission' || input.purpose === 'recheck')) {
     await bindings.AI_QUEUE?.send({ jobId: saved.id }).catch(() => console.error('OpenAI dispatch unavailable; queued job retained.'));

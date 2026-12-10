@@ -1,5 +1,5 @@
 import { dailyListeningAuthorityArgs, dailyListeningAuthoritySql, dailyListeningItemBound, dailyListeningPin, defaultDailyListeningScope, verifiedDailyListeningPin, type DailyListeningBindings } from './daily-listen-authority.ts';
-import { activeFixedListeningSkillSql, fixedGoalListenRequest, fixedListeningSkillArgs, fixedListeningSkillDigest, fixedListeningSkillPin, germanFixedListenFocus, verifiedFixedListeningSkill, type FixedGoalListenBindings, type FixedGoalListenFocus } from './fixed-goal-listen.ts';
+import { activeFixedListeningSkillSql, fixedGoalListenFocusForNote, fixedGoalListenRequest, fixedListeningSkillArgs, fixedListeningSkillDigest, fixedListeningSkillGuardArgs, fixedListeningSkillPin, germanFixedListenFocus, germanListeningSeedPin, verifiedFixedListeningSkill, type FixedGoalListenBindings, type FixedGoalListenFocus } from './fixed-goal-listen.ts';
 import { goalListenAllowlisted, goalListenCapability, goalListenIssuance, resolveGoalListenLocale, validateGoalListenPlacement } from '../audio/goal-listen-policy.ts';
 import { goalListenManifestCovers, resolveGoalListenAssets, selectGoalListenAssets, type GoalListenAssetBindings, type VerifiedGoalListenAssets } from '../audio/goal-listen-assets.ts';
 import type { LessonAudio } from '../audio/lesson.ts';
@@ -14,9 +14,10 @@ import { addDays } from '../learner-model/rules.ts';
 import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { contextHash, type Job } from './context/common.ts';
 import { supplementalGoalAudioSql } from './source-authority.ts';
-import { seedListeningCompetency, seededListeningCompetency, type ListeningSeedState } from '../subjects/listening-competency.ts';
+import { seedGermanListeningForRequest, seedListeningCompetency, seededListeningCompetency, type ListeningSeedState } from '../subjects/listening-competency.ts';
+import { goalWriterForBook, type GoalWriterBindings } from './goal-policy.ts';
 
-export type GoalListenBindings = GoalListenAssetBindings & FixedGoalListenBindings & DailyListeningBindings & {
+export type GoalListenBindings = GoalListenAssetBindings & FixedGoalListenBindings & DailyListeningBindings & GoalWriterBindings & {
   OPENAI_ENABLED?: string;
   OPENAI_API_KEY?: string;
 };
@@ -92,6 +93,22 @@ export async function issueGoalListen(db: EvidenceDb, job: Job, env: GoalListenB
   return { jobId: job.id, learnerId: job.learner_id, subjectId, listen };
 }
 
+export async function seedFixedGermanListening(db: EvidenceDb, job: Job, env: GoalListenBindings,
+  grant: VerifiedGoalListenGrant, now: Date) {
+  const subjectId = job.subject_id;
+  if (!subjectId || !job.ref_id || job.status !== 'queued' || job.purpose !== 'request' ||
+      grant.jobId !== job.id || grant.learnerId !== job.learner_id || grant.subjectId !== subjectId ||
+      grant.listen.entryId !== 'de-bakery-v1' ||
+      !germanListeningSeedPin(env, job.learner_id, subjectId) ||
+      !goalWriterForBook(env, job.learning_day, job.learner_id, subjectId)) return;
+  const request = await db.prepare(`SELECT text,metadata FROM learner_requests
+    WHERE id=? AND job_id=? AND subject_id=? AND learner_id=? AND status='in_job' AND kind='extra_practice'
+      AND json_extract(metadata,'$.mode')='personal' AND json_extract(metadata,'$.focus')=?`)
+    .bind(job.ref_id, job.id, subjectId, job.learner_id, germanFixedListenFocus).first<{ text: string; metadata: string }>();
+  if (!request || fixedGoalListenFocusForNote(request.text) !== germanFixedListenFocus) return;
+  await seedGermanListeningForRequest(db, { ...job, subject_id: subjectId }, grant.listen.basis.subjectRevision, request, now);
+}
+
 const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : undefined;
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
@@ -154,7 +171,7 @@ type GoalListenProof = Readonly<{
   revision: number;
   manifest: string | undefined;
   inheritedRequestTarget: boolean;
-  fixed?: { focus: FixedGoalListenFocus; skill: NonNullable<ReturnType<typeof fixedListeningSkillPin>> };
+  fixed?: { focus: FixedGoalListenFocus; skill: NonNullable<Awaited<ReturnType<typeof verifiedFixedListeningSkill>>> };
   germanPromptHash?: string;
   path: string;
 }>;
@@ -275,8 +292,10 @@ export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalLis
     })===proof.reference.locale : daily && daily.goalHash===proof.goalHash && daily.locale===proof.reference.locale &&
       JSON.stringify(daily.basis)===JSON.stringify(proof.daily);
   const currentFixed = fixed && env && job.subject_id && fixedListeningSkillPin(env, job.learner_id, job.subject_id, fixed.focus);
-  const skillArgs = fixed ? fixedListeningSkillArgs(fixed.skill) : [];
-  const sameFixed = !fixed || currentFixed && fixedListeningSkillArgs(currentFixed).every((value, index) => value === skillArgs[index]);
+  const sameFixed = !fixed || (fixed.skill.seeded
+    ? env && job.subject_id && germanListeningSeedPin(env, job.learner_id, job.subject_id) &&
+      goalWriterForBook(env, job.learning_day, job.learner_id, job.subject_id)
+    : currentFixed && fixedListeningSkillArgs(currentFixed).every((value, index) => value === fixedListeningSkillArgs(fixed.skill)[index]));
   const configured = env?.OPENAI_ENABLED === 'true' && !!env.OPENAI_API_KEY && !!env.UPLOADS &&
     env.GOAL_LISTEN_AUDIO_MANIFEST === proof.manifest && sameFixed &&
     goalListenAllowlisted(env.OPENAI_GOAL_LISTEN_LEARNER_IDS, job.learner_id) && !!job.subject_id &&
@@ -296,15 +315,16 @@ export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalLis
         AND s.sensitivity='normal' AND coalesce(c.tts_enabled,1)=1
         AND u.status='active' AND ls.role='adult' AND ${noGuardianSql} AND ${supplementalGoalAudioSql('ai_jobs','s')}
         ${german ? `AND ${notebookLanguageSql('s')}='de-DE'` : ''}
+        ${fixed?.skill.seeded ? "AND coalesce(s.source_scope,'supplemental')='supplemental'" : ''}
         ${daily ? 'AND '+dailyListeningAuthoritySql('s') : ''})
       AND ${asset} AND ${asset}
       ${proof.inheritedRequestTarget || german ? 'AND ' + extraPracticeTargetSql : ''}
-      ${fixed ? 'AND ' + activeFixedListeningSkillSql : ''}
+      ${fixed ? 'AND ' + activeFixedListeningSkillSql(fixed.skill) : ''}
       ${german ? `AND NOT EXISTS(SELECT 1 FROM lesson_items i
         WHERE i.learner_id=ai_jobs.learner_id AND i.subject_id=ai_jobs.subject_id AND i.prompt_hash=? AND i.created_at>=?)` : ''}`,
     bindings: [Number(Boolean(configured)), job.purpose, job.learning_day, job.dedupe_key, job.learner_id, job.subject_id, job.ref_id, openAiLeaseClientId,
       job.context_hash, job.context_snapshot, proof.revision, proof.goal, ...(daily ? dailyListeningAuthorityArgs(daily) : []), ...assetBindings(witness.f), ...assetBindings(witness.m),
-      ...skillArgs, ...(german ? [germanPromptHash, addDays(job.learning_day, -89)] : [])],
+      ...(fixed ? fixedListeningSkillGuardArgs(fixed.skill) : []), ...(german ? [germanPromptHash, addDays(job.learning_day, -89)] : [])],
   };
 }
 
