@@ -6,6 +6,7 @@
 - Mỗi bản sao chứa bài học, câu trả lời, ghi chú, tiến độ và nhật ký trong D1. Không xuất bảng tài khoản, password hash, session hay token xác minh.
 - Worker chạy cron UTC `0 1-5,22,23 * * *`; chỉ lượt ứng với `03:00 Europe/Berlin` mới tạo bản sao, giữ lịch qua DST.
 - Bảng journal `daily_cron_runs` từ migration 0043 được đưa vào backup; bản cũ không có bảng này vẫn khôi phục được. Khi khôi phục bản có journal, dùng công cụ restore và schema từ bản hỗ trợ 0043.
+- Lệnh tắt nguồn công khai theo hồ sơ và lệnh tạm dừng toàn bộ có trong bản sao. Restore chỉ siết, không nới: thiếu hồ sơ cho một lệnh dừng hoặc bản sao cũ chưa có các bảng này thì D1 mới bị tạm dừng nguồn công khai cho tới khi chủ Learn bấm **Dùng lại** (xem `KNOWLEDGE-MAINTAINER.md`).
 - R2 giữ 30 object mới nhất trong prefix của đúng môi trường. Việc dọn bản cũ không chạm object ngoài prefix đó.
 
 ## Tạo và tải bản sao

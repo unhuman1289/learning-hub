@@ -35,32 +35,34 @@ export async function requireBundleOwner(db:Db,user:Viewer|null,binding:string|u
   if(different!==0)throw denied();
 }
 
-const baseEligible = (u:string,cfg:string) => `${u}.status='active' AND ${u}.role IS NOT 'child'
-  AND ${u}.role IS NOT 'guardian' AND ${cfg}.role='adult'
-  AND NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=${u}.id)`;
-
+/** Default public references are on for every active profile. The owner can
+ * stop them for one profile; that stop is the only row ever written here.
+ * Turning a profile back on deletes the stop and never records an approval,
+ * age or consent. A backup restore never loosens stops (lib/backup-contract.mjs). */
 export async function bundleGrantProfiles(db:Db){
   const {results=[]}=await db.prepare(`SELECT u.id,coalesce(nullif(cfg.display_name,''),u.name) AS name,
-    coalesce(g.approved,0) AS approved,case when ${baseEligible('u','cfg')} then 1 else 0 end AS canApprove
+    CASE WHEN g.approved=0 THEN 1 ELSE 0 END AS optedOut
     FROM user u LEFT JOIN learner_settings cfg ON cfg.user_id=u.id
     LEFT JOIN reviewed_public_source_grants g ON g.learner_id=u.id
-    WHERE (${baseEligible('u','cfg')}) OR g.approved=1 ORDER BY name,u.id`).bind().all<{
-      id:string;name:string;approved:0|1;canApprove:0|1;
-    }>();
+    WHERE u.status='active' OR g.approved=0 ORDER BY name,u.id`).bind().all<{id:string;name:string;optedOut:0|1}>();
   return results;
 }
 
-export async function setBundleGrant(db:Db,ownerId:string,learnerId:string,approved:boolean){
+export async function setBundleGrant(db:Db,ownerId:string,learnerId:string,enabled:boolean){
+  if(enabled){
+    if(!await db.prepare("SELECT 1 FROM user WHERE id=?").bind(learnerId).first())
+      throw new ApiError(422,'Không tìm thấy hồ sơ này.');
+    await db.prepare('DELETE FROM reviewed_public_source_grants WHERE learner_id=?').bind(learnerId).run();
+    return {optedOut:false};
+  }
   const changed=await db.prepare(`INSERT INTO reviewed_public_source_grants(learner_id,approved,acted_by,acted_at)
-    SELECT u.id,?,?,? FROM user u LEFT JOIN learner_settings cfg ON cfg.user_id=u.id WHERE u.id=?
-    AND (?=0 OR (${baseEligible('u','cfg')}))
-    ON CONFLICT(learner_id) DO UPDATE SET approved=excluded.approved,acted_by=excluded.acted_by,acted_at=excluded.acted_at
+    SELECT u.id,0,?,? FROM user u WHERE u.id=?
+    ON CONFLICT(learner_id) DO UPDATE SET approved=0,acted_by=excluded.acted_by,acted_at=excluded.acted_at
     RETURNING approved`)
-    .bind(Number(approved),ownerId,new Date().toISOString(),learnerId,Number(approved)).first<{approved:number}>();
-  if(!changed)throw new ApiError(422,'Không thể bật nguồn bổ sung cho hồ sơ này.');
-  return {approved:changed.approved===1};
+    .bind(ownerId,new Date().toISOString(),learnerId).first<{approved:number}>();
+  if(!changed)throw new ApiError(422,'Không tìm thấy hồ sơ này.');
+  return {optedOut:true};
 }
-
 
 export async function bundleUsePaused(db:Db) {
   return Boolean(await db.prepare("SELECT 1 FROM reviewed_public_source_control WHERE id=1 AND paused=1").bind().first());

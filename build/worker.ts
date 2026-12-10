@@ -17,6 +17,8 @@ import { queueDaily, recoverInitialPlans, recoverFailedPreparedDaily, recoverDai
 import { recoverAssessmentHandoff } from "../lib/ai-jobs/assessment-recovery";
 import { enqueueCalibration } from '../lib/calibration/jobs';
 import { isBerlinCalibrationTime } from '../lib/calibration-schedule.mjs';
+import { isBerlinKnowledgeWeeklyTime } from '../lib/knowledge/weekly-schedule.mjs';
+import { runWeeklyKnowledgeMaintenance } from '../lib/knowledge/weekly';
 import { isBerlinPlanTime } from "../lib/plan-schedule.mjs";
 import { applyPreparedDaily } from '../lib/ai-jobs/result';
 import { beginDailyCron, finishDailyCron, reconcileDailyCron, canRecoverDaily } from '../lib/ai-jobs/daily-journal';
@@ -125,6 +127,11 @@ export default {
           })());
         if (isBerlinCalibrationTime(scheduledAt))
           ctx.waitUntil(enqueueCalibration(db, env, 'weekly:' + berlinDay(scheduledAt), scheduledAt));
+        // Sunday internal Knowledge maintenance: catalog editions only, no outbound calls.
+        if (isBerlinKnowledgeWeeklyTime(scheduledAt))
+          ctx.waitUntil(runWeeklyKnowledgeMaintenance(db, scheduledAt)
+            .then(result => { if (result.status === 'failed') console.error('Weekly knowledge maintenance failed.'); })
+            .catch(() => console.error('Weekly knowledge maintenance failed.')));
       }
       return;
     }

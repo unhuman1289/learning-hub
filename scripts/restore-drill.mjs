@@ -23,6 +23,8 @@ try {
     const table = restoreTargetTable(snapshot, sourceTable);
     const columns = columnsForSnapshotTable(snapshot, sourceTable);
     if (!columns || !Array.isArray(expected)) throw new Error(`Invalid backup table: ${table}`);
+    // Owner stops are restored by policy, not copied; checked after this loop.
+    if (table.startsWith('reviewed_public_source_')) continue;
     const exists = sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table);
     if (!exists && expected.length === 0) {
       tables.push({ table, rows: 0 });
@@ -38,6 +40,16 @@ try {
     }
     tables.push({ table, rows: actual.length });
   }
+  // Fail closed: every profile stop is restored, or all reviewed public references are paused; no approval moves here.
+  const paused = Boolean(sqlite.prepare('SELECT 1 FROM reviewed_public_source_control WHERE id=1 AND paused=1').get());
+  const stops = (snapshot.tables.reviewed_public_source_grants ?? []).filter((row) => row.approved === 0);
+  const kept = stops.filter((row) => sqlite.prepare('SELECT 1 FROM reviewed_public_source_grants WHERE learner_id=? AND approved=0').get(row.learner_id));
+  const mustPause = snapshot.format === 4 && (snapshot.tables.reviewed_public_source_control === undefined ||
+    snapshot.tables.reviewed_public_source_control.some((row) => row.paused === 1) || kept.length < stops.length);
+  if ((mustPause && !paused) || sqlite.prepare('SELECT 1 FROM reviewed_public_source_grants WHERE approved=1').get()) {
+    throw new Error('Restore verification failed for reviewed public source stops.');
+  }
+  tables.push({ table: 'reviewed_public_source_grants', rows: kept.length, stops: stops.length }, { table: 'reviewed_public_source_control', paused });
   console.log(JSON.stringify({ result: 'restore verified in a fresh in-memory SQLite database', tables }, null, 2));
 } finally {
   sqlite.close();

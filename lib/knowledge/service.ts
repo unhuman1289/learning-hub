@@ -6,7 +6,9 @@ import type { EvidenceDb as Db } from '../evidence/submit.ts';
 import { parse, requirePublicText, sourceInput, sourceSchema, text, validateSource } from './policy.ts';
 import { terms } from './terms.ts';
 import { lessonSource } from '../contracts/lesson-items.ts';
-import { bundleForPrincipal, bundlePrincipal, publicBundleAllowedSql, publicBundleQueryMatches, publicBundleTopicSql, publicBundles, type PublicBundleId } from './public-bundles.ts';
+import { bundleForPrincipal, bundlePrincipal, isPublicReferenceId, publicBundleAllowedSql, publicBundleQueryMatches, publicBundleTopicSql, publicBundles,
+  publicReferenceAllowedSql, publicReferenceMatches, publicReferenceNote, publicReferenceRowsSql, publicReferenceSource, publicReferenceTopicSql, publicReferenceTopics,
+  selectedPublicEditionsSql, type PublicBundleId } from './public-bundles.ts';
 
 export type KnowledgePrincipal = { clientId: string };
 type Version = { seq: number; id: string; status: string; parent_seq: number | null; created_by: string; created_at: string; check_report: string|null };
@@ -36,6 +38,8 @@ export const notebookLink = (subject:string, link:string, source?:string, preche
 
 // A roadmap excerpt may replace knowledge.notes without replacing the reading list.
 // Check both dependencies within the same call reservation or result claim.
+// A default public reference passes on its own rules in the stored CTE; a
+// CTE keeps this guard no deeper than before (D1 caps expression depth at 100).
 export const jobKnowledgeAllowedSql = `NOT EXISTS(
   ${lineageSql("status='active'")}, dependencies(source_id,note_id,reading) AS (
     SELECT json_extract(value,'$.sourceId'),json_extract(value,'$.id'),0
@@ -43,8 +47,18 @@ export const jobKnowledgeAllowedSql = `NOT EXISTS(
     UNION ALL
     SELECT json_extract(value,'$.id'),NULL,1
     FROM json_each(ai_jobs.context_snapshot,'$.languagePlan.readingSources')
+  ), public_refs(note_id,source_id,topic_key) AS (${publicReferenceRowsSql}),
+  stored(source_id,note_id,reading) AS (
+    SELECT * FROM dependencies d WHERE NOT EXISTS(
+      SELECT 1 FROM subjects subject JOIN public_refs r ON r.source_id=d.source_id AND (d.reading=1 OR r.note_id=d.note_id)
+      WHERE subject.id=coalesce(ai_jobs.subject_id,
+        CASE WHEN ai_jobs.kind='plan' AND json_array_length(ai_jobs.context_snapshot,'$.subjects')=1
+             THEN json_extract(ai_jobs.context_snapshot,'$.subjects[0].subjectId') END)
+        AND subject.learner_id=ai_jobs.learner_id AND r.topic_key=${publicReferenceTopicSql('subject')} AND ${publicReferenceAllowedSql('subject')}
+        AND NOT (ai_jobs.kind='plan' AND json_extract(ai_jobs.context_snapshot,'$.subjects[0].sourceScope') IS 'notebook')
+        AND (d.reading=0 OR subject.id=json_extract(ai_jobs.context_snapshot,'$.languagePlan.subjectId')))
   )
-  SELECT 1 FROM dependencies d
+  SELECT 1 FROM stored d
   WHERE NOT EXISTS(
     SELECT 1 FROM subjects subject
     JOIN knowledge_sources s ON s.id=d.source_id AND ${allowedBundleLink('subject','s')}
@@ -126,9 +140,9 @@ async function replay(db: Db, principal: KnowledgePrincipal, key: string, value:
   return { hash, target: row?.target_id };
 }
 
-export async function scoreNotes(db: Db, query: string, subjectId: string|null, seq: number, k: number, topicKey?:string, learnerId?:string) {
+export async function scoreNotes(db: Db, query: string, subjectId: string|null, seq: number, k: number, topicKey?:string, learnerId?:string, storedBundles = true) {
   const keys = terms(query, 32);
-  const focus = learnerId ? publicBundleQueryMatches(query) : [];
+  const focus = learnerId && storedBundles ? publicBundleQueryMatches(query) : [];
   if (!keys.length && !focus.length) return [];
   // Bound the term index lookup before applying the source-specific scoring rules.
   const lookupTerms = [...new Set([...keys, ...focus.map(match => match.anchor)])];
@@ -152,11 +166,41 @@ export async function scoreNotes(db: Db, query: string, subjectId: string|null, 
   return results;
 }
 
+/** Reference ids (reviewed-public:<edition>) whose edition the lookup may select
+ * now: the weekly job's validated adoption, or the built-in edition. */
+export async function selectedPublicEditions(db: Db) {
+  const {results=[]} = await db.prepare(`SELECT edition FROM (${selectedPublicEditionsSql}) ORDER BY edition`).bind().all<{edition:string}>();
+  return new Set(results.map(row=>bundlePrincipal(row.edition as PublicBundleId)));
+}
+
+/** Topic of a notebook that may read the default public references right now. */
+export async function publicReferenceTopic(db: Db, subjectId: string, learnerId: string) {
+  const row = await db.prepare(`SELECT ${publicReferenceTopicSql('subject')} AS topic_key FROM subjects subject
+    WHERE subject.id=? AND subject.learner_id=? AND ${publicReferenceAllowedSql('subject')}`)
+    .bind(subjectId,learnerId).first<{topic_key:string|null}>();
+  return row?.topic_key && publicReferenceTopics.includes(row.topic_key) ? row.topic_key : null;
+}
+
+/** Stored notes keep their ranking; reviewed public references only fill free
+ * slots. Matching is in-process and needs no stored copy or Knowledge version. */
+export async function scoreReferences(db: Db, query: string, subjectId: string, seq: number|null, k: number, learnerId: string, topic?: string|null) {
+  const limit = Math.max(1,Math.min(20,k));
+  const stored = seq===null ? [] : await scoreNotes(db,query,subjectId,seq,limit,undefined,learnerId,false);
+  if (stored.length>=limit || !publicBundleQueryMatches(query).length) return stored;
+  const referenceTopic = topic===undefined ? await publicReferenceTopic(db,subjectId,learnerId) : topic;
+  if (!referenceTopic) return stored;
+  const seen = new Set(stored.map(note=>note.url+'\n'+note.heading));
+  const selected = await selectedPublicEditions(db);
+  return [...stored,...publicReferenceMatches(query,referenceTopic)
+    .filter(note=>selected.has(note.sourceId) && !seen.has(note.url+'\n'+note.heading))].slice(0,limit);
+}
+
 export async function contextExcerpt(db: Db, {subjectId, learnerId, query, maxBytes = 4096, forStepIds, missingForStepIds}: {subjectId: string;learnerId?:string; query: string; maxBytes?: number;forStepIds?:string[];missingForStepIds?:string[]}) {
   const current = await active(db);
-  if (!current) return missingForStepIds?.length ? {versionSeq:null,notes:[],forStepIds,missingForStepIds} : undefined;
-  const notes = await scoreNotes(db, query, subjectId, current.seq, 6,undefined,learnerId);
-  const excerpt = { versionSeq: current.seq, notes: [] as typeof notes, ...(forStepIds?.length?{forStepIds}:{}), ...(missingForStepIds?.length?{missingForStepIds}:{}) };
+  const notes = learnerId ? await scoreReferences(db,query,subjectId,current?.seq ?? null,6,learnerId)
+    : current ? await scoreNotes(db,query,subjectId,current.seq,6) : [];
+  if (!current && !notes.length) return missingForStepIds?.length ? {versionSeq:null,notes:[],forStepIds,missingForStepIds} : undefined;
+  const excerpt = { versionSeq: current?.seq ?? null, notes: [] as typeof notes, ...(forStepIds?.length?{forStepIds}:{}), ...(missingForStepIds?.length?{missingForStepIds}:{}) };
   for (const note of notes) {
     const next = { ...excerpt, notes: [...excerpt.notes, note] };
     if (new TextEncoder().encode(JSON.stringify(next)).length <= Math.min(maxBytes,4096)) excerpt.notes.push(note);
@@ -212,8 +256,37 @@ export async function ownedExcerpt(db: Db, subjectId: string, learnerId: string,
   return {status:'ready',excerpt:{versionSeq,notes}} as const;
 }
 
+// A reference source is opened only for the notebook it was matched for, while
+// that notebook still allows supplements and the owner has not stopped them.
+async function readReferenceSources(db:Db, notes:readonly {id:string;sourceId:string}[], subjectId:string) {
+  const wanted = notes.flatMap(note=>{
+    const entry = isPublicReferenceId(note.sourceId) ? publicReferenceNote(note.id) : undefined;
+    return entry && entry.note.sourceId===note.sourceId ? [entry] : [];
+  });
+  if (!wanted.length) return [];
+  const row = await db.prepare(`SELECT ${publicReferenceTopicSql('subject')} AS topic_key FROM subjects subject WHERE subject.id=? AND ${publicReferenceAllowedSql('subject')}`)
+    .bind(subjectId).first<{topic_key:string|null}>();
+  const selected = row?.topic_key ? await selectedPublicEditions(db) : new Set<string>();
+  const ids = new Set(wanted.filter(entry=>entry.topicKey===row?.topic_key && selected.has(entry.note.sourceId)).map(entry=>entry.note.sourceId));
+  return [...ids].flatMap(id=>{
+    const source = publicReferenceSource(id);
+    return source ? [{id:source.id,url:source.url,title:source.title,readScope:source.readScope,retrievedAt:source.retrievedAt,publishedAt:source.publishedAt}] : [];
+  });
+}
+
 export async function readExcerptSources(db:Db, excerpt:{versionSeq:number|null;notes:readonly {id:string;sourceId:string}[]}, currentGoalSubject?: string, owned = false, requireActive = true) {
-  if (!excerpt.versionSeq || !excerpt.notes.length) return [];
+  if (!excerpt.notes.length) return [];
+  const references = currentGoalSubject && !owned ? await readReferenceSources(db,excerpt.notes,currentGoalSubject) : [];
+  const stored = excerpt.versionSeq ? await readStoredExcerptSources(db,{versionSeq:excerpt.versionSeq,notes:excerpt.notes},currentGoalSubject,owned,requireActive) : [];
+  return [...stored,...references].flatMap(({id,...source})=>{
+    const time = new Date(source.retrievedAt);
+    if (!Number.isFinite(time.getTime())) return [];
+    const normalized = lessonSource.safeParse({...source,retrievedAt:time.toISOString()});
+    return normalized.success ? [{id,...normalized.data}] : [];
+  }).sort((a,b)=>a.id<b.id ? -1 : a.id>b.id ? 1 : 0);
+}
+
+async function readStoredExcerptSources(db:Db, excerpt:{versionSeq:number;notes:readonly {id:string;sourceId:string}[]}, currentGoalSubject: string|undefined, owned: boolean, requireActive: boolean) {
   const {results=[]} = await db.prepare(`${lineage}
     SELECT s.id,s.url,s.title,s.read_scope AS readScope,s.retrieved_at AS retrievedAt,s.published_at AS publishedAt
     FROM knowledge_sources s WHERE ${visibleSource} AND s.read_scope IN ('full','partial'${currentGoalSubject ? ",'abstract'" : ""})
@@ -227,12 +300,7 @@ export async function readExcerptSources(db:Db, excerpt:{versionSeq:number|null;
       JSON.stringify([...new Set(excerpt.notes.map(note=>note.sourceId))])).all<{
       id:string;url:string;title:string;readScope:string;retrievedAt:string;publishedAt:string|null;
     }>();
-  return results.flatMap(({id,...source})=>{
-    const time = new Date(source.retrievedAt);
-    if (!Number.isFinite(time.getTime())) return [];
-    const normalized = lessonSource.safeParse({...source,retrievedAt:time.toISOString()});
-    return normalized.success ? [{id,...normalized.data}] : [];
-  });
+  return results;
 }
 
 export async function bindLessonSources(
@@ -650,7 +718,7 @@ export async function publishPublicBundle(db:Db,id:PublicBundleId,actorId:string
   throw conflict('Phiên bản tri thức vừa thay đổi nhiều lần. Thử lại.');
 }
 
-export type NotebookKnowledgeCoverage = 'owned-source' | 'shared-topic-linked' | 'public-sources-paused' | 'needs-owner-approval' | 'needs-owned-source' | 'needs-topic' | 'needs-public-source';
+export type NotebookKnowledgeCoverage = 'owned-source' | 'shared-topic-linked' | 'public-reference-default' | 'public-sources-paused' | 'public-sources-off' | 'needs-owned-source' | 'needs-topic' | 'needs-public-source';
 function sourceExists(scope:string) {
   return `EXISTS(SELECT 1 FROM knowledge_links l JOIN knowledge_notes n ON n.id=l.note_id
     JOIN knowledge_sources s ON s.id=n.source_id
@@ -658,27 +726,30 @@ function sourceExists(scope:string) {
 }
 const coverageSql = `CASE
   WHEN ${sourceExists('l.subject_id=subject.id')} THEN 'owned-source'
-  WHEN subject.sensitivity IS NOT 'normal' OR subject.source_scope='notebook' OR subject.source_scope_review_pending=1
-    OR NOT EXISTS(SELECT 1 FROM learner_settings cfg WHERE cfg.user_id=subject.learner_id AND cfg.role='adult')
-    OR EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=subject.learner_id) THEN 'needs-owned-source'
+  WHEN subject.sensitivity IS NOT 'normal' OR subject.source_scope='notebook' OR subject.source_scope_review_pending=1 THEN 'needs-owned-source'
   WHEN ${sourceExists("l.subject_id IS NULL AND l.topic_key=subject.topic_key AND s.created_by NOT LIKE 'reviewed-public:%'")} THEN 'shared-topic-linked'
-  WHEN NOT EXISTS(SELECT 1 FROM reviewed_public_source_grants WHERE learner_id=subject.learner_id AND approved=1) THEN 'needs-owner-approval'
-  WHEN EXISTS(SELECT 1 FROM reviewed_public_source_control WHERE id=1 AND paused=1) THEN 'public-sources-paused'
-  WHEN ${sourceExists(`l.subject_id IS NULL AND ${topicMatch('subject','l','s')} AND ${allowedBundleLink('subject','s')}`)} THEN 'shared-topic-linked'
+  WHEN ${publicReferenceTopicSql('subject')} IN (SELECT topic_key FROM (${selectedPublicEditionsSql})) THEN CASE
+    WHEN EXISTS(SELECT 1 FROM reviewed_public_source_grants WHERE learner_id=subject.learner_id AND approved=0) THEN 'public-sources-off'
+    WHEN EXISTS(SELECT 1 FROM reviewed_public_source_control WHERE id=1 AND paused=1) THEN 'public-sources-paused'
+    ELSE 'public-reference-default' END
   WHEN subject.topic_key IS NULL OR subject.topic_key LIKE 'custom:%' THEN 'needs-topic'
   ELSE 'needs-public-source' END`;
 // For the activity sheet: no titles, source text, identifiers, or cross-profile status.
 export async function notebookKnowledgeCoverage(db:Db,learnerId:string,subjectId:string) {
   const row=await db.prepare(`${lineageSql("status='active'")}
-    SELECT ${coverageSql} AS status FROM subjects subject WHERE subject.id=? AND subject.learner_id=? AND subject.status='active'`)
+    SELECT ${coverageSql} AS status FROM subjects subject WHERE subject.id=? AND subject.learner_id=? AND subject.status='active'
+      AND EXISTS(SELECT 1 FROM user u WHERE u.id=subject.learner_id AND u.status='active')`)
     .bind(subjectId,learnerId).first<{status:NotebookKnowledgeCoverage}>();
   return row?.status??null;
 }
+/** The internal all-scope denominator: every active, non-Explore notebook of an
+ * active profile, strict and sensitive ones included. Shared by the admin
+ * overview and the weekly maintenance so their counts cannot drift. */
+export const coverageNotebooksSql = `FROM subjects subject JOIN user u ON u.id=subject.learner_id
+  WHERE subject.status='active' AND subject.system_kind IS NOT 'explore' AND u.status='active'`;
 // Admin-only overview. It does not go through the external aggregate reader.
 export async function countNotebookKnowledgeCoverage(db:Db) {
   const {results=[]}=await db.prepare(`${lineageSql("status='active'")}
-    SELECT ${coverageSql} AS status,count(*) AS books FROM subjects subject
-    JOIN user u ON u.id=subject.learner_id
-    WHERE subject.status='active' AND subject.system_kind IS NOT 'explore' AND u.status='active' GROUP BY 1`).all<{status:NotebookKnowledgeCoverage;books:number}>();
+    SELECT ${coverageSql} AS status,count(*) AS books ${coverageNotebooksSql} GROUP BY 1`).all<{status:NotebookKnowledgeCoverage;books:number}>();
   return results;
 }

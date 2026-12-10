@@ -17,7 +17,7 @@ import { apiJson } from "./api";
 import type { LearnerSummary } from "../../lib/learners/list";
 import type { DailyApi } from "./use-daily";
 
-const sections = { attention: "Cần xem", family: "Gia đình", books: "Sổ", knowledge: "Knowledge", system: "Hệ thống" } as const;
+const sections = { attention: "Cần xem", family: "Gia đình", books: "Sổ", knowledge: "Tri thức", system: "Hệ thống" } as const;
 type Section = keyof typeof sections;
 
 export function AdminView({ daily, profileMode = false }: {

@@ -1,11 +1,13 @@
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
-export function memoryDb({ through = "0054" } = {}){
+export function memoryDb({ through = "0054", weeklyEditions = true } = {}){
  const sqlite=new DatabaseSync(':memory:');
  let clock;
  for(const file of readdirSync(new URL('../drizzle/',import.meta.url)).filter(f=>f.endsWith('.sql')&&f.slice(0,4)<=through).sort())sqlite.exec(readFileSync(new URL('../drizzle/'+file,import.meta.url),'utf8'));
  // This compatibility fixture already has source-scope columns; also mount the current Knowledge catalog schema without the unrelated 0055 writer trigger.
  if(through==='0054'||through==='0055')sqlite.exec(readFileSync(new URL('../drizzle/0056_reviewed_public_sources.sql',import.meta.url),'utf8'));
+ // The reference lookup reads the additive edition table of 0057; `weeklyEditions:false` keeps the previous schema.
+ if(weeklyEditions&&['0054','0055','0056'].includes(through))sqlite.exec(readFileSync(new URL('../drizzle/0057_knowledge_weekly.sql',import.meta.url),'utf8'));
  const api={
   sqlite,
   setSqlClock(value){clock=value;},

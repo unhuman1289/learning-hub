@@ -6,6 +6,7 @@ import type { LessonPackageV3 } from '../../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
 import { sha256Hex } from '../../hash.ts';
 import { readExcerptSources } from '../../knowledge/service.ts';
+import { isPublicReferenceId, publicReferenceAllowedSql, publicReferenceSource, publicReferenceTopicSql, selectedPublicEditionsSql } from '../../knowledge/public-bundles.ts';
 import type { Job } from '../context/common.ts';
 import type { GoalListenReference } from '../goal-listen.ts';
 import { dueGoalRecall, guardGoalRecall } from '../language-recall.ts';
@@ -41,10 +42,20 @@ export async function goalLessonInput(db: EvidenceDb, context: PlanContext, job:
       issue(path+'/sources','goal_sources','Nguồn của bài vừa thay đổi.');
       return null;
     }
+    // Stored sources need their Knowledge version; default public references
+    // need the notebook's current supplement policy and their exact edition to
+    // be the one selected now, checked in the same batch.
+    const reference = sources.map(source=>publicReferenceSource(source.id)).find(Boolean);
+    const editions = [...new Set(sources.filter(source=>isPublicReferenceId(source.id)).map(source=>source.id))];
+    const stored = sources.some(source=>!isPublicReferenceId(source.id));
     guards.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid) SELECT ?,
-      EXISTS(SELECT 1 FROM knowledge_versions WHERE seq=? AND status='active')
+      ${stored ? "EXISTS(SELECT 1 FROM knowledge_versions WHERE seq=? AND status='active')" : '1'}
+      AND ${reference ? `EXISTS(SELECT 1 FROM subjects subject WHERE subject.id=? AND ${publicReferenceTopicSql('subject')}=? AND ${publicReferenceAllowedSql('subject')})
+      AND EXISTS(SELECT 1 FROM (SELECT count(*) AS n FROM (${selectedPublicEditionsSql}) selected
+        WHERE 'reviewed-public:'||selected.edition IN (SELECT value FROM json_each(?))) chosen WHERE chosen.n=?)` : '1'}
       WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
-      .bind(token+':goal-source',excerpt!.versionSeq,job.id,token));
+      .bind(token+':goal-source',...(stored ? [excerpt!.versionSeq] : []),
+        ...(reference ? [job.subject_id,reference.topicKey,JSON.stringify(editions),editions.length] : []),job.id,token));
   }
   const audioItems = input.items.filter(item => item.audio);
   const listenItems = meta.steps.flatMap(step => step.items).filter(item => item.modality === 'listen');

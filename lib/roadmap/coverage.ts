@@ -1,5 +1,6 @@
 import type {EvidenceDb} from '../evidence/submit.ts';
-import {recordGap,scoreNotes} from '../knowledge/service.ts';
+import {publicReferenceTopic,recordGap,scoreReferences} from '../knowledge/service.ts';
+import {publicBundleQueryMatches} from '../knowledge/public-bundles.ts';
 import {requirePublicText} from '../knowledge/policy.ts';
 import {ApiError} from '../api-error.ts';
 import {listSteps,nextSteps} from './store.ts';
@@ -14,8 +15,10 @@ export async function coverageState(db:EvidenceDb,learnerId:string,subjectId:str
  const target=[...list.filter(step=>step.status==='open'||step.status==='practising').slice(0,1),...nextSteps(list,3)];
  if(!target.length)return {target,missing:[] as RoadmapStep[]};
  const active=await db.prepare("SELECT seq FROM knowledge_versions WHERE status='active'").bind().first<{seq:number}>();
- if(!active)return {target,missing:target};
- const hits=await Promise.all(target.map(step=>scoreNotes(db,stepQuery(step),subjectId,active.seq,1,undefined,learnerId)));
+ // One policy read covers every step; default references need no stored version.
+ const topic=target.some(step=>publicBundleQueryMatches(stepQuery(step)).length) ? await publicReferenceTopic(db,subjectId,learnerId) : null;
+ if(!active&&!topic)return {target,missing:target};
+ const hits=await Promise.all(target.map(step=>scoreReferences(db,stepQuery(step),subjectId,active?.seq??null,1,learnerId,topic)));
  return {target,missing:target.filter((_step,i)=>hits[i].length===0)};
 }
 

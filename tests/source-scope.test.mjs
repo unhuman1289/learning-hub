@@ -258,7 +258,7 @@ test('0054 normalizes a pre-existing legacy scope before old-runner access and p
     goal='Rewritten',instructions='' WHERE id=?`).run(subject);
   const previous = historical(db);
   const pending = await enqueue(db,{}, {kind:'plan',purpose:'daily',learnerId:learner,subjectId:subject},now);
-  db.sqlite.exec(readFileSync(new URL('../drizzle/0054_source_scope.sql',import.meta.url),'utf8')+readFileSync(new URL('../drizzle/0056_reviewed_public_sources.sql',import.meta.url),'utf8'));
+  db.sqlite.exec(readFileSync(new URL('../drizzle/0054_source_scope.sql',import.meta.url),'utf8')+readFileSync(new URL('../drizzle/0056_reviewed_public_sources.sql',import.meta.url),'utf8')+readFileSync(new URL('../drizzle/0057_knowledge_weekly.sql',import.meta.url),'utf8'));
   assert.equal(rowFor(db,subject).source_scope,null);
   assert.equal(rowFor(db,subject).source_scope_review_pending,1);
   seedLibrarySource(db,subject);
@@ -295,7 +295,7 @@ for (const [name,brief,goal] of [
     .run(id,learner,learner,yesterday,yesterday,brief,goal,'');
   const pending = await enqueue(db,{}, {kind:'plan',purpose:'initial',learnerId:learner,subjectId:id,openingNotebook:true},now);
   assert.ok(pending);
-  db.sqlite.exec(readFileSync(new URL('../drizzle/0054_source_scope.sql',import.meta.url),'utf8')+readFileSync(new URL('../drizzle/0056_reviewed_public_sources.sql',import.meta.url),'utf8'));
+  db.sqlite.exec(readFileSync(new URL('../drizzle/0054_source_scope.sql',import.meta.url),'utf8')+readFileSync(new URL('../drizzle/0056_reviewed_public_sources.sql',import.meta.url),'utf8')+readFileSync(new URL('../drizzle/0057_knowledge_weekly.sql',import.meta.url),'utf8'));
   assert.equal(rowFor(db,id).source_scope_review_pending,1);
   await completeClassifiedOpening(db,pending.id);
   assert.equal(rowFor(db,id).source_scope_review_pending,0);
