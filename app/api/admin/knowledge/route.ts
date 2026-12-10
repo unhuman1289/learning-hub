@@ -1,3 +1,5 @@
+import { env } from 'cloudflare:workers';
+import { bundleGrantProfiles, bundleUsePaused, bundleOwnerSetup, requireBundleOwner, setBundleGrant, setBundleUsePaused } from '../../../../lib/knowledge/public-bundle-owner';
 import { z } from 'zod';
 import { getHubUser } from '../../../../lib/auth/session';
 import { storage } from '../../../../db/storage';
@@ -8,8 +10,12 @@ import { publicBundleIds, publicBundles } from '../../../../lib/knowledge/public
 import { identifier, parse, text } from '../../../../lib/knowledge/policy';
 
 const headers = {'Cache-Control':'private, no-store'};
+const proof=z.string().regex(/^[a-f0-9]{64}$/);
 const commands = z.discriminatedUnion('action', [
-  z.strictObject({action:z.literal('publish_reviewed_bundle'),bundleId:z.enum(publicBundleIds)}),
+  z.strictObject({action:z.literal('publish_reviewed_bundle'),bundleId:z.enum(publicBundleIds),proof}),
+  z.strictObject({action:z.literal('approve_reviewed_sources'),learnerId:identifier,attestsAdultAndConsent:z.literal(true),proof}),
+  z.strictObject({action:z.literal('revoke_reviewed_sources'),learnerId:identifier,proof}),
+  z.strictObject({action:z.literal('set_reviewed_sources_pause'),paused:z.boolean(),proof}),
   z.strictObject({action:z.literal('rollback'),toSeq:z.number().int().positive(),reason:text(300)}),
   z.strictObject({action:z.literal('wont_fix'),gapId:identifier,note:text(300),clientChangeId:identifier}),
   z.strictObject({action:z.literal('gap'),subjectId:identifier,question:text(300),why:text(300),priority:z.enum(['normal','high'])}),
@@ -22,11 +28,13 @@ export async function GET() {
   try {
     const db=storage();
     const [summary,log,gaps,coverage]=await Promise.all([inventory(db),history(db,100),listGaps(db,'open',30),countNotebookKnowledgeCoverage(db)]);
+    const ownerReady=Boolean(await bundleOwnerSetup(db,user,env.KNOWLEDGE_BUNDLE_OWNER));
+    const [bundleProfiles,publicSourcesPaused]=ownerReady ? await Promise.all([bundleGrantProfiles(db),bundleUsePaused(db)]) : [[],false];
     const publicBundleCatalog=publicBundleIds.map(id=>({id,title:publicBundles[id].source.title,url:publicBundles[id].source.url}));
     const since=new Date(Date.now()-7*86400000).toISOString();
     const {results:weekly=[]}=await db.prepare(`SELECT action,count(*) AS count FROM knowledge_changes
       WHERE created_at>=? GROUP BY action`).bind(since).all();
-    return Response.json({summary,log,gaps,weekly,coverage,publicBundleCatalog},{headers});
+    return Response.json({summary,log,gaps,weekly,coverage,publicBundleCatalog,ownerReady,bundleProfiles,publicSourcesPaused},{headers});
   } catch(error) {return apiFailure(error,'Chưa mở được mục Tri thức.',headers);}
 }
 
@@ -37,6 +45,12 @@ export async function POST(req:Request) {
   try {
     const input=parse(commands,await req.json());
     const db=storage(), client={clientId:'admin:'+user.id};
+    if(input.action==='publish_reviewed_bundle'||input.action==='approve_reviewed_sources'||input.action==='revoke_reviewed_sources'||input.action==='set_reviewed_sources_pause')
+      await requireBundleOwner(db,user,env.KNOWLEDGE_BUNDLE_OWNER,input.proof);
+    if(input.action==='set_reviewed_sources_pause')
+      return Response.json(await setBundleUsePaused(db,user.id,input.paused),{headers});
+    if(input.action==='approve_reviewed_sources'||input.action==='revoke_reviewed_sources')
+      return Response.json(await setBundleGrant(db,user.id,input.learnerId,input.action==='approve_reviewed_sources'),{headers});
     if(input.action==='publish_reviewed_bundle'){
       const result=await publishPublicBundle(db,input.bundleId,user.id);
       return Response.json(result,{status:result.status==='failed'?422:200,headers});

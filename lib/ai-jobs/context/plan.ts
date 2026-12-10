@@ -182,7 +182,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     const listeningLocale = !restricted && !recoveringAudio && targetSubject.sensitivity === 'normal' &&
       provider && tts?.languages.includes(provider) && tts.voices[provider] ? provider : null;
     const speakingLocale = callLocale && !await findPendingSpeakingCall(db,job.learner_id) ? callLocale : null;
-    const readingSources = restricted ? ownedSources.filter(source=>source.readScope!=='abstract') : knowledge ? await readExcerptSources(db,knowledge) : [];
+    const readingSources = restricted ? ownedSources.filter(source=>source.readScope!=='abstract') : knowledge ? (await readExcerptSources(db,knowledge,subjectId)).filter(source=>source.readScope!=='abstract') : [];
     const enabled: LanguageSkill[] = restricted ? [] : ['write'];
     if (readingSources.length) enabled.push('read');
     if (listeningLocale) enabled.push('listen');

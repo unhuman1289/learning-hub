@@ -4,7 +4,7 @@ export function memoryDb({ through = "0054" } = {}){
  const sqlite=new DatabaseSync(':memory:');
  let clock;
  for(const file of readdirSync(new URL('../drizzle/',import.meta.url)).filter(f=>f.endsWith('.sql')&&f.slice(0,4)<=through).sort())sqlite.exec(readFileSync(new URL('../drizzle/'+file,import.meta.url),'utf8'));
- // This compatibility fixture already has source-scope columns; also mount the current read-only view without the unrelated 0055 writer trigger.
+ // This compatibility fixture already has source-scope columns; also mount the current Knowledge catalog schema without the unrelated 0055 writer trigger.
  if(through==='0054'||through==='0055')sqlite.exec(readFileSync(new URL('../drizzle/0056_reviewed_public_sources.sql',import.meta.url),'utf8'));
  const api={
   sqlite,

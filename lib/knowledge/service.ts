@@ -6,10 +6,10 @@ import type { EvidenceDb as Db } from '../evidence/submit.ts';
 import { parse, requirePublicText, sourceInput, sourceSchema, text, validateSource } from './policy.ts';
 import { terms } from './terms.ts';
 import { lessonSource } from '../contracts/lesson-items.ts';
-import { bundleForPrincipal, bundlePrincipal, publicBundleAllowedSql, publicBundles, type PublicBundleId } from './public-bundles.ts';
+import { bundleForPrincipal, bundlePrincipal, publicBundleAllowedSql, publicBundleTopicSql, publicBundles, type PublicBundleId } from './public-bundles.ts';
 
 export type KnowledgePrincipal = { clientId: string };
-type Version = { seq: number; id: string; status: string; parent_seq: number | null; created_by: string; created_at: string };
+type Version = { seq: number; id: string; status: string; parent_seq: number | null; created_by: string; created_at: string; check_report: string|null };
 const lineageSql = (versionFilter:string) => `WITH RECURSIVE lineage(seq) AS (
   SELECT seq FROM knowledge_versions WHERE ${versionFilter}
   UNION ALL SELECT v.parent_seq FROM knowledge_versions v JOIN lineage l ON l.seq=v.seq WHERE v.parent_seq IS NOT NULL
@@ -25,9 +25,14 @@ const visibleLink = (link:string) => `${link}.added_seq IN (SELECT seq FROM line
 // A notebook link cannot grant topic-wide access. Explicit topic-only links are shared with normal notebooks.
 const allowedBundleLink = (subject:string, source:string) =>
   `(${source}.created_by NOT LIKE 'reviewed-public:%' OR ${publicBundleAllowedSql(subject)})`;
-export const notebookLink = (subject:string, link:string, source?:string) => `(${link}.subject_id=${subject}.id OR
-  (${link}.subject_id IS NULL AND ${subject}.sensitivity='normal' AND ${link}.topic_key=${subject}.topic_key
-   ${source ? "AND "+allowedBundleLink(subject,source) : ""}))`;
+// Keep legacy direct and topic links intact. A managed link has no legacy
+// target and is associated only through the fixed server catalog.
+const topicMatch = (subject:string, link:string, source?:string) =>
+  `(${link}.topic_key=${subject}.topic_key${source ?
+    ` OR (${link}.topic_key IS NULL AND (${publicBundleTopicSql(source)})=${subject}.topic_key)` : ''})`;
+export const notebookLink = (subject:string, link:string, source?:string, prechecked=false) => `(${link}.subject_id=${subject}.id OR
+  (${link}.subject_id IS NULL AND ${subject}.sensitivity='normal' AND ${topicMatch(subject,link,source)}
+   ${source && !prechecked ? "AND "+allowedBundleLink(subject,source) : ""}))`;
 
 // A roadmap excerpt may replace knowledge.notes without replacing the reading list.
 // Check both dependencies within the same call reservation or result claim.
@@ -51,7 +56,7 @@ export const jobKnowledgeAllowedSql = `NOT EXISTS(
       AND (d.reading=0 OR (subject.id=json_extract(ai_jobs.context_snapshot,'$.languagePlan.subjectId')
         AND s.read_scope IN ('full','partial')))
       AND EXISTS(SELECT 1 FROM knowledge_links l WHERE l.note_id=n.id AND ${visibleLink('l')} AND CASE WHEN json_extract(ai_jobs.context_snapshot,'$.subjects[0].sourceScope')='notebook'
-        AND ai_jobs.kind='plan' THEN l.subject_id=subject.id ELSE ${notebookLink('subject','l')} END)
+        AND ai_jobs.kind='plan' THEN l.subject_id=subject.id ELSE ${notebookLink('subject','l','s',true)} END)
   ))`;
 
 export const planSourcesAllowedSql = `${sourceScopeUnchangedSql}
@@ -209,7 +214,7 @@ export async function readExcerptSources(db:Db, excerpt:{versionSeq:number|null;
       AND EXISTS(SELECT 1 FROM knowledge_notes n JOIN knowledge_links l ON l.note_id=n.id
         JOIN subjects subject ON subject.id=? WHERE n.source_id=s.id AND n.id IN (SELECT value FROM json_each(?))
         AND ${owned ? 'l.subject_id=subject.id' : notebookLink('subject','l','s')}
-        AND ${visibleNote('n')} AND ${visibleLink('l')})` : ''}
+        AND ${visibleNote('n')} AND ${visibleLink('l')})` : "AND s.created_by NOT LIKE 'reviewed-public:%'"}
     AND s.id IN (SELECT value FROM json_each(?)) ORDER BY s.id`)
     .bind(excerpt.versionSeq,...(currentGoalSubject ? [...(requireActive ? [excerpt.versionSeq] : []),currentGoalSubject,JSON.stringify(excerpt.notes.map(note=>note.id))] : []),
       JSON.stringify([...new Set(excerpt.notes.map(note=>note.sourceId))])).all<{
@@ -298,7 +303,7 @@ export async function upsertSource(db: Db, principal: KnowledgePrincipal, input:
       json_extract(value,'$.body'),json_extract(value,'$.quote'),?,NULL FROM json_each(?) WHERE ${gate}`)
       .bind(sourceId,v.seq,JSON.stringify(notes),change),
     db.prepare(`INSERT INTO knowledge_links SELECT json_extract(n.value,'$.id'),json_extract(l.value,'$.subjectId'),
-      json_extract(l.value,'$.skillKey'),?,NULL,coalesce(json_extract(l.value,'$.topicKey'),(SELECT topic_key FROM subjects WHERE id=json_extract(l.value,'$.subjectId'))) FROM json_each(?) n CROSS JOIN json_each(?) l WHERE ${gate}`)
+      json_extract(l.value,'$.skillKey'),?,NULL,${bundleId ? 'NULL' : "coalesce(json_extract(l.value,'$.topicKey'),(SELECT topic_key FROM subjects WHERE id=json_extract(l.value,'$.subjectId')))"} FROM json_each(?) n CROSS JOIN json_each(?) l WHERE ${gate}`)
       .bind(v.seq,JSON.stringify(notes),JSON.stringify(data.links),change),
     db.prepare(`INSERT INTO knowledge_terms SELECT json_extract(n.value,'$.id'),t.value,
       CASE WHEN t.value IN (SELECT value FROM json_each(json_extract(n.value,'$.heading'))) THEN 3 ELSE 1 END
@@ -376,10 +381,10 @@ export async function activate(db:Db, principal:KnowledgePrincipal, id:string) {
       JOIN knowledge_notes n ON n.source_id=s.id JOIN knowledge_links l ON l.note_id=n.id
       JOIN knowledge_terms t ON t.note_id=n.id
       WHERE s.created_by=? AND s.added_seq=? AND s.url=? AND s.read_scope='full'
-        AND l.subject_id IS NULL AND l.topic_key=? AND l.added_seq=?
+        AND l.subject_id IS NULL AND l.topic_key IS NULL AND l.added_seq=?
         AND t.term IN (SELECT value FROM json_each(?)) GROUP BY s.id
       HAVING count(DISTINCT t.term)=?`)
-      .bind(principal.clientId,v.seq,bundle.source.url,bundle.topicKey,v.seq,
+      .bind(principal.clientId,v.seq,bundle.source.url,v.seq,
         JSON.stringify(terms(bundle.probe,32)),terms(bundle.probe,32).length).first();
     if(!expected) failed.push('reviewed-public-bundle');
   }
@@ -582,44 +587,57 @@ export async function resolveGap(db:Db,principal:KnowledgePrincipal,input:{gapId
 }
 
 
-/** Idempotent publication of a fixed, already reviewed source, after a same-origin admin action.
- * No notebook text or identifier enters the bundle; stage and activation retain native audit/rollback.
- */
+const publicBundlesRetryLimit=5;
+
+/** Idempotent publication of a fixed, already reviewed source, after an explicit
+ * owner-only action. No notebook data enters the bundle or its audit. */
 export async function publishPublicBundle(db:Db,id:PublicBundleId,actorId:string) {
   const bundle=publicBundles[id], principal={clientId:bundlePrincipal(id)};
   const found=async()=>await db.prepare(`${lineageSql("status='active'")} SELECT s.id,s.added_seq AS seq
     FROM knowledge_sources s WHERE s.created_by=? AND s.url=? AND ${visibleSource}`)
     .bind(principal.clientId,bundle.source.url).first<{id:string;seq:number}>();
-  const current=await found();
-  if(current)return {status:'already-active' as const,seq:current.seq};
+  const reason=`Gói nguồn công khai ${id} · quản trị ${actorId}`;
+  // Close only this pack's draft if its exact parent is no longer active.
+  // Leave the stale rows for audit; a fresh draft gets a fresh idempotency key.
+  const closeStale=async()=>await db.prepare(`UPDATE knowledge_versions SET status='failed',
+    check_report='{"reason":"parent-changed"}' WHERE status='staged' AND created_by=?
+    AND parent_seq IS NOT (SELECT seq FROM knowledge_versions WHERE status='active')`)
+    .bind(principal.clientId).run();
   await expire(db);
-  const draftId=crypto.randomUUID(), reason=`Gói nguồn công khai ${id} · quản trị ${actorId}`;
-  await db.prepare(`${lineageSql("status='active'")}
-    INSERT OR IGNORE INTO knowledge_versions(id,status,parent_seq,created_by,reason,created_at)
-    SELECT ?,'staged',(SELECT seq FROM knowledge_versions WHERE status='active'),?,?,?
-    WHERE NOT EXISTS(SELECT 1 FROM knowledge_sources s WHERE s.created_by=? AND s.url=? AND ${visibleSource})`)
-    .bind(draftId,principal.clientId,reason,new Date().toISOString(),principal.clientId,bundle.source.url).run();
-  const draft=await db.prepare("SELECT * FROM knowledge_versions WHERE status='staged' AND created_by=?")
-    .bind(principal.clientId).first<Version>();
-  if(!draft) {
-    const complete=await found();
-    if(complete)return {status:'already-active' as const,seq:complete.seq};
-    throw conflict('Chưa tạo được bản nguồn.');
+  for(let attempt=0;attempt<publicBundlesRetryLimit;attempt++){
+    const current=await found();
+    if(current)return {status:'already-active' as const,seq:current.seq};
+    await closeStale();
+    await db.prepare(`${lineageSql("status='active'")}
+      INSERT OR IGNORE INTO knowledge_versions(id,status,parent_seq,created_by,reason,created_at)
+      SELECT ?,'staged',(SELECT seq FROM knowledge_versions WHERE status='active'),?,?,?
+      WHERE NOT EXISTS(SELECT 1 FROM knowledge_sources s WHERE s.created_by=? AND s.url=? AND ${visibleSource})`)
+      .bind(crypto.randomUUID(),principal.clientId,reason,new Date().toISOString(),principal.clientId,bundle.source.url).run();
+    const draft=await db.prepare("SELECT * FROM knowledge_versions WHERE status='staged' AND created_by=?")
+      .bind(principal.clientId).first<Version>();
+    if(!draft) {
+      const complete=await found();
+      if(complete)return {status:'already-active' as const,seq:complete.seq};
+      throw conflict('Chưa tạo được bản nguồn.');
+    }
+    try {
+      await upsertSource(db,principal,{versionId:draft.id,clientChangeId:'public-bundle-'+draft.id,
+        source:bundle.source,notes:bundle.notes,links:[{topicKey:bundle.topicKey}]});
+      return await activate(db,principal,draft.id);
+    } catch(error) {
+      const complete=await found();
+      if(complete)return {status:'already-active' as const,seq:complete.seq};
+      if(!(error instanceof ApiError)||error.status!==409)throw error;
+      const [live, held]=await Promise.all([active(db),version(db,draft.id)]);
+      const alreadyClosed=held?.status==='failed' && held.check_report==='{"reason":"parent-changed"}';
+      if(!alreadyClosed && ((live?.seq??null)===draft.parent_seq || held?.status!=='staged'))throw error;
+      await closeStale();
+    }
   }
-  try {
-    await upsertSource(db,principal,{versionId:draft.id,clientChangeId:'public-bundle-'+draft.id,
-      source:bundle.source,notes:bundle.notes,links:[{topicKey:bundle.topicKey}]});
-    return await activate(db,principal,draft.id);
-  } catch(error) {
-    // Another admin may have finished the identical draft. Re-read before
-    // reporting failure; version/active guards still protect concurrent bundles.
-    const complete=await found();
-    if(complete)return {status:'already-active' as const,seq:complete.seq};
-    throw error;
-  }
+  throw conflict('Phiên bản tri thức vừa thay đổi nhiều lần. Thử lại.');
 }
 
-export type NotebookKnowledgeCoverage = 'owned-source' | 'shared-source' | 'needs-owned-source' | 'needs-topic' | 'needs-public-source';
+export type NotebookKnowledgeCoverage = 'owned-source' | 'shared-topic-linked' | 'public-sources-paused' | 'needs-owner-approval' | 'needs-owned-source' | 'needs-topic' | 'needs-public-source';
 function sourceExists(scope:string) {
   return `EXISTS(SELECT 1 FROM knowledge_links l JOIN knowledge_notes n ON n.id=l.note_id
     JOIN knowledge_sources s ON s.id=n.source_id
@@ -630,7 +648,10 @@ const coverageSql = `CASE
   WHEN subject.sensitivity IS NOT 'normal' OR subject.source_scope='notebook' OR subject.source_scope_review_pending=1
     OR NOT EXISTS(SELECT 1 FROM learner_settings cfg WHERE cfg.user_id=subject.learner_id AND cfg.role='adult')
     OR EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=subject.learner_id) THEN 'needs-owned-source'
-  WHEN ${sourceExists("l.subject_id IS NULL AND l.topic_key=subject.topic_key AND "+allowedBundleLink('subject','s'))} THEN 'shared-source'
+  WHEN ${sourceExists("l.subject_id IS NULL AND l.topic_key=subject.topic_key AND s.created_by NOT LIKE 'reviewed-public:%'")} THEN 'shared-topic-linked'
+  WHEN NOT EXISTS(SELECT 1 FROM reviewed_public_source_grants WHERE learner_id=subject.learner_id AND approved=1) THEN 'needs-owner-approval'
+  WHEN EXISTS(SELECT 1 FROM reviewed_public_source_control WHERE id=1 AND paused=1) THEN 'public-sources-paused'
+  WHEN ${sourceExists(`l.subject_id IS NULL AND ${topicMatch('subject','l','s')} AND ${allowedBundleLink('subject','s')}`)} THEN 'shared-topic-linked'
   WHEN subject.topic_key IS NULL OR subject.topic_key LIKE 'custom:%' THEN 'needs-topic'
   ELSE 'needs-public-source' END`;
 // For the activity sheet: no titles, source text, identifiers, or cross-profile status.

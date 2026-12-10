@@ -52,3 +52,8 @@ export const bundleForPrincipal = (id: string) => publicBundleIds.find(key => bu
 
 /** New reviewed catalog supplements require an explicit choice and adult, unguarded, active ownership. */
 export const publicBundleAllowedSql = (s: string) => `EXISTS(SELECT 1 FROM reviewed_public_source_subjects WHERE id=${s}.id)`;
+
+/** Both link targets are NULL on disk: Workers predating this catalog cannot
+ * discover managed sources through any ordinary notebook or topic link. */
+export const publicBundleTopicSql = (source:string) => `CASE ${source}.created_by ${publicBundleIds.map(id=>
+  `WHEN '${bundlePrincipal(id)}' THEN '${publicBundles[id].topicKey}'`).join(' ')} END`;
