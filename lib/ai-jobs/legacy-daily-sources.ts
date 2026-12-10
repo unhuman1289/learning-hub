@@ -1,7 +1,7 @@
 import { berlinDay } from '../daily-policy.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { Job } from './context/common.ts';
-import { goalWriterBookPredicate } from './goal-policy.ts';
+import { goalDailyWriterPredicate } from './goal-policy.ts';
 import { dailyJobCap, scheduledDailyCandidateSql, scheduledPlanSql, scheduledSubjectPredicate, type QueueBindings } from './queue.ts';
 
 export class LegacyDailySourceSplit extends Error {}
@@ -24,7 +24,7 @@ export async function splitLegacyDaily(db: EvidenceDb, bindings: QueueBindings, 
   const stamp = now.toISOString();
   const cap = dailyJobCap(bindings);
   const eligible = scheduledSubjectPredicate(bindings,day);
-  const writer = goalWriterBookPredicate(bindings,day);
+  const writer = goalDailyWriterPredicate(bindings,day);
   const ctes = `WITH cfg AS (
     SELECT ? AS parent_id,? AS day,? AS stamp,? AS pilot,? AS lease_hash,? AS cap
   ), parent AS (

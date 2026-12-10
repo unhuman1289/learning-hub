@@ -25,6 +25,7 @@ declare namespace Cloudflare {
     HOUSEHOLD_LIMITER?: RateLimit;
     OPENAI_ENABLED?: string;
     GOAL_ASSIGNMENT_WRITER?: string;
+    GOAL_ASSIGNMENT_DAILY_FROM_DAY?: string;
     ASSETS?: Fetcher;
     DB?: D1Database;
     BUCKET?: R2Bucket;

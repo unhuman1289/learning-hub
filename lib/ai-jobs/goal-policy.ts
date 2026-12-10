@@ -3,7 +3,19 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 import { activeDailySubjectSql, wholeLessonSubmissionSql } from './daily-eligibility.ts';
 import { journeyUnfinished } from './language-eligibility.ts';
 
-export type GoalWriterBindings = { GOAL_ASSIGNMENT_WRITER?: string };
+export type GoalWriterBindings = {
+  GOAL_ASSIGNMENT_WRITER?: string;
+  GOAL_ASSIGNMENT_DAILY_FROM_DAY?: string;
+};
+
+/** An intentional all-notebook setting only for the existing Berlin daily slot. */
+export function goalDailyRolloutActive(bindings: GoalWriterBindings, day: string) {
+  const start = bindings.GOAL_ASSIGNMENT_DAILY_FROM_DAY;
+  if (!start || !/^\d{4}-\d{2}-\d{2}$/.test(start) || day < start) return false;
+  const parsed = new Date(start + 'T00:00:00Z');
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === start;
+}
+
 
 type GoalWriterBook = { learnerId: string; subjectId: string };
 type GoalWriterScope = { learnerIds: string[] } | { books: GoalWriterBook[] };
@@ -52,6 +64,18 @@ export function goalWriterBookPredicate(bindings: GoalWriterBindings, day: strin
   if ('learnerIds' in scope && scope.learnerIds.length)
     return { sql: 's.learner_id IN (SELECT value FROM json_each(?))', bindings: [JSON.stringify(scope.learnerIds)] };
   return { sql: '0', bindings: [] };
+}
+
+/** Called only by the scheduler, which separately checks active profile/book and legacy opt-in. */
+export function goalDailyWriterPredicate(bindings: GoalWriterBindings, day: string) {
+  return goalDailyRolloutActive(bindings, day) ? {sql:'1',bindings:[]} : goalWriterBookPredicate(bindings, day);
+}
+
+/** Manual requests for the same daily slot follow its writer, not the extra-lesson writer. */
+export async function goalWriterForOwnedDailyBook(db: EvidenceDb, bindings: GoalWriterBindings, day: string, learner: string, subject: string) {
+  if (goalWriterForBook(bindings, day, learner, subject)) return true;
+  return goalDailyRolloutActive(bindings, day) && !!await db.prepare(`SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
+    WHERE s.learner_id=? AND s.id=? AND ${activeDailySubjectSql}`).bind(learner,subject).first();
 }
 
 // A reader from a v1 lane or v2 journey is checked with its generation's policy.

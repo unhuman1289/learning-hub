@@ -6,7 +6,7 @@ import { ApiError } from '../api-error.ts';
 import { activeDailySubjectSql, dailyGeneralSubjectEligibleSql, dailySubjectEligibleSql, primaryBlocksDailySql, wholeLessonSubmissionSql } from './daily-eligibility.ts';
 import { languageLaneEligibleSql, languageRequestSubjectSql, skillSplitKeySuffix } from './language-eligibility.ts';
 import { usesAdaptivePlan } from '../subjects/sql.ts';
-import { goalDailyEligibilitySql, goalWriterBookPredicate, goalWriterForBook, type GoalWriterBindings } from './goal-policy.ts';
+import { goalDailyEligibilitySql, goalDailyRolloutActive, goalDailyWriterPredicate, goalWriterForBook, type GoalWriterBindings } from './goal-policy.ts';
 
 const initialSubjectEligibleSql = `s.status='setup' AND s.legacy_track IS NULL AND s.system_kind IS NULL AND u.status='active'
   AND NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.subject_id=s.id AND l.user_id=s.learner_id AND l.slot='primary')`;
@@ -74,10 +74,12 @@ export async function enqueue(
   const day = input.learningDay ?? berlinDay(now), stamp = now.toISOString();
   const subject = input.subjectId && input.kind === 'plan'
     ? await db.prepare('SELECT * FROM subjects WHERE id=? AND learner_id=?')
-      .bind(input.subjectId, input.learnerId).first<{ id: string; legacy_track: string | null; learning_purpose: string | null; opening_protocol?: number }>()
+      .bind(input.subjectId, input.learnerId).first<{ id: string; legacy_track: string | null; ai_enabled: number; status: string; system_kind: string | null; learning_purpose: string | null; opening_protocol?: number }>()
     : null;
+  const scopedDaily = !!subject && input.purpose === 'daily' && goalDailyRolloutActive(bindings, day) &&
+    subject.status === 'active' && subject.system_kind !== 'explore' && (subject.legacy_track === null || subject.ai_enabled === 1);
   const goalAssignment = !!subject && (input.purpose === 'initial' ? subject.opening_protocol === 1 :
-    goalWriterForBook(bindings,day,input.learnerId,subject.id));
+    scopedDaily || goalWriterForBook(bindings,day,input.learnerId,subject.id));
   const goalDaily = goalAssignment && input.purpose === 'daily';
   const goalOpening = goalAssignment && input.purpose === 'initial';
   const adaptive = input.kind === 'assess'
@@ -108,8 +110,12 @@ export async function enqueue(
     .first<{id:string;status:string;trigger:string;kind:string;purpose:string;priority:number}>();
   const existing = await findJob();
   if (existing) return { ...existing, created: false };
+  // A Goal daily job changes its daily writer identity only. It must not
+  // pause independent extras; opening or earlier Goal extras still fence their
+  // own protocol on rollback.
   if (!goalAssignment && subject && (subject.opening_protocol === 1 || (input.purpose !== 'initial' &&
-    await db.prepare('SELECT 1 FROM ai_jobs WHERE learner_id=? AND subject_id=? AND assignment_protocol=1 LIMIT 1').bind(input.learnerId,subject.id).first())))
+    await db.prepare(`SELECT 1 FROM ai_jobs WHERE learner_id=? AND subject_id=? AND assignment_protocol=1
+      ${input.purpose === 'request' ? "AND purpose IN ('initial','request')" : ''} LIMIT 1`).bind(input.learnerId,subject.id).first())))
     return { id:null,status:'unchanged',trigger:'scheduled',created:false };
   if (input.explicitLanguageRequest && !languagePlan && !goalDaily)
     throw new ApiError(409,'Sổ không còn đủ điều kiện soạn bài theo kỹ năng.');
@@ -308,10 +314,14 @@ export async function recoverInitialPlans(db: EvidenceDb, bindings: QueueBinding
 
 export function scheduledSubjectPredicate(bindings: QueueBindings, day: string) {
   const pilot = bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '';
-  const writer = goalWriterBookPredicate(bindings,day);
+  const writer = goalDailyWriterPredicate(bindings,day);
   const legacy = `s.opening_protocol=0 AND NOT EXISTS(SELECT 1 FROM ai_jobs a WHERE a.learner_id=s.learner_id AND a.subject_id=s.id AND a.assignment_protocol=1)
     AND (${dailySubjectEligibleSql})`;
-  if (!writer.bindings.length) return {sql:legacy,bindings:[pilot,day,cutoffFor(day)]};
+  if (writer.sql === '0') return {sql:legacy,bindings:[pilot,day,cutoffFor(day)]};
+  if (writer.sql === '1') return {
+    sql:`EXISTS(SELECT 1 FROM (SELECT ? AS day,? AS cutoff,? AS pilot) cfg WHERE ${goalDailyEligibilitySql('cfg.day','cfg.cutoff','cfg.pilot')})`,
+    bindings:[day,cutoffFor(day),pilot],
+  };
   return {sql:`CASE WHEN ${writer.sql} THEN EXISTS(
     SELECT 1 FROM (SELECT ? AS day,? AS cutoff,? AS pilot) cfg WHERE ${goalDailyEligibilitySql('cfg.day','cfg.cutoff','cfg.pilot')})
     ELSE (${legacy}) END`,bindings:[...writer.bindings,day,cutoffFor(day),pilot,pilot,day,cutoffFor(day)]};
@@ -319,7 +329,7 @@ export function scheduledSubjectPredicate(bindings: QueueBindings, day: string) 
 
 export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: Date, onlySubjects?: readonly string[], onlyMissing=false) {
   const day = berlinDay(now);
-  const writer = goalWriterBookPredicate(bindings,day);
+  const writer = goalDailyWriterPredicate(bindings,day);
   const eligible = scheduledSubjectPredicate(bindings,day);
   // One plan job per notebook keeps each lease, context and apply within the Free CPU and D1 query budget.
   const { results = [] } = await db
