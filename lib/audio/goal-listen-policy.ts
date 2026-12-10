@@ -88,12 +88,9 @@ const bookPins = z.object({
   }).strict()).min(1).max(2),
 }).strict();
 
-/** Exact server-held exception to the intent grammar, never authority to bypass any eligibility gate. */
-export function resolveGoalListenLocale(config: string | undefined, current: {
-  learnerId: string; subjectId: string; goal: string; revision: number; goalHash: string;
-}): GoalListenLocale | null {
-  const strict = goalListenLocale(current.goal);
-  if (config === undefined) return strict;
+/** Shared exact legacy config parser; undefined means omitted, null means rejected. */
+export function parseGoalListenBookPins(config: string | undefined) {
+  if (config === undefined) return undefined;
   if (config.length > 1024) return null;
   let decoded: unknown;
   try { decoded = JSON.parse(config); } catch { return null; }
@@ -102,7 +99,17 @@ export function resolveGoalListenLocale(config: string | undefined, current: {
   // but reject duplicate JSON keys/escapes that JSON.parse would otherwise collapse.
   if (!parsed.success || config.replace(/[ \t\r\n]+/g, '') !== JSON.stringify(decoded) ||
       new Set(parsed.data.books.map(book => book.subjectId)).size !== parsed.data.books.length) return null;
-  const book = parsed.data.books.find(book => book.subjectId === current.subjectId);
+  return parsed.data.books;
+}
+
+/** Exact server-held exception to the intent grammar, never authority to bypass any eligibility gate. */
+export function resolveGoalListenLocale(config: string | undefined, current: {
+  learnerId: string; subjectId: string; goal: string; revision: number; goalHash: string;
+}): GoalListenLocale | null {
+  const strict = goalListenLocale(current.goal);
+  const books = parseGoalListenBookPins(config);
+  if (books === null) return null;
+  const book = books?.find(book => book.subjectId === current.subjectId);
   if (!book) return strict;
 
   // A stale/revoked pin must not silently fall back to grammar for that book.

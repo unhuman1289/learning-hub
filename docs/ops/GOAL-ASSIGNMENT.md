@@ -56,7 +56,7 @@ Triển khai cùng bản đọc/ghi tương thích trước mốc 00:00 Berlin. 
 
 ## Theo lịch: quyền Nghe không đổi sau một lần cập nhật tiến độ
 
-`OPENAI_GOAL_LISTEN_DAILY_PINS` là quyền riêng chỉ cho lượt tự giao chính theo lịch, mặc định tắt. Sau khi áp dụng migration `0055_goal_listening_authority.sql` ở đúng D1 và phát hành bản code tương thích, quản trị viên có thể cấp chính xác tối đa hai sổ đã duyệt, ví dụ minh họa:
+`OPENAI_GOAL_LISTEN_DAILY_PINS` là quyền riêng chỉ cho lượt tự giao chính theo lịch, mặc định tắt. Sau khi áp dụng migration `0055_goal_listening_authority.sql` ở đúng D1 và phát hành bản code tương thích, quản trị viên có thể cấp chính xác tối đa hai sổ đã duyệt, tính gộp với danh sách ngoại lệ cũ (một sổ có ở cả hai danh sách vẫn chỉ tính một), ví dụ minh họa:
 
 ```json
 {"version":1,"books":[{"learnerId":"synthetic-adult","subjectId":"synthetic-book","locale":"de-DE","goalHash":"d66c0436251b3099ec2e196ee6796ff59f9d1745eb34fdcc73814089fa5c9daaa","basis":{"epoch":0,"skillId":"sk_fixtureskill","skillKey":"listen-a2","skillUpdatedAt":"2026-12-10T00:00:00.000Z"}}]}

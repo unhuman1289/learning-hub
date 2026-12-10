@@ -17,7 +17,6 @@ export type GoalListenBindings = GoalListenAssetBindings & FixedGoalListenBindin
   OPENAI_API_KEY?: string;
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
-  OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
 };
 
 type SubjectFacts = {
@@ -238,7 +237,7 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
 export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalListenBindings) {
   if (!proof) return { sql: '1=1', bindings: [] };
   const { witness, fixedSkill } = proof;
-  const daily=dailyListeningPin(env?.OPENAI_GOAL_LISTEN_DAILY_PINS,job);
+  const daily=dailyListeningPin(env?.OPENAI_GOAL_LISTEN_DAILY_PINS,job,env?.OPENAI_GOAL_LISTEN_BOOK_PINS);
   const scopeCurrent=daily===undefined && !proof.daily ? resolveGoalListenLocale(env?.OPENAI_GOAL_LISTEN_BOOK_PINS, {
       learnerId:job.learner_id,subjectId:job.subject_id ?? '',goal:proof.goal,revision:proof.revision,goalHash:proof.goalHash,
     })===proof.reference.locale : daily && daily.goalHash===proof.goalHash && daily.locale===proof.reference.locale &&

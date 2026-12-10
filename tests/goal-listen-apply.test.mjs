@@ -906,3 +906,37 @@ test('moving an existing guardian on and off the learner never restores a durabl
   assert.equal(await issue(),undefined);
   assert.equal(reads.length,before);
 });
+
+test('daily overrides share the legacy two-book exception limit at issue and save', async t=>{
+  const {db,id,lease,env,issue,reads}=await fixture(t,{mixed:true,durable:true});
+  const base=JSON.parse(env.OPENAI_GOAL_LISTEN_BOOK_PINS);
+  const [book]=base.books;
+  const second={...book,subjectId:'sub_secondfixture'};
+  const third={...book,subjectId:'sub_thirdfixture'};
+  const config=(...books)=>JSON.stringify({version:1,books});
+  // A duplicated registration for the same book consumes only one slot.
+  env.OPENAI_GOAL_LISTEN_BOOK_PINS=config(book,second);
+  const {apply,body}=await lease();
+  const job=await readJob(db,id);
+  const {proof}=await readGoalListenProof(db,job,body,env);
+  assert.ok(proof);
+  const overflow={...env,OPENAI_GOAL_LISTEN_BOOK_PINS:config(second,third)};
+  const baselineReads=reads.length;
+  assert.equal(await issue(overflow),undefined);
+  assert.equal(await goalListenGuardCurrent(db,job,goalListenGuard(job,proof,overflow)),false);
+  assert422(await apply(body,true,overflow),'goal_audio_missing');
+  assert.equal(reads.length,baselineReads);
+  assert.equal((await apply(body,false)).status,200);
+
+  const request = await fixture(t,{purpose:'request',mixed:true,durable:true});
+  const daily=JSON.parse(request.env.OPENAI_GOAL_LISTEN_DAILY_PINS).books[0];
+  request.env.OPENAI_GOAL_LISTEN_DAILY_PINS=config({...daily,subjectId:third.subjectId});
+  request.env.OPENAI_GOAL_LISTEN_BOOK_PINS=config(book,second);
+  // Legacy requests deliberately remain outside the dedicated daily resolver.
+  assert.ok(await request.issue());
+
+  const strict = await fixture(t);
+  strict.env.OPENAI_GOAL_LISTEN_BOOK_PINS=config(second,third);
+  strict.env.OPENAI_GOAL_LISTEN_DAILY_PINS=config({...daily,subjectId:'sub_other_nonbound'});
+  assert.ok(await strict.issue(),'strict non-pinned books are not mixed-goal exceptions');
+});
