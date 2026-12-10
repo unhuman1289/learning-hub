@@ -3,7 +3,7 @@ import type {EvidenceDb} from '../evidence/submit.ts';
 import {berlinDay} from '../daily-policy.ts';
 import {readSkillSplitTarget,skillSplitKeySuffix} from './language-eligibility.ts';
 import {enqueue,type QueueBindings} from './queue.ts';
-import {goalWriterCohort} from './goal-policy.ts';
+import {goalWriterForBook} from './goal-policy.ts';
 export const manualRequestId=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function readManualPlan(db:EvidenceDb,learnerId:string,requestId:string){
  if(!manualRequestId.test(requestId))throw new ApiError(400,'Mã lượt không hợp lệ.');
@@ -24,7 +24,7 @@ export async function createManualPlan(db:EvidenceDb,bindings:QueueBindings,lear
  }
  let skillSplitPrimary:string|undefined;
  const day=berlinDay(now);
- const goalWriter=goalWriterCohort(bindings,day).includes(learnerId);
+ const goalWriter=goalWriterForBook(bindings,day,learnerId,selected);
  const goalSlot=splitSkills && !goalWriter && await db.prepare(`SELECT 1 FROM ai_jobs WHERE learner_id=? AND subject_id=?
    AND learning_day=? AND kind='plan' AND purpose='daily' AND trigger='scheduled' AND assignment_protocol=1`).bind(learnerId,selected,day).first();
  const newWriter=goalWriter || goalSlot;

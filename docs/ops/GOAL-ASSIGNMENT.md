@@ -18,7 +18,9 @@ Job mới dùng chung gói bài, bản nháp, lượt nộp và điểm hiện c
 
 ## Bật giao bài theo mục tiêu
 
-Sau khi qua duyệt độc lập, kiểm tra staging và có phê duyệt phát hành, đặt `GOAL_ASSIGNMENT_WRITER` với `fromDay` theo Berlin và `learnerIds` rõ ràng. Cấu hình áp dụng cho tất cả sổ đủ điều kiện của hồ sơ, không chỉ một sổ. Thử từ đầu đến cuối trên hồ sơ thử riêng: một sổ được chọn, một hồ sơ ngoài danh sách vẫn nhận bài cũ. Không bật cho hồ sơ thật nếu một trong các sổ cần Nghe mà gói theo mục tiêu chưa có bài Nghe đã xác minh. So sánh ID bài thực sau mốc 00:00 Berlin và trạng thái các sổ khác. Hoàn tất QA trên thiết bị thật và trình duyệt trong Zalo hoặc Messenger trước phát hành.
+Sau khi qua duyệt độc lập và được duyệt phát hành, chọn ngày hiệu lực Berlin và cấu hình đúng các sổ hiện hữu cần chuyển, ví dụ `{"fromDay":"2026-12-11","books":[{"learnerId":"HỒ_SƠ","subjectId":"SỔ"}]}` trong `GOAL_ASSIGNMENT_WRITER`. Dùng ID thật đã đối chiếu quyền sở hữu ở production, không đưa giá trị vào Git. Tối đa 30 sổ, mỗi sổ xuất hiện một lần. Chế độ này không bật sổ mới, sổ khác của cùng hồ sơ, hay Khám phá. Không trộn `books` với `learnerIds`; cấu hình trộn hoặc danh sách sổ lỗi không bật writer. Dạng `learnerIds` cũ vẫn áp dụng cho toàn hồ sơ và sổ mở sau này, không dùng cho phát hành giới hạn.
+
+Với sổ cần Nghe, hoàn tất cấu hình và xác minh gói âm thanh trước khi bật đúng ID sổ. Sau mốc 00:00 Berlin, đối chiếu sổ được chọn, ID bài đã lưu, mục Nghe và hai tham chiếu âm thanh nếu yêu cầu có Nghe. Kiểm tra một sổ ngoài danh sách vẫn dùng luồng cũ; không suy ra giao bài từ báo chạy cron.
 
 Job theo mục tiêu chỉ soạn bằng văn bản. Không bật thêm sổ vào danh sách TTS. Bằng chứng đọc hoặc viết mới yêu cầu mục tiêu luyện ngôn ngữ rõ ràng, tiêu chí chấm khớp kỹ năng và ngữ liệu mở hợp lệ khi đọc. Bài chuyên môn làm bằng tiếng Đức dùng tiêu chí chuyên môn. Dạng chưa từng được giao vẫn được xét theo thứ tự ưu tiên nếu phù hợp mục tiêu và có đủ ngữ liệu.
 

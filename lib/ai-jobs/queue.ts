@@ -6,7 +6,7 @@ import { ApiError } from '../api-error.ts';
 import { activeDailySubjectSql, dailyGeneralSubjectEligibleSql, dailySubjectEligibleSql, primaryBlocksDailySql, wholeLessonSubmissionSql } from './daily-eligibility.ts';
 import { languageLaneEligibleSql, languageRequestSubjectSql, skillSplitKeySuffix } from './language-eligibility.ts';
 import { usesAdaptivePlan } from '../subjects/sql.ts';
-import { goalDailyEligibilitySql, goalWriterCohort, type GoalWriterBindings } from './goal-policy.ts';
+import { goalDailyEligibilitySql, goalWriterBookPredicate, goalWriterForBook, type GoalWriterBindings } from './goal-policy.ts';
 
 const initialSubjectEligibleSql = `s.status='setup' AND s.legacy_track IS NULL AND s.system_kind IS NULL AND u.status='active'
   AND NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.subject_id=s.id AND l.user_id=s.learner_id AND l.slot='primary')`;
@@ -77,7 +77,7 @@ export async function enqueue(
       .bind(input.subjectId, input.learnerId).first<{ id: string; legacy_track: string | null; learning_purpose: string | null; opening_protocol?: number }>()
     : null;
   const goalAssignment = !!subject && (input.purpose === 'initial' ? subject.opening_protocol === 1 :
-    goalWriterCohort(bindings,day).includes(input.learnerId));
+    goalWriterForBook(bindings,day,input.learnerId,subject.id));
   const goalDaily = goalAssignment && input.purpose === 'daily';
   const goalOpening = goalAssignment && input.purpose === 'initial';
   const adaptive = input.kind === 'assess'
@@ -308,18 +308,18 @@ export async function recoverInitialPlans(db: EvidenceDb, bindings: QueueBinding
 
 export function scheduledSubjectPredicate(bindings: QueueBindings, day: string) {
   const pilot = bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '';
-  const cohort = goalWriterCohort(bindings,day);
+  const writer = goalWriterBookPredicate(bindings,day);
   const legacy = `s.opening_protocol=0 AND NOT EXISTS(SELECT 1 FROM ai_jobs a WHERE a.learner_id=s.learner_id AND a.subject_id=s.id AND a.assignment_protocol=1)
     AND (${dailySubjectEligibleSql})`;
-  if (!cohort.length) return {sql:legacy,bindings:[pilot,day,cutoffFor(day)]};
-  return {sql:`CASE WHEN s.learner_id IN (SELECT value FROM json_each(?)) THEN EXISTS(
+  if (!writer.bindings.length) return {sql:legacy,bindings:[pilot,day,cutoffFor(day)]};
+  return {sql:`CASE WHEN ${writer.sql} THEN EXISTS(
     SELECT 1 FROM (SELECT ? AS day,? AS cutoff,? AS pilot) cfg WHERE ${goalDailyEligibilitySql('cfg.day','cfg.cutoff','cfg.pilot')})
-    ELSE (${legacy}) END`,bindings:[JSON.stringify(cohort),day,cutoffFor(day),pilot,pilot,day,cutoffFor(day)]};
+    ELSE (${legacy}) END`,bindings:[...writer.bindings,day,cutoffFor(day),pilot,pilot,day,cutoffFor(day)]};
 }
 
 export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: Date, onlySubjects?: readonly string[], onlyMissing=false) {
   const day = berlinDay(now);
-  const cohort = goalWriterCohort(bindings,day);
+  const writer = goalWriterBookPredicate(bindings,day);
   const eligible = scheduledSubjectPredicate(bindings,day);
   // One plan job per notebook keeps each lease, context and apply within the Free CPU and D1 query budget.
   const { results = [] } = await db
@@ -327,10 +327,10 @@ export async function queueDaily(db: EvidenceDb, bindings: QueueBindings, now: D
       `SELECT s.id,s.learner_id,j.id AS prior_id,j.dedupe_key AS prior_key
        FROM subjects s JOIN user u ON u.id=s.learner_id
        LEFT JOIN ai_jobs j ON j.learner_id=s.learner_id AND j.subject_id=s.id AND j.learning_day=? AND ${scheduledPlanSql}
-       WHERE ${eligible.sql} AND ${scheduledDailyCandidateSql('s.learner_id IN (SELECT value FROM json_each(?))')}
+       WHERE ${eligible.sql} AND ${scheduledDailyCandidateSql(writer.sql)}
        ORDER BY s.learner_id,s.weight DESC,s.id`,
     )
-    .bind(day, ...eligible.bindings, JSON.stringify(cohort))
+    .bind(day, ...eligible.bindings, ...writer.bindings)
     .all<{ id: string; learner_id: string; prior_id: string | null; prior_key: string | null }>();
   // One notebook's failure (daily cap, D1 hiccup) must not stop the others.
   let failed = 0;

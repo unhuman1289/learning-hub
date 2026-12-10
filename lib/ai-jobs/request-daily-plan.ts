@@ -4,7 +4,7 @@ import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { dailySubjectEligibleSql } from './daily-eligibility.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { enqueue, type QueueBindings } from './queue.ts';
-import { goalDailyEligible, goalWriterCohort } from './goal-policy.ts';
+import { goalDailyEligible, goalWriterForBook } from './goal-policy.ts';
 import { readGoalDailyPlan } from './goal-receipt.ts';
 import { readLanguageDayPlan } from './language-receipt.ts';
 import { readySpeakingLocale, type SpeakingBindings } from '../speaking/store.ts';
@@ -56,7 +56,7 @@ export async function requestDailyNotebookPlan(db: EvidenceDb, env: QueueBinding
 }
 
 export async function usesGoalDailyRequest(db: EvidenceDb, env: QueueBindings, learner: string, subject: string, day: string) {
-  if (goalWriterCohort(env,day).includes(learner)) return true;
+  if (goalWriterForBook(env,day,learner,subject)) return true;
   return !!await db.prepare(`SELECT 1 FROM subjects s WHERE s.id=? AND s.learner_id=? AND (s.opening_protocol=1
     OR EXISTS(SELECT 1 FROM ai_jobs j WHERE j.subject_id=s.id AND j.learner_id=s.learner_id AND j.assignment_protocol=1))`)
     .bind(subject,learner).first();
@@ -80,7 +80,7 @@ export async function requestGoalDailyPlan(db: EvidenceDb, env: QueueBindings & 
   const existing = await read();
   if (existing || !write) return existing;
   if (owned.status!=='active') throw new ApiError(409,'Sổ chưa sẵn sàng để xin bài.');
-  if (!goalWriterCohort(env,day).includes(learner) || !await aiSubjectEnabled(db,env,subject))
+  if (!goalWriterForBook(env,day,learner,subject) || !await aiSubjectEnabled(db,env,subject))
     throw new ApiError(503,'Tạm thời chưa mở soạn bài.');
   await enqueue(db,env,{kind:'plan',purpose:'daily',learnerId:learner,subjectId:subject,scheduledDaily:null},now);
   const saved = await read();
@@ -89,7 +89,7 @@ export async function requestGoalDailyPlan(db: EvidenceDb, env: QueueBindings & 
 }
 
 export function goalRequestEligible(db:EvidenceDb, env:QueueBindings, learner:string, subject:string, day:string) {
-  return goalWriterCohort(env,day).includes(learner)
+  return goalWriterForBook(env,day,learner,subject)
     ? goalDailyEligible(db,learner,subject,day,env.ADAPTIVE_PILOT_SUBJECT_ID)
     : Promise.resolve(false);
 }

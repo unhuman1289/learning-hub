@@ -5,15 +5,53 @@ import { journeyUnfinished } from './language-eligibility.ts';
 
 export type GoalWriterBindings = { GOAL_ASSIGNMENT_WRITER?: string };
 
-/** The one creation switch holds a Berlin effective day and an explicit learner cohort. */
-export function goalWriterCohort(bindings: GoalWriterBindings, day: string): string[] {
+type GoalWriterBook = { learnerId: string; subjectId: string };
+type GoalWriterScope = { learnerIds: string[] } | { books: GoalWriterBook[] };
+
+const validId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 120;
+
+function goalWriterScope(bindings: GoalWriterBindings, day: string): GoalWriterScope {
+  const off = { learnerIds: [] };
   try {
     const config = JSON.parse(bindings.GOAL_ASSIGNMENT_WRITER ?? 'null');
-    if (!config || !/^\d{4}-\d{2}-\d{2}$/.test(config.fromDay) || day < config.fromDay ||
-        !Array.isArray(config.learnerIds) || config.learnerIds.length > 30 ||
-        !config.learnerIds.every((id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 120)) return [];
-    return config.learnerIds;
-  } catch { return []; }
+    if (!config || typeof config.fromDay !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(config.fromDay) || day < config.fromDay) return off;
+    if (Object.hasOwn(config, 'books')) {
+      // A malformed book configuration must never become a broader cohort.
+      if (Object.keys(config).sort().join(',') !== 'books,fromDay' || !Array.isArray(config.books) || config.books.length > 30 ||
+          !config.books.every((pair: unknown) => pair && typeof pair === 'object' &&
+            Object.keys(pair).sort().join(',') === 'learnerId,subjectId' &&
+            'learnerId' in pair && validId(pair.learnerId) && 'subjectId' in pair && validId(pair.subjectId))) return off;
+      const books = config.books as GoalWriterBook[];
+      return new Set(books.map(pair => pair.subjectId)).size === books.length ? { books } : off;
+    }
+    if (!Array.isArray(config.learnerIds) || config.learnerIds.length > 30 || !config.learnerIds.every(validId)) return off;
+    return { learnerIds: config.learnerIds };
+  } catch { return off; }
+}
+
+/** Only an explicit legacy learner cohort opts in not-yet-created books and Explore. */
+export function goalWriterCohort(bindings: GoalWriterBindings, day: string): string[] {
+  const scope = goalWriterScope(bindings, day);
+  return 'learnerIds' in scope ? scope.learnerIds : [];
+}
+
+export function goalWriterForBook(bindings: GoalWriterBindings, day: string, learnerId: string, subjectId: string): boolean {
+  const scope = goalWriterScope(bindings, day);
+  return 'books' in scope ? scope.books.some(pair => pair.learnerId === learnerId && pair.subjectId === subjectId)
+    : scope.learnerIds.includes(learnerId);
+}
+
+/** Same scope as goalWriterForBook, on an owned subject (alias s) selected by D1. */
+export function goalWriterBookPredicate(bindings: GoalWriterBindings, day: string) {
+  const scope = goalWriterScope(bindings, day);
+  if ('books' in scope && scope.books.length) return {
+    sql: `EXISTS(SELECT 1 FROM json_each(?) pin
+      WHERE json_extract(pin.value,'$.learnerId')=s.learner_id AND json_extract(pin.value,'$.subjectId')=s.id)`,
+    bindings: [JSON.stringify(scope.books)],
+  };
+  if ('learnerIds' in scope && scope.learnerIds.length)
+    return { sql: 's.learner_id IN (SELECT value FROM json_each(?))', bindings: [JSON.stringify(scope.learnerIds)] };
+  return { sql: '0', bindings: [] };
 }
 
 // A reader from a v1 lane or v2 journey is checked with its generation's policy.

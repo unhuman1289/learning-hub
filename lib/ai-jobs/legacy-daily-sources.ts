@@ -1,7 +1,7 @@
 import { berlinDay } from '../daily-policy.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { Job } from './context/common.ts';
-import { goalWriterCohort } from './goal-policy.ts';
+import { goalWriterBookPredicate } from './goal-policy.ts';
 import { dailyJobCap, scheduledDailyCandidateSql, scheduledPlanSql, scheduledSubjectPredicate, type QueueBindings } from './queue.ts';
 
 export class LegacyDailySourceSplit extends Error {}
@@ -24,8 +24,9 @@ export async function splitLegacyDaily(db: EvidenceDb, bindings: QueueBindings, 
   const stamp = now.toISOString();
   const cap = dailyJobCap(bindings);
   const eligible = scheduledSubjectPredicate(bindings,day);
+  const writer = goalWriterBookPredicate(bindings,day);
   const ctes = `WITH cfg AS (
-    SELECT ? AS parent_id,? AS day,? AS stamp,? AS pilot,? AS goal,? AS lease_hash,? AS cap
+    SELECT ? AS parent_id,? AS day,? AS stamp,? AS pilot,? AS lease_hash,? AS cap
   ), parent AS (
     SELECT j.* FROM ai_jobs j,cfg WHERE j.id=cfg.parent_id AND j.kind='plan' AND j.purpose='daily'
       AND j.trigger='scheduled' AND j.subject_id IS NULL AND j.learning_day=cfg.day AND cfg.day=? AND j.expires_at>cfg.stamp
@@ -33,23 +34,22 @@ export async function splitLegacyDaily(db: EvidenceDb, bindings: QueueBindings, 
       AND j.apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=j.id)
       AND NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.origin_job_id=j.id)
   ), targets AS (
-    SELECT s.id,s.learner_id,s.learning_purpose,s.weight,parent.expires_at,parent.created_at,cfg.day,cfg.stamp,cfg.goal,
-      (s.legacy_track IS NULL OR s.id=cfg.pilot) AS adaptive,
-      (cfg.goal=0 AND s.learning_purpose IS 'language') AS language_plan
+    SELECT s.id,s.learner_id,s.learning_purpose,s.weight,parent.expires_at,parent.created_at,cfg.day,cfg.stamp,(${writer.sql}) AS goal,
+      (s.legacy_track IS NULL OR s.id=cfg.pilot) AS adaptive
     FROM parent JOIN subjects s ON s.learner_id=parent.learner_id JOIN user u ON u.id=s.learner_id CROSS JOIN cfg
     WHERE (${eligible.sql}) AND (NOT EXISTS(SELECT 1 FROM daily_cron_runs WHERE learning_day=cfg.day) OR EXISTS(
       SELECT 1 FROM daily_cron_runs run,json_each(run.snapshot) target WHERE run.learning_day=cfg.day
       AND json_extract(target.value,'$.learnerId')=s.learner_id AND json_extract(target.value,'$.subjectId')=s.id
       AND json_extract(target.value,'$.eligible')=1))
   ), awaiting AS (
-    SELECT s.*,j.dedupe_key AS prior_key FROM targets s
+    SELECT s.*,j.dedupe_key AS prior_key,(s.goal=0 AND s.learning_purpose IS 'language') AS language_plan FROM targets s
     LEFT JOIN ai_jobs j ON j.learner_id=s.learner_id AND j.subject_id=s.id AND j.learning_day=s.day AND ${scheduledPlanSql}
     WHERE ${scheduledDailyCandidateSql('s.goal=1')}
   ), capacity AS (
     SELECT max(0,cap-(SELECT count(*) FROM ai_jobs WHERE learning_day=cfg.day)) AS remaining FROM cfg
   )`;
   const values = [job.id,day,stamp,bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '',
-    Number(goalWriterCohort(bindings,day).includes(job.learner_id)),leaseHash,cap,berlinDay(now),...eligible.bindings];
+    leaseHash,cap,berlinDay(now),...writer.bindings,...eligible.bindings];
   const [insert, record] = await db.batch([
     db.prepare(`${ctes} INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,
       dedupe_key,created_at,updated_at,expires_at,adaptive,language_plan,assignment_protocol)
