@@ -15,6 +15,7 @@ import { expireAttachments, recoverSkillsTick, refreshSkills } from "../lib/lear
 import { assessmentMaintenanceCron } from "../lib/learner-model/skill-schedule.mjs";
 import { queueDaily, recoverInitialPlans, recoverFailedPreparedDaily, recoverDailyFromSnapshot } from "../lib/ai-jobs/queue";
 import { recoverAssessmentHandoff } from "../lib/ai-jobs/assessment-recovery";
+import { seedOwnerFirstSpeak } from "../lib/speaking/first-speak";
 import { enqueueCalibration } from '../lib/calibration/jobs';
 import { isBerlinCalibrationTime } from '../lib/calibration-schedule.mjs';
 import { isBerlinKnowledgeWeeklyTime } from '../lib/knowledge/weekly-schedule.mjs';
@@ -125,6 +126,11 @@ export default {
             await reconcileDailyCron(db,actual,env.UPLOADS);
             await sendPendingNightlyAlertDigest(db,env,actual);
           })());
+        // Owner pilot only and default off: after the midnight writer, one first Speak for the exact book.
+        if(!isBerlinPlanTime(scheduledAt) && env.SPEAKING_OWNER_FIRST_SPEAK)
+          ctx.waitUntil(seedOwnerFirstSpeak(db,env,new Date())
+            .then(result=>{ if (result.status==='saved') console.log('Owner first Speak saved.'); })
+            .catch(()=>console.error('Owner first Speak not saved.')));
         if (isBerlinCalibrationTime(scheduledAt))
           ctx.waitUntil(enqueueCalibration(db, env, 'weekly:' + berlinDay(scheduledAt), scheduledAt));
         // Sunday internal Knowledge maintenance: catalog editions only, no outbound calls.

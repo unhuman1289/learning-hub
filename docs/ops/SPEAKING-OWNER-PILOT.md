@@ -12,6 +12,7 @@
   - `POST /api/speaking/owner {action:'verify',code}` đếm lượt thử trước khi so (tối đa 5 lượt mỗi mã), so digest trong thời gian hằng, rồi dùng mã bằng một lệnh ghi có điều kiện; hai yêu cầu song song chỉ mở một permit. Sai, hết hạn, đã dùng, bị thay, khác trình duyệt hoặc khác phiên nhà đều nhận cùng câu trả lời. Mã và địa chỉ không bao giờ có trong response hay log.
   - Khi đúng, server đặt cookie ký `lh_speaking_owner`. Cookie sống 15 phút, có `Path=/api; HttpOnly; SameSite=Strict; Secure` và gắn với hồ sơ, tài khoản, project.
   - D1 giữ đúng một băm permit còn hiệu lực; mỗi cuộc gọi gắn với permit duy nhất. Khóa lại hoặc chuyển hồ sơ thu hồi permit ở server và yêu cầu room kết thúc; đóng thành công vẫn cần bằng chứng từ provider. Mỗi lần nối lại, xem phụ đề hay trả SDP answer đều kiểm lại permit.
+  - `GET /api/speaking/owner` chỉ đọc `{codePending}`: trình duyệt này, trong phiên nhà này, còn mã đã gửi và chưa dùng. Khi Safari trên iPhone tải lại thẻ sau khi mở app Mail, ô nhập mã hiện lại mà không gửi thư mới. Không có mic hay kết nối nào trước khi bấm "Bắt đầu gọi"; ẩn trang khi đang mở hoặc đang gọi vẫn kết thúc cuộc gọi.
   - Cookie bị xóa khi chọn hồ sơ khác (kể cả chọn lại chính hồ sơ này), khi rời hồ sơ, khi bật hoặc tắt "Chế độ quản lý", hoặc khi bấm "Khóa lại".
   - Mỗi yêu cầu gửi hoặc nhập mã còn bị giới hạn bằng `HOUSEHOLD_LIMITER` (khóa `speaking-owner:<account>`). Thiếu limiter ngoài local thì trả 503 trước khi tạo mã.
   - Chọn hồ sơ, rời hồ sơ, bật/tắt "Chế độ quản lý" hoặc "Khóa lại" cũng vô hiệu mã đang chờ của trình duyệt này.
@@ -35,7 +36,9 @@
   - *Trò chuyện theo chủ đề* (`mode:'discussion'`, `assessmentVersion:1`): chủ đề do server chọn (cuối tuần, việc học ngôn ngữ) hoặc do planner đề xuất. Với đề xuất của planner, server chỉ giữ chữ của tiêu đề, tình huống và mục tiêu sau khi qua kiểm tra an toàn hiện có. Vai, tiêu chí và thời lượng luôn là khung server; trình duyệt không gửi chữ nào vào chỉ dẫn của Live.
   - Kiểm tra trò chuyện: một lượt hỏi của bạn gọi chỉ được tính khi provider có âm thanh cho nó và trình duyệt đã phát nó; câu trả lời của người học phải bắt đầu sau câu hỏi (de ≥ 3 từ, zh ≥ 4 chữ Hán). Cần ít nhất 3 lượt như vậy. Hỏi lại kiểu "Wie bitte?" được ghi là có hỗ trợ. Nhận xét nói rõ không chấm ngữ pháp hay phát âm.
   - Bài chỉ hoàn thành sau khi `speaking_calls.status='closed'` và bằng chứng đạt. Kịch bản không có cách chấm thì không có nút "Xong bài". JSON kịch bản cũ không đổi; điểm và bài đã hoàn thành không bị ghi lại.
-- **Tạo bài Nói cho đúng sổ.** Bài được tạo bằng đường planner hiện có (`lib/ai-jobs/apply/language-plan.ts`): job kế hoạch ngôn ngữ hằng ngày hoặc yêu cầu từ sổ, khi kết quả planner có mục `call`. Server chọn kịch bản; planner chỉ quyết định có buổi Nói hay không. ID bài là `stableId('la_', job.id, skill)` và có ràng buộc UNIQUE, nên phát lại cùng kết quả không tạo bài trùng và không đổi job đã xong. Làn Nói chỉ mở khi `readySpeakingLocale` thấy đúng hồ sơ và đúng `SPEAKING_OWNER_SUBJECT_ID`; sổ khác nhận `call_unavailable`, và vào phòng gọi của sổ khác trả 404. Không có lối tạo bài không qua AI và không cần SQL tay.
+- **Tạo bài Nói cho đúng sổ.** Bài được tạo bằng đường planner hiện có (`lib/ai-jobs/apply/language-plan.ts`): job kế hoạch ngôn ngữ hằng ngày hoặc yêu cầu từ sổ, khi kết quả planner có mục `call`. Server chọn kịch bản; planner chỉ quyết định có buổi Nói hay không. ID bài là `stableId('la_', job.id, skill)` và có ràng buộc UNIQUE, nên phát lại cùng kết quả không tạo bài trùng và không đổi job đã xong. Làn Nói chỉ mở khi `readySpeakingLocale` thấy đúng hồ sơ và đúng `SPEAKING_OWNER_SUBJECT_ID`; sổ khác nhận `call_unavailable`, và vào phòng gọi của sổ khác trả 404. Không cần SQL tay.
+  - **Planner không bảo đảm có bài Nói.** Đường planner chỉ chạy cho sổ ngôn ngữ còn dùng job kế hoạch ngôn ngữ (`language_plan=1`). Sổ đã qua writer Goal (`GOAL_ASSIGNMENT_WRITER` có sổ này, `GOAL_ASSIGNMENT_DAILY_FROM_DAY` đang hiệu lực, `subjects.opening_protocol=1`, hoặc sổ đã có job `assignment_protocol=1`) không bao giờ nhận làn Nói từ planner. Với sổ ngôn ngữ cũ, có bài Nói hay không là do OpenAI chọn.
+  - **Bài Nói đầu tiên, tất định** (`lib/speaking/first-speak.ts`, mặc định tắt). Khi `SPEAKING_OWNER_FIRST_SPEAK` bằng đúng `SPEAKING_OWNER_SUBJECT_ID`, nhịp cron 5 phút (ngoài khung 00:00) lưu một bài Nói cho đúng sổ đó, không gọi AI. Bài có job neo bình thường (`kind='plan'`, `purpose='daily'`, `trigger='on_demand'`, `status='succeeded'`; `outcome` ghi ID bài). ID job và ID bài cố định theo hồ sơ và sổ, nên mỗi sổ có tối đa một bài như vậy; chạy lại chỉ đọc bài đã lưu. Kịch bản do server chọn và có cách chấm. Điều kiện kiểm trong cùng lệnh ghi: sổ chưa từng có bài Nói; hôm đó không có job hằng ngày đang `queued`/`leased`, không có job Goal và không có bài chính đơn. Nếu Goal giữ lượt hôm nay thì chỉ ghi khi Goal không đủ điều kiện hôm nay (sau mốc 00:00 điều kiện này không mở lại trong ngày), nên không chiếm chỗ bài chính nào. Với planner ngôn ngữ cũ, các làn độc lập: bài Nói chỉ làm làn Nói thành `assigned_today`. Bài Nói chưa xong không chặn bài chính của ngày sau. Kết quả `day_taken` hoặc `regular_pending` nghĩa là sẽ thử lại ở nhịp sau, nên ngày lưu là **ngày Berlin đầu tiên còn trống chỗ**, không phải một ngày cố định. Nếu Vũ hoàn thành bài chính trước 00:00 mỗi ngày trên sổ Goal thì chưa có ngày trống.
 
 ## Biến cần đặt (Worker secrets, không commit)
 
@@ -44,6 +47,7 @@
 | `SPEAKING_OWNER_PILOT` | `true` | Owner duyệt bật thử. |
 | `SPEAKING_OWNER_PROFILE_ID` | `user.id` của hồ sơ Vũ | Truy vấn D1 chỉ đọc cho thấy hồ sơ đó `active` và hiển thị trong nhà (có trong `HOUSEHOLD_LEGACY_PROFILE_IDS` hoặc là `prf_…`), `learner_settings.role='adult'`, và không có dòng `guardians` nào. |
 | `SPEAKING_OWNER_SUBJECT_ID` | `subjects.id` của sổ tiếng Đức của Vũ | Truy vấn chỉ đọc cho thấy sổ thuộc hồ sơ Vũ, `status='active'`, `learning_purpose='language'`, `target_language` là tiếng Đức. Cuộc gọi, bài Nói và làn Nói của planner chỉ mở cho đúng sổ này. |
+| `SPEAKING_OWNER_FIRST_SPEAK` | đúng giá trị `SPEAKING_OWNER_SUBJECT_ID` (không đặt = tắt) | Chỉ đặt khi truy vấn chỉ đọc cho thấy sổ chưa có dòng `language_assignments` với `skill='speak'`. Giá trị khác ID sổ, kể cả `true`, đều tắt. Xóa secret sau khi đã thấy bài. |
 | `SPEAKING_OWNER_ACCOUNT_ID` | `user.id` của tài khoản Hub có email đã xác minh | Truy vấn chỉ đọc cho thấy tài khoản có `email_verified=1`, `status='active'` và email là hộp thư Vũ dùng. Nếu hồ sơ Vũ chính là tài khoản cũ thì hai ID trùng nhau. Không cần mật khẩu. |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Giữ nguyên binding thư hiện có | Gửi thư thật chưa được kiểm tra; lượt staging đầu tiên phải xác nhận thư tới hộp thư Vũ. |
 | `SPEAKING_OWNER_OPENAI_PROJECT` | `proj_…` | Dashboard OpenAI cho thấy khóa production thuộc project này, có quyền Live và project dùng đúng chế độ lưu giữ. Worker không suy ra project từ key và không ghi key vào dữ liệu. |
@@ -84,14 +88,16 @@ Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
    - Hồ sơ khác thấy "Cuộc gọi đang tạm tắt".
    - Hồ sơ Vũ thấy nút "Gửi mã tới email" và nhận thư.
    - Sau một cuộc gọi, `speaking_calls.status='closed'` và D1 không có bản chép lời.
+   - Nếu đặt `SPEAKING_OWNER_FIRST_SPEAK`: sau nhịp 5 phút đầu tiên còn trống chỗ, log Worker có `Owner first Speak saved.`; truy vấn chỉ đọc thấy đúng một job `dedupe_key LIKE '%:speaking-first:v1'` ở `succeeded` và một dòng `language_assignments` `skill='speak'` có `job_id` đó; bài hiện trong "Bài học hiện có" của sổ. Các bài, job và điểm khác không đổi.
    - Job kế hoạch kế tiếp của sổ tiếng Đức có `outcome` ghi bài Nói (`language_assignments.skill='speak'`) chỉ khi planner chọn buổi Nói; nếu không, sổ vẫn bình thường và chưa có bài Nói. Các bài và điểm cũ không đổi.
 5. **Tắt khẩn cấp:** xóa secret `SPEAKING_OWNER_PILOT` hoặc đặt khác `true`. Route và Durable Object sẽ từ chối tạo phiên Live mới ngay. Cuộc gọi đang mở vẫn đóng được.
 
 ## Kiểm thử local (chỉ dữ liệu và kết nối giả)
 
 ```sh
-node --experimental-strip-types --test tests/speaking-owner.test.mjs
+node --experimental-strip-types --test tests/speaking-owner.test.mjs tests/speaking-owner-code.test.mjs tests/speaking-first-speak.test.mjs
 npm run build && npx playwright test --config playwright.speaking-owner.config.mjs
+npx playwright test --config playwright.speaking-owner-mail.config.mjs   # Safari → Mail → Safari, Worker mới
 ```
 
 Bản e2e chạy Worker thật ở local với fixture `E2E_SPEAKING`:

@@ -136,6 +136,18 @@ export async function verifyOwnerCode(db: Db, env: OwnerCodeBindings, pilot: Own
   return used?.learner_id === pilot.profile ? 'verified' : 'rejected';
 }
 
+/**
+ * Whether this browser, in this household session, has a delivered code that can still be entered. Read-only, so a
+ * Safari tab reloaded after a trip to the mail app shows the code field again instead of asking for a new code.
+ */
+export async function ownerCodePending(db: Db, env: OwnerCodeBindings, pilot: OwnerPilot, request: Request, now = Date.now()) {
+  const binding = await requestBinding(request, env, readCookie(request.headers.get('cookie'), OWNER_CODE_COOKIE));
+  if (!binding) return false;
+  return !!await db.prepare(`SELECT 1 FROM speaking_owner_codes WHERE learner_id=? AND account_id=? AND project_id=?
+      AND binding_hash=? AND state='sent' AND expires_at>? AND attempts<?`)
+    .bind(pilot.profile, pilot.account, pilot.project, binding, now, OWNER_CODE_ATTEMPTS).first();
+}
+
 /** Forgets any code this browser asked for. Only ever removes access. */
 export async function revokeOwnerCode(db: Db, request: Request, env: OwnerCodeBindings) {
   const nonce = readCookie(request.headers.get('cookie'), OWNER_CODE_COOKIE);

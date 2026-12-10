@@ -5,7 +5,7 @@ import { getHubUser } from '../../../../lib/auth/session';
 import { ApiError, apiFailure } from '../../../../lib/api-error';
 import { parseSpeakingRequest, revokeBrowserSpeaking } from '../../../../lib/speaking/http';
 import { clearOwnerStepUp, issueOwnerStepUp, OWNER_STEP_UP_MS, ownerEligible, ownerPilot } from '../../../../lib/speaking/owner';
-import { clearOwnerCode, OWNER_CODE_MS, sendOwnerCode, verifyOwnerCode } from '../../../../lib/speaking/owner-code';
+import { clearOwnerCode, OWNER_CODE_MS, ownerCodePending, sendOwnerCode, verifyOwnerCode } from '../../../../lib/speaking/owner-code';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -56,6 +56,19 @@ export async function POST(request: Request) {
     return Response.json({ steppedUp: true, expiresInSeconds: OWNER_STEP_UP_MS / 1000 }, { headers: reply });
   } catch (error) {
     return apiFailure(error, 'Chưa xác minh được.', headers);
+  }
+}
+
+/** Read-only: whether this browser has a code waiting to be entered. Same 404 for everyone but the owner. */
+export async function GET(request: Request) {
+  try {
+    const db = storage();
+    const user = await getHubUser(db);
+    const pilot = ownerPilot(env);
+    if (!user?.profileMode || !pilot || user.id !== pilot.profile || !await ownerEligible(db, pilot, env)) throw notFound();
+    return Response.json({ codePending: await ownerCodePending(db, env, pilot, request) }, { headers });
+  } catch (error) {
+    return apiFailure(error, 'Chưa đọc được.', headers);
   }
 }
 

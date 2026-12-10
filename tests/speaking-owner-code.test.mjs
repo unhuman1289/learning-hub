@@ -86,6 +86,7 @@ async function browser(profile,house='house-a') {
     send:(extra={})=>call(ownerRoute,'/api/speaking/owner','POST',{action:'send',...extra}),
     verify:code=>call(ownerRoute,'/api/speaking/owner','POST',{action:'verify',code}),
     lock:()=>call(ownerRoute,'/api/speaking/owner','DELETE'),
+    pending:async()=>{const reply=await call(ownerRoute,'/api/speaking/owner','GET');return reply.status===200 ? (await reply.json()).codePending : reply.status;},
     select:id=>call(profilesRoute,'/api/profiles','POST',{action:'select',id}),
   };
 }
@@ -184,6 +185,30 @@ test('another browser, another household session or a profile switch cannot use 
   assert.equal((await me.select(owner)).status,200);
   me.jar.set(OWNER_CODE_COOKIE,nonce);
   assert.equal((await me.verify(code)).status,403);
+});
+
+test('a reloaded tab can see that its own code is still waiting; nothing else can, and it never sends',async t=>{
+  setup(t);
+  const mail=mailbox(t);
+  quietLogs(t);
+  const me=await browser(owner);
+  assert.equal(await me.pending(),false);
+  assert.equal((await me.send()).status,200);
+  assert.equal(mail.sent.length,1);
+  // Back from the mail app, the same tab (or its reload) reads the waiting code without a new e-mail or cookie.
+  for (let i=0;i<3;i++) assert.equal(await me.pending(),true);
+  assert.equal(mail.sent.length,1);
+  const otherDevice=await browser(owner);
+  assert.equal(await otherDevice.pending(),false);
+  const otherSession=await browser(owner,'house-b');
+  otherSession.jar.set(OWNER_CODE_COOKIE,me.jar.get(OWNER_CODE_COOKIE));
+  assert.equal(await otherSession.pending(),false);
+  assert.equal(await (await browser(other)).pending(),404);
+  // Once used, or after five wrong tries, the code is no longer waiting.
+  for (let i=0;i<5;i++) await me.verify(wrongCode(mail.code()));
+  assert.equal(await me.pending(),false);
+  assert.equal((await me.send()).status,429,'the one-minute hold still applies');
+  assert.equal(mail.sent.length,1);
 });
 
 test('attempts per code, send hold and hourly send budget are enforced before any e-mail',async t=>{

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { apiJson } from "./api";
 import { buttonClass } from "./ui";
 
@@ -12,6 +12,15 @@ export function OwnerStepUp({onDone}:{onDone:()=>void}) {
   const [sent,setSent]=useState(false);
   const [busy,setBusy]=useState<"send"|"verify"|null>(null);
   const [error,setError]=useState("");
+  // Returning from the mail app can reload the tab (iOS Safari). A code this browser already asked for stays usable,
+  // so show the field again rather than a fresh "send" that the one-minute hold would refuse.
+  useEffect(()=>{
+    const request=new AbortController();
+    apiJson<{codePending:boolean}>(stepUpUrl,{signal:request.signal})
+      .then(state=>{ if (!request.signal.aborted && state.codePending) setSent(true); })
+      .catch(()=>{});
+    return ()=>request.abort();
+  },[]);
   async function send() {
     if (busy) return;
     setBusy("send");

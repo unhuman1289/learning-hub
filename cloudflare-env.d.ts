@@ -28,6 +28,7 @@ declare namespace Cloudflare {
     SPEAKING_OWNER_PROFILE_ID?: string;
     SPEAKING_OWNER_ACCOUNT_ID?: string;
     SPEAKING_OWNER_SUBJECT_ID?: string;
+    SPEAKING_OWNER_FIRST_SPEAK?: string;
     SPEAKING_OWNER_OPENAI_PROJECT?: string;
     SPEAKING_OWNER_RETENTION?: string;
     SPEAKING_OWNER_PER_DAY?: string;
