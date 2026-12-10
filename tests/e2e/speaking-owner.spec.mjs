@@ -119,3 +119,28 @@ test('everyone else fails closed, and a profile switch or lock ends the owner st
   expect((await briefing()).owner).toEqual({steppedUp:false});
   expect((await start()).status()).toBe(403);
 });
+
+test('household browser cannot reconnect or read captions without the owner permit',async({page,browser,baseURL})=>{
+  const origin={Origin:baseURL};
+  const post=(path,data)=>page.request.post(path,{data,headers:origin});
+  await page.goto('/');
+  expect((await post('/api/profiles',{action:'select',id:'demo-adult'})).status()).toBe(200);
+  expect((await post('/api/speaking/owner',{password:demoPassword})).status()).toBe(200);
+  const started=await post('/api/speaking/calls',{requestId:crypto.randomUUID(),subjectId:ownerBook,
+    assignmentId:null,consentVersion:2,offer,ownerConsent:consent});
+  expect(started.status()).toBe(200);
+  const {id,generation}=await started.json();
+  const path='/api/speaking/calls/'+id;
+  const guest=await browser.newContext({baseURL});
+  try {
+    expect((await guest.request.post('/api/profiles',{headers:origin,data:{action:'select',id:'demo-adult'}})).status()).toBe(200);
+    expect(await (await guest.request.get(path+'?preflight=1&generation='+generation)).json()).toEqual({callAvailable:false});
+    expect((await guest.request.post(path,{headers:origin,data:{action:'reconnect',generation,offer}})).status()).toBe(403);
+    expect((await guest.request.post(path,{headers:origin,data:{action:'captions',generation}})).status()).toBe(403);
+    const copied=(await page.context().cookies()).find(cookie=>cookie.name==='lh_speaking_owner');
+    expect(copied).toBeTruthy();
+    expect((await post('/api/profiles',{action:'select',id:'demo-admin'})).status()).toBe(200);
+    await guest.addCookies([copied]);
+    expect((await guest.request.post(path,{headers:origin,data:{action:'captions',generation}})).status()).toBe(403);
+  } finally {await guest.close();}
+});

@@ -12,6 +12,7 @@ import {
   signValue,
 } from '../../../lib/household';
 import { changeDeclarationContext } from '../../../lib/speaking/self-declaration-context';
+import { revokeBrowserSpeaking } from '../../../lib/speaking/http';
 import { clearOwnerStepUp } from '../../../lib/speaking/owner';
 import { activeProfile, archiveProfile, checkManagePin, createProfile, listProfiles, setManagePin, updateProfileAvatar } from '../../../lib/profiles';
 export const dynamic = 'force-dynamic';
@@ -59,6 +60,7 @@ export async function POST(req: Request) {
     switch (body.action) {
       case 'select': {
         const id = await activeProfile(db, body.id, env.HOUSEHOLD_LEGACY_PROFILE_IDS);
+        await revokeBrowserSpeaking(db,cookies);
         // Switching person always leaves manage mode.
         return reply(
           { current: id },
@@ -69,14 +71,17 @@ export async function POST(req: Request) {
         );
       }
       case 'leave':
+        await revokeBrowserSpeaking(db,cookies);
         return reply({ current: null }, cookie(PROFILE_COOKIE, '', 0, secure),
           cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(null), clearOwnerStepUp(secure));
       case 'manage': {
         if (!(await checkManagePin(db, body.pin))) throw new ApiError(403, 'PIN chưa đúng.');
+        await revokeBrowserSpeaking(db,cookies);
         const until = String(Math.floor(Date.now() / 1000) + MANAGE_HOURS * 3600);
         return reply({ manage: true }, cookie(MANAGE_COOKIE, await signValue(env.PROFILE_COOKIE_SECRET, until), MANAGE_HOURS * 3600, secure), await formCookie(null), clearOwnerStepUp(secure));
       }
       case 'unmanage': {
+        await revokeBrowserSpeaking(db,cookies);
         const current = await profileFromCookie(cookies, env.PROFILE_COOKIE_SECRET);
         return reply({ manage: false }, cookie(MANAGE_COOKIE, '', 0, secure), await formCookie(current), clearOwnerStepUp(secure));
       }

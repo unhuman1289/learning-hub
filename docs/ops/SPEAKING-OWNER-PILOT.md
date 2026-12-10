@@ -8,7 +8,8 @@
 - **Điều kiện người dùng.** Hồ sơ phải đang hiển thị trong nhà, `status='active'`, `learner_settings.role='adult'`, và không có dòng `guardians` nào trỏ tới hồ sơ hoặc tài khoản. Tài khoản Hub `SPEAKING_OWNER_ACCOUNT_ID` phải `active`, đã xác minh email và có mật khẩu (`provider_id='credential'`). Các điều kiện này được đọc lại ở mỗi bước: xem bài, xác minh, bắt đầu, nối lại, và trong Durable Object trước mỗi lần tạo phiên Live.
 - **Xác minh lại bằng cùng tài khoản.** Đây là tài khoản Hub hiện có, cũng là tài khoản dùng để kết nối ChatGPT. Việc này không thêm cách đăng nhập chung.
   - `POST /api/speaking/owner` kiểm tra mật khẩu bằng hasher mặc định của Better Auth và không tạo phiên đăng nhập Better Auth.
-  - Khi đúng, server đặt cookie ký `lh_speaking_owner`. Cookie sống 15 phút, có `Path=/api/speaking; HttpOnly; SameSite=Strict; Secure` và gắn với hồ sơ, tài khoản, project.
+  - Khi đúng, server đặt cookie ký `lh_speaking_owner`. Cookie sống 15 phút, có `Path=/api; HttpOnly; SameSite=Strict; Secure` và gắn với hồ sơ, tài khoản, project.
+  - D1 giữ đúng một băm permit còn hiệu lực; mỗi cuộc gọi gắn với permit duy nhất. Khóa lại hoặc chuyển hồ sơ thu hồi permit ở server và yêu cầu room kết thúc; đóng thành công vẫn cần bằng chứng từ provider. Mỗi lần nối lại, xem phụ đề hay trả SDP answer đều kiểm lại permit.
   - Cookie bị xóa khi chọn hồ sơ khác (kể cả chọn lại chính hồ sơ này), khi rời hồ sơ, khi bật hoặc tắt "Chế độ quản lý", hoặc khi bấm "Khóa lại".
   - Mỗi lần thử bị giới hạn bằng `HOUSEHOLD_LIMITER` (khóa `speaking-owner:<account>`). Thiếu limiter ngoài local thì trả 503.
   - Mọi hồ sơ khác, và mọi deploy chưa cấu hình, đều nhận cùng câu trả lời 404.
@@ -37,7 +38,7 @@
 | `SPEAKING_OWNER_RETENTION` | `openai-standard-30d` | Dashboard cho thấy project dùng lưu giữ mặc định, hoặc chặt hơn. Lời đồng ý dựa trên mức mặc định. **Không** đặt `SPEAKING_ENDPOINT_ZDR_VERIFIED` hay `SPEAKING_PRIVACY_VERIFIED` cho thử nghiệm này. |
 | `SPEAKING_OWNER_PER_DAY` | `1`–`3` | Owner chọn. |
 
-Các binding sau đã có ở production: `OPENAI_ENABLED=true`, `OPENAI_API_KEY`, `HOUSEHOLD_GATE`, `PROFILE_COOKIE_SECRET`, `HOUSEHOLD_LIMITER`, Durable Object `SPEAKING_ROOM`. Bản thử này không có migration.
+Các binding sau đã có ở production: `OPENAI_ENABLED=true`, `OPENAI_API_KEY`, `HOUSEHOLD_GATE`, `PROFILE_COOKIE_SECRET`, `HOUSEHOLD_LIMITER`, Durable Object `SPEAKING_ROOM`. Migration 0058 thêm bảng permit và một cột nullable. Chưa bật thật: còn phải chứng minh key/project, transport và khả năng đóng phiên.
 
 Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
 

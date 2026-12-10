@@ -3,7 +3,7 @@ import { z } from 'zod/v4';
 import { storage } from '../../../../db/storage';
 import { getHubUser } from '../../../../lib/auth/session';
 import { ApiError, apiFailure } from '../../../../lib/api-error';
-import { parseSpeakingRequest } from '../../../../lib/speaking/http';
+import { parseSpeakingRequest, revokeBrowserSpeaking } from '../../../../lib/speaking/http';
 import { clearOwnerStepUp, issueOwnerStepUp, OWNER_STEP_UP_MS, ownerEligible, ownerPilot, verifyOwnerPassword } from '../../../../lib/speaking/owner';
 
 export const dynamic = 'force-dynamic';
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
       await new Promise(resolve => setTimeout(resolve, 800));
       throw new ApiError(403, 'Mật khẩu chưa đúng.');
     }
-    const cookie = await issueOwnerStepUp(env.PROFILE_COOKIE_SECRET, pilot, new URL(request.url).protocol === 'https:');
+    const cookie = await issueOwnerStepUp(db,env.PROFILE_COOKIE_SECRET, pilot, new URL(request.url).protocol === 'https:');
     return Response.json({ steppedUp: true, expiresInSeconds: OWNER_STEP_UP_MS / 1000 },
       { headers: { ...headers, 'Set-Cookie': cookie } });
   } catch (error) {
@@ -42,6 +42,11 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   if (request.headers.get('origin') !== new URL(request.url).origin)
     return Response.json({ error: 'Nguồn yêu cầu không hợp lệ.' }, { status: 403, headers });
-  return Response.json({ steppedUp: false },
-    { headers: { ...headers, 'Set-Cookie': clearOwnerStepUp(new URL(request.url).protocol === 'https:') } });
+  try {
+    await revokeBrowserSpeaking(storage(),request.headers.get('cookie'));
+    return Response.json({ steppedUp: false },
+      { headers: { ...headers, 'Set-Cookie': clearOwnerStepUp(new URL(request.url).protocol === 'https:') } });
+  } catch (error) {
+    return apiFailure(error,'Chưa khóa được quyền mở cuộc gọi.',headers);
+  }
 }

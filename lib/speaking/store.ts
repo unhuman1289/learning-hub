@@ -8,7 +8,7 @@ import { readSpeakingAssignment } from '../lesson-v2/language-assignments.ts';
 import { localeForSpeaking, practiceTopic, speakingConsentVersion, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
 import { speakingDeadlineMs } from './control.ts';
-import { OWNER_RETENTION, OWNER_STEP_UP_CODE, ownerEligible, ownerPilot, ownerSteppedUp, type OwnerBindings } from './owner.ts';
+import { OWNER_RETENTION, OWNER_STEP_UP_CODE, ownerEligible, ownerPilot, ownerPermitHash, ownerPermitActive, type OwnerBindings } from './owner.ts';
 
 export type SpeakingBindings = OwnerBindings & {
   OPENAI_ENABLED?:string; OPENAI_API_KEY?:string; SPEAKING_ENABLED?:string;
@@ -20,12 +20,12 @@ export type SpeakingBindings = OwnerBindings & {
 type Quota = {owner:number;total:number};
 export type StoredCall = {
   id:string; learner_id:string; subject_id:string; assignment_id:string|null; request_id:string; request_hash:string; scenario:string;
-  started_at:number; deadline_at:number; abandoned_at:number|null; consent_version:number; status:'open'|'closed'|'uncertain';
+  owner_permit_hash?:string|null; started_at:number; deadline_at:number; abandoned_at:number|null; consent_version:number; status:'open'|'closed'|'uncertain';
 };
 
 // Enable live traffic only after verifying household safeguards and ZDR for this endpoint and project.
 export function speakingQuota(env:SpeakingBindings):Quota|null {
-  if (env.OPENAI_ENABLED!=='true' || env.SPEAKING_ENABLED!=='true' || !env.OPENAI_API_KEY ||
+  if (env.SPEAKING_OWNER_PILOT==='true' || env.OPENAI_ENABLED!=='true' || env.SPEAKING_ENABLED!=='true' || !env.OPENAI_API_KEY ||
       env.SPEAKING_PRIVACY_VERIFIED!=='true' || env.SPEAKING_ENDPOINT_ZDR_VERIFIED!=='true') return null;
   const owner=Number(env.SPEAKING_PER_LEARNER), total=Number(env.SPEAKING_PER_DAY);
   if (!Number.isSafeInteger(owner) || !Number.isSafeInteger(total) || owner<1 || total<owner) return null;
@@ -52,7 +52,20 @@ export async function speakingAccess(db:EvidenceDb,env:SpeakingBindings,learner:
 export async function ownerCallState(db:EvidenceDb,env:SpeakingBindings,learner:string,cookies:string|null) {
   const pilot=ownerPilot(env);
   if (!pilot || speakingQuota(env) || learner!==pilot.profile || !await ownerEligible(db,pilot,env)) return null;
-  return {steppedUp:await ownerSteppedUp(cookies,env.PROFILE_COOKIE_SECRET,pilot,learner)};
+  return {steppedUp:!!await ownerPermitHash(db,cookies,env.PROFILE_COOKIE_SECRET,pilot,learner)};
+}
+
+export async function currentOwnerPermit(db:EvidenceDb,env:SpeakingBindings,learner:string,cookies:string|null,now=Date.now()) {
+  const pilot=ownerPilot(env);
+  return pilot && learner===pilot.profile && await ownerEligible(db,pilot,env)
+    ? ownerPermitHash(db,cookies,env.PROFILE_COOKIE_SECRET,pilot,learner,now) : null;
+}
+
+export async function callScopeAllowed(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,permit:string|null|undefined,now:number) {
+  const access=await speakingAccess(db,env,call.learner_id);
+  if (!call.owner_permit_hash) return !!access && !access.owner;
+  const pilot=ownerPilot(env);
+  return !!access?.owner && !!pilot && permit===call.owner_permit_hash && await ownerPermitActive(db,pilot,permit,now);
 }
 
 const eligibleNotebookSql = (includePaused = false) => `SELECT ${notebookLanguageSql('s')} AS target_language FROM subjects s JOIN user u ON u.id=s.learner_id
@@ -98,7 +111,8 @@ export async function canStartSpeaking(db:EvidenceDb,env:SpeakingBindings,learne
   return !!usage && usage.owner<quota.owner && usage.total<quota.total;
 }
 
-export async function canReconnectSpeaking(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,now:number) {
+export async function canReconnectSpeaking(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,now:number,permit?:string|null) {
+  if (!await callScopeAllowed(db,env,call,permit,now)) return false;
   if (call.status!=='open' || call.abandoned_at!=null || call.deadline_at<=now || call.consent_version!==speakingConsentVersion) return false;
   const scenario=speakingScenario.safeParse(JSON.parse(call.scenario));
   return scenario.success && await readySpeakingLocale(db,env,call.learner_id,call.subject_id)===scenario.data.locale
@@ -106,22 +120,26 @@ export async function canReconnectSpeaking(db:EvidenceDb,env:SpeakingBindings,ca
 }
 
 export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learner:string,input:StartSpeakingInput,now:number,
-  owner:{steppedUp:boolean}={steppedUp:false}) {
+  owner:{permit?:string|null}={}) {
   const access=await speakingAccess(db,env,learner);
   if (!access) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
   const {quota}=access;
   if (input.consentVersion!==speakingConsentVersion) throw new ApiError(400,'Cần đồng ý với thông báo quyền riêng tư hiện tại.');
+  const pilot=access.owner ? ownerPilot(env) : null;
   if (access.owner) {
-    if (!owner.steppedUp) throw new ApiError(403,'Hãy nhập lại mật khẩu tài khoản để mở cuộc gọi.',OWNER_STEP_UP_CODE);
+    if (!pilot || !owner.permit || !await ownerPermitActive(db,pilot,owner.permit,now)) throw new ApiError(403,'Hãy nhập lại mật khẩu tài khoản để mở cuộc gọi.',OWNER_STEP_UP_CODE);
     if (input.ownerConsent?.microphone!==true || input.ownerConsent.retention!==OWNER_RETENTION)
       throw new ApiError(400,'Cần đồng ý bật mic và với thời hạn lưu giữ của OpenAI.');
   }
+  const permit = access.owner ? owner.permit ?? null : null;
   const notebook=await resolveSpeakingNotebook(db,learner,input.subjectId);
   const requestHash=await sha256Hex(JSON.stringify([input.subjectId,input.assignmentId,input.consentVersion]));
   const findReplay=async()=>{
     const replay=await db.prepare('SELECT * FROM speaking_calls WHERE learner_id=? AND request_id=?')
       .bind(learner,input.requestId).first<StoredCall>();
     if (!replay) return null;
+    if ((replay.owner_permit_hash ?? null)!==permit || (permit && (!pilot || !await ownerPermitActive(db,pilot,permit,now))))
+      throw new ApiError(403,'Quyền mở cuộc gọi đã thay đổi.',OWNER_STEP_UP_CODE);
     if (replay.abandoned_at!=null) throw new ApiError(409,'Lượt gọi cũ đã được bỏ theo dõi. Hãy bắt đầu lượt mới.');
     if (replay.request_hash!==requestHash) throw new ApiError(409,'Mã bắt đầu cuộc gọi đã dùng cho tình huống khác.');
     return {call:replay,created:false};
@@ -139,19 +157,20 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   if (!scenario || scenario.locale!==notebook.locale) throw new ApiError(404,'Không tìm thấy bài Nói để bắt đầu.');
   const id=randomId('sp_');
   const row=await db.prepare(`INSERT OR IGNORE INTO speaking_calls
-    (id,learner_id,subject_id,assignment_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status)
-    SELECT ?,?,?,?,?,?,?,?,?,?,?,'open'
+    (id,learner_id,subject_id,assignment_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status,owner_permit_hash)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,'open',?
     WHERE EXISTS(${eligibleNotebookSql()} AND (${notebookLanguageSql('s')})=?)
       AND (? IS NULL OR EXISTS(SELECT 1 FROM language_assignments a WHERE a.id=? AND a.learner_id=? AND a.subject_id=?
         AND a.skill='speak' AND a.completed_at IS NULL AND a.learning_day<=? AND a.scenario=?
         AND NOT EXISTS(SELECT 1 FROM language_journey_steps st WHERE st.assignment_id=a.id AND st.deferred_at IS NOT NULL)))
+      AND (? IS NULL OR EXISTS(SELECT 1 FROM speaking_owner_permits WHERE learner_id=? AND permit_hash=? AND account_id=? AND project_id=? AND expires_at>?))
       AND (SELECT count(*) FROM speaking_calls WHERE learning_day=?)<?
       AND (SELECT count(*) FROM speaking_calls WHERE learning_day=? AND learner_id=?)<?
     RETURNING *`)
     .bind(id,learner,input.subjectId,input.assignmentId,input.requestId,requestHash,JSON.stringify(scenario),input.consentVersion,
-      day,now,now+speakingDeadlineMs,input.subjectId,learner,notebook.targetLanguage,
+      day,now,now+speakingDeadlineMs,permit,input.subjectId,learner,notebook.targetLanguage,
       input.assignmentId,input.assignmentId,learner,input.subjectId,day,JSON.stringify(scenario),
-      day,quota.total,day,learner,quota.owner).first<StoredCall>();
+      permit,learner,permit,pilot?.account ?? null,pilot?.project ?? null,now,day,quota.total,day,learner,quota.owner).first<StoredCall>();
   if (row) return {call:row,created:true};
   const concurrent=await findReplay();
   if (concurrent) return concurrent;

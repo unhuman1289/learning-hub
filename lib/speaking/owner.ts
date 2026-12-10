@@ -1,4 +1,5 @@
 import { verifyPassword } from 'better-auth/crypto';
+import { sha256Hex } from '../hash.ts';
 import { householdMode, readCookie, signValue, verifyValue } from '../household.ts';
 import { householdProfileVisible } from '../profiles.ts';
 
@@ -29,7 +30,7 @@ export const OWNER_RETENTION = 'openai-standard-30d';
 export const OWNER_COOKIE = 'lh_speaking_owner';
 export const OWNER_STEP_UP_MS = 15 * 60 * 1000;
 export const OWNER_STEP_UP_CODE = 'owner_step_up';
-const ownerPath = '/api/speaking';
+const ownerPath = '/api';
 const idPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const projectPattern = /^proj_[A-Za-z0-9]{8,64}$/;
 const maxPerDay = 3;
@@ -78,9 +79,15 @@ function ownerCookie(value: string, maxAgeSeconds: number, secure: boolean) {
   return `${OWNER_COOKIE}=${encodeURIComponent(value)}; Path=${ownerPath}; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
 }
 
-export async function issueOwnerStepUp(secret: string | undefined, pilot: OwnerPilot, secure: boolean, now = Date.now()) {
+export async function issueOwnerStepUp(db: Db, secret: string | undefined, pilot: OwnerPilot, secure: boolean, now = Date.now()) {
   const nonce = crypto.randomUUID().replaceAll('-', '');
-  const signed = await signValue(secret, stepUpValue(pilot, now + OWNER_STEP_UP_MS, nonce));
+  const expiresAt = now + OWNER_STEP_UP_MS;
+  const signed = await signValue(secret, stepUpValue(pilot, expiresAt, nonce));
+  const hash = await sha256Hex(signed);
+  const saved = await db.prepare(`INSERT INTO speaking_owner_permits(learner_id,permit_hash,account_id,project_id,expires_at) VALUES(?,?,?,?,?)
+    ON CONFLICT(learner_id) DO UPDATE SET permit_hash=excluded.permit_hash,account_id=excluded.account_id,project_id=excluded.project_id,expires_at=excluded.expires_at RETURNING learner_id`)
+    .bind(pilot.profile,hash,pilot.account,pilot.project,expiresAt).first<{learner_id:string}>();
+  if (saved?.learner_id!==pilot.profile) throw new Error('Owner permit write not confirmed');
   return ownerCookie(signed, OWNER_STEP_UP_MS / 1000, secure);
 }
 
@@ -89,12 +96,33 @@ export function clearOwnerStepUp(secure: boolean) {
 }
 
 /** True only for this exact profile/account/project and an unexpired, untampered step-up from this browser. */
-export async function ownerSteppedUp(cookies: string | null, secret: string | undefined, pilot: OwnerPilot, learner: string, now = Date.now()) {
-  if (learner !== pilot.profile) return false;
-  const value = await verifyValue(secret, readCookie(cookies, OWNER_COOKIE));
+export async function ownerPermitHash(db: Db, cookies: string | null, secret: string | undefined, pilot: OwnerPilot, learner: string, now = Date.now()) {
+  if (learner !== pilot.profile) return null;
+  const raw = readCookie(cookies, OWNER_COOKIE);
+  const value = await verifyValue(secret, raw);
   const match = value && /^speaking-owner:v1:([A-Za-z0-9_-]{1,128}):([A-Za-z0-9_-]{1,128}):(proj_[A-Za-z0-9]{8,64}):([1-9]\d{0,15}):([a-f0-9]{32})$/.exec(value);
-  if (!match) return false;
+  if (!match || !raw) return null;
   const expiresAt = Number(match[4]);
-  return match[1] === pilot.profile && match[2] === pilot.account && match[3] === pilot.project
-    && expiresAt > now && expiresAt <= now + OWNER_STEP_UP_MS;
+  if (match[1]!==pilot.profile || match[2]!==pilot.account || match[3]!==pilot.project ||
+      expiresAt<=now || expiresAt>now+OWNER_STEP_UP_MS) return null;
+  const hash = await sha256Hex(raw);
+  return await ownerPermitActive(db,pilot,hash,now) ? hash : null;
+}
+
+export async function ownerPermitActive(db: Db, pilot:OwnerPilot, hash:string, now:number) {
+  return !!await db.prepare('SELECT 1 FROM speaking_owner_permits WHERE learner_id=? AND permit_hash=? AND account_id=? AND project_id=? AND expires_at>?')
+     .bind(pilot.profile,hash,pilot.account,pilot.project,now).first();
+}
+
+/** A different browser cannot revoke this permit by selecting the same public profile. */
+export async function revokeOwnerStepUp(db:Db,cookies:string|null,secret:string|undefined) {
+  const raw=readCookie(cookies,OWNER_COOKIE);
+  if (!raw) return null;
+  const value=await verifyValue(secret,raw);
+  const profile=value && /^speaking-owner:v1:([A-Za-z0-9_-]{1,128}):/.exec(value)?.[1];
+  if (!profile) return null;
+  const hash=await sha256Hex(raw);
+  const revoked=await db.prepare('DELETE FROM speaking_owner_permits WHERE learner_id=? AND permit_hash=? RETURNING learner_id')
+    .bind(profile,hash).first<{learner_id:string}>();
+  return revoked ? {profile,hash} : null;
 }

@@ -18,7 +18,9 @@ export function readSpeakingResult(db:EvidenceDb,learner:string,id:string) {
 
 export async function listSpeakingResults(db:EvidenceDb,learner:string,subjectId:string) {
   const {results=[]}=await db.prepare(`SELECT ${columns} FROM speaking_history
-    WHERE learner_id=? AND subject_id=? ORDER BY finished_at DESC,id DESC LIMIT 50`).bind(learner,subjectId).all<Summary>();
+    WHERE learner_id=? AND subject_id=? AND NOT EXISTS (
+      SELECT 1 FROM speaking_calls c WHERE c.id=speaking_history.id AND c.owner_permit_hash IS NOT NULL
+    ) ORDER BY finished_at DESC,id DESC LIMIT 50`).bind(learner,subjectId).all<Summary>();
   return results;
 }
 

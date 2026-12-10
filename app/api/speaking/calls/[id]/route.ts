@@ -5,7 +5,7 @@ import { ApiError, apiFailure } from '../../../../../lib/api-error';
 import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
 import { maxSpeakingConnections } from '../../../../../lib/speaking/control';
 import { speakingAction, speakingCallId } from '../../../../../lib/speaking/contracts';
-import { canReconnectSpeaking,readCall } from '../../../../../lib/speaking/store';
+import { canReconnectSpeaking,callScopeAllowed,currentOwnerPermit,readCall } from '../../../../../lib/speaking/store';
 import { readSpeakingResult, saveSpeakingResult } from '../../../../../lib/speaking/results';
 import { parseSpeakingRequest, speakRoom } from '../../../../../lib/speaking/http';
 import { type SpeakingEvidence } from '../../../../../lib/speaking/evidence';
@@ -25,20 +25,21 @@ async function callOwner(context:Context) {
 async function ownedCall({db,user,id}:Awaited<ReturnType<typeof callOwner>>) {
   const call=await readCall(db,user.id,id);
   if (!call) throw new ApiError(404,'Không tìm thấy cuộc gọi.');
-  return {db,user,call};
+  return {db,user,id,call};
 }
 
 export async function GET(request:Request,context:Context) {
   try {
     const owner=await callOwner(context);
-    const {id,db,user}=owner;
+    const {id,db,user,call}=await ownedCall(owner);
+    const permit=call.owner_permit_hash ? await currentOwnerPermit(db,env,user.id,request.headers.get('cookie')) : null;
+    const scope={...(permit && {ownerPermit:permit})};
     const query=new URL(request.url).searchParams;
     if (query.get('preflight')==='1') {
-      const {call}=await ownedCall(owner);
       const generations=query.getAll('generation');
       let callAvailable=false;
-      if (await canReconnectSpeaking(db,env,call,Date.now())) {
-        const status=await speakRoom(user.id,call.id,'status');
+      if (await canReconnectSpeaking(db,env,call,Date.now(),permit)) {
+        const status=await speakRoom(user.id,call.id,'status',scope);
         if (status.ok) {
           const current=await status.json() as {phase:string;generation:number;deadlineAt:number};
           // Already-loaded clients omit the query generation. The reconnect POST still checks theirs.
@@ -50,10 +51,11 @@ export async function GET(request:Request,context:Context) {
       }
       return Response.json({callAvailable},{headers:privateHeaders});
     }
+    if (call.owner_permit_hash && !await callScopeAllowed(db,env,call,permit,Date.now()))
+      throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
     const saved=await readSpeakingResult(db,user.id,id);
     if (saved) return Response.json({id,phase:'closed',result:saved},{headers:privateHeaders});
-    const {call}=await ownedCall(owner);
-    return await speakRoom(user.id,call.id,'status');
+    return await speakRoom(user.id,call.id,'status',scope);
   } catch (error) {
     return apiFailure(error,'Chưa mở được cuộc gọi.',privateHeaders);
   }
@@ -63,17 +65,25 @@ export async function POST(request:Request,context:Context) {
   try {
     const command=await parseSpeakingRequest(request,speakingAction);
     const {db,user,call}=await ownedCall(await callOwner(context));
-    if (command.action==='reconnect') {
-      if (!await canReconnectSpeaking(db,env,call,Date.now())) throw new ApiError(409,'Cuộc gọi không còn mở để kết nối lại.');
-      return await speakRoom(user.id,call.id,'reconnect',{generation:command.generation,offer:command.offer});
+    const permit=call.owner_permit_hash ? await currentOwnerPermit(db,env,user.id,request.headers.get('cookie')) : null;
+    const scope={...(permit && {ownerPermit:permit})};
+    const ownerDenied=call.owner_permit_hash && !await callScopeAllowed(db,env,call,permit,Date.now());
+    if (ownerDenied) {
+      // Only a payload-free, close-only path remains after revocation.
+      if (command.action==='end') return speakRoom(user.id,call.id,'end');
+      throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
     }
-    if (command.action==='playback') return await speakRoom(user.id,call.id,'playback',{generation:command.generation,fromMs:command.fromMs,toMs:command.toMs});
-    if (command.action==='captions') return await speakRoom(user.id,call.id,'captions',{generation:command.generation});
-    if (command.action==='end') return await speakRoom(user.id,call.id,'end',{playback:command.playback});
+    if (command.action==='reconnect') {
+      if (!await canReconnectSpeaking(db,env,call,Date.now(),permit)) throw new ApiError(409,'Cuộc gọi không còn mở để kết nối lại.');
+      return await speakRoom(user.id,call.id,'reconnect',{generation:command.generation,offer:command.offer,...scope});
+    }
+    if (command.action==='playback') return await speakRoom(user.id,call.id,'playback',{generation:command.generation,fromMs:command.fromMs,toMs:command.toMs,...scope});
+    if (command.action==='captions') return await speakRoom(user.id,call.id,'captions',{generation:command.generation,...scope});
+    if (command.action==='end') return await speakRoom(user.id,call.id,'end',{playback:command.playback,...scope});
     const prior=await readSpeakingResult(db,user.id,call.id);
     if (prior) return Response.json({result:prior},{headers:privateHeaders});
     if (call.status!=='closed') throw new ApiError(409,'Máy chủ chưa xác nhận cuộc gọi đã kết thúc.');
-    const proof=await speakRoom(user.id,call.id,'evidence');
+    const proof=await speakRoom(user.id,call.id,'evidence',scope);
     if (proof.status===410) throw new ApiError(410,'Đã hết thời gian lưu lượt luyện. Hãy bắt đầu một lượt mới.');
     if (!proof.ok) throw new ApiError(503,'Chưa đọc được bằng chứng. Hãy thử lưu lại.');
     const {evidence}=await proof.json() as {evidence?:SpeakingEvidence};

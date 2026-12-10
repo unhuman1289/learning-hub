@@ -2,16 +2,16 @@ import { callControl, newCallControl, type CallControl } from '../lib/speaking/c
 import { assessesRescheduling, speakingCallId, speakingConsentVersion, type SpeakingScenario } from '../lib/speaking/contracts.ts';
 import { addAudioWindow, captionFragments, emptySpeakingEvidence, evidenceAtCheckpoint, markSpeakingEvidence, readCaption, reflectedAudioWindow, speakingCheckpoint, type AudioWindow } from '../lib/speaking/evidence.ts';
 import { LiveCreateError, liveProvider, type LiveProvider } from '../lib/speaking/live.ts';
-import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, speakingAccess, type StoredCall } from '../lib/speaking/store.ts';
+import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, callScopeAllowed, type StoredCall } from '../lib/speaking/store.ts';
 
 type SealedEvidence={generation:number;at:number;checkpoint:ReturnType<typeof speakingCheckpoint>;playback:AudioWindow[]};
 type Event=Parameters<typeof callControl>[1];
 type RoomState={owner:string;id:string;control:CallControl;cleanup:string[];tries:number;
   finalUsage:Record<string,number>; proof:ReturnType<typeof emptySpeakingEvidence>;
-  syncPending:boolean; confirmedClosed?:string[]; sealed?:SealedEvidence; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>};
+  syncPending:boolean; ownerPermitHash?:string; confirmedClosed?:string[]; sealed?:SealedEvidence; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>};
 type PlaybackReport={generation?:number;fromMs?:number;toMs?:number};
 type RequestBody=PlaybackReport & {learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence';
-  offer?:string;playback?:PlaybackReport[]};
+  offer?:string;ownerPermit?:string;playback?:PlaybackReport[]};
 
 const noCache={'Cache-Control':'private, no-store'};
 const issue=(status:number,error:string)=>Response.json({error},{status,headers:noCache});
@@ -60,12 +60,15 @@ export class SpeakingCallRoom {
     const at=this.now();
     if (at>=room.control.deadlineAt && !['closed','uncertain'].includes(room.control.phase))
       await this.end('deadline');
+    const scopeAllowed=() => callScopeAllowed(db,this.env,call,body.ownerPermit,this.now());
+    if (call.owner_permit_hash && body.action!=='end' && !await scopeAllowed())
+      return issue(403,'Quyền mở cuộc gọi đã thay đổi.');
     switch (body.action) {
       case 'connect':
       case 'reconnect':
-        return body.offer && body.generation!==undefined ? this.connect(call,body.offer,body.generation) : issue(400,'Thiếu kết nối âm thanh.');
+        return body.offer && body.generation!==undefined ? this.connect(call,body.offer,body.generation,body.ownerPermit) : issue(400,'Thiếu kết nối âm thanh.');
       case 'end':
-        if (['active','closed'].includes(room.control.phase) && body.playback?.length)
+        if (['active','closed'].includes(room.control.phase) && body.playback?.length && (!call.owner_permit_hash || await scopeAllowed()))
           await this.mergeFinalPlayback(body.playback.filter(interval=>!this.addPlayback(room,interval)));
         await this.end('end');
         return Response.json(this.publicState(await this.room(call)),{headers:noCache});
@@ -80,6 +83,7 @@ export class SpeakingCallRoom {
             this.now()>=current.control.deadlineAt || !this.evidenceDeadlineAt) return issue(409,'Lượt gọi đã thay đổi.');
         this.evidence.assisted=true;
         await this.persistEvidence();
+        if (call.owner_permit_hash && !await scopeAllowed()) return issue(403,'Quyền mở cuộc gọi đã thay đổi.');
         return Response.json({accepted:true,captions:this.fragments},{headers:noCache});
       }
       case 'playback': {
@@ -121,7 +125,7 @@ export class SpeakingCallRoom {
       const saved=await this.state.storage.get<RoomState>('call');
       if (saved) return saved;
       const room:RoomState={owner:call.learner_id,id:call.id,control:newCallControl(call.started_at),cleanup:[],tries:0,
-        finalUsage:{},pendingUsage:{},proof:emptySpeakingEvidence(),syncPending:false};
+        finalUsage:{},pendingUsage:{},proof:emptySpeakingEvidence(),syncPending:false,...(call.owner_permit_hash && {ownerPermitHash:call.owner_permit_hash})};
       if (call.status!=='open') room.control.phase=call.status==='closed' ? 'closed' : 'uncertain';
       await this.state.storage.put('call',room);
       if (room.control.phase==='reserved') await this.state.storage.setAlarm(room.control.deadlineAt);
@@ -139,7 +143,8 @@ export class SpeakingCallRoom {
       !this.socketById.has(id) || pending.until<room.control.deadlineAt+usageGraceMs || now>=room.control.deadlineAt);
     const recoveryAt=room.syncPending || needsUsageCheck || (room.cleanup.length && room.tries<maxCleanupTries) ? now+2500 : Infinity;
     const proofExpiry=room.closedAt!==undefined && !room.proofExpired ? room.closedAt+proofRetentionMs : Infinity;
-    const next=Math.min(mediaDeadline,recoveryAt,proofExpiry);
+    const permitCheck=room.ownerPermitHash && ['reserved','connecting','active','replacing'].includes(phase) ? now+2500 : Infinity;
+    const next=Math.min(mediaDeadline,recoveryAt,proofExpiry,permitCheck);
     return Number.isFinite(next) ? this.state.storage.setAlarm(next) : this.state.storage.deleteAlarm();
   }
 
@@ -284,10 +289,11 @@ export class SpeakingCallRoom {
     });
   }
 
-  private async connect(call:StoredCall,offer:string,generation:number) {
+  private async connect(call:StoredCall,offer:string,generation:number,permit?:string) {
     const db=this.env.DB!;
     // Re-read access for this call's own learner: the owner-only pilot admits nobody else.
-    if (!await speakingAccess(db,this.env,call.learner_id)) return issue(503,'Cuộc gọi đang tạm tắt.');
+    const allowed=()=>callScopeAllowed(db,this.env,call,permit,this.now());
+    if (!await allowed()) return issue(503,'Cuộc gọi đang tạm tắt.');
     if (call.consent_version!==speakingConsentVersion) return issue(403,'Cần đồng ý với thông báo quyền riêng tư hiện tại.');
     try { await resolveSpeakingNotebook(db,call.learner_id,call.subject_id); }
     catch { return issue(404,'Sổ này chưa có cuộc gọi.'); }
@@ -301,7 +307,7 @@ export class SpeakingCallRoom {
     const create=active.effects.find(effect=>effect.type==='create');
     if (!create) return issue(409,'Lượt gọi đã đổi hoặc đã hết giờ.');
     const remaining=call.deadline_at-this.now();
-    if (remaining<=0 || !await speakingAccess(db,this.env,call.learner_id)) {
+    if (remaining<=0 || !await allowed()) {
       await this.transition({type:'createFailed',generation:create.generation,uncertain:false});
       await this.syncStatus();
       return issue(409,'Lượt gọi đã hết giờ.');
@@ -319,7 +325,7 @@ export class SpeakingCallRoom {
     let recorded=false;
     try { recorded=await recordSpeakingTransportTrace(db,call.learner_id,call.id,traceId); } catch { /* No outbound call without a trace. */ }
     const authorized=recorded && (await this.transition({type:'dispatch',generation:create.generation})).dispatchAllowed;
-    if (!authorized || this.now()>=call.deadline_at) {
+    if (!authorized || !await allowed() || this.now()>=call.deadline_at) {
       await this.transition({type:'createFailed',generation:create.generation,uncertain:false});
       await this.syncStatus();
       return issue(503,'Chưa đặt được kết nối cuộc gọi.');
@@ -351,7 +357,7 @@ export class SpeakingCallRoom {
     }
     const socket=await this.ensureSideband(answer.id,create.generation);
     const current=await this.room(call);
-    if (!socket || current.control.phase!=='active' || current.control.generation!==create.generation ||
+    if (!socket || !await allowed() || current.control.phase!=='active' || current.control.generation!==create.generation ||
         current.control.providerId!==answer.id || this.now()>=current.control.deadlineAt) {
       console.warn('Speaking call rejected after create',{
         kind:socket ? 'state_changed' : 'sideband_unavailable',phase:current.control.phase,
@@ -506,6 +512,10 @@ export class SpeakingCallRoom {
     const room=await this.state.storage.get<RoomState>('call');
     if (!room || !this.env.DB) return;
     if (room.syncPending) await this.syncStatus();
+    const call=await readCall(this.env.DB,room.owner,room.id);
+    if (call?.owner_permit_hash && ['reserved','connecting','active','replacing'].includes(room.control.phase)
+        && !await callScopeAllowed(this.env.DB,this.env,call,call.owner_permit_hash,this.now()))
+      await this.end('end',false);
     if (this.now()>=room.control.deadlineAt && !['closed','uncertain'].includes(room.control.phase))
       await this.end('deadline',false);
     const pending=await this.state.storage.get<RoomState>('call');

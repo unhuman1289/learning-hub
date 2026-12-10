@@ -2,8 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {hashPassword} from 'better-auth/crypto';
 import {memoryDb} from './d1-adapter.mjs';
-import {OWNER_COOKIE,OWNER_STEP_UP_MS,clearOwnerStepUp,issueOwnerStepUp,ownerEligible,ownerPilot,ownerSteppedUp,verifyOwnerPassword} from '../lib/speaking/owner.ts';
-import {admitSpeakingCall,canStartSpeaking,finishSpeakingControl,ownerCallState,readCall,readySpeakingLocale,speakingAccess} from '../lib/speaking/store.ts';
+import {OWNER_COOKIE,OWNER_STEP_UP_MS,clearOwnerStepUp,issueOwnerStepUp,ownerEligible,ownerPilot,ownerPermitHash,revokeOwnerStepUp,verifyOwnerPassword} from '../lib/speaking/owner.ts';
+import {admitSpeakingCall,canReconnectSpeaking,canStartSpeaking,finishSpeakingControl,ownerCallState,readCall,readySpeakingLocale,speakingAccess} from '../lib/speaking/store.ts';
 import {startSpeakingInput} from '../lib/speaking/contracts.ts';
 import {SpeakingCallRoom} from '../build/speaking-call.ts';
 
@@ -24,7 +24,7 @@ const pilotEnv={
   SPEAKING_OWNER_OPENAI_PROJECT:'proj_SyntheticFixture01',SPEAKING_OWNER_RETENTION:'openai-standard-30d',SPEAKING_OWNER_PER_DAY:'2',
   SPEAKING_ROOM:{},
 };
-const householdEnv={...pilotEnv,SPEAKING_ENABLED:'true',SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',
+const householdEnv={...pilotEnv,SPEAKING_OWNER_PILOT:'false',SPEAKING_ENABLED:'true',SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',
   SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'4'};
 
 async function setup(t) {
@@ -101,24 +101,25 @@ test('password step-up uses the Hub account hash and rejects wrong, oversized an
   assert.equal(await verifyOwnerPassword(db,pilot,password),false);
 });
 
-test('step-up cookie is short-lived, path-scoped, HttpOnly and bound to profile, account, project and secret',async()=>{
+test('step-up cookie is short-lived, path-scoped, HttpOnly and bound to profile, account, project and secret',async t=>{
+  const db=await setup(t);
   const pilot=ownerPilot(pilotEnv);
-  const issued=await issueOwnerStepUp(secret,pilot,true,startAt);
-  assert.match(issued,new RegExp('^'+OWNER_COOKIE+'=[^;]+; Path=/api/speaking; HttpOnly; SameSite=Strict; Max-Age=900; Secure$'));
+  const issued=await issueOwnerStepUp(db,secret,pilot,true,startAt);
+  assert.match(issued,new RegExp('^'+OWNER_COOKIE+'=[^;]+; Path=/api; HttpOnly; SameSite=Strict; Max-Age=900; Secure$'));
   const header=cookieHeader(issued);
-  assert.equal(await ownerSteppedUp(header,secret,pilot,owner,startAt+1),true);
-  assert.equal(await ownerSteppedUp(header,secret,pilot,other,startAt+1),false,'another profile on the same browser');
-  assert.equal(await ownerSteppedUp(header,secret,pilot,owner,startAt+OWNER_STEP_UP_MS),false,'expired');
-  assert.equal(await ownerSteppedUp(header,secret,pilot,owner,startAt-OWNER_STEP_UP_MS),false,'issued in the future');
-  assert.equal(await ownerSteppedUp(header,'t'.repeat(40),pilot,owner,startAt+1),false,'rotated secret');
-  assert.equal(await ownerSteppedUp(header,secret,{...pilot,project:'proj_OtherProject01'},owner,startAt+1),false,'project changed');
-  assert.equal(await ownerSteppedUp(header,secret,{...pilot,account:'usr_other'},owner,startAt+1),false,'account changed');
-  assert.equal(await ownerSteppedUp(header.replace(/.$/,c=>c==='A'?'B':'A'),secret,pilot,owner,startAt+1),false,'tampered');
-  assert.equal(await ownerSteppedUp(null,secret,pilot,owner,startAt+1),false);
+  assert.match(await ownerPermitHash(db,header,secret,pilot,owner,startAt+1),/^[a-f0-9]{64}$/);
+  assert.equal(await ownerPermitHash(db,header,secret,pilot,other,startAt+1),null,'another profile on the same browser');
+  assert.equal(await ownerPermitHash(db,header,secret,pilot,owner,startAt+OWNER_STEP_UP_MS),null,'expired');
+  assert.equal(await ownerPermitHash(db,header,secret,pilot,owner,startAt-OWNER_STEP_UP_MS),null,'issued in the future');
+  assert.equal(await ownerPermitHash(db,header,'t'.repeat(40),pilot,owner,startAt+1),null,'rotated secret');
+  assert.equal(await ownerPermitHash(db,header,secret,{...pilot,project:'proj_OtherProject01'},owner,startAt+1),null,'project changed');
+  assert.equal(await ownerPermitHash(db,header,secret,{...pilot,account:'usr_other'},owner,startAt+1),null,'account changed');
+  assert.equal(await ownerPermitHash(db,header.replace(/.$/,c=>c==='A'?'B':'A'),secret,pilot,owner,startAt+1),null,'tampered');
+  assert.equal(await ownerPermitHash(db,null,secret,pilot,owner,startAt+1),null);
   // A signed profile cookie value for the owner is never accepted as a step-up.
   const {signValue}=await import('../lib/household.ts');
-  assert.equal(await ownerSteppedUp(OWNER_COOKIE+'='+encodeURIComponent(await signValue(secret,owner)),secret,pilot,owner,startAt+1),false);
-  assert.equal(clearOwnerStepUp(false),OWNER_COOKIE+'=; Path=/api/speaking; HttpOnly; SameSite=Strict; Max-Age=0');
+  assert.equal(await ownerPermitHash(db,OWNER_COOKIE+'='+encodeURIComponent(await signValue(secret,owner)),secret,pilot,owner,startAt+1),null);
+  assert.equal(clearOwnerStepUp(false),OWNER_COOKIE+'=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0');
 });
 
 test('with the household path off only the owner has access, and the household path keeps its own rules',async t=>{
@@ -135,28 +136,29 @@ test('with the household path off only the owner has access, and the household p
   assert.equal(await ownerCallState(db,householdEnv,owner,null),null,'household path needs no owner step-up');
   assert.deepEqual(await ownerCallState(db,pilotEnv,owner,null),{steppedUp:false});
   assert.equal(await ownerCallState(db,pilotEnv,other,null),null);
-  const stepUp=cookieHeader(await issueOwnerStepUp(secret,ownerPilot(pilotEnv),true));
+  const stepUp=cookieHeader(await issueOwnerStepUp(db,secret,ownerPilot(pilotEnv),true));
   assert.deepEqual(await ownerCallState(db,pilotEnv,owner,stepUp),{steppedUp:true});
 });
 
 test('owner admission needs step-up and both explicit consents; everyone else is refused before any call row',async t=>{
   const db=await setup(t);
+  const permit=await makePermit(db);
   const count=()=>db.sqlite.prepare('SELECT count(*) AS n FROM speaking_calls').get().n;
-  await assert.rejects(admitSpeakingCall(db,pilotEnv,other,start(otherSubject,{ownerConsent:consent}),startAt,{steppedUp:true}),{status:503});
+  await assert.rejects(admitSpeakingCall(db,pilotEnv,other,start(otherSubject,{ownerConsent:consent}),startAt,{permit}),{status:503});
   await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt),{status:403,code:'owner_step_up'});
-  await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(),startAt,{steppedUp:true}),{status:400});
+  await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(),startAt,{permit}),{status:400});
   assert.throws(()=>start(ownerSubject,{ownerConsent:{microphone:true,retention:'zero-data-retention'}}));
   assert.throws(()=>start(ownerSubject,{ownerConsent:{microphone:false,retention:'openai-standard-30d'}}));
   assert.throws(()=>start(ownerSubject,{ownerConsent:{...consent,recording:true}}));
-  await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(otherSubject,{ownerConsent:consent}),startAt,{steppedUp:true}),{status:404},
+  await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(otherSubject,{ownerConsent:consent}),startAt,{permit}),{status:404},
     'the owner cannot open another profile’s notebook');
   assert.equal(count(),0);
-  const first=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{steppedUp:true});
+  const first=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{permit});
   assert.equal(first.created,true);
   assert.equal(first.call.learner_id,owner);
   await finishSpeakingControl(db,owner,first.call.id,'closed');
-  await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt+1000,{steppedUp:true}).then(({call})=>finishSpeakingControl(db,owner,call.id,'closed'));
-  await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt+2000,{steppedUp:true}),{status:429},'daily owner cap');
+  await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt+1000,{permit}).then(({call})=>finishSpeakingControl(db,owner,call.id,'closed'));
+  await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt+2000,{permit}),{status:429},'daily owner cap');
   assert.equal(count(),2);
 });
 
@@ -181,6 +183,7 @@ function roomStorage() {
 
 test('the call room re-checks owner access with synthetic transport and never dispatches for anyone else',async t=>{
   const db=await setup(t);
+  const permit=await makePermit(db);
   const created=[];
   const fake={
     async create(){created.push('create');return {id:'live_synthetic',answer:offer};},
@@ -189,8 +192,8 @@ test('the call room re-checks owner access with synthetic transport and never di
   };
   const send=(env,learner,id,action,extra={})=>new SpeakingCallRoom(roomStorage(),{...env,DB:db},()=>fake,()=>startAt+10)
     .fetch(new Request('https://speaking-room.internal/control',{method:'POST',body:JSON.stringify({id,learner,action,...extra})}));
-  const {call}=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{steppedUp:true});
-  const opened=await send(pilotEnv,owner,call.id,'connect',{generation:0,offer});
+  const {call}=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{permit});
+  const opened=await send(pilotEnv,owner,call.id,'connect',{generation:0,offer,ownerPermit:permit});
   assert.equal(opened.status,200);
   assert.equal((await opened.json()).answer,offer);
   assert.deepEqual(created,['create']);
@@ -202,7 +205,63 @@ test('the call room re-checks owner access with synthetic transport and never di
   assert.equal(refused.status,503);
   // Turning the pilot off fences the owner's next connection too.
   const fenced=await send({...pilotEnv,SPEAKING_OWNER_PILOT:'false'},owner,call.id,'connect',{generation:0,offer});
-  assert.equal(fenced.status,503);
+  assert.equal(fenced.status,403);
   assert.deepEqual(created,['create']);
   assert.equal((await readCall(db,other,'sp_00000000000000000001')).status,'open');
+});
+
+async function makePermit(db,at=startAt) {
+  const pilot=ownerPilot(pilotEnv);
+  const cookie=cookieHeader(await issueOwnerStepUp(db,secret,pilot,true,at));
+  return await ownerPermitHash(db,cookie,secret,pilot,owner,at);
+}
+
+test('reconnect, captions and in-flight release are fenced by current permit and exact profile',async t=>{
+  const db=await setup(t);
+  const pilot=ownerPilot(pilotEnv);
+  const cookie=cookieHeader(await issueOwnerStepUp(db,secret,pilot,true,startAt));
+  const permit=await ownerPermitHash(db,cookie,secret,pilot,owner,startAt+1);
+  const {call}=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{permit});
+  assert.equal(await canReconnectSpeaking(db,pilotEnv,call,startAt+2,permit),true);
+  assert.equal(await canReconnectSpeaking(db,pilotEnv,call,startAt+2),false);
+  assert.equal(await canReconnectSpeaking(db,householdEnv,call,startAt+2,permit),false,'cannot fall back to household');
+  assert.equal(await revokeOwnerStepUp(db,null,secret),null,'different browser cannot revoke');
+  let creates=0,stops=0;
+  let revokeOnAttach=false;
+  const fake={
+    async create(){creates++;return {id:'live_synthetic'+creates,answer:offer};},
+    async attach(){if(revokeOnAttach)await revokeOwnerStepUp(db,cookie,secret);return new FixtureSocket();},
+    async hangup(){stops++;return true;},
+  };
+  const room=new SpeakingCallRoom(roomStorage(),{...pilotEnv,DB:db},()=>fake,()=>startAt+3);
+  const send=(action,ownerPermit,learner=owner,generation=0)=>room.fetch(new Request('https://speaking-room.internal/control',{
+    method:'POST',body:JSON.stringify({id:call.id,learner,action,generation,offer,ownerPermit}),
+  }));
+  assert.equal((await send('connect',permit,other)).status,404);
+  assert.equal((await send('connect')).status,403);
+  assert.equal((await send('captions')).status,403);
+  assert.equal((await send('connect',permit)).status,200);
+  assert.equal((await send('reconnect',undefined,owner,1)).status,403);
+  assert.equal((await send('captions',undefined,owner,1)).status,403);
+  assert.deepEqual([creates,stops],[1,0]);
+  revokeOnAttach=true;
+  const fenced=await send('reconnect',permit,owner,1);
+  assert.equal(fenced.status,503);
+  assert.equal((await fenced.json()).answer,undefined);
+  assert.equal(await canReconnectSpeaking(db,pilotEnv,call,startAt+4,permit),false);
+  assert.equal((await send('captions',permit,owner,2)).status,403);
+  assert.equal((await send('end')).status,200,'close-only stays available');
+  assert.deepEqual([creates,stops],[2,2]);
+});
+
+test('same profile with a replacement permit cannot reopen an older call',async t=>{
+  const db=await setup(t);
+  const original=await makePermit(db);
+  const input=start(ownerSubject,{ownerConsent:consent});
+  const {call}=await admitSpeakingCall(db,pilotEnv,owner,input,startAt,{permit:original});
+  const replacement=await makePermit(db,startAt+1);
+  assert.notEqual(original,replacement);
+  assert.equal(await canReconnectSpeaking(db,pilotEnv,call,startAt+2,original),false);
+  assert.equal(await canReconnectSpeaking(db,pilotEnv,call,startAt+2,replacement),false);
+  await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,input,startAt+2,{permit:replacement}),{status:403});
 });

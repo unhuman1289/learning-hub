@@ -2,6 +2,8 @@ import { env } from 'cloudflare:workers';
 import { z } from 'zod/v4';
 import { ApiError } from '../api-error';
 import { privateHeaders } from '../lesson-v2/route-helpers';
+import type { EvidenceDb } from '../evidence/submit';
+import { revokeOwnerStepUp } from './owner';
 import { readBoundedText } from '../mcp/body';
 
 // Match the other local Wrangler auth routes: an unread rejected POST can poison the next request.
@@ -25,7 +27,7 @@ export async function parseSpeakingRequest<T>(request:Request,schema:z.ZodType<T
   return parsed.data;
 }
 
-export async function speakRoom(learner:string,id:string,action:string,extra?:{generation?:number;offer?:string;fromMs?:number;toMs?:number;playback?:{generation:number;fromMs:number;toMs:number}[]}) {
+export async function speakRoom(learner:string,id:string,action:string,extra?:{generation?:number;offer?:string;ownerPermit?:string;fromMs?:number;toMs?:number;playback?:{generation:number;fromMs:number;toMs:number}[]}) {
   const binding=env.SPEAKING_ROOM;
   if (!binding) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
   const room=binding.get(binding.idFromName(id));
@@ -36,4 +38,15 @@ export async function speakRoom(learner:string,id:string,action:string,extra?:{g
   return new Response(response.body,{status:response.status,headers:{
     ...privateHeaders,...(response.status!==204 && {'Content-Type':'application/json'}),
   }});
+}
+
+export async function revokeBrowserSpeaking(db:EvidenceDb,cookies:string|null) {
+  const revoked=await revokeOwnerStepUp(db,cookies,env.PROFILE_COOKIE_SECRET);
+  if (!revoked) return;
+  const open=await db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND owner_permit_hash=? AND status='open' AND abandoned_at IS NULL")
+    .bind(revoked.profile,revoked.hash).first<{id:string}>();
+  if (open) {
+    // The local permit is already revoked. The room must prove provider closure separately.
+    await speakRoom(revoked.profile,open.id,'end').catch(()=>undefined);
+  }
 }
