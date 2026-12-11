@@ -70,15 +70,24 @@ function ownerCookie(value: string, maxAgeSeconds: number, secure: boolean) {
   return `${OWNER_COOKIE}=${encodeURIComponent(value)}; Path=${ownerPath}; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
 }
 
-export async function issueOwnerStepUp(db: Db, secret: string | undefined, pilot: OwnerPilot, secure: boolean, now = Date.now()) {
+/** Raised when the enrollment or sign-in a permit depends on ended while the request was running. */
+export class OwnerScopeChanged extends Error { constructor() { super('Owner scope changed'); } }
+
+/**
+ * Issues the short permit. `guard` is SQL that must still hold in the same statement (the enrollment generation or
+ * this browser's sign-in), so a sign-out or eligibility change that lands mid-request leaves no permit behind.
+ */
+export async function issueOwnerStepUp(db: Db, secret: string | undefined, pilot: OwnerPilot, secure: boolean,
+  guard: { sql: string; params: unknown[] }, now = Date.now()) {
   const nonce = crypto.randomUUID().replaceAll('-', '');
   const expiresAt = now + OWNER_STEP_UP_MS;
   const signed = await signValue(secret, stepUpValue(pilot, expiresAt, nonce));
   const hash = await sha256Hex(signed);
-  const saved = await db.prepare(`INSERT INTO speaking_owner_permits(learner_id,permit_hash,account_id,project_id,expires_at) VALUES(?,?,?,?,?)
+  const saved = await db.prepare(`INSERT INTO speaking_owner_permits(learner_id,permit_hash,account_id,project_id,expires_at)
+    SELECT ?,?,?,?,? WHERE ${guard.sql}
     ON CONFLICT(learner_id) DO UPDATE SET permit_hash=excluded.permit_hash,account_id=excluded.account_id,project_id=excluded.project_id,expires_at=excluded.expires_at RETURNING learner_id`)
-    .bind(pilot.profile,hash,pilot.account,pilot.project,expiresAt).first<{learner_id:string}>();
-  if (saved?.learner_id!==pilot.profile) throw new Error('Owner permit write not confirmed');
+    .bind(pilot.profile,hash,pilot.account,pilot.project,expiresAt,...guard.params).first<{learner_id:string}>();
+  if (saved?.learner_id!==pilot.profile) throw new OwnerScopeChanged();
   return ownerCookie(signed, OWNER_STEP_UP_MS / 1000, secure);
 }
 

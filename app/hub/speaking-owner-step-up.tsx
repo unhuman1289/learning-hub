@@ -6,7 +6,7 @@ import { buttonClass } from "./ui";
 
 const stepUpUrl="/api/speaking/owner";
 
-export type OwnerState={codePending:boolean;remembered:boolean;rememberedUntil:number|null;
+export type OwnerState={codePending:boolean;remembered:boolean;rememberedUntil:number|null;enrolled?:boolean;steppedUp?:boolean;
   /** Masked form of the exact recipient the server would mail, e.g. "a•••@u•••.de". Never the full address. */
   recipient?:string|null};
 
@@ -68,9 +68,9 @@ export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>
     } catch (cause) {setError((cause as Error).message);}
     finally {setBusy(null);}
   }
-  if (busy==="resume") return <p role="status" className="leading-6">Đang mở bằng thiết bị đã ghi nhớ…</p>;
+  if (busy==="resume") return <p role="status" className="leading-6">Đang mở bằng đăng nhập trên máy này…</p>;
   return <div className="space-y-3">
-    <p className="leading-6">Bài Nói đang thử riêng cho hồ sơ này. Nhập mã một lần gửi qua email để mở 15 phút trên trình duyệt này.</p>
+    <p className="leading-6">Bài Nói đang thử riêng cho hồ sơ này. Nhập mã một lần gửi qua email để đăng nhập bài Nói trên trình duyệt này.</p>
     {recipient && <p className="text-sm leading-6">Mã gửi tới <span translate="no">{recipient}</span></p>}
     {sent && <form className="space-y-3" onSubmit={event=>void verify(event)}>
       <p role="status" className="leading-6">Đã gửi mã{recipient ? <> tới <span translate="no">{recipient}</span></> : null}. Mã dùng được trong 10 phút.</p>
@@ -81,7 +81,7 @@ export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>
       </label>
       <label className="flex min-h-11 items-start gap-3 leading-6">
         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={remember} onChange={event=>setRemember(event.target.checked)} />
-        <span>Ghi nhớ thiết bị này trong 30 ngày để khỏi nhập mã. Chỉ máy riêng, không chọn trên máy dùng chung. Đổi hồ sơ sẽ quên thiết bị.</span>
+        <span>Ghi nhớ thiết bị này (giữ đăng nhập, không cần mã lại trên máy này). Chỉ máy riêng, không chọn trên máy dùng chung. Đổi hồ sơ sẽ đăng xuất.</span>
       </label>
       <button type="submit" disabled={!!busy || code.length!==6} className={buttonClass("primary","lh-cta")}>{busy==="verify" ? "Đang xác minh…" : "Xác minh"}</button>
     </form>}
@@ -94,6 +94,18 @@ export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>
 /** Ends the step-up early and forgets this browser, for example before handing the device to someone else. */
 export async function lockOwnerStepUp() {
   await apiJson<{steppedUp:boolean}>(stepUpUrl,{method:"DELETE"});
+}
+
+/**
+ * "Đăng xuất bài Nói trên mọi máy": ends the enrollment, every signed-in browser (this one included) and every permit.
+ * The server needs this browser's own permit; a signed-in browser renews it first, otherwise the owner verifies first.
+ */
+export async function signOutOwnerEverywhere(state:OwnerState) {
+  if (!state.steppedUp) {
+    if (!state.remembered) throw new Error("Hãy xác minh trên trình duyệt này trước khi đăng xuất trên mọi máy.");
+    await apiJson<{steppedUp:boolean}>(stepUpUrl,{method:"POST",json:{action:"resume"}});
+  }
+  await apiJson<{enrolled:boolean}>(stepUpUrl,{method:"POST",json:{action:"sign-out-everywhere"}});
 }
 
 /** Server-authorized: the owner state for the current profile, or null when this profile is not the pilot owner. */

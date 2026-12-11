@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { buttonClass } from "./ui";
-import { lockOwnerStepUp, OwnerStepUp, readOwnerState, type OwnerState } from "./speaking-owner-step-up";
+import { lockOwnerStepUp, OwnerStepUp, readOwnerState, signOutOwnerEverywhere, type OwnerState } from "./speaking-owner-step-up";
 
 const dayFormat=new Intl.DateTimeFormat("vi-VN",{timeZone:"Europe/Berlin",day:"2-digit",month:"2-digit",year:"numeric"});
 
@@ -19,7 +19,7 @@ export function OwnerSpeakingMenuEntry({onOpen}:{onOpen:()=>void}) {
   },[]);
   if (!state) return null;
   return <button type="button" className="mt-2 block min-h-11 text-left text-sm text-accent underline" onClick={onOpen}>
-    Xác minh bài Nói{state.remembered ? " · thiết bị đã ghi nhớ" : ""}
+    Xác minh bài Nói{state.remembered ? " · đã đăng nhập trên máy này" : ""}
   </button>;
 }
 
@@ -53,7 +53,20 @@ export function OwnerSpeakingVerification() {
       setVerified(false);
       reload();
     } catch {
-      setError("Chưa quên được thiết bị. Hãy thử lại.");
+      setError("Chưa đăng xuất được. Hãy thử lại.");
+    } finally {setBusy(false);}
+  }
+  async function everywhere() {
+    if (busy || !state) return;
+    setBusy(true);
+    setError("");
+    try {
+      // Shown as signed out only after the server has ended the enrollment, every sign-in and every permit.
+      await signOutOwnerEverywhere(state);
+      setVerified(false);
+      reload();
+    } catch (cause) {
+      setError((cause as Error).message || "Chưa đăng xuất được. Hãy thử lại.");
     } finally {setBusy(false);}
   }
   if (state===undefined) return <p role="status">Đang tải…</p>;
@@ -61,17 +74,21 @@ export function OwnerSpeakingVerification() {
   return <div className="space-y-3 text-ink">
     {state.remembered ? <>
       <p role="status" className="leading-6">
-        Thiết bị này đã được ghi nhớ{state.rememberedUntil ? ` đến ${dayFormat.format(new Date(state.rememberedUntil))}` : ""}.
-        Bài Nói mở bước đồng ý mà không cần mã mới; mic chỉ bật sau khi bạn đồng ý và bấm “Bắt đầu gọi”.
+        Đã đăng nhập bài Nói trên máy này, không cần mã lại. Tự gia hạn mỗi lần dùng{state.rememberedUntil ? `; nếu bỏ không, đến ${dayFormat.format(new Date(state.rememberedUntil))}` : ""}.
+        Mic chỉ bật sau khi bạn đồng ý và bấm “Bắt đầu gọi”.
       </p>
       <button type="button" disabled={busy} className={buttonClass("secondary","lh-cta")} onClick={()=>void forget()}>
-        {busy ? "Đang quên…" : "Quên thiết bị"}
+        {busy ? "Đang đăng xuất…" : "Đăng xuất trên máy này"}
       </button>
     </> : verified ? <>
       <p role="status" className="leading-6">Đã xác minh trên trình duyệt này trong 15 phút. Thiết bị này không được ghi nhớ.</p>
       <button type="button" disabled={busy} className="lh-text-button min-h-11" onClick={()=>void forget()}>Khóa lại</button>
     </> : <OwnerStepUp onDone={done} />}
-    <p className="text-sm leading-6 text-muted">Chỉ ghi nhớ trên máy riêng. Sau 30 ngày, khi xoá dữ liệu trang, đổi email, vai trò hoặc đổi hồ sơ thì cần mã email lại.</p>
+    <p className="text-sm leading-6 text-muted">Chỉ đăng nhập trên máy riêng. Máy này đăng xuất khi bỏ không 180 ngày, khi xoá dữ liệu trang hoặc đổi hồ sơ. Đổi email, vai trò hay người giám hộ đăng xuất mọi máy.</p>
+    {state.enrolled && (state.steppedUp || state.remembered || verified) && <div className="space-y-2 border-t border-rule pt-3">
+      <p className="text-sm leading-6">Đăng xuất bài Nói trên mọi máy, kể cả máy này; cuộc gọi đang mở sẽ kết thúc. Sau đó mỗi máy cần mã email lại.</p>
+      <button type="button" disabled={busy} className="lh-text-button min-h-11" onClick={()=>void everywhere()}>Đăng xuất trên mọi máy</button>
+    </div>}
     {error && <p role="alert" className="text-brick">{error}</p>}
   </div>;
 }

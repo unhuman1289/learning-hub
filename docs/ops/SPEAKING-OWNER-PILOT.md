@@ -17,13 +17,18 @@
   - Mỗi yêu cầu gửi hoặc nhập mã còn bị giới hạn bằng `HOUSEHOLD_LIMITER` (khóa `speaking-owner:<account>`). Thiếu limiter ngoài local thì trả 503 trước khi tạo mã.
   - Chọn hồ sơ, rời hồ sơ, bật/tắt "Chế độ quản lý" hoặc "Khóa lại" cũng vô hiệu mã đang chờ của trình duyệt này.
   - Mọi hồ sơ khác, và mọi deploy chưa cấu hình, đều nhận cùng câu trả lời 404.
-- **Menu hồ sơ → "Xác minh bài Nói" và "Ghi nhớ thiết bị này"** (`lib/speaking/owner-device.ts`, migration `0061_speaking_owner_devices.sql`).
-  - Mục chỉ hiện khi server trả 200 cho `GET /api/speaking/owner`, tức đúng hồ sơ pilot đủ điều kiện; hồ sơ khác không thấy. Bài Nói vẫn có đường xác minh ngay trong bài như trước.
-  - Sau khi nhập đúng mã email, người dùng **tự tick** "Ghi nhớ thiết bị này" (mặc định không tick; lời nhắc: chỉ trên máy riêng, không trên máy dùng chung). Server đặt cookie `lh_speaking_device`: token ngẫu nhiên 256 bit, `Path=/api; HttpOnly; SameSite=Strict; Secure`, sống 30 ngày, **không gia hạn khi dùng**. D1 chỉ lưu HMAC của token (khóa `PROFILE_COOKIE_SECRET`), cùng hồ sơ, tài khoản, project và hạn. Mỗi hồ sơ giữ tối đa 3 trình duyệt; ghi nhớ trình duyệt thứ tư sẽ kết thúc trình duyệt cũ nhất.
-  - Trình duyệt đã ghi nhớ **không mở cuộc gọi**. Nó chỉ gọi `POST /api/speaking/owner {action:'resume'}` để lấy lại đúng permit 15 phút như trên. Server vẫn kiểm cổng nhà, hồ sơ hiện tại, điều kiện chủ tài khoản và `HOUSEHOLD_LIMITER`. Sau đó bài Nói hiện lại hai ô đồng ý chưa tick và nút "Bắt đầu gọi"; mic chỉ bật sau khi người dùng đồng ý và bấm.
-  - Trình duyệt bị quên khi: bấm "Quên thiết bị" hoặc "Khóa lại"; chọn hồ sơ khác hoặc rời hồ sơ, bật/tắt "Chế độ quản lý" trên trình duyệt này (hồ sơ trong nhà không có mật khẩu, nên tin cậy không được giữ qua lần đổi hồ sơ); xác minh lại mà không tick ô; quá 30 ngày; email, trạng thái xác minh, vai trò hoặc trạng thái của hồ sơ hay tài khoản thay đổi, `learner_settings.role` đổi, hoặc có liên kết `guardians` (trigger trong 0061). Dòng đã kết thúc giữ `revoked_at` đến hạn và không bao giờ được mở lại; đổi ngược email hay vai trò cũng không mở lại.
-  - Xoá dữ liệu trang, mất cookie, đổi trình duyệt hoặc hết hạn: xác minh lại bằng mã email rồi tick lại ô. Log không có token, mã hay địa chỉ email.
-  - Thu hồi mọi trình duyệt đã ghi nhớ của pilot: `UPDATE speaking_owner_devices SET revoked_at=<ms> WHERE revoked_at IS NULL` (hoặc đổi `PROFILE_COOKIE_SECRET`, việc này cũng đăng xuất mọi cookie khác).
+- **"Xác minh một lần cho mọi máy": ghi danh tài khoản + đăng nhập riêng từng trình duyệt** (`lib/speaking/owner-device.ts`, migration `0061_speaking_owner_devices.sql` và `0062_speaking_owner_account.sql`). Owner chọn phương án này; không có passkey hay Face ID.
+  - **Ghi danh** (`speaking_owner_enrollments`): mã email đầu tiên được xác minh ghi danh đúng tài khoản `SPEAKING_OWNER_ACCOUNT_ID`, hồ sơ, sổ và project, kèm một `generation`. Ghi danh **tự nó không mở gì**.
+  - **Đăng nhập trên trình duyệt** (`speaking_owner_devices`): chỉ tạo khi mã email được xác minh *trên chính trình duyệt đó* và người dùng **tự tick** "Ghi nhớ thiết bị này" (mặc định không tick; chỉ máy riêng). Cookie `lh_speaking_device`: token ngẫu nhiên 256 bit, `Path=/api; HttpOnly; SameSite=Strict; Secure`; D1 chỉ lưu HMAC của token cùng hồ sơ, tài khoản, project, hạn và `generation`. Tối đa 3 trình duyệt mỗi hồ sơ.
+  - **Không xác minh lại theo chu kỳ.** Đăng nhập tự gia hạn mỗi lần dùng: hết khi bỏ không 180 ngày, hoặc 400 ngày sau khi đăng nhập (giới hạn cookie của trình duyệt). Trình duyệt đã đăng nhập không cần mã lại.
+  - Trình duyệt đã đăng nhập **không mở cuộc gọi**. Nó chỉ gọi `resume` để lấy permit 15 phút. Permit chỉ được ghi trong cùng lệnh SQL khi đăng nhập còn mở và ghi danh còn đúng `generation`; xác minh bằng mã thì permit cần ghi danh còn đúng `generation`. Server vẫn kiểm cổng nhà, hồ sơ hiện tại, điều kiện chủ tài khoản và `HOUSEHOLD_LIMITER`; sau đó vẫn là hai ô đồng ý chưa tick và nút "Bắt đầu gọi".
+  - **Không phải phiên Better Auth.** Ở chế độ cổng nhà, `/api/auth/*` trả 404 và trang đăng nhập chuyển về trang chủ, nên không trình duyệt nào có phiên Better Auth; tạo phiên Better Auth cho tài khoản admin sẽ được các trang OAuth/MCP chấp nhận (staging MCP dùng chung D1). Vì vậy đăng nhập bài Nói chỉ có giá trị cho bài Nói.
+  - Một trình duyệt đăng xuất khi: bấm "Đăng xuất trên máy này" hoặc "Khóa lại"; chọn hồ sơ khác hoặc rời hồ sơ, bật/tắt "Chế độ quản lý" trên trình duyệt này; xác minh lại mà không tick ô; bỏ không 180 ngày; xoá dữ liệu trang.
+  - **Mọi máy** đăng xuất (ghi danh sang `generation` mới, mọi đăng nhập và permit bị xoá, cuộc gọi đang mở được báo kết thúc) khi: bấm "Đăng xuất trên mọi máy" (cần permit của chính trình duyệt này; trình duyệt đã đăng nhập tự lấy permit trước); email, trạng thái xác minh, vai trò hoặc trạng thái của hồ sơ hay tài khoản đổi; `learner_settings.role` đổi; có liên kết `guardians` (trigger trong 0061 và 0062). Không gì tự ghi danh lại; lần sau cần mã email mới.
+  - Đổi cấu hình pilot sang tài khoản, sổ hay project khác: đăng nhập cũ không hợp lệ cho cấu hình mới; ghi danh mới sang `generation` mới nên đổi ngược lại cũng không mở lại đăng nhập cũ.
+  - Sau khi áp 0062, các trình duyệt đã "ghi nhớ" theo kiểu cũ (0061, không có `generation`) không còn dùng được: Vũ nhập mã email một lần trên mỗi máy riêng.
+  - Hồ sơ khác, trình duyệt của người khác chọn hồ sơ Vũ (chưa đăng nhập), hay đăng nhập của tài khoản khác đều không lấy được permit. Log không có token, mã hay địa chỉ email.
+  - Thu hồi khẩn cấp không cần deploy: `UPDATE speaking_owner_enrollments SET generation=generation+1, enrolled_at=NULL` (hoặc tắt `SPEAKING_OWNER_PILOT`).
 - **Đồng ý cho từng cuộc gọi.** Nút bắt đầu chỉ mở khi người dùng tick hai ô riêng:
   - bật mic và gửi giọng nói tới OpenAI;
   - lưu giữ mặc định của OpenAI, tức nhật ký giám sát lạm dụng tối đa 30 ngày và **không phải ZDR**.
@@ -106,7 +111,7 @@ Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
    - Cuộc gọi thật **tốn phí**: khoảng $0.05/phút khi hoạt động, cộng 15 giây khởi tạo cho mỗi phiên.
 3. **Production:**
    - Sao lưu D1 theo quy trình phát hành.
-   - Áp migration `0058_speaking_owner_permits.sql`, `0059_speaking_owner_codes.sql`, `0060_goal_speaking.sql` và `0061_speaking_owner_devices.sql` một cách tường minh (`wrangler d1 migrations apply … --env production --remote`), rồi kiểm tra danh sách migration.
+   - Áp migration `0058_speaking_owner_permits.sql`, `0059_speaking_owner_codes.sql`, `0060_goal_speaking.sql`, `0061_speaking_owner_devices.sql` và `0062_speaking_owner_account.sql` một cách tường minh (`wrangler d1 migrations apply … --env production --remote`), rồi kiểm tra danh sách migration.
    - Deploy từ checkout đã tag.
    - Đặt secrets bằng `wrangler secret put … --env production`.
 4. **Kiểm tra sau khi bật:**

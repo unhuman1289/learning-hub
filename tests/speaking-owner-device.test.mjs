@@ -1,4 +1,4 @@
-// "Ghi nhớ thiết bị này" for the owner-only Speaking pilot, through the real routes.
+// "Ghi nhớ thiết bị này" (this browser's sign-in) for the owner-only Speaking pilot, through the real routes.
 // Synthetic identities; the mail provider is a mocked fetch and nothing leaves the process.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,7 +6,7 @@ import {registerHooks} from 'node:module';
 import {memoryDb} from './d1-adapter.mjs';
 import {HOUSE_COOKIE,PROFILE_COOKIE,signValue} from '../lib/household.ts';
 import {OWNER_COOKIE,ownerPilot,ownerPermitHash} from '../lib/speaking/owner.ts';
-import {OWNER_DEVICE_COOKIE,OWNER_DEVICE_LIMIT,OWNER_DEVICE_MS,ownerDeviceUntil,rememberOwnerDevice} from '../lib/speaking/owner-device.ts';
+import {enrollOwner,OWNER_DEVICE_COOKIE,OWNER_DEVICE_IDLE_MS,OWNER_DEVICE_LIMIT,OWNER_DEVICE_MAX_MS,ownerDeviceUntil,rememberOwnerDevice,touchOwnerDevice} from '../lib/speaking/owner-device.ts';
 
 const runtime = globalThis.ownerDeviceFixture = {env:{},headers:new Headers()};
 const hooks = registerHooks({
@@ -131,17 +131,19 @@ test('a remembered private browser renews the short permit without a new e-mail,
   const reply=await verified(me,mail,true);
   assert.deepEqual(await reply.json(),{steppedUp:true,expiresInSeconds:900,remembered:true});
   const line=reply.headers.getSetCookie().find(value=>value.startsWith(OWNER_DEVICE_COOKIE+'='));
-  assert.match(line,/^lh_speaking_device=[a-f0-9]{64}; Path=\/api; HttpOnly; SameSite=Strict; Max-Age=2592000; Secure$/);
+  assert.match(line,/^lh_speaking_device=[a-f0-9]{64}; Path=\/api; HttpOnly; SameSite=Strict; Max-Age=34560000; Secure$/);
   const token=me.jar.get(OWNER_DEVICE_COOKIE);
   const [row]=deviceRows(db);
   assert.equal(row.learner_id,owner);
-  assert.equal(row.expires_at-row.created_at,OWNER_DEVICE_MS);
+  assert.equal(row.expires_at-row.created_at,OWNER_DEVICE_IDLE_MS);
+  assert.equal(row.generation,1);
   assert.ok(!JSON.stringify(row).includes(token),'only a keyed digest is stored');
 
   dropPermit(me);
   const state=await me.state();
   assert.equal(state.remembered,true);
   assert.equal(state.rememberedUntil,row.expires_at);
+  assert.equal(state.enrolled,true);
   const resumed=await me.resume();
   assert.equal(resumed.status,200);
   const resumedBody=await resumed.json();
@@ -150,7 +152,7 @@ test('a remembered private browser renews the short permit without a new e-mail,
   assert.match(await ownerPermitHash(db,me.header(),secret,ownerPilot(runtime.env),owner),/^[a-f0-9]{64}$/);
   assert.equal(mail.sent.length,1,'no new e-mail');
   assert.ok(deviceRows(db)[0].last_used_at>=row.created_at);
-  assert.equal(me.jar.get(OWNER_DEVICE_COOKIE),token,'resume never rotates or extends the device grant');
+  assert.equal(me.jar.get(OWNER_DEVICE_COOKIE),token,'resume never rotates the token');
   for (const entry of logs) assert.ok(!entry.includes(token) && !entry.includes(ownerAddress) && !entry.includes(mail.code()),entry);
 });
 
@@ -249,18 +251,28 @@ test('verifying without the box on a remembered browser forgets it',async t=>{
   assert.ok(deviceRows(db)[0].revoked_at);
 });
 
-test('the grant ends after 30 days without sliding, and on e-mail, role or guardian changes',async t=>{
+test('no fixed re-verification: a sign-in renews on use, ends after 180 idle days or 400 days, and on e-mail, role or guardian changes',async t=>{
   const db=setup(t);
   quietLogs(t);
   const pilot=ownerPilot(runtime.env);
   const at=Date.now();
-  const enroll=async()=>{
-    const line=await rememberOwnerDevice(db,secret,pilot,null,true,at);
+  const day=86_400_000;
+  const signIn=async(now=at)=>{
+    const line=await rememberOwnerDevice(db,secret,pilot,null,true,await enrollOwner(db,pilot,now),now);
     return OWNER_DEVICE_COOKIE+'='+line.split(';')[0].split('=')[1];
   };
-  const kept=await enroll();
-  assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,kept,at+OWNER_DEVICE_MS-1),at+OWNER_DEVICE_MS);
-  assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,kept,at+OWNER_DEVICE_MS),null,'expired');
+  const kept=await signIn();
+  // Used every 150 days, it stays open well past any 30-day mark, up to the 400-day cap.
+  for (const used of [150,300]) {
+    assert.ok(await touchOwnerDevice(db,secret,pilot,kept,at+used*day),'day '+used);
+    assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,kept,at+used*day),at+Math.min(used*day+OWNER_DEVICE_IDLE_MS,OWNER_DEVICE_MAX_MS));
+  }
+  assert.ok(await ownerDeviceUntil(db,secret,pilot,owner,kept,at+OWNER_DEVICE_MAX_MS-1));
+  assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,kept,at+OWNER_DEVICE_MAX_MS),null,'400 days after sign-in');
+  assert.equal(await touchOwnerDevice(db,secret,pilot,kept,at+OWNER_DEVICE_MAX_MS),null);
+  const idle=await signIn();
+  assert.ok(await ownerDeviceUntil(db,secret,pilot,owner,idle,at+OWNER_DEVICE_IDLE_MS-1));
+  assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,idle,at+OWNER_DEVICE_IDLE_MS),null,'180 days without use');
 
   const changes=[
     ["UPDATE user SET email='owner-new@example.test' WHERE id=?",owner],
@@ -269,18 +281,19 @@ test('the grant ends after 30 days without sliding, and on e-mail, role or guard
     ["INSERT INTO guardians(guardian_id,learner_id,created_by,created_at) VALUES('"+other+"',?,'"+other+"','t')",owner],
   ];
   for (const [sql,id] of changes) {
-    const device=await enroll();
+    const device=await signIn();
     assert.ok(await ownerDeviceUntil(db,secret,pilot,owner,device,at+1));
     db.sqlite.prepare(sql).run(id);
     assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,device,at+1),null,sql);
+    assert.equal(db.sqlite.prepare('SELECT enrolled_at FROM speaking_owner_enrollments WHERE learner_id=?').get(owner).enrolled_at,null,sql);
   }
-  // Changing back does not bring a grant back.
+  // Changing back does not bring a sign-in back.
   db.sqlite.prepare("UPDATE user SET email=?,role='admin' WHERE id=?").run(ownerAddress,owner);
   db.sqlite.prepare("UPDATE learner_settings SET role='adult' WHERE user_id=?").run(owner);
   db.sqlite.prepare('DELETE FROM guardians').run();
   assert.equal(deviceRows(db).filter(row=>row.revoked_at===null && row.expires_at>at+1).length,0);
   // An unrelated profile's change touches nothing.
-  const device=await enroll();
+  const device=await signIn();
   db.sqlite.prepare("UPDATE user SET email='someone@example.test' WHERE id=?").run(other);
   assert.ok(await ownerDeviceUntil(db,secret,pilot,owner,device,at+1));
 });
@@ -290,8 +303,9 @@ test('at most three browsers stay remembered; a fourth ends the oldest',async t=
   const pilot=ownerPilot(runtime.env);
   const at=Date.now();
   const devices=[];
+  const generation=await enrollOwner(db,pilot,at);
   for (let i=0;i<=OWNER_DEVICE_LIMIT;i++) {
-    const line=await rememberOwnerDevice(db,secret,pilot,null,true,at+i);
+    const line=await rememberOwnerDevice(db,secret,pilot,null,true,generation,at+i);
     devices.push(OWNER_DEVICE_COOKIE+'='+line.split(';')[0].split('=')[1]);
   }
   assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,devices[0],at+10),null);

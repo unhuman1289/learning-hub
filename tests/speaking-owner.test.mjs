@@ -44,6 +44,8 @@ async function setup(t) {
 }
 const start=(subjectId=ownerSubject,extra={})=>startSpeakingInput.parse({requestId:crypto.randomUUID(),subjectId,assignmentId:null,consentVersion:2,offer,...extra});
 const cookieHeader=setCookie=>setCookie.split(';')[0];
+// Permit tests here are about admission, not enrollment: no extra guard.
+const anyScope={sql:'1',params:[]};
 
 test('owner pilot fails closed for every missing, unsupported or malformed binding',()=>{
   assert.deepEqual(ownerPilot(pilotEnv),{profile:owner,account:owner,subject:ownerSubject,project:'proj_SyntheticFixture01',quota:{owner:2,total:2}});
@@ -97,7 +99,7 @@ test('a separate household profile can be the owner profile only when the config
 test('step-up cookie is short-lived, path-scoped, HttpOnly and bound to profile, account, project and secret',async t=>{
   const db=await setup(t);
   const pilot=ownerPilot(pilotEnv);
-  const issued=await issueOwnerStepUp(db,secret,pilot,true,startAt);
+  const issued=await issueOwnerStepUp(db,secret,pilot,true,anyScope,startAt);
   assert.match(issued,new RegExp('^'+OWNER_COOKIE+'=[^;]+; Path=/api; HttpOnly; SameSite=Strict; Max-Age=900; Secure$'));
   const header=cookieHeader(issued);
   assert.match(await ownerPermitHash(db,header,secret,pilot,owner,startAt+1),/^[a-f0-9]{64}$/);
@@ -134,7 +136,7 @@ test('with the household path off only the owner has access, and the household p
   assert.equal(await ownerCallState(db,householdEnv,owner,null),null,'household path needs no owner step-up');
   assert.deepEqual(await ownerCallState(db,pilotEnv,owner,null),{steppedUp:false});
   assert.equal(await ownerCallState(db,pilotEnv,other,null),null);
-  const stepUp=cookieHeader(await issueOwnerStepUp(db,secret,ownerPilot(pilotEnv),true));
+  const stepUp=cookieHeader(await issueOwnerStepUp(db,secret,ownerPilot(pilotEnv),true,anyScope));
   assert.deepEqual(await ownerCallState(db,pilotEnv,owner,stepUp),{steppedUp:true});
 });
 
@@ -214,14 +216,14 @@ test('the call room re-checks owner access with synthetic transport and never di
 
 async function makePermit(db,at=startAt) {
   const pilot=ownerPilot(pilotEnv);
-  const cookie=cookieHeader(await issueOwnerStepUp(db,secret,pilot,true,at));
+  const cookie=cookieHeader(await issueOwnerStepUp(db,secret,pilot,true,anyScope,at));
   return await ownerPermitHash(db,cookie,secret,pilot,owner,at);
 }
 
 test('reconnect, captions and in-flight release are fenced by current permit and exact profile',async t=>{
   const db=await setup(t);
   const pilot=ownerPilot(pilotEnv);
-  const cookie=cookieHeader(await issueOwnerStepUp(db,secret,pilot,true,startAt));
+  const cookie=cookieHeader(await issueOwnerStepUp(db,secret,pilot,true,anyScope,startAt));
   const permit=await ownerPermitHash(db,cookie,secret,pilot,owner,startAt+1);
   const {call}=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{permit});
   assert.equal(await canReconnectSpeaking(db,pilotEnv,call,startAt+2,permit),true);

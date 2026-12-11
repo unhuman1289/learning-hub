@@ -5,7 +5,7 @@ import {assigned,fakePeer,mailbox,resetMail} from './speaking-owner-fixture.mjs'
 // memory by the fixture; no mail, provider or network call leaves the machine.
 // Profile menu "Xác minh bài Nói": only the pilot owner sees it; "Ghi nhớ thiết bị này" is an explicit, unticked box;
 // a remembered browser renews the short permit on the exercise without a new e-mail and without touching the mic;
-// "Quên thiết bị" ends it on the server before the page says so.
+// "Đăng xuất trên máy này" ends it on the server before the page says so.
 test('the profile menu remembers a private browser, renews the permit without mail or mic, and forgets it',async({page,baseURL})=>{
   await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
   await fakePeer(page);
@@ -41,13 +41,14 @@ test('the profile menu remembers a private browser, renews the permit without ma
   await expect(dialog.getByText(/không chọn trên máy dùng chung/)).toBeVisible();
   await remember.check();
   await dialog.getByRole('button',{name:'Xác minh'}).click();
-  await expect(dialog.getByText(/Thiết bị này đã được ghi nhớ đến \d{2}\/\d{2}\/\d{4}/)).toBeVisible();
+  await expect(dialog.getByText(/Đã đăng nhập bài Nói trên máy này, không cần mã lại. Tự gia hạn mỗi lần dùng; nếu bỏ không, đến \d{2}\/\d{2}\/\d{4}/)).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'Đăng xuất trên mọi máy'})).toBeVisible();
   // Phone layout: the dialog fits the screen and the action is a full-size target.
   const width=page.viewportSize().width;
   const box=await dialog.boundingBox();
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x+box.width).toBeLessThanOrEqual(width+1);
-  expect((await dialog.getByRole('button',{name:'Quên thiết bị'}).boundingBox()).height).toBeGreaterThanOrEqual(44);
+  expect((await dialog.getByRole('button',{name:'Đăng xuất trên máy này'}).boundingBox()).height).toBeGreaterThanOrEqual(44);
   expect(await deviceCookie()).toMatchObject({httpOnly:true,sameSite:'Strict',path:'/api'});
   const delivered=await mailbox(page.request);
   await page.keyboard.press('Escape');
@@ -64,11 +65,11 @@ test('the profile menu remembers a private browser, renews the permit without ma
   expect(await mailbox(page.request)).toEqual(delivered);
   expect(await media()).toEqual({mic:0,peers:0});
 
-  // "Quên thiết bị": the server ends the grant and the permit; the exercise asks for an e-mailed code again.
+  // "Đăng xuất trên máy này": the server ends the sign-in and the permit; the exercise asks for an e-mailed code again.
   await page.goto('/');
   await openMenu();
-  await page.getByRole('button',{name:'Xác minh bài Nói · thiết bị đã ghi nhớ'}).click();
-  await dialog.getByRole('button',{name:'Quên thiết bị'}).click();
+  await page.getByRole('button',{name:'Xác minh bài Nói · đã đăng nhập trên máy này'}).click();
+  await dialog.getByRole('button',{name:'Đăng xuất trên máy này'}).click();
   await expect(dialog.getByRole('button',{name:'Gửi mã tới email'})).toBeVisible();
   expect(await deviceCookie()).toBeUndefined();
   await page.keyboard.press('Escape');

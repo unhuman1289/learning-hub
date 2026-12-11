@@ -3,10 +3,11 @@ import { z } from 'zod/v4';
 import { storage } from '../../../../db/storage';
 import { getHubUser } from '../../../../lib/auth/session';
 import { ApiError, apiFailure } from '../../../../lib/api-error';
-import { parseSpeakingRequest, revokeBrowserSpeaking } from '../../../../lib/speaking/http';
-import { clearOwnerStepUp, issueOwnerStepUp, OWNER_STEP_UP_MS, ownerEligible, ownerPilot } from '../../../../lib/speaking/owner';
+import { parseSpeakingRequest, revokeBrowserSpeaking, speakRoom } from '../../../../lib/speaking/http';
+import { clearOwnerStepUp, issueOwnerStepUp, OWNER_STEP_UP_MS, ownerEligible, ownerPermitHash, ownerPilot, OwnerScopeChanged } from '../../../../lib/speaking/owner';
 import { clearOwnerCode, OWNER_CODE_MS, ownerCodePending, ownerRecipientHint, sendOwnerCode, verifyOwnerCode } from '../../../../lib/speaking/owner-code';
-import { clearOwnerDevice, forgetOwnerDevice, OWNER_DEVICE_COOKIE, ownerDeviceUntil, rememberOwnerDevice, touchOwnerDevice } from '../../../../lib/speaking/owner-device';
+import { clearOwnerDevice, enrollmentGuard, enrollOwner, forgetOwnerDevice, OWNER_DEVICE_COOKIE, ownerDeviceUntil, ownerEnrollment, rememberOwnerDevice,
+  signInGuard, signOutOwnerEverywhere, touchOwnerDevice } from '../../../../lib/speaking/owner-device';
 import { householdSessionKey, readCookie } from '../../../../lib/household';
 
 export const dynamic = 'force-dynamic';
@@ -19,9 +20,12 @@ const stepUpRequest = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('send') }),
   // remember is an explicit opt-in for a private device; it is never assumed.
   z.strictObject({ action: z.literal('verify'), code: z.string().regex(/^\d{6}$/), remember: z.boolean().optional() }),
-  // Renew the short permit from a browser remembered earlier. Needs no code, opens no mic.
+  // Renew the short permit from a browser signed in earlier. Needs no code, opens no mic.
   z.strictObject({ action: z.literal('resume') }),
+  // "Đăng xuất bài Nói trên mọi máy": needs this browser's own permit; only ever removes access.
+  z.strictObject({ action: z.literal('sign-out-everywhere') }),
 ]);
+const scopeChanged = 'Quyền bài Nói vừa thay đổi. Hãy xác minh lại.';
 
 /**
  * Owner-only step-up for the Speaking pilot: e-mail a one-time code to the configured account's verified address,
@@ -52,18 +56,32 @@ export async function POST(request: Request) {
       return Response.json({ sent: true, expiresInSeconds: OWNER_CODE_MS / 1000 }, { headers: { ...headers, 'Set-Cookie': sent.cookie } });
     }
     const cookies = request.headers.get('cookie');
+    if (body.action === 'sign-out-everywhere') {
+      // The family profile choice is not enough: this browser must hold its own permit (code or sign-in).
+      if (!await ownerPermitHash(db, cookies, env.PROFILE_COOKIE_SECRET, pilot, user.id))
+        throw new ApiError(403, 'Hãy xác minh trên trình duyệt này trước khi đăng xuất trên mọi máy.');
+      await signOutOwnerEverywhere(db, pilot);
+      const open = await db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND owner_permit_hash IS NOT NULL AND status='open' AND abandoned_at IS NULL")
+        .bind(pilot.profile).first<{ id: string }>();
+      if (open) await speakRoom(pilot.profile, open.id, 'end').catch(() => undefined);
+      const reply = new Headers(headers);
+      reply.append('Set-Cookie', clearOwnerStepUp(secure));
+      reply.append('Set-Cookie', clearOwnerCode(secure));
+      reply.append('Set-Cookie', clearOwnerDevice(secure));
+      return Response.json({ steppedUp: false, remembered: false, enrolled: false }, { headers: reply });
+    }
     if (body.action === 'resume') {
-      const until = await householdSessionKey(request, env)
-        ? await ownerDeviceUntil(db, env.PROFILE_COOKIE_SECRET, pilot, user.id, cookies) : null;
-      if (!until || !await touchOwnerDevice(db, env.PROFILE_COOKIE_SECRET, pilot, cookies)) {
+      const signIn = await householdSessionKey(request, env)
+        ? await touchOwnerDevice(db, env.PROFILE_COOKIE_SECRET, pilot, cookies) : null;
+      if (!signIn) {
         console.warn('Speaking owner device not remembered');
         const reply = new Headers(headers);
         if (readCookie(cookies, OWNER_DEVICE_COOKIE)) reply.append('Set-Cookie', clearOwnerDevice(secure));
-        return Response.json({ error: 'Thiết bị này chưa được ghi nhớ. Hãy gửi mã tới email.' }, { status: 403, headers: reply });
+        return Response.json({ error: 'Trình duyệt này chưa đăng nhập bài Nói. Hãy gửi mã tới email.' }, { status: 403, headers: reply });
       }
       const reply = new Headers(headers);
-      reply.append('Set-Cookie', await issueOwnerStepUp(db, env.PROFILE_COOKIE_SECRET, pilot, secure));
-      return Response.json({ steppedUp: true, expiresInSeconds: OWNER_STEP_UP_MS / 1000, remembered: true, rememberedUntil: until },
+      reply.append('Set-Cookie', await issueOwnerStepUp(db, env.PROFILE_COOKIE_SECRET, pilot, secure, signInGuard(pilot, signIn)));
+      return Response.json({ steppedUp: true, expiresInSeconds: OWNER_STEP_UP_MS / 1000, remembered: true, rememberedUntil: signIn.until },
         { headers: reply });
     }
     if (await verifyOwnerCode(db, env, pilot, request, body.code) !== 'verified') {
@@ -71,12 +89,16 @@ export async function POST(request: Request) {
       await new Promise(resolve => setTimeout(resolve, 300));
       throw new ApiError(403, 'Mã chưa đúng, đã dùng hoặc đã hết hạn. Có thể gửi mã mới.');
     }
-    const permit = await issueOwnerStepUp(db, env.PROFILE_COOKIE_SECRET, pilot, secure);
+    // One verified code enrolls the exact account, profile, notebook and project (kept if already enrolled).
+    const generation = await enrollOwner(db, pilot);
+    const permit = await issueOwnerStepUp(db, env.PROFILE_COOKIE_SECRET, pilot, secure, enrollmentGuard(pilot, generation));
     const reply = new Headers(headers);
     reply.append('Set-Cookie', permit);
     reply.append('Set-Cookie', clearOwnerCode(secure));
     if (body.remember === true) {
-      reply.append('Set-Cookie', await rememberOwnerDevice(db, env.PROFILE_COOKIE_SECRET, pilot, cookies, secure));
+      const signedIn = await rememberOwnerDevice(db, env.PROFILE_COOKIE_SECRET, pilot, cookies, secure, generation);
+      if (!signedIn) throw new OwnerScopeChanged();
+      reply.append('Set-Cookie', signedIn);
     } else if (readCookie(cookies, OWNER_DEVICE_COOKIE)) {
       // Verifying without the box means this browser should not stay remembered.
       await forgetOwnerDevice(db, cookies, env.PROFILE_COOKIE_SECRET);
@@ -85,6 +107,10 @@ export async function POST(request: Request) {
     return Response.json({ steppedUp: true, expiresInSeconds: OWNER_STEP_UP_MS / 1000, remembered: body.remember === true },
       { headers: reply });
   } catch (error) {
+    if (error instanceof OwnerScopeChanged) {
+      console.warn('Speaking owner scope changed during the request');
+      return apiFailure(new ApiError(409, scopeChanged), 'Chưa xác minh được.', headers);
+    }
     return apiFailure(error, 'Chưa xác minh được.', headers);
   }
 }
@@ -96,8 +122,11 @@ export async function GET(request: Request) {
     const user = await getHubUser(db);
     const pilot = ownerPilot(env);
     if (!user?.profileMode || !pilot || user.id !== pilot.profile || !await ownerEligible(db, pilot, env)) throw notFound();
-    const until = await ownerDeviceUntil(db, env.PROFILE_COOKIE_SECRET, pilot, user.id, request.headers.get('cookie'));
+    const cookies = request.headers.get('cookie');
+    const until = await ownerDeviceUntil(db, env.PROFILE_COOKIE_SECRET, pilot, user.id, cookies);
     return Response.json({ codePending: await ownerCodePending(db, env, pilot, request), remembered: !!until, rememberedUntil: until,
+      enrolled: await ownerEnrollment(db, pilot) !== null,
+      steppedUp: !!await ownerPermitHash(db, cookies, env.PROFILE_COOKIE_SECRET, pilot, user.id),
       recipient: await ownerRecipientHint(db, pilot) }, { headers });
   } catch (error) {
     return apiFailure(error, 'Chưa đọc được.', headers);
