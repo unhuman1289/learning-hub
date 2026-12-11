@@ -63,7 +63,8 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   await expect(page.getByText('Cuộc gọi đang tạm tắt.',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
   expect(await page.evaluate(()=>window.fixtureMicRequests)).toBe(0);
-  await page.getByText('Vai trò và mục tiêu',{exact:true}).click();
+  // Role and goal are shown directly (no fold) under the situation.
+  await expect(page.getByRole('heading',{name:'Mục tiêu'})).toBeVisible();
   await expect(page.getByText('Nêu yêu cầu và xác nhận giờ hẹn')).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
   await page.getByRole('link',{name:'Về sổ'}).click();

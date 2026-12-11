@@ -61,12 +61,14 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
     });
     return ()=>controller.abort();
   },[call.phase,setupNeeded]);
-  // A call that ended by leaving the page or by the time limit is evaluated when the exercise is opened again.
+  // Owner pilot: a call that ended by leaving the page or by the time limit is evaluated when the exercise is opened
+  // again. The household path keeps its earlier behaviour (a fresh ready view).
   const {openPrevious}=call;
+  const ownerPilot=!!owner;
   useEffect(()=>{
-    if (!latestCall || latestCall.saved || latestCall.phase!=="closed") return;
+    if (!ownerPilot || !latestCall || latestCall.saved || latestCall.phase!=="closed") return;
     void openPrevious(latestCall.id,false).then(state=>{ if (state==="locked") setEarlier("locked"); });
-  },[latestCall,openPrevious]);
+  },[latestCall,openPrevious,ownerPilot]);
   async function showEarlier() {
     if (!latestCall) return;
     setEarlier("opening");
@@ -141,7 +143,7 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
           {!previous && !previousError ? "Đang kiểm tra lượt hôm nay…" : today && !spent ? `Còn ${today.limit-today.used}/${today.limit} lượt hôm nay · tối đa 5 phút` : ""}
         </p>
       </div>}
-      {latestCall && (latestCall.saved || earlier!=="idle") && <button type="button" className="lh-text-button min-h-11" disabled={earlier==="opening"}
+      {owner && latestCall && (latestCall.saved || earlier!=="idle") && <button type="button" className="lh-text-button min-h-11" disabled={earlier==="opening"}
         onClick={()=>void showEarlier()}>{earlier==="opening" ? "Đang mở kết quả…" : "Xem kết quả lượt trước"}</button>}
     </div>)}
     {inCall && <dialog ref={callScreen} className="speaking-screen" aria-labelledby="speaking-live-heading" onCancel={event=>event.preventDefault()}>

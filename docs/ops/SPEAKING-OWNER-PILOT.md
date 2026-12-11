@@ -21,7 +21,7 @@
   - **Ghi danh** (`speaking_owner_enrollments`): mã email đầu tiên được xác minh ghi danh đúng tài khoản `SPEAKING_OWNER_ACCOUNT_ID`, hồ sơ, sổ và project, kèm một `generation`. Ghi danh **tự nó không mở gì**. Mã email được gửi kèm `generation` lúc bấm Gửi và chỉ được dùng (và chỉ ghi danh) khi `generation` đó vẫn hiện hành, trong cùng lệnh SQL; mã gửi trước "Đăng xuất trên mọi máy" hay trước một thay đổi điều kiện (kể cả khi đổi ngược lại) không bao giờ ghi danh được. Đăng xuất trên mọi máy cũng huỷ mã đang chờ.
   - **Đăng nhập trên trình duyệt** (`speaking_owner_devices`): chỉ tạo khi mã email được xác minh *trên chính trình duyệt đó* và người dùng **tự tick** "Ghi nhớ thiết bị này" (mặc định không tick; chỉ máy riêng). Cookie `lh_speaking_device`: token ngẫu nhiên 256 bit, `Path=/api; HttpOnly; SameSite=Strict; Secure`; D1 chỉ lưu HMAC của token cùng hồ sơ, tài khoản, project, hạn và `generation`. **Không giới hạn số trình duyệt** (hạn mức 3 là số cuộc gọi mỗi ngày); mỗi đăng nhập cần một mã email riêng (có giới hạn gửi), và mỗi lần đăng nhập mới xoá các dòng đã kết thúc hoặc đã hết hạn, không bao giờ xoá trình duyệt đang dùng.
   - **Không xác minh lại theo chu kỳ.** Đăng nhập tự gia hạn mỗi lần dùng, cả hạn trên server lẫn cookie (cùng token, `Max-Age` 180 ngày, dưới giới hạn 400 ngày của trình duyệt), không có hạn tổng: chỉ hết khi bỏ không 180 ngày. Trình duyệt đã đăng nhập không cần mã lại, kể cả cho từng cuộc gọi. Token không đổi khi gia hạn để một phản hồi bị mất không làm máy bị đăng xuất.
-  - Trình duyệt đã đăng nhập **không mở cuộc gọi**. Nó chỉ gọi `resume` để lấy permit 15 phút. Permit chỉ được ghi trong cùng lệnh SQL khi đăng nhập còn mở và ghi danh còn đúng `generation`; xác minh bằng mã thì permit cần ghi danh còn đúng `generation`. Server vẫn kiểm cổng nhà, hồ sơ hiện tại, điều kiện chủ tài khoản và `HOUSEHOLD_LIMITER`; sau đó vẫn là hai ô đồng ý chưa tick và nút "Bắt đầu gọi".
+  - Trình duyệt đã đăng nhập **không mở cuộc gọi**. Nó chỉ gọi `resume` để lấy permit 15 phút. Permit chỉ được ghi trong cùng lệnh SQL khi đăng nhập còn mở và ghi danh còn đúng `generation`; xác minh bằng mã thì permit cần ghi danh còn đúng `generation`. Server vẫn kiểm cổng nhà, hồ sơ hiện tại, điều kiện chủ tài khoản và `HOUSEHOLD_LIMITER`; sau đó vẫn cần đồng ý đã lưu (xem dưới) và nút "Bắt đầu gọi".
   - **Không phải phiên Better Auth.** Ở chế độ cổng nhà, `/api/auth/*` trả 404 và trang đăng nhập chuyển về trang chủ, nên không trình duyệt nào có phiên Better Auth; tạo phiên Better Auth cho tài khoản admin sẽ được các trang OAuth/MCP chấp nhận (staging MCP dùng chung D1). Vì vậy đăng nhập bài Nói chỉ có giá trị cho bài Nói.
   - Một trình duyệt đăng xuất khi: bấm "Đăng xuất trên máy này" hoặc "Khóa lại"; chọn hồ sơ khác hoặc rời hồ sơ, bật/tắt "Chế độ quản lý" trên trình duyệt này; xác minh lại mà không tick ô; bỏ không 180 ngày; xoá dữ liệu trang.
   - **Mọi máy** đăng xuất (ghi danh sang `generation` mới, mọi đăng nhập và permit bị xoá, cuộc gọi đang mở được báo kết thúc) khi: bấm "Đăng xuất trên mọi máy" (cần permit của chính trình duyệt này; trình duyệt đã đăng nhập tự lấy permit trước); email, trạng thái xác minh, vai trò hoặc trạng thái của hồ sơ hay tài khoản đổi; `learner_settings.role` đổi; có liên kết `guardians` (trigger trong 0061 và 0062). Không gì tự ghi danh lại; lần sau cần mã email mới.
@@ -29,15 +29,24 @@
   - Sau khi áp 0062, các trình duyệt đã "ghi nhớ" theo kiểu cũ (0061, không có `generation`) không còn dùng được: Vũ nhập mã email một lần trên mỗi máy riêng.
   - Hồ sơ khác, trình duyệt của người khác chọn hồ sơ Vũ (chưa đăng nhập), hay đăng nhập của tài khoản khác đều không lấy được permit. Log không có token, mã hay địa chỉ email.
   - Thu hồi khẩn cấp không cần deploy: `UPDATE speaking_owner_enrollments SET generation=generation+1, enrolled_at=NULL` (hoặc tắt `SPEAKING_OWNER_PILOT`).
-- **Đồng ý cho từng cuộc gọi.** Nút bắt đầu chỉ mở khi người dùng tick hai ô riêng:
-  - bật mic và gửi giọng nói tới OpenAI;
-  - lưu giữ mặc định của OpenAI, tức nhật ký giám sát lạm dụng tối đa 30 ngày và **không phải ZDR**.
-
-  Server từ chối lời gọi thiếu `ownerConsent` hoặc có `ownerConsent` khác `{microphone:true,retention:'openai-standard-30d'}`.
+- **Một chỗ để cài đặt: Hồ sơ → Cài đặt cá nhân → Bài Nói** (`app/hub/speaking-settings.tsx`). Đăng nhập bằng mã email, "Ghi nhớ thiết bị này", "Đăng xuất trên máy này", "Đăng xuất trên mọi máy", bật/tắt Bài Nói và thông báo dữ liệu đều ở đây, trên điện thoại lẫn máy tính. Không còn mục riêng trong menu hồ sơ và không còn ô đồng ý trước mỗi cuộc gọi. Bài Nói chưa cài xong chỉ hiện một câu và một nút "Mở Cài đặt Bài Nói" (mở hộp Hồ sơ ở đúng mục). Hồ sơ khác vẫn thấy phần tự khai báo cũ.
+- **Đồng ý có phiên bản, thu hồi được** (`lib/speaking/owner-consent.ts`, `lib/speaking/owner-consent-notice.ts`, migration `0063_speaking_owner_consent.sql`).
+  - Người dùng đọc thông báo (6 câu: mic chỉ bật khi bấm "Bắt đầu gọi" và quyền mic của trình duyệt là riêng; giọng nói tới OpenAI, nhật ký lạm dụng tối đa 30 ngày, không phải ZDR; không ghi âm, không lưu bản chép lời, phụ đề và bản chép lời chỉ trong bộ nhớ khoảng 2 phút sau khi kết thúc; Hub lưu gì; chỉ hội thoại giả định; tắt lúc nào cũng được), tự tick "Tôi đã đọc và đồng ý" rồi bấm "Bật Bài Nói".
+  - `POST /api/speaking/owner {action:'consent',version,hash}` chỉ ghi khi trình duyệt này có permit của chính nó (mã email hoặc đăng nhập đã ghi nhớ; chọn hồ sơ thôi thì 403) và `hash` trùng SHA-256 của đúng văn bản server đang hiển thị (409 nếu khác). Bảng `speaking_owner_consents` chỉ thêm dòng: mỗi lần đồng ý hay tắt là một `revision` mới, ghi hồ sơ, tài khoản, sổ, project, mục đích `speaking-owner-call`, phiên bản `speaking-owner-consent-v1`, hash văn bản và thời điểm. Bấm hai lần chỉ có một dòng.
+  - Đồng ý chỉ còn hiệu lực khi dòng mới nhất là `grant` và khớp chính xác tài khoản, sổ, project, mục đích, phiên bản và hash. Đổi chữ trong thông báo, đổi sổ, project hay tài khoản: trang ghi "Nội dung đã thay đổi" và phải đồng ý lại. Đổi xử lý dữ liệu thì tăng cả phiên bản.
+  - "Tắt Bài Nói" (`withdraw-consent`): ai đang ở hồ sơ này cũng bấm được, không bị `HOUSEHOLD_LIMITER` giữ lại, và cuộc gọi đang mở được yêu cầu kết thúc ngay. Email, xác minh, vai trò, trạng thái hay liên kết người giám hộ đổi thì trigger trong 0063 thêm dòng tắt `reason='eligibility'`; không gì tự bật lại.
+  - Server đọc lại đồng ý ở mọi bước: preflight (trả `callBlocked.reason='setup'`), nhận cuộc gọi (403 `owner_setup`; điều kiện nằm cả trong lệnh INSERT), Durable Object trước khi tạo phiên Live, nối lại, và alarm 2,5 giây (tắt giữa chừng thì cuộc gọi kết thúc). Cờ `ownerConsent` cũ trong request bị bỏ qua.
+  - Quyền mic của trình duyệt là việc riêng của trình duyệt. Mic chỉ được xin sau khi bấm "Bắt đầu gọi" và sau khi server xác nhận đã cài đặt xong (preflight, rồi `resume` nếu cần), trước khi gửi gì tới nhà cung cấp.
 - **Không lưu ghi âm hay bản chép lời.**
   - Yêu cầu Live gửi `store:false`.
-  - Phụ đề tạm chỉ nằm trong bộ nhớ của Durable Object.
-  - D1 chỉ lưu metadata cuộc gọi và nhận xét ngắn. Phần này không đổi so với đường hiện có.
+  - Phụ đề lúc gọi chỉ nằm trong bộ nhớ của Durable Object (96 đoạn gần nhất).
+  - Bản chép lời sau cuộc gọi (`lib/speaking/transcript.ts`) là bộ đệm riêng, chỉ trong bộ nhớ, có giới hạn (2000 đoạn, 40 000 ký tự; đầy thì giữ phần đầu và ghi "phần cuối bị bỏ"). Nó nhận thêm chữ trong 3 giây sau khi gác máy, ghi rõ khi có nối lại hoặc room khởi động lại giữa chừng, và hết sau khoảng 2 phút. Chỉ hiện sau khi đã có kết quả, gập dưới kết quả. Không ghi vào D1 hay lịch sử.
+  - D1 lưu metadata cuộc gọi, nhận xét ngắn, và từ 0063: `speaking_calls.evidence` (vài giá trị đúng/sai và số lượt, không chữ, không âm thanh; giữ từ lúc đóng tới khi lưu kết quả rồi xoá) và `speaking_history.delivery` (số đo cách nói, xem dưới). Kết quả cũ không bị viết lại; `delivery` của chúng là NULL.
+- **Kết quả sau cuộc gọi** (`app/hub/speaking-result.tsx`). Sau "Kết thúc", hết 5 phút, hay rời trang rồi quay lại, trang hiện câu hỏi nghe (nếu kịch bản có) rồi kết quả. Kết quả gồm hai phần tách riêng:
+  - *Nội dung*: nhận xét hiện có, ghi rõ là theo bản chép lời tự động.
+  - *Cách nói*: số đo trên máy người học từ tín hiệu mic khi Bột không nói (`lib/speaking/delivery.ts`): thời gian nói, số lượt, thời gian bắt đầu trả lời (trung vị), số chỗ ngừng ≥ 1 giây và chỗ ngừng dài nhất, độ rộng cao độ (phân vị 10–90, nửa cung), cuối câu đi xuống/lên/ngang, ước lượng âm tiết mỗi giây. Đây là mô tả, không phải điểm, không đánh giá ngữ điệu đúng sai và không chấm accent. Dưới 6 giây giọng nói (đoạn có cao độ ở ≥ 30% khung), ồn, tiếng gõ hay im lặng: "Không đủ âm thanh để đo". Trình duyệt không đo được: "Không có số đo". Độ rõ khi phát âm **không được đo**: đường Realtime hiện tại chỉ trả chữ và mốc thời gian cho server, không có đặc trưng âm thanh đầu vào.
+  - Chỉ bản tóm tắt số (đã kiểm bằng zod, giới hạn và nhất quán) đi kèm lệnh `end`; không có mẫu âm thanh nào rời trình duyệt.
+  - "Xong bài" là một lần bấm riêng sau khi xem kết quả, chỉ khi kết quả không phải "Chưa đủ dữ liệu"; nó không đổi mức hay nhận xét.
 - **Giới hạn.**
   - Mỗi ngày Berlin có tối đa `min(SPEAKING_OWNER_PER_DAY, 3)` cuộc gọi. Mỗi cuộc gọi đã bắt đầu đều tính, kể cả khi nhà cung cấp lỗi sau đó.
   - Khi không mở được cuộc gọi mới, trang nói rõ lý do (`speakingBlockMessage`, `lib/speaking/contracts.ts`):
@@ -45,8 +54,10 @@
     - cuộc gọi trước chưa đóng: "Cuộc gọi trước chưa đóng xong…" (`pending`, 409);
     - bài đã hoàn thành hoặc bước tùy chọn đang để sau (`completed`, `deferred`);
     - lỗi phía nhà cung cấp lúc tạo phiên: "Dịch vụ giọng nói chưa kết nối được (lỗi phía nhà cung cấp)…" (503 từ Durable Object);
+    - chưa cài đặt trên máy này: "Bài Nói chưa bật trên máy này. Bật trong Hồ sơ → Cài đặt cá nhân → Bài Nói." (`setup`, 403 `owner_setup`);
     - chỉ khi pilot tắt, hồ sơ không đủ điều kiện hoặc là hồ sơ khác mới là "Cuộc gọi đang tạm tắt." (`off`). Hồ sơ khác không thấy số lượt.
-  - Trước khi bật mic, trang hiện "Lượt gọi hôm nay: x/y". Sau khi lưu nhận xét có nút "Gọi lượt mới": về lại màn đồng ý (bỏ tick), mic vẫn tắt tới khi bấm "Bắt đầu gọi".
+  - Màn sẵn sàng chỉ có chủ đề, mục tiêu, gợi ý và "Bắt đầu gọi", kèm một dòng nhỏ "Còn x/y lượt hôm nay · tối đa 5 phút". Khi hết lượt, nút bị khoá và trang ghi giờ mở lại (00:00 giờ Berlin, kèm giờ của máy nếu máy không ở giờ Berlin). Sau kết quả có nút "Gọi lượt mới"; mic vẫn tắt tới khi bấm "Bắt đầu gọi".
+  - Một lượt được tính khi server nhận cuộc gọi sau "Bắt đầu gọi" (sau khi trình duyệt cho mic và có SDP offer). Mở bài, tải lại, hay từ chối mic không tính. "Kết thúc", rời trang, ẩn trang, hết 5 phút (trên trang hoặc alarm của room) đều đóng đúng cuộc gọi đó một lần; nhấn lại hay gửi lại cùng `requestId` không tính thêm.
   - Mỗi cuộc gọi dài tối đa 5 phút và có tối đa 2 phiên kết nối.
   - "Nối lại" trong cùng cuộc gọi không hỏi lại mã, vì nó vẫn thuộc cuộc gọi đã được phép.
 
@@ -111,13 +122,13 @@ Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
    - Cuộc gọi thật **tốn phí**: khoảng $0.05/phút khi hoạt động, cộng 15 giây khởi tạo cho mỗi phiên.
 3. **Production:**
    - Sao lưu D1 theo quy trình phát hành.
-   - Áp migration `0058_speaking_owner_permits.sql`, `0059_speaking_owner_codes.sql`, `0060_goal_speaking.sql`, `0061_speaking_owner_devices.sql` và `0062_speaking_owner_account.sql` một cách tường minh (`wrangler d1 migrations apply … --env production --remote`), rồi kiểm tra danh sách migration.
+   - Áp migration `0058_speaking_owner_permits.sql`, `0059_speaking_owner_codes.sql`, `0060_goal_speaking.sql`, `0061_speaking_owner_devices.sql`, `0062_speaking_owner_account.sql` và `0063_speaking_owner_consent.sql` một cách tường minh (`wrangler d1 migrations apply … --env production --remote`), rồi kiểm tra danh sách migration.
    - Deploy từ checkout đã tag.
    - Đặt secrets bằng `wrangler secret put … --env production`.
 4. **Kiểm tra sau khi bật:**
    - `/api/health` và AI Queue vẫn bình thường.
    - Hồ sơ khác thấy "Cuộc gọi đang tạm tắt".
-   - Hồ sơ Vũ thấy nút "Gửi mã tới email" và nhận thư.
+   - Hồ sơ Vũ thấy "Mở Cài đặt Bài Nói" trong bài Nói; trong Hồ sơ → Cài đặt cá nhân → Bài Nói thấy "Gửi mã tới email", nhận thư, đọc thông báo và tự bật. Sau 0063 Vũ phải đồng ý một lần (chưa có dòng đồng ý nào), kể cả trên máy đã ghi nhớ.
    - Sau một cuộc gọi, `speaking_calls.status='closed'` và D1 không có bản chép lời.
    - Nếu đặt `SPEAKING_OWNER_FIRST_SPEAK`: sau nhịp 5 phút đầu tiên còn trống chỗ, log Worker có `Owner first Speak saved.`; truy vấn chỉ đọc thấy đúng một job `dedupe_key LIKE '%:speaking-first:v1'` ở `succeeded` và một dòng `language_assignments` `skill='speak'` có `job_id` đó; bài hiện trong "Bài học hiện có" của sổ. Các bài, job và điểm khác không đổi.
    - **Bài Nói trong bài Goal theo lịch:** khi sổ đúng của Vũ dùng Goal (`GOAL_ASSIGNMENT_WRITER`), bật giọng đọc của sổ và không còn bài Nói hay cuộc gọi đang mở, job Goal 00:00 Berlin được đề nghị một bài Nói tùy chọn (đóng vai hoặc thảo luận chủ đề, tối đa 5 phút). Planner có thể trả `speaking: null`. `outcome.goalAssignment.speaking` tách `planned` (planner chọn gì) khỏi `assignmentId` (bài đã lưu thật). Lỗi phần Nói không làm mất bài viết. Hồ sơ khác, sổ khác hoặc sổ tắt giọng đọc không nhận đề nghị.
@@ -127,9 +138,10 @@ Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
 ## Kiểm thử local (chỉ dữ liệu và kết nối giả)
 
 ```sh
-node --experimental-strip-types --test tests/speaking-owner.test.mjs tests/speaking-owner-code.test.mjs tests/speaking-first-speak.test.mjs
-npm run build && npx playwright test --config playwright.speaking-owner.config.mjs
-npx playwright test --config playwright.speaking-owner-mail.config.mjs   # Safari → Mail → Safari, Worker mới
+node --experimental-strip-types --test tests/speaking-owner.test.mjs tests/speaking-owner-account.test.mjs tests/speaking-owner-quota.test.mjs tests/speaking-delivery.test.mjs tests/speaking-call.test.mjs
+npm run build && npx playwright test --config playwright.speaking-owner.config.mjs   # iPhone 13, Pixel 7, Chrome desktop
+npx playwright test --config playwright.speaking-owner-device.config.mjs   # Cài đặt, 3 lượt kết thúc 3 cách, lượt 4 không xin mic
+npx playwright test --config playwright.speaking-owner-mail.config.mjs     # Safari → Mail → Safari, Worker mới
 ```
 
 Bản e2e chạy Worker thật ở local với fixture `E2E_SPEAKING`:
