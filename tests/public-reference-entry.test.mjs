@@ -165,6 +165,8 @@ test('strict notebooks and strict requests receive no reference; supplemental re
 });
 
 test('admin Tri thức: the catalog shows without owner setup; only the owner can stop or restore a profile, never approve one', async t => {
+  // The manage cookie expires one hour after the fixture's "now"; read it on the fixture clock, not the wall clock.
+  t.mock.timers.enable({apis:['Date'],now:now.getTime()});
   const db = await setup(t);
   assert.equal((await admin('GET')).status,403,'a learner cannot open the admin section');
   await as(learner,true);

@@ -5,7 +5,7 @@ import { getHubUser } from '../../../../lib/auth/session';
 import { ApiError, apiFailure } from '../../../../lib/api-error';
 import { parseSpeakingRequest, revokeBrowserSpeaking } from '../../../../lib/speaking/http';
 import { clearOwnerStepUp, issueOwnerStepUp, OWNER_STEP_UP_MS, ownerEligible, ownerPilot } from '../../../../lib/speaking/owner';
-import { clearOwnerCode, OWNER_CODE_MS, ownerCodePending, sendOwnerCode, verifyOwnerCode } from '../../../../lib/speaking/owner-code';
+import { clearOwnerCode, OWNER_CODE_MS, ownerCodePending, ownerRecipientHint, sendOwnerCode, verifyOwnerCode } from '../../../../lib/speaking/owner-code';
 import { clearOwnerDevice, forgetOwnerDevice, OWNER_DEVICE_COOKIE, ownerDeviceUntil, rememberOwnerDevice, touchOwnerDevice } from '../../../../lib/speaking/owner-device';
 import { householdSessionKey, readCookie } from '../../../../lib/household';
 
@@ -97,8 +97,8 @@ export async function GET(request: Request) {
     const pilot = ownerPilot(env);
     if (!user?.profileMode || !pilot || user.id !== pilot.profile || !await ownerEligible(db, pilot, env)) throw notFound();
     const until = await ownerDeviceUntil(db, env.PROFILE_COOKIE_SECRET, pilot, user.id, request.headers.get('cookie'));
-    return Response.json({ codePending: await ownerCodePending(db, env, pilot, request), remembered: !!until, rememberedUntil: until },
-      { headers });
+    return Response.json({ codePending: await ownerCodePending(db, env, pilot, request), remembered: !!until, rememberedUntil: until,
+      recipient: await ownerRecipientHint(db, pilot) }, { headers });
   } catch (error) {
     return apiFailure(error, 'Chưa đọc được.', headers);
   }

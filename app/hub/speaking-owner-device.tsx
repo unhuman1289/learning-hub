@@ -71,7 +71,7 @@ export function OwnerSpeakingVerification() {
       <p role="status" className="leading-6">Đã xác minh trên trình duyệt này trong 15 phút. Thiết bị này không được ghi nhớ.</p>
       <button type="button" disabled={busy} className="lh-text-button min-h-11" onClick={()=>void forget()}>Khóa lại</button>
     </> : <OwnerStepUp onDone={done} />}
-    <p className="text-sm leading-6 text-muted">Trên máy dùng chung, đừng ghi nhớ thiết bị. Xoá dữ liệu trang, sau 30 ngày, đổi email hoặc vai trò, hay đổi hồ sơ trên trình duyệt này thì cần xác minh lại bằng mã email.</p>
+    <p className="text-sm leading-6 text-muted">Chỉ ghi nhớ trên máy riêng. Sau 30 ngày, khi xoá dữ liệu trang, đổi email, vai trò hoặc đổi hồ sơ thì cần mã email lại.</p>
     {error && <p role="alert" className="text-brick">{error}</p>}
   </div>;
 }

@@ -15,6 +15,8 @@ type RequestBody=PlaybackReport & {learner:string;id:string;action:'connect'|'re
 
 const noCache={'Cache-Control':'private, no-store'};
 const issue=(status:number,error:string)=>Response.json({error},{status,headers:noCache});
+// The provider refused or failed the live session. The started call still counts toward today's cap.
+const providerFailed='Dịch vụ giọng nói chưa kết nối được (lỗi phía nhà cung cấp). Lượt này vẫn tính vào hạn mức hôm nay.';
 const maxCleanupTries=6;
 const usageGraceMs=15_000;
 const proofRetentionMs=300_000;
@@ -360,7 +362,7 @@ export class SpeakingCallRoom {
         await this.transition({type:'createFailed',generation:create.generation,uncertain});
         await this.syncStatus();
       }
-      return issue(503,'Chưa kết nối được cuộc gọi.');
+      return issue(503,providerFailed);
     }
     const result=await this.transition({type:'created',generation:create.generation,providerId:answer.id});
     if (result.effects.some(effect=>effect.type==='stop')) {

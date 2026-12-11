@@ -6,7 +6,9 @@ import { buttonClass } from "./ui";
 
 const stepUpUrl="/api/speaking/owner";
 
-export type OwnerState={codePending:boolean;remembered:boolean;rememberedUntil:number|null};
+export type OwnerState={codePending:boolean;remembered:boolean;rememberedUntil:number|null;
+  /** Masked form of the exact recipient the server would mail, e.g. "a•••@u•••.de". Never the full address. */
+  recipient?:string|null};
 
 /**
  * Owner-only pilot: a one-time code e-mailed to the account's verified address opens the mic step on this browser.
@@ -19,6 +21,7 @@ export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>
   const [remember,setRemember]=useState(false);
   const [busy,setBusy]=useState<"send"|"verify"|"resume"|null>(null);
   const [error,setError]=useState("");
+  const [recipient,setRecipient]=useState<string|null>(null);
   // Returning from the mail app can reload the tab (iOS Safari). A code this browser already asked for stays usable,
   // so show the field again rather than a fresh "send" that the one-minute hold would refuse.
   useEffect(()=>{
@@ -27,6 +30,7 @@ export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>
       .then(async state=>{
         if (request.signal.aborted) return;
         if (state.codePending) setSent(true);
+        if (state.recipient) setRecipient(state.recipient);
         if (!resume || !state.remembered) return;
         setBusy("resume");
         try {
@@ -66,9 +70,10 @@ export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>
   }
   if (busy==="resume") return <p role="status" className="leading-6">Đang mở bằng thiết bị đã ghi nhớ…</p>;
   return <div className="space-y-3">
-    <p className="leading-6">Bài Nói đang thử riêng cho hồ sơ này. Gửi một mã dùng một lần tới email đã xác minh của tài khoản, rồi nhập mã để mở trong 15 phút trên trình duyệt này. Cũng có thể xác minh trong menu hồ sơ, mục “Xác minh bài Nói”.</p>
+    <p className="leading-6">Bài Nói đang thử riêng cho hồ sơ này. Nhập mã một lần gửi qua email để mở 15 phút trên trình duyệt này.</p>
+    {recipient && <p className="text-sm leading-6">Mã gửi tới <span translate="no">{recipient}</span></p>}
     {sent && <form className="space-y-3" onSubmit={event=>void verify(event)}>
-      <p role="status" className="leading-6">Đã gửi mã. Mã dùng được trong 10 phút.</p>
+      <p role="status" className="leading-6">Đã gửi mã{recipient ? <> tới <span translate="no">{recipient}</span></> : null}. Mã dùng được trong 10 phút.</p>
       <label className="block leading-6">Mã trong email
         <input inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} required value={code}
           className="mt-1 block min-h-11 w-full rounded border border-rule bg-paper px-3"
@@ -76,7 +81,7 @@ export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>
       </label>
       <label className="flex min-h-11 items-start gap-3 leading-6">
         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={remember} onChange={event=>setRemember(event.target.checked)} />
-        <span>Ghi nhớ thiết bị này trong 30 ngày. Chỉ chọn trên điện thoại hoặc máy riêng của bạn, không chọn trên máy dùng chung. Đổi hồ sơ trên trình duyệt này sẽ quên thiết bị.</span>
+        <span>Ghi nhớ thiết bị này trong 30 ngày để khỏi nhập mã. Chỉ máy riêng, không chọn trên máy dùng chung. Đổi hồ sơ sẽ quên thiết bị.</span>
       </label>
       <button type="submit" disabled={!!busy || code.length!==6} className={buttonClass("primary","lh-cta")}>{busy==="verify" ? "Đang xác minh…" : "Xác minh"}</button>
     </form>}

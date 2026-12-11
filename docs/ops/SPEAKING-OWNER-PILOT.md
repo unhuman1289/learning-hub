@@ -34,7 +34,14 @@
   - Phụ đề tạm chỉ nằm trong bộ nhớ của Durable Object.
   - D1 chỉ lưu metadata cuộc gọi và nhận xét ngắn. Phần này không đổi so với đường hiện có.
 - **Giới hạn.**
-  - Mỗi ngày Berlin có tối đa `min(SPEAKING_OWNER_PER_DAY, 3)` cuộc gọi.
+  - Mỗi ngày Berlin có tối đa `min(SPEAKING_OWNER_PER_DAY, 3)` cuộc gọi. Mỗi cuộc gọi đã bắt đầu đều tính, kể cả khi nhà cung cấp lỗi sau đó.
+  - Khi không mở được cuộc gọi mới, trang nói rõ lý do (`speakingBlockMessage`, `lib/speaking/contracts.ts`):
+    - hết lượt: "Hôm nay đã dùng N/N lượt gọi. Lượt mới mở lại sau 00:00 giờ Berlin." (preflight `callBlocked.reason='quota'`, start trả 429);
+    - cuộc gọi trước chưa đóng: "Cuộc gọi trước chưa đóng xong…" (`pending`, 409);
+    - bài đã hoàn thành hoặc bước tùy chọn đang để sau (`completed`, `deferred`);
+    - lỗi phía nhà cung cấp lúc tạo phiên: "Dịch vụ giọng nói chưa kết nối được (lỗi phía nhà cung cấp)…" (503 từ Durable Object);
+    - chỉ khi pilot tắt, hồ sơ không đủ điều kiện hoặc là hồ sơ khác mới là "Cuộc gọi đang tạm tắt." (`off`). Hồ sơ khác không thấy số lượt.
+  - Trước khi bật mic, trang hiện "Lượt gọi hôm nay: x/y". Sau khi lưu nhận xét có nút "Gọi lượt mới": về lại màn đồng ý (bỏ tick), mic vẫn tắt tới khi bấm "Bắt đầu gọi".
   - Mỗi cuộc gọi dài tối đa 5 phút và có tối đa 2 phiên kết nối.
   - "Nối lại" trong cùng cuộc gọi không hỏi lại mã, vì nó vẫn thuộc cuộc gọi đã được phép.
 
@@ -60,7 +67,19 @@
 | `SPEAKING_OWNER_OPENAI_PROJECT` | `proj_…` | Dashboard OpenAI cho thấy khóa production thuộc project này, có quyền Live và project dùng đúng chế độ lưu giữ. Worker không suy ra project từ key và không ghi key vào dữ liệu. |
 | `OPENAI_API_KEY` | Giữ nguyên khóa production hiện có | Không tạo hoặc sao chép khóa. Tạo, nối và đóng đều dùng cùng khóa đã ghim lúc đặt cuộc gọi. Tắt pilot bằng công tắc riêng, không thu hồi khóa dùng chung với bài Nghe và soạn bài. Không thay khóa khi phiên còn chưa rõ. |
 | `SPEAKING_OWNER_RETENTION` | `openai-standard-30d` | Dashboard cho thấy project dùng lưu giữ mặc định, hoặc chặt hơn. Lời đồng ý dựa trên mức mặc định. **Không** đặt `SPEAKING_ENDPOINT_ZDR_VERIFIED` hay `SPEAKING_PRIVACY_VERIFIED` cho thử nghiệm này. |
-| `SPEAKING_OWNER_PER_DAY` | `1`–`3` | Owner chọn. |
+| `SPEAKING_OWNER_PER_DAY` | `1`–`3` | Owner chọn. Giá trị lớn hơn vẫn bị chặn ở 3. |
+
+**Nâng riêng pilot của Vũ lên 3 lượt/ngày** (cần owner duyệt đúng lệnh này cho production; chỉ đổi biến của đường thử riêng, không đổi đường cả nhà hay hồ sơ khác):
+
+```sh
+# Chỉ đọc: lượt hôm nay (ngày Berlin) của hồ sơ pilot.
+npx wrangler d1 execute <DB> --env production --remote --command \
+  "SELECT status,count(*) FROM speaking_calls WHERE learner_id='<SPEAKING_OWNER_PROFILE_ID>' AND learning_day='<YYYY-MM-DD>' GROUP BY status"
+# Ghi (sau khi owner duyệt): nhập 3 khi được hỏi.
+npx wrangler secret put SPEAKING_OWNER_PER_DAY --env production
+```
+
+`wrangler secret put` tạo ngay một phiên bản Worker mới với mã đang chạy; không cần deploy lại và không đổi migration. Hiệu lực từ request kế tiếp, kể cả trong cùng ngày Berlin (cuộc gọi đã có vẫn được tính). Hoàn tác: đặt lại `1`. Sau khi đổi: `/api/health` bình thường, hồ sơ Vũ thấy "Lượt gọi hôm nay: 1/3", hồ sơ khác vẫn "Cuộc gọi đang tạm tắt".
 
 Các binding sau đã có ở production: `OPENAI_ENABLED=true`, `OPENAI_API_KEY`, `HOUSEHOLD_GATE`, `PROFILE_COOKIE_SECRET`, `HOUSEHOLD_LIMITER`, Durable Object `SPEAKING_ROOM`. Migration 0058 thêm bảng permit và các cột nullable; migration 0059 thêm bảng `speaking_owner_codes`. Worker chỉ chấp nhận HTTP 201 cho scoped create. Trước khi gửi SDP về máy người dùng, sideband được xác thực bằng đúng key/project cho đúng session và phải phản hồi hai lệnh mới mute rồi unmute với đúng `client_event_id`; không dựa vào `session.started` phát lại. Nếu không chứng minh được quyền điều khiển, không trả SDP và vẫn thử đóng ID đã biết bằng đúng key. Đóng thành công cần `session.closed` khớp ID. Lượt verify thật phải ghi riêng bằng chứng project/key, kiểm tra fake transport không phải provider proof và kiểm tra một cuộc gọi hai chiều trên iPhone; chưa mở production.
 

@@ -2,7 +2,7 @@
 
 import { useCallback,useEffect,useRef,useState } from "react";
 import { apiJson } from "./api";
-import { speakingConsentVersion, speakingUnavailable } from "../../lib/speaking/contracts";
+import { speakingBlockMessage, speakingConsentVersion, type SpeakingBlock } from "../../lib/speaking/contracts";
 import { captionLines, type AudioWindow, type readCaption } from "../../lib/speaking/evidence";
 
 const ownerStepUpCode="owner_step_up";
@@ -260,7 +260,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
       : assignmentId ? "/api/speaking/"+assignmentId+"?preflight=1"
       : "/api/speaking/topic?subject="+subjectId+"&preflight=1";
     try {
-      const brief = preflightUrl ? await apiJson<{callAvailable:boolean;owner?:{steppedUp:boolean}}>(preflightUrl) : null;
+      const brief = preflightUrl ? await apiJson<{callAvailable:boolean;callBlocked?:SpeakingBlock;owner?:{steppedUp:boolean}}>(preflightUrl) : null;
       if (operation.current!==turn) return;
       // Ask for the owner password again before the mic opens, never after.
       if (!reconnect && brief?.callAvailable && brief.owner && !brief.owner.steppedUp) {
@@ -272,7 +272,8 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
       if (!brief?.callAvailable || document.hidden) {
         opening.current=false;
         setPhase(reconnect ? "network" : "ready");
-        if (!brief?.callAvailable) setError(speakingUnavailable + ".");
+        // Today's cap or an open call is not "turned off": say which one, and when a new call can start.
+        if (!brief?.callAvailable) setError(speakingBlockMessage(brief?.callBlocked));
         return;
       }
     } catch (cause) {
@@ -506,6 +507,21 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
     finally {setSaving(false);}
   }
 
+  /** After a saved result, back to the start screen for a new call: nothing of the old call stays, the mic stays off. */
+  function startOver() {
+    if (phase!=="result") return;
+    operation.current++;
+    dispose();
+    clearCaptions();
+    active.current=null;
+    intent.current=undefined;
+    setSession(null);
+    setResult(null);
+    setError("");
+    setRemaining(300);
+    setPhase("ready");
+  }
+
   function toggleMute() {
     const next=!muted;
     mic.current?.getAudioTracks().forEach(track=>{track.enabled=!next;});
@@ -560,6 +576,6 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
   }
 
   const ui={phase,error,session,result,remaining,muted,talking,unstable,allowAudio,cc,captions:captionLines(captions),
-    reviewCaptions:captionLines(reviewCaptions),reviewAvailable,saving,connect,close,save,toggleMute,toggleCaptions,showReviewCaptions,startAudio};
+    reviewCaptions:captionLines(reviewCaptions),reviewAvailable,saving,connect,close,save,startOver,toggleMute,toggleCaptions,showReviewCaptions,startAudio};
   return {ui,audio,remoteLevel};
 }

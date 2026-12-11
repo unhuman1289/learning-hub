@@ -3,7 +3,9 @@ import { storage } from '../../../../../db/storage';
 import { getHubUser } from '../../../../../lib/auth/session';
 import { apiFailure } from '../../../../../lib/api-error';
 import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
-import { findPendingSpeakingCall } from '../../../../../lib/speaking/store';
+import { env } from 'cloudflare:workers';
+import { berlinDay } from '../../../../../lib/daily-policy';
+import { findPendingSpeakingCall, speakingDay } from '../../../../../lib/speaking/store';
 import { parseSpeakingRequest, speakRoom } from '../../../../../lib/speaking/http';
 
 export const dynamic='force-dynamic';
@@ -16,7 +18,11 @@ async function pending(request?:Request) {
     if (!user) return json({error:'Cần đăng nhập.'},401);
     if (request) await parseSpeakingRequest(request,z.strictObject({action:z.literal('end')}));
     const call=await findPendingSpeakingCall(db,user.id);
-    if (!call) return json({pending:false});
+    // Today's own count and cap, only for a profile with Speaking access, so the page can show it before the mic.
+    if (!call) {
+      const today=await speakingDay(db,env,user.id,berlinDay());
+      return json({pending:false,...(today && {today})});
+    }
     // Ask the original room to reconcile. Never rewrite a provider-unknown row or create a new call.
     const response=await speakRoom(user.id,call.id,request ? 'end' : 'status');
     if (!response.ok) return response;

@@ -4,6 +4,22 @@ import { speakingScenario } from '../contracts/language-plan.ts';
 export type SpeakingScenario = z.infer<typeof speakingScenario>;
 export type SpeakingLocale = SpeakingScenario['locale'];
 export const speakingUnavailable = 'Cuộc gọi đang tạm tắt';
+/** Calls this learner started today (each started call counts, also one that then failed to connect) and today's cap. */
+export type SpeakingDay = {used:number;limit:number};
+export type SpeakingBlock = {reason:'off'|'pending'|'quota'|'completed'|'deferred'} & Partial<SpeakingDay>;
+
+/** Learner-facing reason a new call cannot start. Only "off" means the call itself is switched off. */
+export function speakingBlockMessage(block:SpeakingBlock|null|undefined) {
+  switch (block?.reason) {
+    case 'quota': return block.limit
+      ? `Hôm nay đã dùng ${block.used ?? block.limit}/${block.limit} lượt gọi. Lượt mới mở lại sau 00:00 giờ Berlin.`
+      : 'Hôm nay đã hết lượt gọi. Lượt mới mở lại sau 00:00 giờ Berlin.';
+    case 'pending': return 'Cuộc gọi trước chưa đóng xong. Đợi vài giây rồi bấm Bắt đầu gọi lại.';
+    case 'completed': return 'Bài Nói này đã hoàn thành.';
+    case 'deferred': return 'Hãy đưa bước tùy chọn trở lại trước khi mở cuộc gọi.';
+    default: return speakingUnavailable + '.';
+  }
+}
 export const speakingConsentVersion = 2;
 export const speakingCallId = /^sp_[a-f0-9]{20}$/;
 

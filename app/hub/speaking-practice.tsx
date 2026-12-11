@@ -3,16 +3,18 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { lockOwnerStepUp, OwnerStepUp } from "./speaking-owner-step-up";
 import { MonthlyBotAvatar } from "./monthly-bot-avatar";
+import { LiveCaptions } from "./speaking-live-captions";
 import { SketchIcon } from "./sketch-icons";
 import { buttonClass } from "./ui";
 import { apiJson } from "./api";
 import { useSpeakingCall } from "./use-speaking-call";
+import { speakingBlockMessage, type SpeakingDay } from "../../lib/speaking/contracts";
 import "./speaking-practice.css";
 
 const clockLabel=(seconds:number)=>Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0");
 const questionOptions=[["thu-5-1030","Thứ Năm, 10:30"],["thu-5-1130","Thứ Năm, 11:30"],["thu-6-1030","Thứ Sáu, 10:30"]] as const;
 const levels:Record<string,string>={independent:"Độc lập",assisted:"Có hỗ trợ",insufficient:"Chưa đủ dữ liệu"};
-type PreviousCall={pending:boolean;uncertain?:boolean;canClose?:boolean};
+type PreviousCall={pending:boolean;uncertain?:boolean;canClose?:boolean;today?:SpeakingDay};
 const previousEndpoint="/api/speaking/calls/pending";
 const previousErrorText="Chưa kiểm tra được phiên cũ.";
 async function readPrevious(options?: Parameters<typeof apiJson>[1]) {
@@ -56,6 +58,8 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
     } catch {setPreviousError(previousErrorText);}
     finally {setChecking(false);}
   }
+  const today=call.phase==="ready" ? previous?.today : undefined;
+  const spent=!!today && today.used>=today.limit;
   const month=call.session && monthFormat.format(new Date(call.session.startedAt)).padStart(2,"0");
   const portraitUrl=month && `/speaking/months/m${month}.webp`;
   const inCall=["connecting","active","network","ending"].includes(call.phase);
@@ -74,11 +78,11 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
       {owner ? <>
         <label className="flex min-h-11 items-start gap-3 leading-6">
           <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={event=>setConsent(event.target.checked)} />
-          <span>Tôi đồng ý bật mic cho cuộc gọi này và gửi giọng nói tới OpenAI. Bột là giọng AI. Chỉ luyện hội thoại giả định; không nói thông tin riêng tư hoặc dữ liệu bệnh nhân.</span>
+          <span>Tôi đồng ý bật mic cho cuộc gọi này và gửi giọng nói tới OpenAI. Bột là giọng AI. Chỉ luyện hội thoại giả định, không nói thông tin riêng tư hay dữ liệu bệnh nhân.</span>
         </label>
         <label className="flex min-h-11 items-start gap-3 leading-6">
           <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={retention} onChange={event=>setRetention(event.target.checked)} />
-          <span>Tôi hiểu OpenAI dùng chế độ lưu giữ mặc định: nhật ký giám sát lạm dụng có thể giữ nội dung tối đa 30 ngày, lâu hơn nếu pháp luật yêu cầu. Đây không phải chế độ không lưu dữ liệu (ZDR). Phòng học không ghi âm và không lưu bản chép lời; chỉ lưu nhận xét ngắn.</span>
+          <span>Tôi hiểu nhật ký chống lạm dụng của OpenAI có thể giữ nội dung tối đa 30 ngày (lâu hơn nếu luật buộc). Đây là lưu giữ mặc định, không phải chế độ không lưu dữ liệu (ZDR). Phòng học không ghi âm, không lưu bản chép lời; chỉ lưu nhận xét ngắn.</span>
         </label>
       </> : <label className="flex min-h-11 items-start gap-3 leading-6">
         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={event=>setConsent(event.target.checked)} />
@@ -93,10 +97,12 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
           <button type="button" className={buttonClass("secondary","lh-cta")}
             onClick={()=>void checkPrevious(previous.canClose===true)}>{previous.canClose ? "Kết thúc cuộc gọi cũ" : "Kiểm tra lại"}</button>
         </div> : null}
+      {today && !previous?.pending && <p role="status" className="text-sm leading-6">{spent
+        ? speakingBlockMessage({reason:"quota",...today}) : `Lượt gọi hôm nay: ${today.used}/${today.limit}. Mỗi lượt tối đa 5 phút.`}</p>}
       {!previous?.pending && <button type="button" className={buttonClass("primary","lh-cta")}
-        disabled={!consent || (!!owner && !retention) || checking || !!previousError || previous?.pending!==false}
+        disabled={!consent || (!!owner && !retention) || checking || !!previousError || previous?.pending!==false || spent}
         onClick={()=>{
-          if (!consent || (owner && !retention) || checking || previousError || previous?.pending!==false || document.hidden) return;
+          if (!consent || (owner && !retention) || checking || previousError || previous?.pending!==false || spent || document.hidden) return;
           setPrevious(undefined);
           void call.connect();
         }}>Bắt đầu gọi</button>}
@@ -124,12 +130,7 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
                 call.phase==="ending" ? "Đang xác nhận cuộc gọi đã kết thúc…" : call.unstable ? "Kết nối chập chờn, đang chờ nối lại…" : call.talking ? "Bột đang nói" : "Đang nghe"}
             </p>
             {!!call.captions.length && call.phase==="active" && call.cc &&
-              <details className="speaking-captions" open>
-                <summary className="min-h-11 cursor-pointer content-center font-medium">Phụ đề tạm thời</summary>
-                <ol className="space-y-1 break-words text-sm leading-6">
-                  {call.captions.map(({who,at,text},index)=><li key={who+at+index}><strong>{who==="bot" ? "Bột" : "Bạn"}</strong> {text}</li>)}
-                </ol>
-              </details>}
+              <LiveCaptions captions={call.captions} />}
           </div>
         </div>
         <div className="speaking-controls">
@@ -188,6 +189,9 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
       <h2>{levels[call.result.level] ?? "Nhận xét"}</h2>
       <p className="whitespace-pre-line">{call.result.feedback}</p>
       <p className="text-sm text-muted">{call.result.completedAssignment ? "Đã lưu nhận xét và hoàn thành bài Nói." : "Đã lưu nhận xét."}</p>
+      {/* A new call starts from unticked consent and its own Start tap; the page shows today's count first. */}
+      {!(assignmentId && call.result.completedAssignment) && <button type="button" className={buttonClass("secondary",glass)}
+        onClick={()=>{setConsent(false);setRetention(false);setPrevious(undefined);setPreviousError("");call.startOver();}}>Gọi lượt mới</button>}
     </div>}
     {!inCall && call.error && <p className="mt-3 text-brick" role="alert">{call.error}</p>}
   </section>;

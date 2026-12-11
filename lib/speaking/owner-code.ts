@@ -67,6 +67,21 @@ function ownerRecipient(db: Db, pilot: OwnerPilot) {
     .bind(pilot.account).first<{ email: string }>();
 }
 
+/** Masks an address for display, e.g. "a•••@u•••.de": enough to recognise the mailbox, not to read it out. */
+export function maskEmail(email: string) {
+  const at = email.lastIndexOf('@');
+  if (at < 1) return null;
+  const domain = email.slice(at + 1), dot = domain.lastIndexOf('.');
+  const host = dot > 0 ? domain.slice(0, dot) : domain, tld = dot > 0 ? domain.slice(dot) : '';
+  return `${email[0]}•••@${host[0] ?? ''}•••${tld}`;
+}
+
+/** The masked form of exactly the address a code would be sent to, or null when none qualifies. */
+export async function ownerRecipientHint(db: Db, pilot: OwnerPilot) {
+  const recipient = await ownerRecipient(db, pilot);
+  return recipient?.email ? maskEmail(recipient.email) : null;
+}
+
 /**
  * Claims a send slot, then e-mails a fresh code. A send within a minute of the previous one, or beyond five an hour,
  * is held without e-mail. A new code replaces any earlier one. Delivery failure leaves the code unusable.

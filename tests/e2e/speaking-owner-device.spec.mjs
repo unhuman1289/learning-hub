@@ -33,6 +33,8 @@ test('the profile menu remembers a private browser, renews the permit without ma
   const dialog=page.getByRole('dialog',{name:'Xác minh bài Nói'});
   await dialog.getByRole('button',{name:'Gửi mã tới email'}).click();
   const code=dialog.getByLabel('Mã trong email',{exact:true});
+  // The field shows once the send has finished, so the captured mail is there.
+  await expect(code).toBeVisible();
   await code.fill((await mailbox(page.request)).code);
   const remember=dialog.getByRole('checkbox',{name:/Ghi nhớ thiết bị này/});
   await expect(remember).not.toBeChecked();

@@ -393,7 +393,7 @@ test('the real Worker applies one-open admission during an invalidated initial s
   const admittedId=(await admitted.json()).id;
   const denied=await (admitAFirst ? b : a).route.fetch();
   expect(denied.status()).toBe(409);
-  expect(await denied.json()).toMatchObject({error:'Hồ sơ đang có một cuộc gọi chưa kết thúc.'});
+  expect(await denied.json()).toMatchObject({error:'Cuộc gọi trước chưa đóng xong. Đợi vài giây rồi bấm Bắt đầu gọi lại.'});
 
   let liveId=admittedId;
   if (admitAFirst) {

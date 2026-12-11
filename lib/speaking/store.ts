@@ -5,7 +5,7 @@ import { randomId, sha256Hex } from '../hash.ts';
 import { speakingScenario } from '../contracts/language-plan.ts';
 import { journeyCallDeferred } from '../lesson-v2/journey.ts';
 import { readSpeakingAssignment } from '../lesson-v2/language-assignments.ts';
-import { localeForSpeaking, practiceTopic, speakingConsentVersion, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
+import { localeForSpeaking, practiceTopic, speakingBlockMessage, speakingConsentVersion, type SpeakingBlock, type SpeakingDay, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
 import { speakingDeadlineMs } from './control.ts';
 import { OWNER_RETENTION, OWNER_STEP_UP_CODE, ownerEligible, ownerPilot, ownerPermitHash, ownerPermitActive, type OwnerBindings } from './owner.ts';
@@ -113,12 +113,37 @@ export function findExpiredOpenCall(db:EvidenceDb,learner:string,now:number) {
     .bind(learner,now).first<{id:string}>();
 }
 
-export async function canStartSpeaking(db:EvidenceDb,env:SpeakingBindings,learner:string,day:string) {
-  const quota=(await speakingAccess(db,env,learner))?.quota;
-  if (!quota || !env.SPEAKING_ROOM || await findPendingSpeakingCall(db,learner)) return false;
-  const usage=await db.prepare(`SELECT count(*) AS total,count(*) FILTER(WHERE learner_id=?) AS owner
+function quotaUsage(db:EvidenceDb,learner:string,day:string) {
+  return db.prepare(`SELECT count(*) AS total,count(*) FILTER(WHERE learner_id=?) AS owner
     FROM speaking_calls WHERE learning_day=?`).bind(learner,day).first<Quota>();
-  return !!usage && usage.owner<quota.owner && usage.total<quota.total;
+}
+
+
+/** This learner's own allowance for today: the smaller of the per-learner cap and what the household total leaves. */
+function allowance(quota:Quota,usage:Quota):SpeakingDay {
+  return {used:usage.owner,limit:Math.min(quota.owner,usage.owner+Math.max(0,quota.total-usage.total))};
+}
+
+/** Null for a profile without Speaking access, so it learns nothing about anyone's use. */
+export async function speakingDay(db:EvidenceDb,env:SpeakingBindings,learner:string,day:string):Promise<SpeakingDay|null> {
+  const quota=env.SPEAKING_ROOM ? (await speakingAccess(db,env,learner))?.quota : null;
+  const usage=quota && await quotaUsage(db,learner,day);
+  return quota && usage ? allowance(quota,usage) : null;
+}
+
+/** Why a new call cannot start now, or null when it can. Quota and an open call are told apart from "turned off". */
+export async function speakingStartBlock(db:EvidenceDb,env:SpeakingBindings,learner:string,day:string):Promise<SpeakingBlock|null> {
+  const quota=env.SPEAKING_ROOM ? (await speakingAccess(db,env,learner))?.quota : null;
+  if (!quota) return {reason:'off'};
+  if (await findPendingSpeakingCall(db,learner)) return {reason:'pending'};
+  const usage=await quotaUsage(db,learner,day);
+  if (!usage) return {reason:'off'};
+  const today=allowance(quota,usage);
+  return today.used<today.limit ? null : {reason:'quota',...today};
+}
+
+export async function canStartSpeaking(db:EvidenceDb,env:SpeakingBindings,learner:string,day:string) {
+  return !await speakingStartBlock(db,env,learner,day);
 }
 
 export async function canReconnectSpeaking(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,now:number,permit?:string|null) {
@@ -187,8 +212,11 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   const concurrent=await findReplay();
   if (concurrent) return concurrent;
   const pending=await findPendingSpeakingCall(db,learner);
-  if (pending) throw new ApiError(409,'Hồ sơ đang có một cuộc gọi chưa kết thúc.');
-  throw new ApiError(429,'Đã hết lượt gọi hôm nay hoặc sổ vừa thay đổi.');
+  if (pending) throw new ApiError(409,speakingBlockMessage({reason:'pending'}));
+  const usage=await quotaUsage(db,learner,day);
+  const today=usage && allowance(quota,usage);
+  if (today && today.used>=today.limit) throw new ApiError(429,speakingBlockMessage({reason:'quota',...today}));
+  throw new ApiError(409,'Sổ hoặc bài Nói vừa thay đổi. Hãy tải lại trang.');
 }
 
 export async function recordSpeakingTransportTrace(db:EvidenceDb,learner:string,id:string,traceId:string) {
