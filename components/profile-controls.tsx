@@ -5,8 +5,8 @@ import { changeOfflineProfile } from "../app/hub/offline-client";
 import { SketchIcon } from "../app/hub/sketch-icons";
 import { PaperDialog } from "../app/hub/paper-dialog";
 import { LazyProfileSettings } from "../app/hub/profile-settings-loader";
-import { SpeakingDeclarationSettings } from "../app/hub/speaking-declaration-settings";
-import { OwnerSpeakingMenuEntry, OwnerSpeakingVerification } from "../app/hub/speaking-owner-device";
+import { SpeakingSettings } from "../app/hub/speaking-settings";
+import { OPEN_SPEAKING_SETTINGS } from "../lib/speaking/contracts";
 
 type Profile = { id: string; displayName: string; avatar: string };
 
@@ -284,9 +284,15 @@ export function ProfileControls({ name, manage, initialAvatar, settingsLearner }
   const [busy, setBusy] = useState(false), [editing, setEditing] = useState(false), [avatar, setAvatar] = useState(initialAvatar);
   const editorId = useId();
   const [settings, setSettings] = useState(false);
-  const closeSettings = useCallback(() => setSettings(false), []);
-  const [speaking, setSpeaking] = useState(false);
-  const closeSpeaking = useCallback(() => setSpeaking(false), []);
+  // Opened from a Speak exercise whose setup is missing: the dialog shows its Bài Nói section first.
+  const [speakingFocus, setSpeakingFocus] = useState(false);
+  const closeSettings = useCallback(() => { setSettings(false); setSpeakingFocus(false); }, []);
+  useEffect(() => {
+    if (!settingsLearner || manage) return;
+    const open = () => { setEditing(false); setSettings(true); setSpeakingFocus(true); };
+    window.addEventListener(OPEN_SPEAKING_SETTINGS, open);
+    return () => window.removeEventListener(OPEN_SPEAKING_SETTINGS, open);
+  }, [settingsLearner, manage]);
   const avatarButton = useRef<HTMLButtonElement>(null);
   function closeEditor() {
     setEditing(false);
@@ -325,15 +331,11 @@ export function ProfileControls({ name, manage, initialAvatar, settingsLearner }
             onClose={closeEditor}
           />
           {settingsLearner && <button type="button" className="mt-2 min-h-11 text-sm text-accent underline" onClick={() => {setEditing(false); setSettings(true);}}>Hồ sơ</button>}
-          <OwnerSpeakingMenuEntry onOpen={() => {setEditing(false); setSpeaking(true);}} />
         </div>
       )}
-      {speaking && <PaperDialog title="Xác minh bài Nói" labelId={editorId + "-speaking"} onClose={closeSpeaking}>
-        <OwnerSpeakingVerification />
-      </PaperDialog>}
       {settings && settingsLearner && <PaperDialog title="Hồ sơ" labelId={editorId + "-settings"} onClose={closeSettings}>
         <div className="text-ink"><LazyProfileSettings learner={settingsLearner} title="Cài đặt cá nhân" /></div>
-        {!manage && <SpeakingDeclarationSettings key={settingsLearner} ownProfile={settingsLearner} ownName={name} />}
+        {!manage && <SpeakingSettings key={settingsLearner} ownProfile={settingsLearner} ownName={name} focus={speakingFocus} />}
       </PaperDialog>}
       <span className="hidden max-w-40 truncate text-sm opacity-80 md:inline">
         {name}

@@ -1,10 +1,27 @@
 import {expect,test} from '@playwright/test';
-import {assigned,consent,fakePeer,mailbox,offer,ownerBook,resetMail} from './speaking-owner-fixture.mjs';
+import {OWNER_CONSENT_VERSION,ownerConsentHash} from '../../lib/speaking/owner-consent-notice.ts';
+import {assigned,chooseProfile,consent,fakePeer,mailbox,offer,openSpeakingSettings,ownerBook,resetMail,switchOn} from './speaking-owner-fixture.mjs';
 
 // Owner-only pilot on the real local Worker and D1. The Live provider is the synthetic fixture room
 // (scripts/dev-profiles.mjs, E2E_SPEAKING); microphone and peer are fakes. No audio, network call or real account.
 
-test('the owner steps up with an e-mailed code, gives both consents and reaches a synthetic live call',async({page})=>{
+// Runs first: every owner POST counts against the per-account limiter shared by the tests below.
+test('a failed delivery shows an honest error, sets no code and opens nothing',async({page,baseURL})=>{
+  await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
+  await page.goto('/');
+  await resetMail(page.request,{fail:true});
+  expect((await chooseProfile(page,baseURL,'demo-adult')).status()).toBe(200);
+  await page.goto('/?noi='+assigned);
+  const dialog=await openSpeakingSettings(page);
+  await dialog.getByRole('button',{name:'Gửi mã tới email'}).click();
+  await expect(dialog.getByRole('alert')).toHaveText('Chưa gửi được mã. Thử lại sau ít phút.');
+  await expect(dialog.getByLabel('Mã trong email',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
+  expect((await page.context().cookies()).some(cookie=>cookie.name==='lh_speaking_code')).toBe(false);
+  await resetMail(page.request);
+});
+
+test('the exercise links once to Settings; sign-in and consent live there; a ready call shows only topic, goal, hints and Start',async({page})=>{
   await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
   await fakePeer(page);
   await page.goto('/');
@@ -12,29 +29,45 @@ test('the owner steps up with an e-mailed code, gives both consents and reaches 
   await page.getByRole('button',{name:'Người học thử'}).click();
   await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
   await page.goto('/?noi='+assigned);
+  // Not set up: one sentence and one link. No consent boxes, no Start, no microphone.
+  await expect(page.getByText('Bài Nói chưa bật trên máy này. Bật trong Hồ sơ → Cài đặt cá nhân → Bài Nói.',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
   await expect(page.getByRole('checkbox')).toHaveCount(0);
-  await page.getByRole('button',{name:'Gửi mã tới email'}).click();
-  const code=page.getByLabel('Mã trong email',{exact:true});
+  const dialog=await openSpeakingSettings(page);
+  // The notice says what is sent, kept and not kept; agreeing needs this browser's own sign-in first.
+  await expect(dialog.getByText(/Đây không phải chế độ không lưu dữ liệu \(ZDR\)/)).toBeVisible();
+  await expect(dialog.getByText(/Learning Hub không ghi âm và không lưu bản chép lời/)).toBeVisible();
+  const agree=dialog.getByRole('checkbox',{name:'Tôi đã đọc và đồng ý với các điều trên.'});
+  await expect(agree).toBeDisabled();
+  await dialog.getByRole('button',{name:'Gửi mã tới email'}).click();
+  const code=dialog.getByLabel('Mã trong email',{exact:true});
   await expect(code).toBeVisible();
   const delivered=await mailbox(page.request);
   expect(delivered.to).toBe('demo-adult@example.test');
   await code.fill(String((Number(delivered.code)+1)%1e6).padStart(6,'0'));
-  await page.getByRole('button',{name:'Xác minh'}).click();
-  await expect(page.getByText('Mã chưa đúng, đã dùng hoặc đã hết hạn. Có thể gửi mã mới.',{exact:true})).toBeVisible();
+  await dialog.getByRole('button',{name:'Xác minh'}).click();
+  await expect(dialog.getByText('Mã chưa đúng, đã dùng hoặc đã hết hạn. Có thể gửi mã mới.',{exact:true})).toBeVisible();
   await code.fill(delivered.code);
-  await page.getByRole('button',{name:'Xác minh'}).click();
+  await dialog.getByRole('button',{name:'Xác minh'}).click();
+  await expect(dialog.getByText('Đã xác minh trong 15 phút; trình duyệt này không được ghi nhớ.')).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'Bật Bài Nói'})).toBeDisabled();
+  await switchOn(dialog);
+  expect(await page.evaluate(()=>window.__micRequests)).toBe(0);
+  await page.keyboard.press('Escape');
+
+  // Ready: topic, goal, hints and Start. Today's count is a quiet line, not a prompt.
   const start=page.getByRole('button',{name:'Bắt đầu gọi'});
-  await expect(start).toBeDisabled();
-  await page.getByRole('checkbox',{name:/bật mic cho cuộc gọi này/}).check();
-  await expect(start).toBeDisabled();
-  await page.getByRole('checkbox',{name:/không phải chế độ không lưu dữ liệu/}).check();
   await expect(start).toBeEnabled();
+  await expect(page.getByRole('checkbox')).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Mục tiêu'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Gợi ý'})).toBeVisible();
+  await expect(page.locator('#speaking-today')).toHaveText('Còn 3/3 lượt hôm nay · tối đa 5 phút');
+  await expect(page.getByRole('button',{name:'Mở Cài đặt Bài Nói'})).toHaveCount(0);
   expect(await page.evaluate(()=>window.__micRequests)).toBe(0);
   const admitted=page.waitForRequest(request=>request.url().endsWith('/api/speaking/calls') && request.method()==='POST');
   await start.click();
   const body=(await admitted).postDataJSON();
-  expect(body.ownerConsent).toEqual(consent);
+  expect(body.ownerConsent).toBeUndefined();
   expect(body.subjectId).toBe(ownerBook);
   await expect(page.locator('.speaking-state')).toHaveText('Đang kết nối…');
   await page.evaluate(()=>window.__link('connected'));
@@ -53,11 +86,23 @@ test('the owner steps up with an e-mailed code, gives both consents and reaches 
   await expect(page.locator('.speaking-state')).toHaveText('Đang nghe');
   expect(await page.evaluate(()=>window.__micRequests)).toBe(2);
   await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Lưu nhận xét'})).toBeVisible();
   expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
+
+  // Result: the listening question, then the two kinds of feedback, each saying where it comes from.
+  await page.getByRole('radio',{name:'Chưa nghe rõ'}).check();
+  await page.getByRole('button',{name:'Xem kết quả'}).click();
+  const heading=page.getByRole('heading',{name:/^Kết quả: /});
+  await expect(heading).toBeFocused();
+  await expect(page.getByText('Theo bản chép lời tự động của cuộc gọi.')).toBeVisible();
+  // The fake microphone has no float samples: the page says nothing was measured instead of showing a score.
+  await expect(page.getByText(/^Không có số đo cách nói cho lượt này/)).toBeVisible();
+  await expect(page.getByText(/Độ rõ khi phát âm chưa được đo/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'Gọi lượt mới'})).toBeVisible();
+  expect(await page.evaluate(()=>window.__micRequests)).toBe(2);
 });
 
 test('everyone else fails closed, and a profile switch or lock ends the owner step-up',async({page,baseURL})=>{
+  await page.waitForTimeout(61_000); // the local per-account limiter (10 owner requests a minute) starts afresh
   await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
   await page.goto('/');
   await resetMail(page.request);
@@ -84,32 +129,43 @@ test('everyone else fails closed, and a profile switch or lock ends the owner st
   expect((await mailbox(page.request)).code).toBe(null);
 
   await select('demo-adult');
+  // An earlier test switched Speaking on; switching it off needs only the profile.
+  expect((await post('/api/speaking/owner',{action:'withdraw-consent'})).status()).toBe(200);
   const withoutStepUp=await start();
   expect(withoutStepUp.status()).toBe(403);
   expect((await withoutStepUp.json()).code).toBe('owner_step_up');
-  expect((await briefing()).owner).toEqual({steppedUp:false});
+  expect((await briefing()).owner).toMatchObject({steppedUp:false,ready:false});
   expect((await post('/api/speaking/owner',{action:'send'},'https://elsewhere.example')).status()).toBe(403);
   expect((await post('/api/speaking/owner',{action:'send',to:'someone@example.test'})).status()).toBe(400);
   expect((await mailbox(page.request)).code).toBe(null);
 
   expect((await stepUp()).status()).toBe(200);
-  expect((await briefing()).owner).toEqual({steppedUp:true});
-  expect((await start({})).status()).toBe(400);
-  expect((await start({ownerConsent:{microphone:true,retention:'zero-data-retention'}})).status()).toBe(400);
+  expect((await briefing()).owner).toMatchObject({steppedUp:true,consent:false,ready:false});
+  // Signed in but not switched on in Settings: a request flag cannot stand in for the stored consent.
+  const notOn=await start();
+  expect(notOn.status()).toBe(403);
+  expect((await notOn.json()).code).toBe('owner_setup');
+  expect((await briefing()).callBlocked).toEqual({reason:'setup'});
+  expect((await post('/api/speaking/owner',{action:'consent',version:OWNER_CONSENT_VERSION,hash:await ownerConsentHash()})).status()).toBe(200);
+  expect((await briefing()).owner).toMatchObject({steppedUp:true,consent:true,ready:true});
+  // "Tắt Bài Nói" works from the profile alone and takes effect at once.
+  expect((await post('/api/speaking/owner',{action:'withdraw-consent'})).status()).toBe(200);
+  expect((await briefing()).owner).toMatchObject({consent:false,ready:false});
 
   // Handing the device to someone who switches profiles, even back to the owner's profile, needs a new code.
   await select('demo-admin');
   await select('demo-adult');
-  expect((await briefing()).owner).toEqual({steppedUp:false});
+  expect((await briefing()).owner).toMatchObject({steppedUp:false});
   expect((await start()).status()).toBe(403);
 
   expect((await stepUp()).status()).toBe(200);
   expect((await page.request.delete('/api/speaking/owner',{headers:{Origin:baseURL}})).status()).toBe(200);
-  expect((await briefing()).owner).toEqual({steppedUp:false});
+  expect((await briefing()).owner).toMatchObject({steppedUp:false});
   expect((await start()).status()).toBe(403);
 });
 
 test('household browser cannot reconnect or read captions without the owner permit',async({page,browser,baseURL})=>{
+  await page.waitForTimeout(61_000); // the local per-account limiter (10 owner requests a minute) starts afresh
   const origin={Origin:baseURL};
   const post=(path,data)=>page.request.post(path,{data,headers:origin});
   await page.goto('/');
@@ -117,6 +173,7 @@ test('household browser cannot reconnect or read captions without the owner perm
   expect((await post('/api/profiles',{action:'select',id:'demo-adult'})).status()).toBe(200);
   expect((await post('/api/speaking/owner',{action:'send'})).status()).toBe(200);
   expect((await post('/api/speaking/owner',{action:'verify',code:(await mailbox(page.request)).code})).status()).toBe(200);
+  expect((await post('/api/speaking/owner',{action:'consent',version:OWNER_CONSENT_VERSION,hash:await ownerConsentHash()})).status()).toBe(200);
   const started=await post('/api/speaking/calls',{requestId:crypto.randomUUID(),subjectId:ownerBook,
     assignmentId:null,consentVersion:2,offer,ownerConsent:consent});
   expect(started.status()).toBe(200);
@@ -149,8 +206,8 @@ test('the owner opens the Speak exercise from the notebook lesson list and retur
   await expect(lessons.getByRole('link',{name:/Cuộc gọi đang tạm tắt/})).toHaveCount(0);
   await exercise.click();
   await expect(page).toHaveURL(new RegExp('noi='+assigned));
-  // Step-up comes first; no consent box, start button or microphone before it.
-  await expect(page.getByRole('button',{name:'Gửi mã tới email'})).toBeVisible();
+  // This browser is not signed in: one link to Settings; no consent box, start button or microphone.
+  await expect(page.getByRole('button',{name:'Mở Cài đặt Bài Nói'})).toBeVisible();
   await expect(page.getByRole('checkbox')).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
   expect(await page.evaluate(()=>window.__micRequests)).toBe(0);
@@ -166,21 +223,6 @@ test('the owner opens the Speak exercise from the notebook lesson list and retur
   await expect(suspended).toBeVisible();
   await suspended.click();
   await expect(page.getByText('Cuộc gọi đang tạm tắt.')).toBeVisible();
-  await expect(page.getByRole('button',{name:'Gửi mã tới email'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Mở Cài đặt Bài Nói'})).toHaveCount(0);
   expect(await page.evaluate(()=>window.__micRequests)).toBe(0);
 });
-
-test('a failed delivery shows an honest error, sets no code and opens nothing',async({page,baseURL})=>{
-  await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
-  await page.goto('/');
-  await resetMail(page.request,{fail:true});
-  expect((await page.request.post('/api/profiles',{data:{action:'select',id:'demo-adult'},headers:{Origin:baseURL}})).status()).toBe(200);
-  await page.goto('/?noi='+assigned);
-  await page.getByRole('button',{name:'Gửi mã tới email'}).click();
-  await expect(page.getByRole('alert')).toHaveText('Chưa gửi được mã. Thử lại sau ít phút.');
-  await expect(page.getByLabel('Mã trong email',{exact:true})).toHaveCount(0);
-  await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
-  expect((await page.context().cookies()).some(cookie=>cookie.name==='lh_speaking_code')).toBe(false);
-  await resetMail(page.request);
-});
-

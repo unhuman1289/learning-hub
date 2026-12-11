@@ -6,9 +6,9 @@ import { berlinDay } from '../../../../lib/daily-policy';
 import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { readSpeakingAssignment } from '../../../../lib/lesson-v2/language-assignments';
 import { env } from 'cloudflare:workers';
-import { assessesRescheduling, speakingAssessment, speakingModeOf, type SpeakingBlock } from '../../../../lib/speaking/contracts';
+import { assessesRescheduling, speakingAssessment, speakingHints, speakingModeOf, type SpeakingBlock } from '../../../../lib/speaking/contracts';
 import { journeyCallDeferred } from '../../../../lib/lesson-v2/journey';
-import { ownerCallState,readySpeakingLocale,speakingStartBlock } from '../../../../lib/speaking/store';
+import { latestSpeakingCall,ownerCallState,readySpeakingLocale,speakingStartBlock } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
 const notFound = () => Response.json({ error: 'Không tìm thấy bài Nói.' }, { status: 404, headers: privateHeaders });
@@ -27,17 +27,19 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     if (!saved) return notFound();
     const {id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,scenario} = saved;
     const ready = user.id===learner && (await readySpeakingLocale(db,env,learner,subjectId))===scenario.locale;
+    const owner = ready && !completedAt ? await ownerCallState(db,env,learner,req.headers.get('cookie')) : null;
+    // On the owner pilot, Settings must be done first (consent, and a signed-in browser); the page links there once.
     const blocked:SpeakingBlock|null = completedAt ? {reason:'completed'} : !ready ? {reason:'off'}
-      : await journeyCallDeferred(db,learner,assignmentId) ? {reason:'deferred'} : null;
+      : await journeyCallDeferred(db,learner,assignmentId) ? {reason:'deferred'} : owner && !owner.ready ? {reason:'setup'} : null;
     // Preflight right before the mic also checks today's cap and an open call, and says which one refused.
     const callBlocked = blocked ?? (new URL(req.url).searchParams.get('preflight')==='1' ? await speakingStartBlock(db,env,learner,day) : null);
     const callAvailable = !callBlocked;
-    const owner = callAvailable ? await ownerCallState(db,env,learner,req.headers.get('cookie')) : null;
+    const latestCall = user.id===learner ? await latestSpeakingCall(db,learner,subjectId,assignmentId,day) : null;
     return Response.json({id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,callAvailable,...(callBlocked && {callBlocked}),
-      ...(owner && {owner}),assessmentAvailable:assessesRescheduling(scenario),
+      ...(owner && {owner}),...(latestCall && {latestCall}),assessmentAvailable:assessesRescheduling(scenario),
       completable:!!speakingAssessment(scenario),mode:speakingModeOf(scenario),scenario:{
       locale:scenario.locale,title:scenario.title,situation:scenario.situation,learnerRole:scenario.learnerRole,
-      partnerRole:scenario.partnerRole,goal:scenario.goal,maxSeconds:scenario.maxSeconds,
+      partnerRole:scenario.partnerRole,goal:scenario.goal,maxSeconds:scenario.maxSeconds,hints:speakingHints(scenario),
     }}, {headers:privateHeaders});
   } catch (error) {
     return apiFailure(error,'Chưa mở được bài Nói.',privateHeaders);

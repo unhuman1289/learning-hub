@@ -5,11 +5,11 @@ import {memoryDb} from './d1-adapter.mjs';
 import {readLanguageLanes} from '../lib/ai-jobs/language-eligibility.ts';
 import {readOpenSpeakingAssignments,readSpeakingAssignment} from '../lib/lesson-v2/language-assignments.ts';
 import {readAssignmentSummaries} from '../lib/lesson-v2/assignment-summary.ts';
-import {admitSpeakingCall,findPendingSpeakingCall,finishSpeakingControl,readCall,recordSpeakingTransportTrace} from '../lib/speaking/store.ts';
+import {admitSpeakingCall,findPendingSpeakingCall,finishSpeakingControl,latestSpeakingCall,readCall,recordSpeakingTransportTrace,updateClosedEvidence} from '../lib/speaking/store.ts';
 import {practiceTopic,startSpeakingInput} from '../lib/speaking/contracts.ts';
 import {captionFragments,classifySpeakingEvidence,emptySpeakingEvidence,markSpeakingEvidence,readCaption} from '../lib/speaking/evidence.ts';
 import { LiveCreateError, liveProvider } from '../lib/speaking/live.ts';
-import {saveSpeakingResult} from '../lib/speaking/results.ts';
+import {completeFromSpeakingResult,readKeptEvidence,readSpeakingResult,saveSpeakingResult} from '../lib/speaking/results.ts';
 import {SpeakingCallRoom} from '../build/speaking-call.ts';
 import {createBackup} from '../lib/backup-store.ts';
 import {buildRestoreSql} from '../lib/backup-contract.mjs';
@@ -801,4 +801,66 @@ test('an operator can release one expired unknown call without marking it closed
   // A genuine late terminal event may still record closure; its abandonment evidence persists.
   await finishSpeakingControl(db,learner,old.id,'closed');
   assert.equal((await readCall(db,learner,old.id)).abandoned_at,releasedAt);
+});
+
+test('a closed call keeps only booleans and delivery numbers until its result is saved; "Xong bài" stays explicit',async t=>{
+  const db=setup(t);
+  const id='la_22345678901234567890';
+  const iso=new Date(startAt).toISOString();
+  const day=iso.slice(0,10);
+  db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
+    VALUES('job-demo','plan','daily','scheduled',?,?,?,40,'succeeded','job-demo',?,?,'2099')`).run(learner,subject,day,iso,iso);
+  db.sqlite.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+    VALUES(?,?,?,?,'speak','job-demo',?,5,?)`).run(id,learner,subject,day,JSON.stringify(practiceTopic('de-DE')),iso);
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput({assignmentId:id}),startAt);
+  assert.deepEqual(await latestSpeakingCall(db,learner,subject,id,day),{id:call.id,phase:'open',saved:false});
+  const proof={observed:true,playback:true,heard:true,requestedChange:true,replied:true,assisted:false};
+  const delivery={version:1,enough:true,speechMs:14560,turns:4,latencyMs:520,pauses:0,longestPauseMs:null,pitchRangeSt:4.4,
+    ends:{fall:4,rise:0,level:0},syllablesPerSecond:4.9};
+  // The room confirms the close (timeout or leaving the page) and keeps the evidence; a late delivery report updates it.
+  await finishSpeakingControl(db,learner,call.id,'closed',JSON.stringify({proof}));
+  await updateClosedEvidence(db,learner,call.id,JSON.stringify({proof,delivery}));
+  const kept=db.sqlite.prepare('SELECT evidence FROM speaking_calls WHERE id=?').get(call.id).evidence;
+  assert.deepEqual(readKeptEvidence(kept),{proof,delivery});
+  assert.doesNotMatch(kept,/Guten|transcript|audio/i,'no words and no audio are kept');
+  assert.equal(readKeptEvidence('{"proof":null}'),null);
+  assert.equal(readKeptEvidence(JSON.stringify({proof,delivery:{...delivery,transcript:'x'}})).delivery,null,'a malformed summary is dropped');
+  assert.deepEqual(await latestSpeakingCall(db,learner,subject,id,day),{id:call.id,phase:'closed',saved:false},'reopening finds it');
+
+  // Saving shows the result but does not complete the exercise; the kept evidence is cleared in the same batch.
+  const saved=await saveSpeakingResult(db,call,proof,'thu-5-1030',false,new Date(startAt+2000),delivery);
+  assert.equal(saved.completedAssignment,0);
+  assert.deepEqual(saved.delivery,delivery);
+  assert.equal(db.sqlite.prepare('SELECT evidence FROM speaking_calls WHERE id=?').get(call.id).evidence,null);
+  assert.equal(db.sqlite.prepare('SELECT completed_at FROM language_assignments WHERE id=?').get(id).completed_at,null);
+  await updateClosedEvidence(db,learner,call.id,JSON.stringify({proof}));
+  assert.equal(db.sqlite.prepare('SELECT evidence FROM speaking_calls WHERE id=?').get(call.id).evidence,null,'nothing is kept again after saving');
+  // Another profile cannot complete it; the owner's explicit tap does, once.
+  await assert.rejects(completeFromSpeakingResult(db,'someone-else',call.id,new Date(startAt+3000)),{status:409});
+  const done=await completeFromSpeakingResult(db,learner,call.id,new Date(startAt+3000));
+  assert.equal(done.completedAssignment,1);
+  assert.equal(done.level,saved.level,'completing never changes the grade');
+  assert.ok(db.sqlite.prepare('SELECT completed_at FROM language_assignments WHERE id=?').get(id).completed_at);
+  assert.equal((await completeFromSpeakingResult(db,learner,call.id,new Date(startAt+4000))).completedAssignment,1);
+});
+
+test('an insufficient result cannot complete the exercise, and earlier results keep their grade without delivery',async t=>{
+  const db=setup(t);
+  const id='la_32345678901234567890';
+  const iso=new Date(startAt).toISOString();
+  const day=iso.slice(0,10);
+  db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
+    VALUES('job-demo','plan','daily','scheduled',?,?,?,40,'succeeded','job-demo',?,?,'2099')`).run(learner,subject,day,iso,iso);
+  db.sqlite.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+    VALUES(?,?,?,?,'speak','job-demo',?,5,?)`).run(id,learner,subject,day,JSON.stringify(practiceTopic('de-DE')),iso);
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput({assignmentId:id}),startAt);
+  await finishSpeakingControl(db,learner,call.id,'closed');
+  const saved=await saveSpeakingResult(db,call,emptySpeakingEvidence(),null,false,new Date(startAt+1000));
+  assert.equal(saved.level,'insufficient');
+  assert.equal(saved.delivery,null);
+  await assert.rejects(completeFromSpeakingResult(db,learner,call.id,new Date(startAt+2000)),{status:409});
+  assert.equal(db.sqlite.prepare('SELECT completed_at FROM language_assignments WHERE id=?').get(id).completed_at,null);
+  // A row written before migration 0063 (no delivery column value) reads back unchanged.
+  db.sqlite.prepare('UPDATE speaking_history SET delivery=NULL').run();
+  assert.deepEqual(await readSpeakingResult(db,learner,call.id),saved);
 });

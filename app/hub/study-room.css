@@ -265,8 +265,6 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 .lh-create-spread textarea { min-height: 105px; }
 .lh-create-overlay .lh-text-button { margin-bottom: 6px; }
 .lh-speaking-shell .lh-back { margin-top: 12px; }
-.lh-speaking-feedback { border-inline-start: 3px solid #537258; padding-inline-start: 12px; }
-.lh-speaking-feedback .lh-kicker { color: #415d4c; }
 .lh-reader-shell [data-lesson-heading] {
   font-family: var(--lh-serif);
   font-weight: 600;
@@ -318,9 +316,10 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 .lh-call-brief-title .lh-title { font-size: clamp(36px, 7vw, 55px); letter-spacing: -.035em; }
 .lh-call-brief-title p { margin-top: .2rem; color: var(--lh-muted); font-size: .84rem; }
 .lh-call-brief > h2 { font-size: clamp(23px, 5vw, 30px); margin-bottom: .35rem; letter-spacing: -.025em; }
-.lh-call-roles { margin-top: .3rem; }
-.lh-call-roles summary { cursor: pointer; }
-.lh-call-roles ul { margin-block: .35rem .7rem; font-size: .85rem; }
+.lh-call-roles-line { margin-top: .3rem; color: var(--lh-muted); font-size: .85rem; }
+.lh-call-brief > .lh-call-label { margin: 1.1rem 0 .2rem; font-size: .8rem; font-weight: 650; letter-spacing: 0; color: var(--lh-muted); }
+.lh-call-hints { display: grid; gap: .3rem; padding-inline-start: 1.1rem; list-style: disc; font-size: .92rem; }
+.lh-speaking-notice { display: grid; gap: .45rem; padding-inline-start: 1.1rem; list-style: disc; font-size: .875rem; line-height: 1.5; }
 
 
 .lh-room-actions { display: flex; justify-content: space-between; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: .85rem; }

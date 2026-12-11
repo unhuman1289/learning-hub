@@ -42,3 +42,43 @@ export async function fakePeer(page) {
     window.__link=state=>{const peer=window.__peers.at(-1);peer.connectionState=state;peer.onconnectionstatechange?.();};
   });
 }
+
+/** The exercise's one deep link to Hồ sơ → Cài đặt cá nhân → Bài Nói; returns the open dialog. */
+export async function openSpeakingSettings(page) {
+  await page.getByRole('button',{name:'Mở Cài đặt Bài Nói'}).click();
+  const dialog=page.getByRole('dialog',{name:'Hồ sơ'});
+  await expect(dialog.getByRole('heading',{name:'Bài Nói',exact:true})).toBeFocused();
+  return dialog;
+}
+
+/** Signs this browser in with the e-mailed code inside Settings; `remember` ticks "Ghi nhớ thiết bị này". */
+export async function signInInSettings(page,dialog,{remember=false}={}) {
+  await dialog.getByRole('button',{name:'Gửi mã tới email'}).click();
+  const code=dialog.getByLabel('Mã trong email',{exact:true});
+  await expect(code).toBeVisible();
+  await code.fill((await mailbox(page.request)).code);
+  const box=dialog.getByRole('checkbox',{name:/Ghi nhớ thiết bị này/});
+  await expect(box).not.toBeChecked();
+  await expect(dialog.getByText(/Chỉ máy riêng, không chọn trên máy dùng chung/)).toBeVisible();
+  if (remember) await box.check();
+  await dialog.getByRole('button',{name:'Xác minh'}).click();
+}
+
+/** Reads the notice, ticks the one agreement box and switches Speaking on; resolves once the server confirmed it. */
+export async function switchOn(dialog) {
+  await dialog.getByRole('checkbox',{name:'Tôi đã đọc và đồng ý với các điều trên.'}).check();
+  await dialog.getByRole('button',{name:'Bật Bài Nói'}).click();
+  await expect(dialog.getByText('Đã bật Bài Nói.',{exact:true})).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'Tắt Bài Nói'})).toBeVisible();
+}
+
+/**
+ * Chooses a profile through the API the way the picker does, including the browser's own record of it. Without that
+ * record the first hub load announces the profile on its BroadcastChannel and reloads itself once (the picker sets it
+ * before its own reload), which would close any dialog a test just opened.
+ */
+export async function chooseProfile(page,baseURL,id) {
+  const reply=await page.request.post('/api/profiles',{data:{action:'select',id},headers:{Origin:baseURL}});
+  await page.evaluate(id=>localStorage.setItem('lh-offline-profile',id),id);
+  return reply;
+}

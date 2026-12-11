@@ -5,6 +5,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
 import {memoryDb} from './d1-adapter.mjs';
+import {OWNER_CONSENT_VERSION,ownerConsentHash} from '../lib/speaking/owner-consent-notice.ts';
 import {HOUSE_COOKIE,PROFILE_COOKIE,signValue} from '../lib/household.ts';
 import {OWNER_COOKIE,ownerPilot,ownerPermitHash} from '../lib/speaking/owner.ts';
 import {OWNER_DEVICE_COOKIE,signOutOwnerEverywhere} from '../lib/speaking/owner-device.ts';
@@ -122,6 +123,8 @@ async function signIn(me,mail,remember=true) {
   assert.equal(sent.status,200,JSON.stringify(await sent.clone().json()));
   const reply=await me.post({action:'verify',code:mail.code(),remember});
   assert.equal(reply.status,200,JSON.stringify(await reply.clone().json()));
+  // Speaking switched on in Settings: account-wide and idempotent, so a second browser changes nothing.
+  assert.equal((await me.post({action:'consent',version:OWNER_CONSENT_VERSION,hash:await ownerConsentHash()})).status,200);
   return reply;
 }
 const enrollments=db=>db.sqlite.prepare('SELECT * FROM speaking_owner_enrollments').all();
@@ -359,4 +362,95 @@ test('a sign-out landing between code consumption and enrollment leaves no enrol
   assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM speaking_owner_devices WHERE revoked_at IS NULL').get().n,0);
   assert.equal(phone.jar.get(OWNER_COOKIE),undefined);
   assert.equal(phone.jar.get(OWNER_DEVICE_COOKIE),undefined);
+});
+
+const consents=db=>db.sqlite.prepare('SELECT revision,action,reason,notice_version AS version FROM speaking_owner_consents ORDER BY revision').all().map(row=>({...row}));
+const agree=async me=>me.post({action:'consent',version:OWNER_CONSENT_VERSION,hash:await ownerConsentHash()});
+
+test('Settings consent: only the signed-in person can switch Speaking on, anyone on the profile can switch it off',async t=>{
+  const {db,ended}=setup(t);
+  const mail=mailbox(t);
+  quietLogs(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,11,9)});
+  const phone=await browser(owner,'a');
+  // Signed in on this browser, Speaking not yet switched on: Start is refused with the setup code, no provider call.
+  assert.equal((await phone.post({action:'send'})).status,200);
+  assert.equal((await phone.post({action:'verify',code:mail.code(),remember:true})).status,200);
+  assert.deepEqual((await phone.state()).consent,{granted:false,grantedAt:null,changed:false,endedBy:null});
+  const early=await phone.start();
+  assert.equal(early.status,403);
+  assert.equal((await early.json()).code,'owner_setup');
+
+  // The profile choice alone cannot agree, and a notice the server no longer shows cannot be agreed to.
+  const family=await browser(owner,'c');
+  assert.equal((await agree(family)).status,403);
+  assert.equal((await phone.post({action:'consent',version:OWNER_CONSENT_VERSION,hash:'0'.repeat(64)})).status,409);
+  assert.equal((await phone.post({action:'consent',version:'speaking-owner-consent-v0',hash:await ownerConsentHash()})).status,400);
+  assert.deepEqual(consents(db),[]);
+
+  // Agreeing twice (double tap, second tab) keeps a single grant.
+  assert.equal((await agree(phone)).status,200);
+  assert.equal((await agree(phone)).status,200);
+  assert.deepEqual(consents(db),[{revision:1,action:'grant',reason:'person',version:OWNER_CONSENT_VERSION}]);
+  const row=db.sqlite.prepare('SELECT * FROM speaking_owner_consents').get();
+  assert.deepEqual([row.learner_id,row.account_id,row.subject_id,row.project_id,row.purpose,row.notice_hash],
+    [owner,owner,ownerSubject,'proj_SyntheticFixture01','speaking-owner-call',await ownerConsentHash()]);
+  assert.equal((await phone.state()).consent.granted,true);
+  const call=await phone.start();
+  assert.equal(call.status,200);
+  const {id}=await call.json();
+
+  // "Tắt Bài Nói" from the shared profile ends the open call; a repeated tap adds nothing.
+  const off=await family.post({action:'withdraw-consent'});
+  assert.equal(off.status,200);
+  assert.equal((await off.json()).consent.granted,false);
+  assert.deepEqual(ended,[id]);
+  assert.equal((await family.post({action:'withdraw-consent'})).status,200);
+  assert.deepEqual(consents(db).map(c=>c.action),['grant','withdraw']);
+  db.sqlite.prepare("UPDATE speaking_calls SET status='closed' WHERE id=?").run(id);
+  const after=await phone.start();
+  assert.equal(after.status,403);
+  assert.equal((await after.json()).code,'owner_setup','the permit survives but consent is gone');
+
+  // Switching it on again is a new, explicit revision.
+  assert.equal((await agree(phone)).status,200);
+  assert.deepEqual(consents(db).map(c=>c.revision),[1,2,3]);
+  assert.equal((await phone.start()).status,200);
+});
+
+test('a changed notice or scope needs a new grant; eligibility changes end it without re-granting',async t=>{
+  const {db}=setup(t);
+  const mail=mailbox(t);
+  quietLogs(t);
+  const phone=await browser(owner,'a');
+  await signIn(phone,mail);
+  // Simulate the notice text changing after the grant (the stored hash no longer matches the shown text).
+  db.sqlite.prepare("UPDATE speaking_owner_consents SET notice_hash=? WHERE revision=1").run('f'.repeat(64));
+  assert.deepEqual((await phone.state()).consent,{granted:false,grantedAt:null,changed:true,endedBy:null});
+  assert.equal((await (await phone.start()).json()).code,'owner_setup');
+  assert.equal((await agree(phone)).status,200);
+  assert.equal((await phone.state()).consent.granted,true);
+
+  // A different notebook in the pilot binding is another scope.
+  setEnv({...runtime.env,SPEAKING_OWNER_SUBJECT_ID:'sub_dddddddddddddddddddd'});
+  assert.equal((await phone.state()).consent.changed,true);
+  setEnv({...runtime.env,SPEAKING_OWNER_SUBJECT_ID:ownerSubject});
+  assert.equal((await phone.state()).consent.granted,true);
+
+  // A guardian link (even if removed again) ends the grant for good; nothing re-grants it.
+  db.sqlite.prepare(`INSERT INTO guardians(guardian_id,learner_id,created_by,created_at) VALUES('${other}',?,'${other}','t')`).run(owner);
+  db.sqlite.prepare('DELETE FROM guardians').run();
+  assert.deepEqual(consents(db).at(-1),{revision:3,action:'withdraw',reason:'eligibility',version:OWNER_CONSENT_VERSION});
+  const state=await phone.state();
+  assert.equal(state.consent.endedBy,'eligibility');
+  // Role and e-mail changes behave the same once agreed again.
+  t.mock.timers.enable({apis:['Date'],now:Date.now()+61_000});
+  await signIn(phone,mail);
+  for (const sql of ["UPDATE learner_settings SET role='child' WHERE user_id=?","UPDATE user SET email='owner2@example.test' WHERE id=?"]) {
+    db.sqlite.prepare(sql).run(owner);
+    assert.equal(consents(db).at(-1).reason,'eligibility',sql);
+    db.sqlite.prepare(sql.includes('role') ? "UPDATE learner_settings SET role='adult' WHERE user_id=?" : "UPDATE user SET email='owner@example.test' WHERE id=?").run(owner);
+    t.mock.timers.setTime(Date.now()+61_000);
+    await signIn(phone,mail);
+  }
 });

@@ -6,20 +6,20 @@ import { buttonClass } from "./ui";
 
 const stepUpUrl="/api/speaking/owner";
 
+export type OwnerConsent={granted:boolean;grantedAt:number|null;changed:boolean;endedBy:"eligibility"|null};
 export type OwnerState={codePending:boolean;remembered:boolean;rememberedUntil:number|null;enrolled?:boolean;steppedUp?:boolean;
   /** Masked form of the exact recipient the server would mail, e.g. "a•••@u•••.de". Never the full address. */
-  recipient?:string|null};
+  recipient?:string|null;consent?:OwnerConsent;notebook?:string|null};
 
 /**
- * Owner-only pilot: a one-time code e-mailed to the account's verified address opens the mic step on this browser.
- * With resume, a browser the owner chose to remember renews the short permit by itself. That only shows the consent
- * step again; the mic still waits for consent and "Bắt đầu gọi".
+ * Owner-only pilot, in Settings → Bài Nói: a one-time code e-mailed to the account's verified address signs this
+ * browser in. Nothing is sent before the person taps "Gửi mã tới email". It never opens the microphone.
  */
-export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>void;resume?:boolean}) {
+export function OwnerStepUp({onDone}:{onDone:(remembered:boolean)=>void}) {
   const [code,setCode]=useState("");
   const [sent,setSent]=useState(false);
   const [remember,setRemember]=useState(false);
-  const [busy,setBusy]=useState<"send"|"verify"|"resume"|null>(null);
+  const [busy,setBusy]=useState<"send"|"verify"|null>(null);
   const [error,setError]=useState("");
   const [recipient,setRecipient]=useState<string|null>(null);
   // Returning from the mail app can reload the tab (iOS Safari). A code this browser already asked for stays usable,
@@ -27,24 +27,14 @@ export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>
   useEffect(()=>{
     const request=new AbortController();
     apiJson<OwnerState>(stepUpUrl,{signal:request.signal})
-      .then(async state=>{
+      .then(state=>{
         if (request.signal.aborted) return;
         if (state.codePending) setSent(true);
         if (state.recipient) setRecipient(state.recipient);
-        if (!resume || !state.remembered) return;
-        setBusy("resume");
-        try {
-          await apiJson<{steppedUp:boolean}>(stepUpUrl,{method:"POST",json:{action:"resume"},signal:request.signal});
-          if (!request.signal.aborted) onDone(true);
-        } catch (cause) {
-          if (!request.signal.aborted) setError((cause as Error).message);
-        } finally {
-          if (!request.signal.aborted) setBusy(null);
-        }
       })
       .catch(()=>{});
     return ()=>request.abort();
-  },[resume,onDone]);
+  },[]);
   async function send() {
     if (busy) return;
     setBusy("send");
@@ -68,10 +58,8 @@ export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>
     } catch (cause) {setError((cause as Error).message);}
     finally {setBusy(null);}
   }
-  if (busy==="resume") return <p role="status" className="leading-6">Đang mở bằng đăng nhập trên máy này…</p>;
   return <div className="space-y-3">
-    <p className="leading-6">Bài Nói đang thử riêng cho hồ sơ này. Trình duyệt này chưa đăng nhập: cần một mã email, chỉ gửi khi bạn bấm “Gửi mã tới email”. Trên máy riêng, tick “Ghi nhớ thiết bị này” để không phải nhập mã lại, kể cả cho từng cuộc gọi.</p>
-    {recipient && <p className="text-sm leading-6">Mã gửi tới <span translate="no">{recipient}</span></p>}
+    <p className="leading-6">Trình duyệt này chưa đăng nhập. Cần một mã email{recipient ? <> gửi tới <span translate="no">{recipient}</span></> : null}; mã chỉ được gửi khi bạn bấm nút dưới đây.</p>
     {sent && <form className="space-y-3" onSubmit={event=>void verify(event)}>
       <p role="status" className="leading-6">Đã gửi mã{recipient ? <> tới <span translate="no">{recipient}</span></> : null}. Mã dùng được trong 10 phút.</p>
       <label className="block leading-6">Mã trong email
@@ -81,7 +69,7 @@ export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>
       </label>
       <label className="flex min-h-11 items-start gap-3 leading-6">
         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={remember} onChange={event=>setRemember(event.target.checked)} />
-        <span>Ghi nhớ thiết bị này (giữ đăng nhập, không cần mã lại trên máy này). Chỉ máy riêng, không chọn trên máy dùng chung. Đổi hồ sơ sẽ đăng xuất.</span>
+        <span>Ghi nhớ thiết bị này: không cần mã lại trên máy này, kể cả cho từng cuộc gọi. Chỉ máy riêng, không chọn trên máy dùng chung. Đổi hồ sơ sẽ đăng xuất.</span>
       </label>
       <button type="submit" disabled={!!busy || code.length!==6} className={buttonClass("primary","lh-cta")}>{busy==="verify" ? "Đang xác minh…" : "Xác minh"}</button>
     </form>}

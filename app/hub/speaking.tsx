@@ -5,15 +5,18 @@ import type { readSpeakingAssignment } from "../../lib/lesson-v2/language-assign
 import { apiJson, learnerQuery } from "./api";
 import { buttonClass, RouteLink } from "./ui";
 import type { Route } from "./use-route";
-import { speakingUnavailable } from "../../lib/speaking/contracts";
+import { SPEAKING_SETUP_CHANGED, speakingBlockMessage, speakingUnavailable, type SpeakingBlock } from "../../lib/speaking/contracts";
+import type { LatestCall, OwnerSetup } from "./speaking-practice";
 
 type Briefing = Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignment>>>, "scenario"> & {
-  scenario: Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignment>>>["scenario"], "criteria">;
+  scenario: Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignment>>>["scenario"], "criteria"> & {hints?:string[]};
   callAvailable?:boolean;
+  callBlocked?:SpeakingBlock;
   assessmentAvailable?:boolean;
   completable?:boolean;
   mode?:"roleplay"|"discussion";
-  owner?:{steppedUp:boolean};
+  owner?:OwnerSetup;
+  latestCall?:LatestCall;
 };
 const SpeakingPractice=lazy(()=>import("./speaking-practice").then(module=>({default:module.SpeakingPractice})));
 
@@ -30,7 +33,14 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
       .catch(cause=>{ if (!request.signal.aborted) setError(cause.message); });
     return () => request.abort();
   },[id,learner,reload,topic]);
-  useEffect(()=>{ if (briefing) title.current?.focus(); },[briefing]);
+  // Settings (consent, sign-in) changed in the profile dialog: read the exercise again. No microphone is involved.
+  useEffect(()=>{
+    const again=()=>setReload(value=>value+1);
+    window.addEventListener(SPEAKING_SETUP_CHANGED,again);
+    return ()=>window.removeEventListener(SPEAKING_SETUP_CHANGED,again);
+  },[]);
+  const shown=!!briefing;
+  useEffect(()=>{ if (shown) title.current?.focus(); },[shown]);
   const back: Route = returnTo ?? (topic ? {view:"book",id} : briefing ? {view:"book",id:briefing.subjectId} : {view:"desk"});
   const task = briefing?.scenario;
   const language = task?.locale==="de-DE" ? "Tiếng Đức" : "Tiếng Trung";
@@ -45,20 +55,20 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
         </header>
         {topic && <h2>{task.title}</h2>}
         <p>{task.situation}</p>
-        <details className="lh-call-roles">
-          <summary className="lh-text-button">{briefing.mode==="discussion" ? "Chủ đề và mục tiêu" : "Vai trò và mục tiêu"}</summary>
-          <p>{task.goal}</p>
-          <ul>
-            <li><b>Bạn:</b> {task.learnerRole}</li>
-            <li><b>Bột:</b> {task.partnerRole}</li>
-          </ul>
-        </details>
-        {briefing.callAvailable && !briefing.completedAt && !learner
+        <p className="lh-call-roles-line">Bạn: {task.learnerRole} · Bột: {task.partnerRole}</p>
+        <h2 className="lh-call-label">Mục tiêu</h2>
+        <p>{task.goal}</p>
+        {!!task.hints?.length && <>
+          <h2 className="lh-call-label">Gợi ý</h2>
+          <ul className="lh-call-hints">{task.hints.map(hint=><li key={hint}>{hint}</li>)}</ul>
+        </>}
+        {(briefing.callAvailable || briefing.callBlocked?.reason==="setup") && !briefing.completedAt && !learner
           ? <Suspense fallback={<p role="status">Đang tải…</p>}>
-            <SpeakingPractice subjectId={briefing.subjectId} assignmentId={topic ? null : id} owner={briefing.owner}
+            <SpeakingPractice subjectId={briefing.subjectId} assignmentId={topic ? null : id} owner={briefing.owner} latestCall={briefing.latestCall}
               assessmentAvailable={!!briefing.assessmentAvailable} completable={!!briefing.completable} role={task.partnerRole} language={language} />
           </Suspense>
-          : <p className="mt-3 text-sm text-muted">{briefing.completedAt ? "Đã hoàn thành." : learner ? "Chỉ xem." : speakingUnavailable + "."}</p>}
+          : <p className="mt-3 text-sm text-muted">{briefing.completedAt ? "Đã hoàn thành." : learner ? "Chỉ xem."
+            : briefing.callBlocked && briefing.callBlocked.reason!=="off" ? speakingBlockMessage(briefing.callBlocked) : speakingUnavailable + "."}</p>}
       </section>
     </>}
   </div>;

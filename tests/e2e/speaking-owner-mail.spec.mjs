@@ -1,5 +1,5 @@
 import {expect,test} from '@playwright/test';
-import {assigned,fakePeer,mailbox,resetMail} from './speaking-owner-fixture.mjs';
+import {assigned,chooseProfile,fakePeer,mailbox,openSpeakingSettings,resetMail,switchOn} from './speaking-owner-fixture.mjs';
 
 // Runs on its own fresh local Workers (playwright.speaking-owner-mail.config.mjs) so the owner step-up rate limit
 // starts empty. The code e-mail is captured in memory by the fixture; no mail, provider or network call leaves.
@@ -40,10 +40,11 @@ test('a trip to the mail app keeps the code step, opens no media before Start, a
 
   await page.goto('/');
   await resetMail(page.request);
-  expect((await page.request.post('/api/profiles',{data:{action:'select',id:'demo-adult'},headers:{Origin:baseURL}})).status()).toBe(200);
+  expect((await chooseProfile(page,baseURL,'demo-adult')).status()).toBe(200);
   await page.goto('/?noi='+assigned);
-  await page.getByRole('button',{name:'Gửi mã tới email'}).click();
-  const code=page.getByLabel('Mã trong email',{exact:true});
+  let dialog=await openSpeakingSettings(page);
+  await dialog.getByRole('button',{name:'Gửi mã tới email'}).click();
+  const code=page.getByRole('dialog',{name:'Hồ sơ'}).getByLabel('Mã trong email',{exact:true});
   await expect(code).toBeVisible();
   const delivered=await mailbox(page.request);
 
@@ -54,20 +55,22 @@ test('a trip to the mail app keeps the code step, opens no media before Start, a
     await expect(code).toBeVisible();
     await expect(page.getByRole('button',{name:'Gửi mã tới email'})).toHaveCount(0);
   }
-  // iOS may have discarded the tab meanwhile: the reload shows the same waiting code, with no new e-mail.
+  // iOS may have discarded the tab meanwhile: after the reload the same Settings link shows the waiting code, with no
+  // new e-mail.
   await page.reload();
+  dialog=await openSpeakingSettings(page);
   await expect(code).toBeVisible();
   expect(await mailbox(page.request)).toEqual(delivered);
   expect(await media()).toEqual({mic:0,peers:0});
   expect(admissions).toHaveLength(0);
 
   await code.fill(delivered.code);
-  await page.getByRole('button',{name:'Xác minh'}).click();
+  await dialog.getByRole('button',{name:'Xác minh'}).click();
+  await switchOn(dialog);
+  await page.keyboard.press('Escape');
   const start=page.getByRole('button',{name:'Bắt đầu gọi'});
-  await page.getByRole('checkbox',{name:/bật mic cho cuộc gọi này/}).check();
-  await page.getByRole('checkbox',{name:/không phải chế độ không lưu dữ liệu/}).check();
   await expect(start).toBeEnabled();
-  // Consent given but no Start yet: another trip away still opens nothing.
+  // Switched on but no Start yet: another trip away still opens nothing.
   await away(false);
   await back(false);
   await expect(start).toBeEnabled();

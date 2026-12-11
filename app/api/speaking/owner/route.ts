@@ -9,6 +9,8 @@ import { clearOwnerCode, OWNER_CODE_MS, ownerCodePending, consumeOwnerCode, owne
 import { clearOwnerDevice, enrollmentGuard, enrollOwner, forgetOwnerDevice, OWNER_DEVICE_COOKIE, ownerDeviceUntil, ownerEnrollment, rememberOwnerDevice,
   renewedDeviceCookie, signInGuard, signOutOwnerEverywhere, touchOwnerDevice } from '../../../../lib/speaking/owner-device';
 import { householdSessionKey, readCookie } from '../../../../lib/household';
+import { grantOwnerConsent, ownerConsentState, withdrawOwnerConsent } from '../../../../lib/speaking/owner-consent';
+import { OWNER_CONSENT_VERSION } from '../../../../lib/speaking/owner-consent-notice';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -24,7 +26,17 @@ const stepUpRequest = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('resume') }),
   // "Đăng xuất bài Nói trên mọi máy": needs this browser's own permit; only ever removes access.
   z.strictObject({ action: z.literal('sign-out-everywhere') }),
+  // "Bật Bài Nói" in Settings: the person agrees to the exact notice shown (its version and hash). Needs this browser's
+  // own permit, so choosing the profile alone can never grant it.
+  z.strictObject({ action: z.literal('consent'), version: z.literal(OWNER_CONSENT_VERSION), hash: z.string().regex(/^[a-f0-9]{64}$/) }),
+  // "Tắt Bài Nói": withdraws consent and ends an open call. Allowed to anyone on the profile; it only removes access.
+  z.strictObject({ action: z.literal('withdraw-consent') }),
 ]);
+const endOpenOwnerCall = async (db: ReturnType<typeof storage>, profile: string) => {
+  const open = await db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND owner_permit_hash IS NOT NULL AND status='open' AND abandoned_at IS NULL")
+    .bind(profile).first<{ id: string }>();
+  if (open) await speakRoom(profile, open.id, 'end').catch(() => undefined);
+};
 const scopeChanged = 'Quyền bài Nói vừa thay đổi. Hãy xác minh lại.';
 
 /**
@@ -41,6 +53,12 @@ export async function POST(request: Request) {
     const pilot = ownerPilot(env);
     // Every other profile, and every unconfigured deployment, gets the same answer.
     if (!user?.profileMode || !pilot || user.id !== pilot.profile || !await ownerEligible(db, pilot, env)) throw notFound();
+    // Switching Speaking off only removes access, so it is never held back by the limiter.
+    if (body.action === 'withdraw-consent') {
+      await withdrawOwnerConsent(db, pilot);
+      await endOpenOwnerCall(db, pilot.profile);
+      return Response.json({ consent: await ownerConsentState(db, pilot) }, { headers });
+    }
     const limiter = env.HOUSEHOLD_LIMITER;
     if (!limiter && !isLocal(request)) throw new ApiError(503, 'Cuộc gọi đang tạm tắt.');
     if (limiter && !(await limiter.limit({ key: 'speaking-owner:' + pilot.account })).success)
@@ -56,14 +74,19 @@ export async function POST(request: Request) {
       return Response.json({ sent: true, expiresInSeconds: OWNER_CODE_MS / 1000 }, { headers: { ...headers, 'Set-Cookie': sent.cookie } });
     }
     const cookies = request.headers.get('cookie');
+    if (body.action === 'consent') {
+      const permit = await ownerPermitHash(db, cookies, env.PROFILE_COOKIE_SECRET, pilot, user.id);
+      if (!permit) throw new ApiError(403, 'Hãy đăng nhập Bài Nói trên trình duyệt này trước khi bật.');
+      if (!await grantOwnerConsent(db, pilot, permit, body.hash))
+        throw new ApiError(409, 'Thông báo vừa thay đổi hoặc quyền trên máy này vừa hết. Hãy tải lại trang rồi đọc lại.');
+      return Response.json({ consent: await ownerConsentState(db, pilot) }, { headers });
+    }
     if (body.action === 'sign-out-everywhere') {
       // The family profile choice is not enough: this browser must hold its own permit (code or sign-in).
       if (!await ownerPermitHash(db, cookies, env.PROFILE_COOKIE_SECRET, pilot, user.id))
         throw new ApiError(403, 'Hãy xác minh trên trình duyệt này trước khi đăng xuất trên mọi máy.');
       await signOutOwnerEverywhere(db, pilot);
-      const open = await db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND owner_permit_hash IS NOT NULL AND status='open' AND abandoned_at IS NULL")
-        .bind(pilot.profile).first<{ id: string }>();
-      if (open) await speakRoom(pilot.profile, open.id, 'end').catch(() => undefined);
+      await endOpenOwnerCall(db, pilot.profile);
       const reply = new Headers(headers);
       reply.append('Set-Cookie', clearOwnerStepUp(secure));
       reply.append('Set-Cookie', clearOwnerCode(secure));
@@ -132,7 +155,9 @@ export async function GET(request: Request) {
     return Response.json({ codePending: await ownerCodePending(db, env, pilot, request), remembered: !!until, rememberedUntil: until,
       enrolled: await ownerEnrollment(db, pilot) !== null,
       steppedUp: !!await ownerPermitHash(db, cookies, env.PROFILE_COOKIE_SECRET, pilot, user.id),
-      recipient: await ownerRecipientHint(db, pilot) }, { headers });
+      recipient: await ownerRecipientHint(db, pilot), consent: await ownerConsentState(db, pilot),
+      notebook: (await db.prepare('SELECT title FROM subjects WHERE id=? AND learner_id=?').bind(pilot.subject, pilot.profile).first<{ title: string }>())?.title ?? null,
+    }, { headers });
   } catch (error) {
     return apiFailure(error, 'Chưa đọc được.', headers);
   }

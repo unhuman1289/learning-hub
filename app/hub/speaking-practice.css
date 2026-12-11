@@ -122,3 +122,22 @@
 @media (prefers-reduced-transparency: reduce) {
   .speaking-controls { background: #443536; }
 }
+
+/* Before a call: Start with today's count beside it, quiet; it wraps under the button on a phone. */
+.lh-speaking-start { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+.lh-speaking-setup { display: grid; gap: .75rem; justify-items: start; line-height: 1.5; }
+
+/* After a call: two clearly sourced parts, the transcript-based check and the microphone measures. */
+.lh-speaking-result { display: grid; gap: 1.1rem; }
+.lh-speaking-result > h2 { font-size: clamp(23px, 5vw, 30px); letter-spacing: -.025em; outline-offset: 4px; }
+.lh-speaking-result-part { display: grid; gap: .45rem; padding-top: .9rem; border-top: 1px solid var(--lh-edge); }
+.lh-speaking-result-part h3 { font-size: 1rem; font-weight: 650; }
+.lh-speaking-result-part ul { display: grid; gap: .35rem; padding-inline-start: 1.1rem; list-style: disc; line-height: 1.5; }
+.lh-speaking-result-part dl { display: grid; gap: .45rem; margin: 0; }
+.lh-speaking-result-part dl > div { display: grid; grid-template-columns: minmax(7.5rem, 10rem) 1fr; gap: .15rem 1rem; }
+.lh-speaking-result-part dt { color: var(--lh-muted); font-size: .875rem; }
+.lh-speaking-result-part dd { margin: 0; font-variant-numeric: tabular-nums; line-height: 1.5; }
+@media (max-width: 30rem) { .lh-speaking-result-part dl > div { grid-template-columns: 1fr; } }
+.lh-speaking-source { color: var(--lh-muted); font-size: .8125rem; line-height: 1.45; }
+.lh-speaking-transcript summary { min-height: 2.75rem; align-content: center; cursor: pointer; }
+.lh-speaking-transcript ol { display: grid; gap: .3rem; margin-top: .4rem; font-size: .9rem; line-height: 1.5; overflow-wrap: anywhere; }

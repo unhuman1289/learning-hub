@@ -1,19 +1,38 @@
 import { z } from 'zod/v4';
 import { speakingScenario } from '../contracts/language-plan.ts';
+import { deliverySummary } from './delivery.ts';
 
 export type SpeakingScenario = z.infer<typeof speakingScenario>;
 export type SpeakingLocale = SpeakingScenario['locale'];
 export const speakingUnavailable = 'Cuộc gọi đang tạm tắt';
 /** Calls this learner started today (each started call counts, also one that then failed to connect) and today's cap. */
-export type SpeakingDay = {used:number;limit:number};
-export type SpeakingBlock = {reason:'off'|'pending'|'quota'|'completed'|'deferred'} & Partial<SpeakingDay>;
+export type SpeakingDay = {used:number;limit:number;/** Next Berlin midnight (epoch ms), when the count starts again. */resetAt?:number};
+/** `setup`: the owner pilot is not switched on in Settings (consent) or this browser is not signed in yet. */
+export type SpeakingBlock = {reason:'off'|'pending'|'quota'|'completed'|'deferred'|'setup'} & Partial<SpeakingDay>;
+export const OWNER_SETUP_CODE = 'owner_setup';
+/** Where the pre-call page sends a person whose setup is missing: Hồ sơ → Cài đặt cá nhân → Bài Nói. */
+export const OPEN_SPEAKING_SETTINGS = 'lh:open-speaking-settings';
+/** Fired by the Settings section after a change, so an open lesson page checks again. */
+export const SPEAKING_SETUP_CHANGED = 'lh:speaking-setup-changed';
+
+const resetClock = new Intl.DateTimeFormat('vi-VN',{hour:'2-digit',minute:'2-digit'});
+function sameAsBerlin(at:number) {
+  const berlin = new Intl.DateTimeFormat('en',{timeZone:'Europe/Berlin',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(at);
+  const local = new Intl.DateTimeFormat('en',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(at);
+  return berlin===local;
+}
+/** "00:00 giờ Berlin", plus the device's own clock time when the device is not on Berlin time. */
+export function speakingResetText(resetAt?:number) {
+  return resetAt && !sameAsBerlin(resetAt) ? `00:00 giờ Berlin (${resetClock.format(resetAt)} giờ máy bạn)` : '00:00 giờ Berlin';
+}
 
 /** Learner-facing reason a new call cannot start. Only "off" means the call itself is switched off. */
 export function speakingBlockMessage(block:SpeakingBlock|null|undefined) {
   switch (block?.reason) {
     case 'quota': return block.limit
-      ? `Hôm nay đã dùng ${block.used ?? block.limit}/${block.limit} lượt gọi. Lượt mới mở lại sau 00:00 giờ Berlin.`
-      : 'Hôm nay đã hết lượt gọi. Lượt mới mở lại sau 00:00 giờ Berlin.';
+      ? `Hôm nay đã dùng ${block.used ?? block.limit}/${block.limit} lượt gọi. Lượt mới mở lại sau ${speakingResetText(block.resetAt)}.`
+      : `Hôm nay đã hết lượt gọi. Lượt mới mở lại sau ${speakingResetText(block.resetAt)}.`;
+    case 'setup': return 'Bài Nói chưa bật trên máy này. Bật trong Hồ sơ → Cài đặt cá nhân → Bài Nói.';
     case 'pending': return 'Cuộc gọi trước chưa đóng xong. Đợi vài giây rồi bấm Bắt đầu gọi lại.';
     case 'completed': return 'Bài Nói này đã hoàn thành.';
     case 'deferred': return 'Hãy đưa bước tùy chọn trở lại trước khi mở cuộc gọi.';
@@ -31,7 +50,8 @@ export const startSpeakingInput = z.strictObject({
   subjectId:z.string().regex(/^sub_[a-f0-9]{20}$/),
   assignmentId:z.string().regex(/^la_[a-f0-9]{20}$/).nullable(),
   consentVersion:z.literal(speakingConsentVersion),
-  // Required on the owner-only pilot path: separate, explicit mic and standard-retention consent for this start.
+  // Sent by pages built before consent moved to Settings. Ignored: the owner path now reads the consent persisted in
+  // Settings (lib/speaking/owner-consent.ts) instead of trusting a per-call flag.
   ownerConsent:z.strictObject({microphone:z.literal(true),retention:z.literal('openai-standard-30d')}).optional(),
   offer,
 });
@@ -43,10 +63,15 @@ const playbackRange={
 
 export const speakingAction = z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('reconnect'),generation:z.number().int().min(1).max(2),offer}),
-  z.strictObject({action:z.literal('end'),playback:z.array(z.strictObject(playbackRange)).max(8).optional()}),
+  // `delivery`: the page's own summary of the learner's microphone signal (lib/speaking/delivery.ts), numbers only.
+  z.strictObject({action:z.literal('end'),playback:z.array(z.strictObject(playbackRange)).max(8).optional(),delivery:deliverySummary.optional()}),
   z.strictObject({action:z.literal('captions'),generation:z.number().int().min(1).max(2)}),
   z.strictObject({action:z.literal('playback'),...playbackRange}),
   z.strictObject({action:z.literal('result'),completeAssignment:z.boolean(),answer:z.enum(['thu-5-1030','thu-5-1130','thu-6-1030']).nullable()}),
+  // Marks the assignment done from an already saved result that passed. Only on an explicit tap, never automatically.
+  z.strictObject({action:z.literal('complete')}),
+  // The last call's captions, held in the room's memory only, shown once its result is saved (at most 2 minutes).
+  z.strictObject({action:z.literal('transcript')}),
 ]);
 
 export const speakingFeedbackLevel = z.enum(['independent','assisted','insufficient']);
@@ -113,6 +138,20 @@ export function assessesDiscussion(scenario:SpeakingScenario) {
   return scenario.mode==='discussion' && scenario.assessmentVersion===1 && scenario.maxSeconds===discussionFrame.maxSeconds &&
     scenario.learnerRole===discussionFrame.learnerRole && scenario.partnerRole===discussionFrame.partnerRole &&
     scenario.criteria.length===discussionFrame.criteria.length && scenario.criteria.every((criterion,index)=>criterion===discussionFrame.criteria[index]);
+}
+
+/**
+ * Short tips for the pre-call page, written by the server for each kind of check. They say how to do the task, never
+ * what is graded or the expected answer (criteria stay on the server).
+ */
+export function speakingHints(scenario:SpeakingScenario):string[] {
+  const repeat=scenario.locale==='de-DE' ? '„Wie bitte?“' : '“请再说一遍。”';
+  const ask=`Chưa nghe rõ thì hỏi lại: ${repeat} Lượt đó được ghi là có hỗ trợ.`;
+  switch (speakingAssessment(scenario)) {
+    case 'rescheduling': return ['Nói rõ bạn muốn đổi giờ hẹn.','Khi Bột đưa giờ mới, nhắc lại ngày và giờ để xác nhận.',ask];
+    case 'discussion': return ['Đợi Bột hỏi xong rồi trả lời bằng câu đầy đủ.','Kể thêm một chi tiết sau mỗi câu trả lời.',ask];
+    default: return ['Giữ đúng vai trong tình huống.',ask];
+  }
 }
 
 /** Which server-defined check can complete this Speak exercise, if any. */

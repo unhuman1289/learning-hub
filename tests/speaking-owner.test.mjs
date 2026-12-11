@@ -2,10 +2,15 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {hashPassword} from 'better-auth/crypto';
 import {memoryDb} from './d1-adapter.mjs';
+import {grantConsentRow} from './speaking-owner-consent-fixture.mjs';
 import {OWNER_COOKIE,OWNER_STEP_UP_MS,clearOwnerStepUp,issueOwnerStepUp,ownerEligible,ownerPilot,ownerPermitHash,revokeOwnerStepUp} from '../lib/speaking/owner.ts';
 import {admitSpeakingCall,canReconnectSpeaking,canStartSpeaking,finishSpeakingControl,ownerCallState,readCall,readySpeakingLocale,speakingAccess} from '../lib/speaking/store.ts';
 import {startSpeakingInput} from '../lib/speaking/contracts.ts';
 import {SpeakingCallRoom} from '../build/speaking-call.ts';
+import {withdrawOwnerConsent} from '../lib/speaking/owner-consent.ts';
+import {TranscriptBuffer,maxTranscriptFragments} from '../lib/speaking/transcript.ts';
+import {saveSpeakingResult} from '../lib/speaking/results.ts';
+import {emptySpeakingEvidence} from '../lib/speaking/evidence.ts';
 
 // Synthetic identities only. The owner is a legacy Hub account shown as a household profile.
 const owner='usr_owner_synthetic';
@@ -40,6 +45,8 @@ async function setup(t) {
   const subject=db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
     VALUES(?,?,'Sổ tiếng Đức thử','skill','active','language','de-DE',?,'t','t')`);
   subject.run(ownerSubject,owner,owner);subject.run(otherSubject,other,other);
+  // The owner already switched Speaking on in Settings; consent itself is covered by speaking-owner-consent.test.mjs.
+  await grantConsentRow(db,ownerPilot(pilotEnv));
   return db;
 }
 const start=(subjectId=ownerSubject,extra={})=>startSpeakingInput.parse({requestId:crypto.randomUUID(),subjectId,assignmentId:null,consentVersion:2,offer,...extra});
@@ -134,26 +141,30 @@ test('with the household path off only the owner has access, and the household p
   assert.equal(await canStartSpeaking(db,pilotEnv,owner,'2026-12-10'),true);
   assert.deepEqual(await speakingAccess(db,householdEnv,other),{quota:{owner:2,total:4},owner:false});
   assert.equal(await ownerCallState(db,householdEnv,owner,null),null,'household path needs no owner step-up');
-  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,null),{steppedUp:false});
+  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,null),{steppedUp:false,signedIn:false,consent:true,ready:false});
   assert.equal(await ownerCallState(db,pilotEnv,other,null),null);
   const stepUp=cookieHeader(await issueOwnerStepUp(db,secret,ownerPilot(pilotEnv),true,anyScope));
-  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,stepUp),{steppedUp:true});
+  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,stepUp),{steppedUp:true,signedIn:false,consent:true,ready:true});
 });
 
-test('owner admission needs step-up and both explicit consents; everyone else is refused before any call row',async t=>{
+test('owner admission needs step-up and the consent persisted in Settings; everyone else is refused before any call row',async t=>{
   const db=await setup(t);
   const permit=await makePermit(db);
   const count=()=>db.sqlite.prepare('SELECT count(*) AS n FROM speaking_calls').get().n;
   await assert.rejects(admitSpeakingCall(db,pilotEnv,other,start(otherSubject,{ownerConsent:consent}),startAt,{permit}),{status:503});
   await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt),{status:403,code:'owner_step_up'});
-  await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(),startAt,{permit}),{status:400});
+  // A per-call flag is no substitute for Settings: without a current grant even a request carrying it is refused.
+  await withdrawOwnerConsent(db,ownerPilot(pilotEnv));
+  await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{permit}),{status:403,code:'owner_setup'});
+  assert.equal(count(),0);
+  await grantConsentRow(db,ownerPilot(pilotEnv));
   assert.throws(()=>start(ownerSubject,{ownerConsent:{microphone:true,retention:'zero-data-retention'}}));
   assert.throws(()=>start(ownerSubject,{ownerConsent:{microphone:false,retention:'openai-standard-30d'}}));
   assert.throws(()=>start(ownerSubject,{ownerConsent:{...consent,recording:true}}));
   await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(otherSubject,{ownerConsent:consent}),startAt,{permit}),{status:404},
     'the owner cannot open another profile’s notebook');
   assert.equal(count(),0);
-  const first=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{permit});
+  const first=await admitSpeakingCall(db,pilotEnv,owner,start(),startAt,{permit});
   assert.equal(first.created,true);
   assert.equal(first.call.learner_id,owner);
   await finishSpeakingControl(db,owner,first.call.id,'closed');
@@ -351,4 +362,155 @@ test('unproven scoped transport does not release SDP and retains known handle fo
   assert.equal((await response.json()).answer,undefined);
   assert.deepEqual(stops,['live_synthetic']);
   assert.equal((await readCall(db,owner,call.id)).status,'closed');
+});
+
+test('switching Speaking off mid-call fences the live call; the delivery numbers arrive once and only as numbers',async t=>{
+  const db=await setup(t);
+  const permit=await makePermit(db);
+  let stops=0;
+  const fake={
+    async create(){return {id:'live_synthetic',answer:offer};},
+    async attach(){return new FixtureSocket();},
+    async hangup(){stops++;return true;},
+  };
+  const storage=roomStorage();
+  let now=startAt+10;
+  const room=new SpeakingCallRoom(storage,{...pilotEnv,DB:db},()=>fake,()=>now);
+  const {call}=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject),startAt,{permit});
+  const send=(action,extra={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner:owner,action,generation:0,offer,ownerPermit:permit,...extra})}));
+  assert.equal((await send('connect')).status,200);
+  assert.equal(await canReconnectSpeaking(db,pilotEnv,call,now,permit),true);
+
+  // "Tắt Bài Nói" on another device: the next reconnect, captions or transcript request is refused, closing still works.
+  await withdrawOwnerConsent(db,ownerPilot(pilotEnv),now);
+  assert.equal(await canReconnectSpeaking(db,pilotEnv,call,now,permit),false);
+  assert.equal((await send('reconnect',{generation:1})).status,403);
+  assert.equal((await send('captions')).status,403);
+  assert.equal((await send('transcript')).status,403);
+  const delivery={version:1,enough:false,speechMs:2000,turns:1,latencyMs:null,pauses:0,longestPauseMs:null,pitchRangeSt:null,ends:null,syllablesPerSecond:null};
+  assert.equal((await send('end',{delivery})).status,200);
+  assert.equal(stops,1);
+  assert.equal((await storage.storage.get('call')).delivery,undefined,'nothing is accepted after the scope ended');
+});
+
+test('with consent current, the room keeps one valid delivery summary and the transcript is never written to D1',async t=>{
+  const db=await setup(t);
+  const permit=await makePermit(db);
+  const fake={async create(){return {id:'live_synthetic',answer:offer};},async attach(){return new FixtureSocket();},async hangup(){return true;}};
+  const storage=roomStorage();
+  const room=new SpeakingCallRoom(storage,{...pilotEnv,DB:db},()=>fake,()=>startAt+10);
+  const {call}=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject),startAt,{permit});
+  const send=(action,extra={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner:owner,action,generation:0,offer,ownerPermit:permit,...extra})}));
+  assert.equal((await send('connect')).status,200);
+  const delivery={version:1,enough:true,speechMs:14560,turns:4,latencyMs:520,pauses:0,longestPauseMs:null,pitchRangeSt:4.4,
+    ends:{fall:4,rise:0,level:0},syllablesPerSecond:4.9};
+  assert.equal((await send('transcript')).status,409,'no transcript while the call is live');
+  assert.equal((await send('end',{delivery:{...delivery,transcript:'Guten Tag'}})).status,200);
+  assert.equal((await storage.storage.get('call')).delivery,undefined,'a summary with extra fields is rejected');
+  assert.equal((await send('end',{delivery})).status,200);
+  assert.equal((await send('end',{delivery:{...delivery,speechMs:20000}})).status,200);
+  assert.deepEqual((await storage.storage.get('call')).delivery,delivery,'accepted once');
+  const row=db.sqlite.prepare('SELECT * FROM speaking_calls WHERE id=?').get(call.id);
+  for (const value of Object.values(row)) if (typeof value==='string') assert.doesNotMatch(value,/Guten Tag/);
+});
+
+test('captions off, 110 fragments: the post-call transcript keeps the opening sentence and the words said at Hang Up',async t=>{
+  const db=await setup(t);
+  const permit=await makePermit(db);
+  const sockets=[];
+  const fake={async create(){return {id:'live_synthetic',answer:offer};},async attach(){const s=new FixtureSocket();sockets.push(s);return s;},async hangup(){return true;}};
+  let now=startAt+10;
+  const room=new SpeakingCallRoom(roomStorage(),{...pilotEnv,DB:db},()=>fake,()=>now);
+  const {call}=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject),startAt,{permit});
+  const send=(action,extra={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner:owner,action,generation:0,offer,ownerPermit:permit,...extra})}));
+  assert.equal((await send('connect')).status,200);
+  const delta=(n,who,text,at)=>sockets.at(-1).dispatchEvent(new MessageEvent('message',{data:JSON.stringify({
+    type:who==='learner' ? 'session.input_transcript.delta' : 'session.output_transcript.delta',event_id:'evt_'+n,delta:text,start_ms:at,end_ms:at+200})}));
+  // The opening sentence (synthetic learner "Dreamer"), then 108 more deltas. The page never asks for live captions.
+  delta(0,'learner','Guten Tag, ',1000);
+  delta(1,'learner','ich heiße Dreamer.',1200);
+  for (let n=2;n<110;n++) delta(n,n%2 ? 'bot' : 'learner',` Satz ${n}.`,2000+n*1500);
+  delta(4,'learner',' doppelt',9000);
+  // Hang Up; the last words arrive one second after the close (inside the tail); a stray delta after it does not count.
+  assert.equal((await send('end')).status,200);
+  const closed=await (await send('status')).json();
+  assert.equal(closed.phase,'closed',JSON.stringify(closed));
+  now+=1000;
+  delta(200,'learner',' Tschüss!',170_000);
+  // The grade is saved for the same call; saving does not clear the transcript.
+  const saved=await saveSpeakingResult(db,await readCall(db,owner,call.id),emptySpeakingEvidence(),null,false,new Date(now));
+  assert.equal(saved.level,'insufficient');
+  const first=await (await send('transcript')).json();
+  assert.equal(first.lines[0].who,'learner');
+  assert.equal(first.lines[0].text,'Guten Tag, ich heiße Dreamer.','the opening sentence survives past 96 fragments');
+  assert.deepEqual(first.lines.at(-1),{who:'learner',text:'Tschüss!'},'the words at Hang Up are there');
+  assert.equal(first.lines.filter(line=>/doppelt/.test(line.text)).length,0,'a repeated event ID is kept once');
+  assert.equal(first.lines.reduce((n,line)=>n+(line.text.match(/Satz/g)?.length ?? 0),0),108);
+  assert.deepEqual(first.coverage,{truncated:false,gaps:0,settling:true},'asked inside the tail: may still be missing last words');
+  now+=3000;
+  delta(201,'learner',' zu spät',171_000);
+  const sealed=await (await send('transcript')).json();
+  assert.deepEqual(sealed.coverage,{truncated:false,gaps:0,settling:false});
+  assert.deepEqual(sealed.lines,first.lines,'nothing after the tail');
+  for (const value of Object.values(db.sqlite.prepare('SELECT * FROM speaking_calls WHERE id=?').get(call.id)))
+    if (typeof value==='string') assert.doesNotMatch(value,/Dreamer|Satz/,'no transcript text in D1');
+  assert.doesNotMatch(JSON.stringify(db.sqlite.prepare('SELECT * FROM speaking_history').all()),/Dreamer|Satz/);
+  now+=120_000;
+  assert.equal((await send('transcript')).status,409,'gone after about two minutes');
+});
+
+test('the transcript buffer is bounded with the opening first, and reports reconnect gaps and room restarts',()=>{
+  const buffer=new TranscriptBuffer();
+  buffer.begin(1);
+  const f=(id,at,text,who='learner')=>({id,who,at,end:at+100,text});
+  assert.equal(buffer.add(1,f('a',0,'Erster Satz.'),0),true);
+  for (let n=0;n<maxTranscriptFragments+5;n++) buffer.add(1,f('n'+n,1000+n*10,' x'),0);
+  assert.equal(buffer.coverage(0).truncated,true);
+  assert.equal(buffer.lines()[0].text.startsWith('Erster Satz.'),true,'the opening has precedence over later words');
+  const reconnect=new TranscriptBuffer();
+  reconnect.begin(1);
+  reconnect.add(1,f('a',500,'Vor dem Wechsel.'),0);
+  reconnect.begin(2);
+  assert.equal(reconnect.add(1,f('late',900,' alt'),0),false,'a delta from the replaced session is dropped');
+  reconnect.add(2,f('a',100,'Nach dem Wechsel.'),0);
+  assert.deepEqual(reconnect.lines().map(l=>l.text),['Vor dem Wechsel.','Nach dem Wechsel.'],'sessions stay in order although offsets restart');
+  assert.equal(reconnect.coverage(0).gaps,1);
+  const restarted=new TranscriptBuffer();
+  restarted.begin(2);
+  assert.equal(restarted.coverage(0).gaps,1,'a room restarted mid-call says the earlier part is missing');
+});
+
+test('the 5-minute deadline closes a live call from the room alarm alone and the call counts exactly once',async t=>{
+  const db=await setup(t);
+  const permit=await makePermit(db);
+  let stops=0;
+  const fake={async create(){return {id:'live_synthetic',answer:offer};},async attach(){return new FixtureSocket();},async hangup(){stops++;return true;}};
+  let now=startAt+10;
+  const room=new SpeakingCallRoom(roomStorage(),{...pilotEnv,DB:db},()=>fake,()=>now);
+  const {call}=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject),startAt,{permit});
+  const send=action=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner:owner,action,generation:0,offer,ownerPermit:permit})}));
+  assert.equal((await send('connect')).status,200);
+  const used=()=>db.sqlite.prepare("SELECT count(*) AS n FROM speaking_calls WHERE learner_id=? AND learning_day=?").get(owner,call.learning_day).n;
+  assert.equal(used(),1);
+  // The learner does nothing (no Hang Up, page still open). At 5:00 the room's own alarm ends the call.
+  assert.equal(call.deadline_at-call.started_at,300_000);
+  now=call.deadline_at+1;
+  await room.alarm();
+  assert.equal(stops,1,'the provider session is hung up');
+  assert.equal((await readCall(db,owner,call.id)).status,'closed');
+  // Later alarms, a late Hang Up and status reads change nothing and count nothing.
+  now+=5000;
+  await room.alarm();
+  assert.equal((await send('end')).status,200);
+  assert.equal((await (await send('status')).json()).phase,'closed');
+  assert.equal(stops,1);
+  assert.equal(used(),1,'one call, one count');
+  // The next Start is a new, separately counted call; the quota is per Berlin day.
+  const next=await admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject),now,{permit});
+  assert.notEqual(next.call.id,call.id);
+  assert.equal(used(),2);
 });

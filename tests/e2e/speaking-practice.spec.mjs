@@ -40,6 +40,7 @@ for (const locale of ['de-DE','zh-CN']) {
     const assignmentId=mandarin ? mandarinAssignment : assigned;
     const briefing='/api/speaking/'+assignmentId;
     const requests=[];
+    const spoken=mandarin ? '星期四上午十点半' : 'Donnerstag um halb elf';
     let pendingChecks=0;
     let failedStart=false;
     let releaseTail;
@@ -69,13 +70,17 @@ for (const locale of ['de-DE','zh-CN']) {
       }
       if (command?.action==='end') releaseTail();
       if (command?.action==='captions') return {accepted:true};
+      const result={id:callId,level:'assisted',feedback:'Bạn đã xác nhận lịch hẹn khi có hỗ trợ.',assignmentId,delivery:null};
       if (command?.action==='result') {
         expect(command.answer).toBe('thu-5-1030');
-        expect(command.completeAssignment).toBe(true);
+        // Showing the result never completes the exercise; "Xong bài" is its own tap.
+        expect(command.completeAssignment).toBe(false);
         expect(command).not.toHaveProperty('transcript');
-        return {result:{id:callId,level:'assisted',feedback:'Bạn đã xác nhận lịch hẹn khi có hỗ trợ.',
-          completedAssignment:1}};
+        return {result:{...result,completedAssignment:0}};
       }
+      if (command?.action==='complete') return {result:{...result,completedAssignment:1}};
+      // The room's memory-only transcript after the result (lib/speaking/transcript.ts).
+      if (command?.action==='transcript') return {lines:[{who:'bot',text:spoken}],coverage:{truncated:false,gaps:0,settling:false}};
       return core;
     });
     await page.addInitScript(()=>{
@@ -270,9 +275,16 @@ for (const locale of ['de-DE','zh-CN']) {
     }
     expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
     await page.getByRole('radio',{name:'Thứ Năm, 10:30'}).check();
+    await page.getByRole('button',{name:'Xem kết quả'}).click();
+    await expect(page.getByRole('heading',{name:'Kết quả: Có hỗ trợ'})).toBeFocused();
+    // The transcript stays folded under the result until opened; it is shown from the room's memory, never stored.
+    const kept=page.getByRole('list',{name:'Bản chép lời sau cuộc gọi'});
+    await expect(kept).toBeHidden();
+    await page.getByText('Bản chép lời (không lưu)').click();
+    await expect(kept).toContainText(transcript);
     await page.getByRole('button',{name:'Xong bài'}).click();
-    await expect(page.getByRole('heading',{name:'Có hỗ trợ'})).toBeVisible();
-    await expect(page.getByText(transcript,{exact:false})).toHaveCount(0);
+    await expect(page.getByText('Đã hoàn thành bài Nói.')).toBeVisible();
+    expect(requests.filter(command=>command.action==='complete')).toHaveLength(1);
     expect(await page.evaluate(text=>JSON.stringify({...localStorage,...sessionStorage}).includes(text),transcript)).toBe(false);
     const loggedOut=await browser.newContext({baseURL});
     try { expect((await loggedOut.request.get('/api/speaking/calls?subject='+topic)).status()).toBe(401); }

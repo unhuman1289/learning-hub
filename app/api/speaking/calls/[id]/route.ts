@@ -5,8 +5,8 @@ import { ApiError, apiFailure } from '../../../../../lib/api-error';
 import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
 import { maxSpeakingConnections } from '../../../../../lib/speaking/control';
 import { speakingAction, speakingCallId } from '../../../../../lib/speaking/contracts';
-import { canReconnectSpeaking,callScopeAllowed,currentOwnerPermit,readCall } from '../../../../../lib/speaking/store';
-import { readSpeakingResult, saveSpeakingResult } from '../../../../../lib/speaking/results';
+import { canReconnectSpeaking,callReadAllowed,callScopeAllowed,currentOwnerPermit,readCall } from '../../../../../lib/speaking/store';
+import { completeFromSpeakingResult, readKeptEvidence, readSpeakingResult, saveSpeakingResult } from '../../../../../lib/speaking/results';
 import { parseSpeakingRequest, speakRoom } from '../../../../../lib/speaking/http';
 import { type SpeakingEvidence } from '../../../../../lib/speaking/evidence';
 
@@ -51,10 +51,13 @@ export async function GET(request:Request,context:Context) {
       }
       return Response.json({callAvailable},{headers:privateHeaders});
     }
-    if (call.owner_permit_hash && !await callScopeAllowed(db,env,call,permit,Date.now()))
-      throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
+    const cookies=request.headers.get('cookie');
+    if (!await callReadAllowed(db,env,call,cookies)) throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
     const saved=await readSpeakingResult(db,user.id,id);
     if (saved) return Response.json({id,phase:'closed',result:saved},{headers:privateHeaders});
+    // Another browser of the same person, or a renewed permit: the state from D1, without touching the live room.
+    if (call.owner_permit_hash && !await callScopeAllowed(db,env,call,permit,Date.now()))
+      return Response.json({id,phase:call.status,evaluable:call.status==='closed' && !!readKeptEvidence(call.evidence)},{headers:privateHeaders});
     return await speakRoom(user.id,call.id,'status',scope);
   } catch (error) {
     return apiFailure(error,'Chưa mở được cuộc gọi.',privateHeaders);
@@ -67,6 +70,30 @@ export async function POST(request:Request,context:Context) {
     const {db,user,call}=await ownedCall(await callOwner(context));
     const permit=call.owner_permit_hash ? await currentOwnerPermit(db,env,user.id,request.headers.get('cookie')) : null;
     const scope={...(permit && {ownerPermit:permit})};
+    if (command.action==='result' || command.action==='complete') {
+      // Evaluating or completing a finished call reads only what D1 kept: no provider, no microphone. It needs a current
+      // permit of this browser for this profile, not the one that started the call.
+      if (!await callReadAllowed(db,env,call,request.headers.get('cookie'))) throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
+      if (command.action==='complete') {
+        if (!await readSpeakingResult(db,user.id,call.id)) throw new ApiError(409,'Hãy xem kết quả trước khi hoàn thành bài.');
+        return Response.json({result:await completeFromSpeakingResult(db,user.id,call.id,new Date())},{headers:privateHeaders});
+      }
+      const prior=await readSpeakingResult(db,user.id,call.id);
+      if (prior) return Response.json({result:prior},{headers:privateHeaders});
+      if (call.status!=='closed') throw new ApiError(409,'Máy chủ chưa xác nhận cuộc gọi đã kết thúc.');
+      let kept=readKeptEvidence(call.evidence);
+      if (!kept && (!call.owner_permit_hash || await callScopeAllowed(db,env,call,permit,Date.now()))) {
+        // Calls closed before the room kept evidence in D1: ask the room while it still holds it.
+        const proof=await speakRoom(user.id,call.id,'evidence',scope);
+        if (proof.status===410) throw new ApiError(410,'Đã hết thời gian lưu lượt luyện. Hãy bắt đầu một lượt mới.');
+        if (!proof.ok) throw new ApiError(503,'Chưa đọc được bằng chứng. Hãy thử lưu lại.');
+        const {evidence}=await proof.json() as {evidence?:SpeakingEvidence};
+        if (evidence) kept={proof:evidence};
+      }
+      if (!kept) throw new ApiError(410,'Không còn dữ liệu đánh giá cho lượt này. Hãy bắt đầu một lượt mới.');
+      const result=await saveSpeakingResult(db,call,kept.proof,command.answer,command.completeAssignment,new Date(),kept.delivery ?? null);
+      return Response.json({result},{headers:privateHeaders});
+    }
     const ownerDenied=call.owner_permit_hash && !await callScopeAllowed(db,env,call,permit,Date.now());
     if (ownerDenied) {
       // Only a payload-free, close-only path remains after revocation.
@@ -79,17 +106,10 @@ export async function POST(request:Request,context:Context) {
     }
     if (command.action==='playback') return await speakRoom(user.id,call.id,'playback',{generation:command.generation,fromMs:command.fromMs,toMs:command.toMs,...scope});
     if (command.action==='captions') return await speakRoom(user.id,call.id,'captions',{generation:command.generation,...scope});
-    if (command.action==='end') return await speakRoom(user.id,call.id,'end',{playback:command.playback,...scope});
-    const prior=await readSpeakingResult(db,user.id,call.id);
-    if (prior) return Response.json({result:prior},{headers:privateHeaders});
-    if (call.status!=='closed') throw new ApiError(409,'Máy chủ chưa xác nhận cuộc gọi đã kết thúc.');
-    const proof=await speakRoom(user.id,call.id,'evidence',scope);
-    if (proof.status===410) throw new ApiError(410,'Đã hết thời gian lưu lượt luyện. Hãy bắt đầu một lượt mới.');
-    if (!proof.ok) throw new ApiError(503,'Chưa đọc được bằng chứng. Hãy thử lưu lại.');
-    const {evidence}=await proof.json() as {evidence?:SpeakingEvidence};
-    if (!evidence) throw new ApiError(503,'Chưa đọc được bằng chứng. Hãy thử lưu lại.');
-    const result=await saveSpeakingResult(db,call,evidence,command.answer,command.completeAssignment,new Date());
-    return Response.json({result},{headers:privateHeaders});
+    if (command.action==='end') return await speakRoom(user.id,call.id,'end',{playback:command.playback,delivery:command.delivery,...scope});
+    // Captions are shown only after the result is saved, so they cannot help answer the listening question.
+    if (!await readSpeakingResult(db,user.id,call.id)) throw new ApiError(409,'Bản chép lời chỉ hiện sau khi có kết quả.');
+    return await speakRoom(user.id,call.id,'transcript',scope);
   } catch (error) {
     return apiFailure(error,'Chưa xử lý được cuộc gọi.',privateHeaders);
   }

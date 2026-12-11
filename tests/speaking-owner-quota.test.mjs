@@ -9,6 +9,8 @@ import {HOUSE_COOKIE,PROFILE_COOKIE,signValue} from '../lib/household.ts';
 import {finishSpeakingControl} from '../lib/speaking/store.ts';
 import {maskEmail} from '../lib/speaking/owner-code.ts';
 import {speakingBlockMessage,speakingUnavailable} from '../lib/speaking/contracts.ts';
+import {OWNER_CONSENT_VERSION,ownerConsentHash} from '../lib/speaking/owner-consent-notice.ts';
+import {berlinDay,nextBerlinCutoff} from '../lib/daily-policy.ts';
 
 const runtime = globalThis.ownerQuotaFixture = {env:{},headers:new Headers()};
 const hooks = registerHooks({
@@ -101,9 +103,25 @@ async function browser(profile) {
   return {
     post:body=>call(ownerRoute,'/api/speaking/owner','POST',body),
     state:()=>call(ownerRoute,'/api/speaking/owner','GET'),
-    preflight:async(subject=ownerSubject)=>(await call(topicRoute,`/api/speaking/topic?subject=${subject}&preflight=1`,'GET')).json(),
-    pending:async()=>{runtime.headers=new Headers({cookie:header()});return (await pendingRoute.GET()).json();},
-    start:(subjectId=ownerSubject)=>call(callsRoute,'/api/speaking/calls','POST',{requestId:crypto.randomUUID(),subjectId,assignmentId:null,
+    preflight:async(subject=ownerSubject)=>{
+      const value=await (await call(topicRoute,`/api/speaking/topic?subject=${subject}&preflight=1`,'GET')).json();
+      if (value.callBlocked?.resetAt) {
+        assert.equal(value.callBlocked.resetAt,Date.parse(nextBerlinCutoff(berlinDay())),'the page is told when the count starts again');
+        delete value.callBlocked.resetAt;
+      }
+      return value;
+    },
+    // Today's count comes with the next Berlin midnight; the page formats it in the device's own clock.
+    pending:async()=>{
+      runtime.headers=new Headers({cookie:header()});
+      const value=await (await pendingRoute.GET()).json();
+      if (value.today) {
+        assert.equal(value.today.resetAt,Date.parse(nextBerlinCutoff(berlinDay())));
+        delete value.today.resetAt;
+      }
+      return value;
+    },
+    start:(subjectId=ownerSubject,requestId=crypto.randomUUID())=>call(callsRoute,'/api/speaking/calls','POST',{requestId,subjectId,assignmentId:null,
       consentVersion:2,ownerConsent:{microphone:true,retention:'openai-standard-30d'},offer}),
   };
 }
@@ -127,6 +145,8 @@ async function steppedUpOwner(t) {
   const me=await browser(owner);
   assert.equal((await me.post({action:'send'})).status,200);
   assert.equal((await me.post({action:'verify',code:mail.code()})).status,200);
+  // Switching Speaking on in Settings (tests/speaking-owner-consent.test.mjs covers this step itself).
+  assert.equal((await me.post({action:'consent',version:OWNER_CONSENT_VERSION,hash:await ownerConsentHash()})).status,200);
   return {me,mail};
 }
 
@@ -220,4 +240,33 @@ test('the owner sees only a masked form of the exact recipient before Send',asyn
   assert.equal(maskEmail('anna.berg@mail.uni-example.de'),'a•••@m•••.de');
   assert.equal(maskEmail('x@localhost'),'x•••@l•••');
   assert.equal(maskEmail('@broken'),null);
+});
+
+test('opening the lesson never counts; a call counts once when admitted, even when the same Start is replayed',async t=>{
+  const {db}=setup(t);
+  quietLogs(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,11,22,30)});
+  // Before Speaking is switched on, the lesson offers the Settings link and counts nothing.
+  const fresh=await browser(owner);
+  const setup1=await fresh.preflight();
+  assert.deepEqual([setup1.callAvailable,setup1.callBlocked],[false,{reason:'setup'}]);
+  const {me}=await steppedUpOwner(t);
+  // Opening (and reopening) the lesson, or a refused microphone that never reaches Start, leaves the count at 0.
+  for (let n=0;n<5;n++) assert.equal((await me.preflight()).callAvailable,true);
+  assert.deepEqual((await me.pending()).today,{used:0,limit:3});
+  // A double tap or network retry of one Start is the same call.
+  const requestId=crypto.randomUUID();
+  const first=await me.start(ownerSubject,requestId);
+  const again=await me.start(ownerSubject,requestId);
+  assert.equal(first.status,200);
+  assert.equal((await again.json()).id,(await first.json()).id);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM speaking_calls').get().n,1);
+  // Leaving the page or the 5-minute timeout closes it; it stays counted exactly once.
+  const id=db.sqlite.prepare('SELECT id FROM speaking_calls').get().id;
+  await finishSpeakingControl(db,owner,id,'closed');
+  await finishSpeakingControl(db,owner,id,'closed');
+  assert.deepEqual((await me.pending()).today,{used:1,limit:3});
+  // 23:30 UTC is 00:30 in Berlin: a new Berlin day starts from zero.
+  t.mock.timers.setTime(Date.UTC(2026,11,11,23,30));
+  assert.deepEqual((await me.pending()).today,{used:0,limit:3});
 });

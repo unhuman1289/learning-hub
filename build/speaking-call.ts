@@ -2,16 +2,20 @@ import { callControl, newCallControl, type CallControl } from '../lib/speaking/c
 import { speakingAssessment, speakingCallId, speakingConsentVersion, type SpeakingScenario } from '../lib/speaking/contracts.ts';
 import { addAudioWindow, captionFragments, emptySpeakingEvidence, evidenceAtCheckpoint, markSpeakingEvidence, readCaption, reflectedAudioWindow, speakingCheckpoint, type AudioWindow } from '../lib/speaking/evidence.ts';
 import { LiveCreateError, confirmLiveSideband, liveProvider, type LiveProvider } from '../lib/speaking/live.ts';
-import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, callScopeAllowed, scopedCallCredential, type StoredCall } from '../lib/speaking/store.ts';
+import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, callScopeAllowed, scopedCallCredential, updateClosedEvidence, type StoredCall } from '../lib/speaking/store.ts';
+import { deliverySummary, type DeliverySummary } from '../lib/speaking/delivery.ts';
+import { TranscriptBuffer } from '../lib/speaking/transcript.ts';
 
 type SealedEvidence={generation:number;at:number;checkpoint:ReturnType<typeof speakingCheckpoint>;playback:AudioWindow[]};
 type Event=Parameters<typeof callControl>[1];
 type RoomState={owner:string;id:string;control:CallControl;cleanup:string[];tries:number;
   finalUsage:Record<string,number>; proof:ReturnType<typeof emptySpeakingEvidence>;
-  syncPending:boolean; ownerPermitHash?:string; confirmedClosed?:string[]; sealed?:SealedEvidence; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>};
+  syncPending:boolean; ownerPermitHash?:string; confirmedClosed?:string[]; sealed?:SealedEvidence; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>;
+  /** The page's delivery numbers for this call (lib/speaking/delivery.ts). Numbers only; never audio. */
+  delivery?:DeliverySummary};
 type PlaybackReport={generation?:number;fromMs?:number;toMs?:number};
-type RequestBody=PlaybackReport & {learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence';
-  offer?:string;ownerPermit?:string;playback?:PlaybackReport[]};
+type RequestBody=PlaybackReport & {learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence'|'transcript';
+  offer?:string;ownerPermit?:string;playback?:PlaybackReport[];delivery?:unknown};
 
 const noCache={'Cache-Control':'private, no-store'};
 const issue=(status:number,error:string)=>Response.json({error},{status,headers:noCache});
@@ -20,6 +24,10 @@ const providerFailed='Dịch vụ giọng nói chưa kết nối được (lỗi
 const maxCleanupTries=6;
 const usageGraceMs=15_000;
 const proofRetentionMs=300_000;
+// The last connection's captions stay in this object's memory (never storage) this long after the close, for the
+// page to show next to a saved result. Nothing writes them anywhere.
+const transcriptMs=120_000;
+const keptEvidence=(room:RoomState)=>JSON.stringify({proof:room.proof,delivery:room.delivery ?? null});
 
 /** One room owns the connection generation and alarm for one admitted D1 call. */
 export class SpeakingCallRoom {
@@ -34,6 +42,10 @@ export class SpeakingCallRoom {
   private evidence=emptySpeakingEvidence();
   private evidenceGeneration=0;
   private evidenceDeadlineAt=0;
+  // The post-call transcript: its own bounded memory-only buffer (lib/speaking/transcript.ts), not the 96-fragment
+  // caption window, shown for about two minutes after the close and never written anywhere.
+  private transcript=new TranscriptBuffer();
+  private transcriptUntil=0;
   private readonly providerFactory:(key:string,fetcher?:typeof fetch,strictStatus?:boolean)=>LiveProvider;
   private readonly now:()=>number;
 
@@ -76,11 +88,25 @@ export class SpeakingCallRoom {
       case 'connect':
       case 'reconnect':
         return body.offer && body.generation!==undefined ? this.connect(call,body.offer,body.generation,body.ownerPermit) : issue(400,'Thiếu kết nối âm thanh.');
-      case 'end':
-        if (['active','closed'].includes(room.control.phase) && body.playback?.length && (!call.owner_permit_hash || await scopeAllowed()))
+      case 'end': {
+        const reporting=['active','closed'].includes(room.control.phase) && (!call.owner_permit_hash || await scopeAllowed());
+        if (reporting && body.playback?.length)
           await this.mergeFinalPlayback(body.playback.filter(interval=>!this.addPlayback(room,interval)));
+        if (reporting && body.delivery!==undefined) await this.keepDelivery(body.delivery);
         await this.end('end');
-        return Response.json(this.publicState(await this.room(call)),{headers:noCache});
+        const ended=await this.room(call);
+        // A close confirmed earlier (timeout, provider) already wrote its evidence; add what arrived with this request.
+        if (ended.control.phase==='closed' && !ended.syncPending) await updateClosedEvidence(db,ended.owner,ended.id,keptEvidence(ended)).catch(()=>{});
+        return Response.json(this.publicState(ended),{headers:noCache});
+      }
+      case 'transcript': {
+        const current=await this.room(call);
+        const now=this.now();
+        if (this.transcriptUntil && now>=this.transcriptUntil) this.transcript.clear();
+        if (current.control.phase!=='closed' || !this.transcriptUntil || now>=this.transcriptUntil || this.transcript.empty)
+          return issue(409,'Bản chép lời không còn.');
+        return Response.json({lines:this.transcript.lines(),coverage:this.transcript.coverage(now)},{headers:noCache});
+      }
       case 'captions': {
         const current=await this.room(call);
         if (current.control.generation!==body.generation) return issue(409,'Lượt gọi đã thay đổi.');
@@ -194,11 +220,31 @@ export class SpeakingCallRoom {
       sealed.playback=windows.reduce((prior,interval)=>addAudioWindow(prior,interval,100),sealed.playback);
       room.proof=evidenceAtCheckpoint(sealed.checkpoint,sealed.playback);
       await this.state.storage.put('call',room);
+      if (room.control.phase==='closed' && !room.syncPending && this.env.DB)
+        await updateClosedEvidence(this.env.DB,room.owner,room.id,keptEvidence(room)).catch(()=>{});
+      return true;
+    });
+  }
+
+  /** Accepts the page's delivery summary once, while the call is live or within the final-report window after it. */
+  private keepDelivery(raw:unknown) {
+    const parsed=deliverySummary.safeParse(raw);
+    if (!parsed.success) return Promise.resolve(false);
+    return this.state.blockConcurrencyWhile(async()=>{
+      const room=await this.state.storage.get<RoomState>('call');
+      if (!room || room.delivery || !['active','closed'].includes(room.control.phase) ||
+          (room.control.phase==='closed' && (room.closedAt===undefined || this.now()-room.closedAt>15_000))) return false;
+      room.delivery=parsed.data;
+      await this.state.storage.put('call',room);
       return true;
     });
   }
 
   private finalizeEvidence(generation:number) {
+    if (this.evidenceGeneration===generation && this.evidenceDeadlineAt) {
+      this.transcript.seal(this.now());
+      this.transcriptUntil=this.now()+transcriptMs;
+    }
     if (this.evidenceGeneration!==generation || !this.evidenceDeadlineAt) return null;
     let sealed:SealedEvidence|undefined;
     const assessment=this.scenario ? speakingAssessment(this.scenario) : null;
@@ -236,6 +282,7 @@ export class SpeakingCallRoom {
           room.closedAt===undefined || this.now()>=room.closedAt+120_000) return false;
       room.proof.assisted=true;
       await this.state.storage.put('call',room);
+      if (!room.syncPending && this.env.DB) await updateClosedEvidence(this.env.DB,room.owner,room.id,keptEvidence(room)).catch(()=>{});
       return true;
     });
   }
@@ -247,7 +294,7 @@ export class SpeakingCallRoom {
       const {phase}=room.control;
       const status=phase==='closed' && !room.cleanup.length ? 'closed' : 'uncertain';
       try {
-        await finishSpeakingControl(this.env.DB,room.owner,room.id,status);
+        await finishSpeakingControl(this.env.DB,room.owner,room.id,status,status==='closed' ? keptEvidence(room) : null);
         room.syncPending=false;
         await this.state.storage.put('call',room);
       } catch {
@@ -326,6 +373,8 @@ export class SpeakingCallRoom {
       return issue(409,'Lượt gọi đã hết giờ.');
     }
     this.evidence={...emptySpeakingEvidence(),assisted:active.room.proof.assisted};
+    this.transcript.begin(create.generation);
+    this.transcriptUntil=0;
     this.evidenceGeneration=create.generation;
     this.evidenceDeadlineAt=call.deadline_at;
     this.fragments=[];
@@ -421,6 +470,8 @@ export class SpeakingCallRoom {
     }
     if (data.length>16_384) return;
     const fragment=readCaption(data);
+    // The transcript takes every delta of this session, including the last words arriving just after Hang Up.
+    if (fragment && this.evidenceGeneration===generation) this.transcript.add(generation,fragment,this.now());
     if (fragment && this.evidenceGeneration===generation && this.now()<this.evidenceDeadlineAt) {
       this.fragments=captionFragments(this.fragments,fragment);
       const firstObserved=!this.evidence.observed;

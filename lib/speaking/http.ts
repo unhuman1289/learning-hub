@@ -7,6 +7,7 @@ import { revokeOwnerStepUp } from './owner';
 import { revokeOwnerCode } from './owner-code';
 import { forgetOwnerDevice } from './owner-device';
 import { readBoundedText } from '../mcp/body';
+import type { DeliverySummary } from './delivery';
 
 // Match the other local Wrangler auth routes: an unread rejected POST can poison the next request.
 export async function drainLocalSpeakingRequest(request:Request) {
@@ -29,7 +30,7 @@ export async function parseSpeakingRequest<T>(request:Request,schema:z.ZodType<T
   return parsed.data;
 }
 
-export async function speakRoom(learner:string,id:string,action:string,extra?:{generation?:number;offer?:string;ownerPermit?:string;fromMs?:number;toMs?:number;playback?:{generation:number;fromMs:number;toMs:number}[]}) {
+export async function speakRoom(learner:string,id:string,action:string,extra?:{generation?:number;offer?:string;ownerPermit?:string;fromMs?:number;toMs?:number;playback?:{generation:number;fromMs:number;toMs:number}[];delivery?:DeliverySummary}) {
   const binding=env.SPEAKING_ROOM;
   if (!binding) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
   const room=binding.get(binding.idFromName(id));

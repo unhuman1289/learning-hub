@@ -2,16 +2,20 @@
 
 import { useCallback,useEffect,useRef,useState } from "react";
 import { apiJson } from "./api";
-import { speakingBlockMessage, speakingConsentVersion, type SpeakingBlock } from "../../lib/speaking/contracts";
+import { OWNER_SETUP_CODE, speakingBlockMessage, speakingConsentVersion, type SpeakingBlock } from "../../lib/speaking/contracts";
 import { captionLines, type AudioWindow, type readCaption } from "../../lib/speaking/evidence";
+import { canMeasure, DeliveryMeter, type DeliverySummary } from "../../lib/speaking/delivery";
+import type { TranscriptCoverage, TranscriptLine } from "../../lib/speaking/transcript";
 
 const ownerStepUpCode="owner_step_up";
-const ownerConsent={microphone:true,retention:"openai-standard-30d"} as const;
 
 export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string};
-export type SpeakingResult={id:string;level:string;feedback:string;completedAssignment:number};
+export type SpeakingResult={id:string;level:string;feedback:string;completedAssignment:number;assignmentId?:string|null;locale?:string;delivery?:DeliverySummary|null};
+type OwnerPreflight={steppedUp:boolean;signedIn?:boolean;consent?:boolean;ready?:boolean};
 type CallPhase="ready"|"connecting"|"active"|"network"|"ending"|"review"|"result";
 type Captions=readonly NonNullable<ReturnType<typeof readCaption>>[];
+/** The post-call transcript from the room's memory, with what it may be missing. Empty lines: no longer available. */
+export type Transcript={lines:readonly TranscriptLine[];coverage:TranscriptCoverage|null};
 const callUrl="/api/speaking/calls";
 // A provider answer is not media. Show the call as live only after ICE/DTLS connects and remote audio exists.
 const connectTimeoutMs=12_000;
@@ -28,8 +32,11 @@ function gatherOffer(peer:RTCPeerConnection) {
   });
 }
 
-/** `onStepUpNeeded` is set only on the owner-only pilot path; it then also sends that path's explicit consent. */
-export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStepUpNeeded?:()=>void) {
+/**
+ * `onSetupNeeded` is set only on the owner-only pilot path. Start then renews this browser's permit from its sign-in
+ * when needed (before any microphone), and reports missing Settings (consent or sign-in) instead of opening the mic.
+ */
+export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetupNeeded?:()=>void) {
   const [phase,setPhase]=useState<CallPhase>("ready");
   const [error,setError]=useState("");
   const [session,setSession]=useState<CallSession|null>(null);
@@ -42,7 +49,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
   const [captions,setCaptions]=useState<Captions>([]);
   const [reviewCaptions,setReviewCaptions]=useState<Captions>([]);
   const [reviewAvailable,setReviewAvailable]=useState(false);
+  const [transcript,setTranscript]=useState<Transcript|null>(null);
   const [saving,setSaving]=useState(false);
+  const meter=useRef<DeliveryMeter|null>(null);
+  const micTap=useRef<{stream:MediaStream;source:MediaStreamAudioSourceNode}|null>(null);
   const [unstable,setUnstable]=useState(false);
   const audio=useRef<HTMLAudioElement>(null);
   const remoteLevel=useRef(0);
@@ -67,12 +77,15 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
   const clock=useRef({remaining:300_000,started:0});
   const operation=useRef(0);
   const opening=useRef(false);
+  const started=useRef(false);
   const intent=useRef<string>(undefined);
   const pendingStart=useRef<Readonly<{turn:number;requestId:string}>|null>(null);
 
   const dispose=useCallback(()=>{
     opening.current=false;
     remoteLevel.current=0;
+    micTap.current?.source.disconnect?.();
+    micTap.current=null;
     clearTimeout(linkTimers.current.connect);
     clearTimeout(linkTimers.current.grace);
     setUnstable(false);
@@ -118,6 +131,9 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
     if (observed && observed.toMs-observed.fromMs>=150 &&
         !windows.some(window=>window.fromMs===observed.fromMs && window.toMs>=observed.toMs)) windows.push(observed);
     const playback=current && windows.length ? windows.map(window=>({...window,generation:current.generation})) : undefined;
+    // Numbers only, computed from the microphone in this page; every frame is forgotten here.
+    const delivery=meter.current?.summary() ?? undefined;
+    meter.current=null;
     const turn=++operation.current;
     dispose();
     setTalking(false);
@@ -131,7 +147,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
     if (!id) {setPhase("ready");return;}
     setPhase("ending");
     try {
-      const saved=await apiJson<CallSession>(callUrl+"/"+id,{method:"POST",json:{action:"end",...(playback && {playback})},keepalive:true});
+      const saved=await apiJson<CallSession>(callUrl+"/"+id,{method:"POST",json:{action:"end",...(playback && {playback}),...(delivery && {delivery})},keepalive:true});
       if (operation.current!==turn) return;
       setPhase(saved.phase==="closed" ? "review" : "ending");
     } catch {
@@ -162,11 +178,30 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
     void record("playback",interval).then(accepted=>{if (accepted) outstanding.delete(interval);});
   }
 
+  /** Taps the microphone in the same audio context for the delivery meter. Never records; never plays it back. */
+  function tapMicrophone(context:AudioContext) {
+    const stream=mic.current;
+    if (!stream || micTap.current?.stream===stream) return;
+    // Only a real Web Audio graph can be measured; otherwise add no node at all and report "not measured".
+    if (typeof BaseAudioContext==="undefined" || !(context instanceof BaseAudioContext)) return;
+    try {
+      const analyser=context.createAnalyser();
+      if (!canMeasure(analyser,context.sampleRate)) return;
+      analyser.fftSize=2048;
+      const source=context.createMediaStreamSource(stream);
+      source.connect(analyser);
+      micTap.current?.source.disconnect?.();
+      micTap.current={stream,source};
+      (meter.current ??= new DeliveryMeter()).attach(analyser,context.sampleRate);
+    } catch { /* The call works without delivery measures; the result then says they could not be measured. */ }
+  }
+
   function monitorSpeech(stream:MediaStream) {
     const existing=playback.current;
     let created:AudioContext|undefined;
     try {
       if (existing) {
+        tapMicrophone(existing.context);
         if (existing.stream===stream) return;
         const source=existing.context.createMediaStreamSource(stream);
         source.connect(existing.analyser);
@@ -208,6 +243,9 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
           visiblySpeaking=isSpeaking;
           setTalking(isSpeaking);
         }
+        // Leave out frames while Bột is audible or the learner muted the mic: only the learner's own voice is measured.
+        const own=mic.current?.getAudioTracks()[0];
+        meter.current?.sample(performance.now(),isSpeaking || !own || own.enabled===false || document.hidden);
         const playhead=audio.current?.currentTime ?? 0;
         if (mediaOrigin.current!==null) {
           const at=Math.floor(performance.now()-mediaOrigin.current);
@@ -228,6 +266,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
         watching.frame=requestAnimationFrame(watch);
       };
       playback.current={context,source,stream,analyser,resume,frame:requestAnimationFrame(watch)};
+      tapMicrophone(context);
       context.onstatechange=()=>{
         if (context.state!=='running') remoteLevel.current=0;
         resume();
@@ -242,8 +281,12 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
   async function connect(reconnect=false) {
     const last=active.current;
     const turn=++operation.current;
+    started.current=true;
+    if (reconnect) meter.current?.gap(performance.now());
+    else meter.current=null;
     dispose();
     clearCaptions();
+    setTranscript(null);
     setPhase("connecting");
     setError("");
     setMuted(false);
@@ -260,21 +303,32 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
       : assignmentId ? "/api/speaking/"+assignmentId+"?preflight=1"
       : "/api/speaking/topic?subject="+subjectId+"&preflight=1";
     try {
-      const brief = preflightUrl ? await apiJson<{callAvailable:boolean;callBlocked?:SpeakingBlock;owner?:{steppedUp:boolean}}>(preflightUrl) : null;
+      const brief = preflightUrl ? await apiJson<{callAvailable:boolean;callBlocked?:SpeakingBlock;owner?:OwnerPreflight}>(preflightUrl) : null;
       if (operation.current!==turn) return;
-      // Ask for the owner password again before the mic opens, never after.
-      if (!reconnect && brief?.callAvailable && brief.owner && !brief.owner.steppedUp) {
-        opening.current=false;
-        setPhase("ready");
-        onStepUpNeeded?.();
-        return;
-      }
       if (!brief?.callAvailable || document.hidden) {
         opening.current=false;
         setPhase(reconnect ? "network" : "ready");
-        // Today's cap or an open call is not "turned off": say which one, and when a new call can start.
+        // Setup, today's cap or an open call is not "turned off": say which one, and what opens it again.
         if (!brief?.callAvailable) setError(speakingBlockMessage(brief?.callBlocked));
+        if (brief?.callBlocked?.reason==="setup") onSetupNeeded?.();
         return;
+      }
+      // A signed-in browser renews its short permit here, before the mic; it never asks for a code on the lesson page.
+      if (!reconnect && brief.owner && !brief.owner.steppedUp) {
+        try {
+          await apiJson<{steppedUp:boolean}>("/api/speaking/owner",{method:"POST",json:{action:"resume"}});
+        } catch {
+          if (operation.current!==turn) return;
+          opening.current=false;
+          setPhase("ready");
+          setError(speakingBlockMessage({reason:"setup"}));
+          onSetupNeeded?.();
+          return;
+        }
+        if (operation.current!==turn || document.hidden) {
+          if (operation.current===turn) {opening.current=false;setPhase("ready");}
+          return;
+        }
       }
     } catch (cause) {
       if (operation.current!==turn) return;
@@ -379,8 +433,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
         const dispatched={turn,requestId};
         pendingStart.current=dispatched;
         try {
-          saved=await apiJson<CallSession>(callUrl,{method:"POST",json:{requestId,subjectId,assignmentId,consentVersion:speakingConsentVersion,
-            ...(onStepUpNeeded && {ownerConsent}),offer}});
+          saved=await apiJson<CallSession>(callUrl,{method:"POST",json:{requestId,subjectId,assignmentId,consentVersion:speakingConsentVersion,offer}});
         } finally {
           if (pendingStart.current===dispatched) pendingStart.current=null;
         }
@@ -425,9 +478,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
       dispose();
       clearCaptions();
       setPhase(active.current ? "network" : "ready");
-      if ((cause as {code?:string}).code===ownerStepUpCode && onStepUpNeeded) {
-        // The server rejected the start before any provider session; the same request ID stays safe to retry.
-        onStepUpNeeded();
+      const code=(cause as {code?:string}).code;
+      if ((code===ownerStepUpCode || code===OWNER_SETUP_CODE) && onSetupNeeded) {
+        // Refused before any provider session (permit or consent changed meanwhile); the same request ID stays safe.
+        setError(speakingBlockMessage({reason:"setup"}));
+        onSetupNeeded();
         return;
       }
       setError((cause as Error).message);
@@ -474,8 +529,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
     const leave=()=>{
       operation.current++;
       const id=active.current?.id;
+      const delivery=meter.current?.summary() ?? undefined;
+      meter.current=null;
       dispose();
-      if (id) void apiJson(callUrl+"/"+id,{method:"POST",json:{action:"end"},keepalive:true}).catch(()=>{});
+      // Leaving or closing the page ends the call; it still counts as today's attempt, and its result stays available.
+      if (id) void apiJson(callUrl+"/"+id,{method:"POST",json:{action:"end",...(delivery && {delivery})},keepalive:true}).catch(()=>{});
       clearCaptions();
     };
     const pageHide=()=>{
@@ -493,19 +551,71 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
     };
   },[clearCaptions,close,dispose]);
 
-  async function save(answer:string|null,completeAssignment:boolean) {
+  /** Saves and shows the result of the finished call. Never completes the assignment; that is `complete()`. */
+  async function save(answer:string|null) {
     const id=active.current?.id;
     if (!id) return;
     setSaving(true);
     setError("");
     try {
-      const saved=await apiJson<{result:SpeakingResult}>(callUrl+"/"+id,{method:"POST",json:{action:"result",answer,completeAssignment}});
+      const saved=await apiJson<{result:SpeakingResult}>(callUrl+"/"+id,{method:"POST",json:{action:"result",answer,completeAssignment:false}});
       clearCaptions();
       setResult(saved.result);
       setPhase("result");
+      // Captions of this call, if the room still holds them (memory only, about 2 minutes). Shown after the result.
+      const kept=await apiJson<Transcript>(callUrl+"/"+id,{method:"POST",json:{action:"transcript"}}).catch(()=>null);
+      if (active.current?.id===id) setTranscript(kept?.lines ? kept : {lines:[],coverage:null});
     } catch (cause) {setError((cause as Error).message);}
     finally {setSaving(false);}
   }
+
+  /** "Xong bài": an explicit tap after the result is shown. */
+  async function complete() {
+    const id=result?.id;
+    if (!id) return;
+    setSaving(true);
+    setError("");
+    try {
+      const saved=await apiJson<{result:SpeakingResult}>(callUrl+"/"+id,{method:"POST",json:{action:"complete"}});
+      setResult(saved.result);
+    } catch (cause) {setError((cause as Error).message);}
+    finally {setSaving(false);}
+  }
+
+  /**
+   * Reopening the exercise: show the latest call's saved result, or let it be evaluated from what D1 kept. On the owner
+   * path a signed-in browser renews its permit first (no microphone); without one the page sends the person to Settings.
+   */
+  const openPrevious=useCallback(async (id:string,renew:boolean)=>{
+    if (active.current || started.current) return "busy" as const;
+    const read=()=>apiJson<{phase:string;result?:SpeakingResult;evaluable?:boolean}>(callUrl+"/"+id);
+    let state;
+    try { state=await read(); }
+    catch (cause) {
+      if (!renew) return "locked" as const;
+      try {
+        await apiJson("/api/speaking/owner",{method:"POST",json:{action:"resume"}});
+        state=await read();
+      } catch { setError((cause as Error).message); return "locked" as const; }
+    }
+    if (active.current || started.current) return "busy" as const;
+    if (state.result) {
+      active.current={id,phase:"closed",generation:0,startedAt:0,deadlineAt:0,serverNow:0};
+      setResult(state.result);
+      setTranscript({lines:[],coverage:null});
+      setPhase("result");
+      // Reopened within about two minutes of the close: the room may still hold the transcript in memory.
+      void apiJson<Transcript>(callUrl+"/"+id,{method:"POST",json:{action:"transcript"}})
+        .then(kept=>{if (active.current?.id===id && kept?.lines) setTranscript(kept);}).catch(()=>undefined);
+      return "shown" as const;
+    }
+    if (state.phase==="closed") {
+      active.current={id,phase:"closed",generation:0,startedAt:0,deadlineAt:0,serverNow:0};
+      setPhase("review");
+      return "shown" as const;
+    }
+    return "none" as const;
+  },[]);
 
   /** After a saved result, back to the start screen for a new call: nothing of the old call stays, the mic stays off. */
   function startOver() {
@@ -517,6 +627,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
     intent.current=undefined;
     setSession(null);
     setResult(null);
+    setTranscript(null);
     setError("");
     setRemaining(300);
     setPhase("ready");
@@ -576,6 +687,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onStep
   }
 
   const ui={phase,error,session,result,remaining,muted,talking,unstable,allowAudio,cc,captions:captionLines(captions),
-    reviewCaptions:captionLines(reviewCaptions),reviewAvailable,saving,connect,close,save,startOver,toggleMute,toggleCaptions,showReviewCaptions,startAudio};
+    reviewCaptions:captionLines(reviewCaptions),reviewAvailable,transcript,saving,
+    connect,close,save,complete,openPrevious,startOver,toggleMute,toggleCaptions,showReviewCaptions,startAudio};
   return {ui,audio,remoteLevel};
 }

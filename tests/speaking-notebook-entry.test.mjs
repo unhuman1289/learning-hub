@@ -92,11 +92,15 @@ test('the scoped owner sees the routine Speak exercise as an open row in the not
   assert.equal(body.book.speakingAvailable,true);
   // Nothing about the pilot's configuration reaches the browser.
   for (const value of ['proj_SyntheticFixture01','synthetic-shared-fixture','acc_owner','SPEAKING_OWNER']) assert.ok(!text.includes(value),value);
-  // The same row opens in-app; the briefing asks for the step-up before any consent or mic.
+  // The same row opens in-app; until Settings is done (consent and this browser's sign-in) the briefing sends the
+  // person there instead of offering Start, so nothing reaches the microphone.
   const opened=await briefing.GET(new Request('http://localhost/api/speaking/'+ownerTask,{headers:runtime.headers}),{params:Promise.resolve({id:ownerTask})});
   const brief=await opened.json();
-  assert.equal(brief.callAvailable,true);
-  assert.deepEqual(brief.owner,{steppedUp:false});
+  assert.equal(brief.callAvailable,false);
+  assert.deepEqual(brief.callBlocked,{reason:'setup'});
+  assert.deepEqual(brief.owner,{steppedUp:false,signedIn:false,consent:false,ready:false});
+  assert.ok(brief.scenario.hints.length>0,'tips for the task');
+  assert.equal(brief.scenario.criteria,undefined,'what is graded stays on the server');
 });
 
 test('every other profile, viewer and unconfigured deployment keeps the suspended row',async t=>{
