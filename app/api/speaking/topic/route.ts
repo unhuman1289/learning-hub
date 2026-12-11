@@ -3,7 +3,7 @@ import { storage } from '../../../../db/storage';
 import { getHubUser } from '../../../../lib/auth/session';
 import { ApiError, apiFailure } from '../../../../lib/api-error';
 import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
-import { practiceTopic, speakingHints } from '../../../../lib/speaking/contracts';
+import { practiceTopic, speakingHints, speakingPracticeAid } from '../../../../lib/speaking/contracts';
 import { berlinDay } from '../../../../lib/daily-policy';
 import { latestSpeakingCall,ownerCallState,speakingStartBlock,readySpeakingLocale,resolveSpeakingNotebook } from '../../../../lib/speaking/store';
 
@@ -16,7 +16,8 @@ export async function GET(request:Request) {
     const user=await getHubUser(db);
     if (!user) throw new ApiError(401,'Cần đăng nhập.');
     const notebook=await resolveSpeakingNotebook(db,user.id,id);
-    const {criteria,...scenario}=practiceTopic(notebook.locale);
+    const topic=practiceTopic(notebook.locale);
+    const {criteria,...scenario}=topic;
     void criteria;
     const ready=!!await readySpeakingLocale(db,env,user.id,id);
     const owner=ready ? await ownerCallState(db,env,user.id,request.headers.get('cookie')) : null;
@@ -27,7 +28,7 @@ export async function GET(request:Request) {
       ? ready ? await speakingStartBlock(db,env,user.id,day) : {reason:'off' as const} : null);
     const callAvailable=ready && !callBlocked;
     const latestCall=await latestSpeakingCall(db,user.id,id,null,day);
-    return Response.json({subjectId:id,completedAt:null,assessmentAvailable:true,completable:true,mode:'roleplay',scenario:{...scenario,hints:speakingHints(practiceTopic(notebook.locale))},callAvailable,
+    return Response.json({subjectId:id,completedAt:null,assessmentAvailable:true,completable:true,mode:'roleplay',scenario:{...scenario,hints:speakingHints(topic),aid:speakingPracticeAid(topic)},callAvailable,
       ...(callBlocked && {callBlocked}),...(owner && {owner}),...(latestCall && {latestCall})},{headers:privateHeaders});
   } catch (error) {
     return apiFailure(error,'Chưa mở được chủ đề tự chọn.',privateHeaders);

@@ -154,6 +154,29 @@ export function speakingHints(scenario:SpeakingScenario):string[] {
   }
 }
 
+export type SpeakingPracticeAid = {intent:string;starters?:string[];frame?:string};
+
+/** Reading aids for the public brief. Blanks are for the learner's own details. */
+export function speakingPracticeAid(scenario:SpeakingScenario):SpeakingPracticeAid {
+  const german=scenario.locale==='de-DE';
+  switch (speakingAssessment(scenario)) {
+    case 'rescheduling':
+      return {intent:'Mở lời lịch sự rồi nói điều bạn muốn đổi.',
+        starters:german ? ['Ich möchte …','Wäre … möglich?'] : ['我想……','可以……吗？'],
+        frame:german ? 'Wäre ein Termin … möglich?' : '可以把预约改到……吗？'};
+    case 'discussion': {
+      const weekend=scenario.title===discussionTopics.weekend.title && scenario.situation===discussionTopics.weekend.situation;
+      if (weekend) return {intent:'Kể một việc bạn làm cuối tuần rồi hỏi lại Bột.',
+        starters:german ? ['Am Wochenende …','Und du?'] : ['周末我……','你呢？'],
+        frame:german ? 'Am Wochenende möchte ich …, weil …' : '周末我想……，因为……'};
+      return {intent:'Chọn một ý về chủ đề của bài và nói thêm vì sao bạn nghĩ vậy.',
+        starters:german ? ['Ich finde …','weil …'] : ['我觉得……','因为……'],
+        frame:german ? 'Ich finde …, weil …' : '我觉得……，因为……'};
+    }
+    default: return {intent:'Chọn một điều bạn muốn nói để tiến gần hơn đến mục tiêu của bài.'};
+  }
+}
+
 /** Which server-defined check can complete this Speak exercise, if any. */
 export function speakingAssessment(scenario:SpeakingScenario):'rescheduling'|'discussion'|null {
   return assessesRescheduling(scenario) ? 'rescheduling' : assessesDiscussion(scenario) ? 'discussion' : null;

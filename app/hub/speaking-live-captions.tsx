@@ -27,15 +27,27 @@ export function LiveCaptions({captions}:{captions:readonly Line[]}) {
     following.current=atEnd;
     setBehind(!atEnd);
   };
-  return <details className="speaking-captions" open onToggle={event=>{ if (event.currentTarget.open && following.current) toEnd(); }}>
-    <summary className="min-h-11 cursor-pointer content-center font-medium">Phụ đề tạm thời</summary>
-    <ol ref={list} onScroll={onScroll} className="space-y-1 break-words text-sm leading-6" aria-label="Phụ đề đang chạy">
+  // A second reading panel or a viewport change can resize the list without changing its text.
+  useLayoutEffect(()=>{
+    const box=list.current;
+    if (!box) return;
+    const observer=new ResizeObserver(()=>{ if (following.current) toEnd(); });
+    observer.observe(box);
+    return ()=>observer.disconnect();
+  },[toEnd]);
+  return <section className="speaking-captions" aria-labelledby="speaking-caption-title">
+    <header>
+      <h3 id="speaking-caption-title">Phụ đề tạm thời</h3>
+      {behind && <button type="button" className="speaking-captions-latest" onClick={()=>{
+        following.current=true;
+        toEnd();
+        list.current?.focus({preventScroll:true});
+        setBehind(false);
+      }}>Mới nhất ↓</button>}
+    </header>
+    <ol ref={list} onScroll={onScroll} tabIndex={0} aria-label="Phụ đề đang chạy">
       {captions.map(({who,at,text},index)=><li key={who+at+index}><strong>{who==="bot" ? "Bột" : "Bạn"}</strong> {text}</li>)}
     </ol>
-    {behind && <button type="button" className="speaking-captions-latest min-h-11" onClick={()=>{
-      following.current=true;
-      setBehind(false);
-      toEnd();
-    }}>Mới nhất ↓</button>}
-  </details>;
+    {!captions.length && <p>Đang chờ lời thoại…</p>}
+  </section>;
 }

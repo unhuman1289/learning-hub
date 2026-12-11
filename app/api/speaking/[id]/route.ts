@@ -6,7 +6,7 @@ import { berlinDay } from '../../../../lib/daily-policy';
 import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { readSpeakingAssignment } from '../../../../lib/lesson-v2/language-assignments';
 import { env } from 'cloudflare:workers';
-import { assessesRescheduling, speakingAssessment, speakingHints, speakingModeOf, type SpeakingBlock } from '../../../../lib/speaking/contracts';
+import { assessesRescheduling, speakingAssessment, speakingHints, speakingModeOf, speakingPracticeAid, type SpeakingBlock } from '../../../../lib/speaking/contracts';
 import { journeyCallDeferred } from '../../../../lib/lesson-v2/journey';
 import { latestSpeakingCall,ownerCallState,readySpeakingLocale,speakingStartBlock } from '../../../../lib/speaking/store';
 
@@ -39,7 +39,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
       ...(owner && {owner}),...(latestCall && {latestCall}),assessmentAvailable:assessesRescheduling(scenario),
       completable:!!speakingAssessment(scenario),mode:speakingModeOf(scenario),scenario:{
       locale:scenario.locale,title:scenario.title,situation:scenario.situation,learnerRole:scenario.learnerRole,
-      partnerRole:scenario.partnerRole,goal:scenario.goal,maxSeconds:scenario.maxSeconds,hints:speakingHints(scenario),
+      partnerRole:scenario.partnerRole,goal:scenario.goal,maxSeconds:scenario.maxSeconds,hints:speakingHints(scenario),aid:speakingPracticeAid(scenario),
     }}, {headers:privateHeaders});
   } catch (error) {
     return apiFailure(error,'Chưa mở được bài Nói.',privateHeaders);

@@ -21,7 +21,7 @@ test('a failed delivery shows an honest error, sets no code and opens nothing',a
   await resetMail(page.request);
 });
 
-test('the exercise links once to Settings; sign-in and consent live there; a ready call shows only topic, goal, hints and Start',async({page})=>{
+test('the exercise links once to Settings; sign-in and consent live there; a ready call shows only topic, goal, hints and Start',async({page},testInfo)=>{
   await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
   await fakePeer(page,{voiced:true});
   await page.goto('/');
@@ -74,6 +74,37 @@ test('the exercise links once to Settings; sign-in and consent live there; a rea
   await page.evaluate(()=>window.__link('connected'));
   await expect(page.locator('.speaking-state')).toHaveText('Đang nghe');
   expect(await page.evaluate(()=>window.__micRequests)).toBe(1);
+  const screen=page.getByRole('dialog',{name:'Bột'});
+  const hints=screen.getByRole('button',{name:'Gợi ý',exact:true});
+  const cc=screen.getByRole('button',{name:'Phụ đề',exact:true});
+  await expect(hints).toHaveAttribute('aria-pressed','false');
+  await expect(cc).toHaveAttribute('aria-pressed','false');
+  await expect(screen.getByText('Xem câu mẫu')).toHaveCount(0);
+  await page.screenshot({path:testInfo.outputPath('call-off.png')});
+  await hints.focus();
+  await page.keyboard.press('Enter');
+  const panel=screen.getByRole('region',{name:'Gợi ý cho lượt nói'});
+  await expect(panel.getByRole('heading')).toBeFocused();
+  await expect(panel).toContainText('Đề nghị đổi giờ và xác nhận lại lịch đã nghe.');
+  await expect(panel).not.toContainText(/Donnerstag|halb elf|10:30|thu-5|Nêu yêu cầu đổi giờ/);
+  const reveal=panel.getByRole('button',{name:'Xem câu mẫu'});
+  await reveal.click();
+  await expect(panel.getByText('Wäre ein Termin … möglich?')).toBeVisible();
+  await panel.getByRole('button',{name:'Ẩn câu mẫu'}).click();
+  await expect(panel.getByText('Wäre ein Termin … möglich?')).toHaveCount(0);
+  await expect(cc).toHaveAttribute('aria-pressed','false');
+  await cc.click();
+  await expect(screen.getByRole('list',{name:'Phụ đề đang chạy'}).locator('li').first()).toBeVisible();
+  await page.screenshot({path:testInfo.outputPath('call-both.png')});
+  await panel.getByRole('button',{name:'Đóng gợi ý'}).click();
+  await expect(hints).toBeFocused();
+  await expect(cc).toHaveAttribute('aria-pressed','true');
+  await cc.click();
+  await hints.click();
+  await reveal.click();
+  await screen.getByRole('button',{name:'Tắt mic'}).click();
+  await expect(screen.locator('.speaking-state')).toHaveText('Mic đang tắt');
+  await screen.getByRole('button',{name:'Bật mic'}).click();
   await page.evaluate(()=>window.__link('failed'));
   const rejoin=page.getByRole('button',{name:'Nối lại',exact:true});
   await expect(rejoin).toBeVisible();
@@ -86,6 +117,9 @@ test('the exercise links once to Settings; sign-in and consent live there; a rea
   await page.evaluate(()=>window.__link('connected'));
   await expect(page.locator('.speaking-state')).toHaveText('Đang nghe');
   expect(await page.evaluate(()=>window.__micRequests)).toBe(2);
+  await expect(hints).toHaveAttribute('aria-pressed','false');
+  await hints.click();
+  await expect(reveal).toHaveAttribute('aria-expanded','false');
   await expect.poll(()=>page.evaluate(()=>window.__micFrames),{timeout:30_000}).toBeGreaterThan(270);
   await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
   expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
@@ -116,6 +150,11 @@ test('the exercise links once to Settings; sign-in and consent live there; a rea
     window.__discussionStart=performance.now();
   });
   expect((await heard).status()).toBe(200);
+  // Only the two local disclosures are opened. The existing independent result still follows the spoken evidence.
+  await hints.click();
+  await reveal.click();
+  await expect(panel.getByText('Am Wochenende möchte ich …, weil …')).toBeVisible();
+  await expect(cc).toHaveAttribute('aria-pressed','false');
   await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Kết quả: Độc lập'})).toBeFocused();
   await expect(page.getByText(/CEFR A2–B1/)).toBeVisible();

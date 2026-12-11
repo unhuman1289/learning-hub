@@ -376,7 +376,7 @@ for (const mode of [
       await page.evaluate(() => {
         window.remoteLoud = false;
       });
-      await expect(page.getByText('Đang nghe', { exact: true })).toBeVisible();
+      await expect(page.getByText('Mic đang tắt', { exact: true })).toBeVisible();
       await expect
         .poll(async () => (await stats()).jawUniform)
         .toBeCloseTo(0.48, 3);

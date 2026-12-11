@@ -195,7 +195,7 @@ test('the call is live only with connected media, rides out short drops and neve
   await expect.poll(()=>page.evaluate(()=>window.__peers.length)).toBe(1);
   await page.waitForTimeout(400);
   await expect(status).toHaveText('Đang kết nối…');
-  await expect(captions).toHaveCount(0);
+  await expect(captions).toBeDisabled();
   await fits();
   await page.evaluate(()=>window.__link('connected'));
   await expect(status).toHaveText('Đang nghe');
@@ -247,7 +247,7 @@ test('the call is live only with connected media, rides out short drops and neve
   await expect(status).toHaveText('Đang kết nối…');
   await page.waitForTimeout(6000);
   await expect(status).toHaveText('Đang kết nối…');
-  await expect(captions).toHaveCount(0);
+  await expect(captions).toBeDisabled();
   await expect(status).toHaveText('Mất kết nối.',{timeout:10_000});
   expect(await micStopped()).toBe(true);
   expect([creates(),reconnects()]).toEqual([1,2]);

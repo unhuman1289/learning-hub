@@ -5,11 +5,11 @@ import type { readSpeakingAssignment } from "../../lib/lesson-v2/language-assign
 import { apiJson, learnerQuery } from "./api";
 import { buttonClass, RouteLink } from "./ui";
 import type { Route } from "./use-route";
-import { SPEAKING_SETUP_CHANGED, speakingBlockMessage, speakingUnavailable, type SpeakingBlock } from "../../lib/speaking/contracts";
+import { SPEAKING_SETUP_CHANGED, speakingBlockMessage, speakingUnavailable, type SpeakingBlock, type SpeakingPracticeAid } from "../../lib/speaking/contracts";
 import type { LatestCall, OwnerSetup } from "./speaking-practice";
 
 type Briefing = Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignment>>>, "scenario"> & {
-  scenario: Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignment>>>["scenario"], "criteria"> & {hints?:string[]};
+  scenario: Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignment>>>["scenario"], "criteria"> & {hints?:string[];aid?:SpeakingPracticeAid};
   callAvailable?:boolean;
   callBlocked?:SpeakingBlock;
   assessmentAvailable?:boolean;
@@ -65,7 +65,8 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
         {(briefing.callAvailable || briefing.callBlocked?.reason==="setup") && !briefing.completedAt && !learner
           ? <Suspense fallback={<p role="status">Đang tải…</p>}>
             <SpeakingPractice subjectId={briefing.subjectId} assignmentId={topic ? null : id} owner={briefing.owner} latestCall={briefing.latestCall}
-              assessmentAvailable={!!briefing.assessmentAvailable} completable={!!briefing.completable} role={task.partnerRole} language={language} />
+              assessmentAvailable={!!briefing.assessmentAvailable} completable={!!briefing.completable}
+              brief={{title:task.title,goal:task.goal,locale:task.locale,language,aid:task.aid}} />
           </Suspense>
           : <p className="mt-3 text-sm text-muted">{briefing.completedAt ? "Đã hoàn thành." : learner ? "Chỉ xem."
             : briefing.callBlocked && briefing.callBlocked.reason!=="off" ? speakingBlockMessage(briefing.callBlocked) : speakingUnavailable + "."}</p>}

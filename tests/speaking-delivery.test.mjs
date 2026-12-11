@@ -2,7 +2,7 @@
 // signal here is synthetic and deterministic (generated tones with a syllable envelope); nothing touches a real mic.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {DeliveryMeter,canMeasure,deliverySummary,frameFeatures,minSpeechMs,summarizeDelivery} from '../lib/speaking/delivery.ts';
+import {DeliveryMeter,canMeasure,deliveryRemark,deliverySummary,frameFeatures,minSpeechMs,summarizeDelivery} from '../lib/speaking/delivery.ts';
 
 const rate=48_000;
 const window=2048;
@@ -185,4 +185,19 @@ test('the meter keeps nothing after summary and reports nothing without a real a
   for (clock.now=0;clock.now<fluent.end;clock.now+=40) meter.sample(clock.now,false);
   assert.equal(meter.summary().enough,true);
   assert.equal(meter.summary(),null,'frames and analyser are forgotten after the summary');
+});
+
+test('reading before speaking changes response latency only, keeping within-turn measures and feedback',()=>{
+  const spoken={gap:1200,glide:{from:215,to:160},syllables:4};
+  // Both signals have identical speech. The second leaves four extra quiet seconds after Bột finishes.
+  const signals=[400,4400].map(latency=>{
+    seed=1;
+    return measure(script({...spoken,latency}));
+  });
+  const [{latencyMs:quick,...first},{latencyMs:afterReading,...second}]=signals;
+  assert.equal(first.enough,true);
+  assert.equal(afterReading-quick,4000);
+  assert.deepEqual(second,first);
+  assert.equal(deliveryRemark(signals[0]),deliveryRemark(signals[1]));
+  assert.doesNotMatch(deliveryRemark(signals[1]),/ngập ngừng|do dự/i);
 });

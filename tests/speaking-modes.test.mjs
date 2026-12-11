@@ -8,7 +8,7 @@ import {leaseJobs,readJob} from '../lib/ai-jobs/lease.ts';
 import {applyResult} from '../lib/ai-jobs/result.ts';
 import {speakingScenario} from '../lib/contracts/language-plan.ts';
 import {assessesDiscussion,assessesRescheduling,discussionTopic,plannedDiscussion,practiceTopic,serverSpeakingActivity,
-  speakingAssessment,speakingModeOf,startSpeakingInput} from '../lib/speaking/contracts.ts';
+  speakingAssessment,speakingModeOf,speakingPracticeAid,startSpeakingInput} from '../lib/speaking/contracts.ts';
 import {liveRequest} from '../lib/speaking/live.ts';
 import {classifyDiscussionEvidence,emptySpeakingEvidence,markSpeakingEvidence} from '../lib/speaking/evidence.ts';
 import {admitSpeakingCall,finishSpeakingControl,readySpeakingLocale} from '../lib/speaking/store.ts';
@@ -237,4 +237,26 @@ test('a discussion result with a listening answer is not graded as complete',asy
   const result=await saveSpeakingResult(db,call,{...observed,playback:true,heard:true,exchanges:5},'thu-5-1030',true,new Date(now.getTime()+1000));
   assert.equal(result.level,'insufficient');
   assert.equal(result.completedAssignment,0);
+});
+
+test('public call hints contain open frames scoped to the saved exercise and its language',()=>{
+  for (const locale of ['de-DE','zh-CN']) {
+    const roleplay=practiceTopic(locale);
+    const weekend=discussionTopic(locale,'weekend');
+    const custom=plannedDiscussion(locale,{title:'Món ăn',situation:'Một bữa ăn',goal:'Kể một kỷ niệm.'});
+    for (const scenario of [roleplay,weekend,custom]) {
+      const aid=speakingPracticeAid(scenario);
+      assert.deepEqual(Object.keys(aid).sort(),['frame','intent','starters']);
+      assert.ok(aid.frame.includes('…'));
+      const examples=[aid.frame,...aid.starters].join(' ');
+      assert.equal(/\p{Script=Han}/u.test(examples),locale==='zh-CN');
+      if (locale==='zh-CN') assert.doesNotMatch(examples,/[a-zA-Z]/);
+      for (const criterion of scenario.criteria) assert.ok(!JSON.stringify(aid).includes(criterion));
+      assert.doesNotMatch(examples,/Donnerstag|halb elf|星期四|十点|10:30|thu-5|system|provider/i);
+    }
+    assert.doesNotMatch(JSON.stringify(speakingPracticeAid(custom)),/Wochenende|周末|cuối tuần/);
+    const legacy={...roleplay,title:'Đề cũ',criteria:['SECRET CRITERION','PRIVATE PROMPT']};
+    assert.deepEqual(Object.keys(speakingPracticeAid(legacy)),['intent']);
+    assert.doesNotMatch(JSON.stringify(speakingPracticeAid(legacy)),/SECRET|PRIVATE/);
+  }
 });

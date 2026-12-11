@@ -152,6 +152,13 @@ for (const locale of ['de-DE','zh-CN']) {
     expect(savedResponse.status()).toBe(200);
     const saved=await savedResponse.json();
     expect(saved.scenario.locale).toBe(locale);
+    const free=await page.request.get('/api/speaking/topic?subject='+saved.subjectId);
+    expect(free.status()).toBe(200);
+    for (const brief of [saved.scenario,(await free.json()).scenario]) {
+      expect(brief).not.toHaveProperty('criteria');
+      expect(Object.keys(brief.aid).sort()).toEqual(['frame','intent','starters']);
+      expect(JSON.stringify(brief.aid)).not.toMatch(/PRIVATE_PLAN_FIXTURE|Donnerstag|星期四|10:30|thu-5/);
+    }
     expect(saved.callAvailable).toBe(true);
     const startBody={requestId:crypto.randomUUID(),subjectId:saved.subjectId,assignmentId,
       consentVersion:2,offer:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'};
@@ -205,6 +212,16 @@ for (const locale of ['de-DE','zh-CN']) {
     await expect(page.getByRole('button',{name:'Kết thúc',exact:true})).toBeVisible();
     const cc=page.getByRole('button',{name:'Phụ đề',exact:true});
     await expect(cc).toBeVisible();
+    const hints=page.getByRole('button',{name:'Gợi ý',exact:true});
+    await expect(hints).toBeEnabled();
+    const helpRequests=requests.length;
+    await hints.click();
+    const aid=page.getByRole('region',{name:'Gợi ý cho lượt nói'});
+    await aid.getByRole('button',{name:'Xem câu mẫu'}).click();
+    await expect(aid.getByText(mandarin ? '可以把预约改到……吗？' : 'Wäre ein Termin … möglich?')).toHaveAttribute('lang',locale);
+    expect(requests.slice(helpRequests).filter(item=>item.action!=='playback')).toEqual([]);
+    await expect(cc).toHaveAttribute('aria-pressed','false');
+    await hints.click();
     if (!mandarin) {
       await page.evaluate(()=>{
         window.__fakeSpeakingChannel.onmessage({data:JSON.stringify({type:'session.started'})});
