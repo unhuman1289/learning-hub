@@ -223,6 +223,20 @@ Nhắc đến Qwen trong mục này là quy tắc lịch sử; các luồng AI m
 - Đáp số theo quy ước Việt Nam (dấu phẩy thập phân); server nhận cả dấu chấm.
 - Rubric có 2–5 tiêu chí, mỗi tiêu chí gắn một kỹ năng (hoặc một khái niệm, với tiêu chí "kết nối"). Không chấm "tự nhiên như người bản xứ" vượt trình độ.
 
+#### Nhận xét bài Nói
+
+Bài đổi lịch luyện A2 qua một giao dịch quen thuộc. Bài trò chuyện luyện A2–B1, từ trả lời câu hỏi đơn giản đến nối ý và kể thêm chi tiết. Bậc ghi ở kết quả là mục tiêu của bài. Các mô tả tham khảo Phụ lục 3, tr. 184–185, đã đọc trong toàn văn lúc 15:36 UTC ngày 11/12/2026. [Council of Europe, CEFR Companion Volume, tháng 4/2020](https://rm.coe.int/16809ea0d4#page=184)
+
+| Tiêu chí | Bằng chứng dùng cho lời nhận xét |
+|---|---|
+| Thực hiện nhiệm vụ | Kiểm tra yêu cầu và xác nhận lịch, hoặc số lượt nghe và đáp của bài trò chuyện. Ghi rõ khi có gợi ý, phụ đề hoặc đã nghe câu mẫu. Số lượt tự nó chỉ cho biết mức tham gia. |
+| Dùng ngôn ngữ | Chỉ nhận xét mẫu câu, từ nối hoặc cách diễn đạt đã nhận diện trong bản chép tự động. Một ví dụ đơn lẻ chỉ hỗ trợ nhận xét về ví dụ đó. |
+| Cách nói | Dùng số đo trên máy khi tín hiệu đủ rõ. Nhịp âm lượng ước lượng tốc độ, khoảng lặng cho biết chỗ nghỉ, cao độ cho biết hướng giọng ở cuối cụm. Các số đo này không xác định chỗ nhấn có hợp ý câu hay không. |
+| Độ dễ hiểu và độ chính xác phát âm | Cần bằng chứng nghe trực tiếp gắn với lời đã nói và ý người nghe hiểu. Đường gọi hiện tại chưa đo được hai tiêu chí này. Giọng vùng miền hoặc giọng nước ngoài không làm giảm kết quả. |
+| Tương tác | Ghi nhận cặp lượt nghe và trả lời khi có xác nhận phát âm thanh. Độc thoại không có yêu cầu tương tác. |
+
+Mỗi lượt có một việc cụ thể để thử lần sau. Bằng chứng thiếu hoặc có nhiễu được ghi là chưa quan sát hoặc chưa đo được. Mức Độc lập/Có hỗ trợ chỉ áp dụng cho nhiệm vụ trong lượt luyện, không quy đổi thành điểm thi.
+
 ### 5.4 Dạng câu theo sổ
 
 Bài mới dùng `lesson-package/3`. Với bài chấm cuối lượt, dùng các dạng tự nhập do schema cho phép dựa trên `limits.itemKinds` của sổ. Sổ ngôn ngữ mặc định có trắc nghiệm, trả lời ngắn, tự luận và điền chỗ trống. Một bài có thể dùng một dạng và không dùng khối mã trong `knowledge`.

@@ -164,6 +164,15 @@ test('the server accepts only bounded, self-consistent summaries without any tex
   ]) assert.equal(deliverySummary.safeParse(value).success,false,why);
 });
 
+test('noise mixed with short voiced patches, steady hum and stalled sampling do not establish fluency',()=>{
+  const frames=Array.from({length:500},(_,i)=>({t:i*40,skip:false,
+    db:i%100<20 ? -75 : -20, f0:i%100<20 ? 0 : 160}));
+  assert.equal(summarizeDelivery(frames).enough,false,'stationary tonal bursts');
+  assert.equal(summarizeDelivery(frames.map((frame,i)=>({...frame,f0:i%100<65 ? 0 : 160}))).enough,false,'mostly unvoiced noise');
+  const sparse=frames.slice(0,40).map((frame,i)=>({...frame,t:i*900}));
+  assert.equal(summarizeDelivery(sparse).enough,false,'missing frames cannot create seconds of speech');
+});
+
 test('the meter keeps nothing after summary and reports nothing without a real analyser',()=>{
   assert.equal(canMeasure({},48_000),false);
   assert.equal(canMeasure({getFloatTimeDomainData(){}},undefined),false);

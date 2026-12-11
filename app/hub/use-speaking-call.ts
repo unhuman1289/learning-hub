@@ -245,7 +245,8 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
         }
         // Leave out frames while Bột is audible or the learner muted the mic: only the learner's own voice is measured.
         const own=mic.current?.getAudioTracks()[0];
-        meter.current?.sample(performance.now(),isSpeaking || !own || own.enabled===false || document.hidden);
+        meter.current?.sample(performance.now(),isSpeaking,
+          context.state!=="running" || !own || !own.enabled || own.muted || own.readyState==="ended" || document.hidden);
         const playhead=audio.current?.currentTime ?? 0;
         if (mediaOrigin.current!==null) {
           const at=Math.floor(performance.now()-mediaOrigin.current);

@@ -752,7 +752,7 @@ test('older language notebooks use trusted intent or the canonical German track,
     assert.equal(call.deadline_at-call.started_at,300_000);
     await finishSpeakingControl(db,learner,call.id,'closed');
     const saved=await saveSpeakingResult(db,call,{...emptySpeakingEvidence(),observed:true,heard:true,playback:true},'thu-5-1030',true,new Date(startAt+5000));
-    assert.match(saved.feedback,/Nghe · Bạn đã nghe và xác nhận đúng giờ hẹn\.\nNói · Hãy đề nghị/);
+    assert.match(saved.feedback,/Bạn chọn đúng giờ vừa nghe. Chưa ghi nhận đủ phần nói/);
     assert.equal(saved.completedAssignment,0);
     assert.deepEqual({...db.sqlite.prepare('SELECT learning_purpose,target_language FROM subjects WHERE id=?').get(subject)},
       {learning_purpose:purpose,target_language:language});

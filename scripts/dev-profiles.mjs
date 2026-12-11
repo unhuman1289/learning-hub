@@ -128,15 +128,29 @@ export default ${ownerMail ? `{ ...app, async fetch(request, env, ctx) {
 } }` : 'app'};
 import { SpeakingCallRoom as RealRoom } from ${realEntry};
 class FixtureSocket extends EventTarget {
-  constructor(locale) {
+  constructor(scenario) {
     super();
-    this.locale=locale;
+    this.scenario=scenario;
   }
   accept() {
-    const mandarin=this.locale==='zh-CN';
+    const mandarin=this.scenario.locale==='zh-CN';
     const emit=data=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(data)}));
     const emitText=(type,event_id,start_ms,end_ms,delta)=>emit({type,event_id,start_ms,end_ms,delta});
     const input='session.input_transcript.delta', output='session.output_transcript.delta';
+    if (this.scenario.mode==='discussion') {
+      const exchange=[
+        ['Was machst du heute?', 'Ich gehe ins Kino.'],
+        ['Warum?', 'Ich gehe hin, weil ich den Film mag.'],
+        ['Mit wem?', 'Heute mit einer Freundin.'],
+      ];
+      exchange.forEach(([question,reply],i)=>{
+        const at=300+i*1200;
+        emit({type:'session.output_audio.delta',start_ms:at,end_ms:at+250,delta:'fixture-never-retained'});
+        emitText(output,'prompt-'+i,at,at+250,question);
+        emitText(input,'reply-'+i,at+400,at+900,reply);
+      });
+      return;
+    }
     emitText(input,'request',0,85,mandarin ? '我想改一下预约时间。' : 'Ich möchte meinen Termin verschieben.');
     emit({type:'session.output_audio.delta',start_ms:100,end_ms:260,delta:'fixture-never-retained'});
     emitText(output,'prompt-start',100,180,mandarin ? '我们可以安排星期四' : 'Ich kann Donnerstag ');
@@ -156,14 +170,14 @@ class FixtureSocket extends EventTarget {
 export class SpeakingCallRoom extends RealRoom {
   constructor(state, env) {
     const sockets = new Map();
-    const locales = new Map();
+    const scenarios = new Map();
     super(state, env, () => ({
       async create(scenario, offer) {
         const id='live_fixture_' + crypto.randomUUID();
-        locales.set(id,scenario.locale);
+        scenarios.set(id,scenario);
         return {id,answer:offer};
       },
-      async attach(id) { const socket = new FixtureSocket(locales.get(id)); sockets.set(id, socket); return socket; },
+      async attach(id) { const socket = new FixtureSocket(scenarios.get(id)); sockets.set(id, socket); return socket; },
       async hangup(id) {
         sockets.get(id)?.dispatchEvent(new MessageEvent('message', {
           data: JSON.stringify({ type: 'session.closed', session: { id }, usage: { seconds: 1 } }),

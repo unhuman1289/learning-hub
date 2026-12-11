@@ -13,7 +13,7 @@ import { z } from 'zod/v4';
  * - syllable rate is an estimate from loudness peaks;
  * - intelligibility is not measured: nothing on this path can substantiate it.
  */
-export type DeliveryFrame = { t: number; db: number; f0: number; skip: boolean };
+export type DeliveryFrame = { t: number; db: number; f0: number; skip: boolean; unavailable?: boolean };
 export type DeliverySummary = {
   version: 1;
   /** At least `minSpeechMs` of the learner speaking. Without it every measure below is null. */
@@ -32,6 +32,19 @@ export type DeliverySummary = {
   syllablesPerSecond: number | null;
 };
 export const minSpeechMs = 6000;
+
+/** Interpret the existing numeric summary when displaying a result. Keep acoustic data out of text-only exports. */
+export function deliveryRemark(summary:DeliverySummary|null) {
+  if (!summary?.enough) return 'Chưa đủ tín hiệu từ mic để nhận xét.';
+  const pauses=summary.pauses ? `Ghi nhận ${summary.pauses} khoảng nghỉ 1–8 giây.` : 'Chưa ghi nhận khoảng nghỉ 1–8 giây.';
+  const ends=summary.ends;
+  if (!ends || !ends.fall && !ends.rise && !ends.level) return pauses+' Chưa đo được hướng giọng cuối cụm.';
+  if (ends.fall && ends.rise) return pauses+' Có cụm kết bằng giọng lên, có cụm kết bằng giọng hạ.';
+  if (ends.fall) return pauses+' Có cụm kết bằng giọng hạ.';
+  if (ends.rise) return pauses+' Có cụm kết bằng giọng lên.';
+  return pauses+' Giọng giữ ngang ở cuối những cụm đo được.';
+}
+
 const frameGapMs = 40;
 const maxFrames = 8000;
 
@@ -109,6 +122,10 @@ export function summarizeDelivery(input: readonly DeliveryFrame[]): DeliverySumm
   const span = (i: number) => Math.min(100, Math.max(0, (frames[i + 1]?.t ?? frames[i].t + frameGapMs) - frames[i].t));
   const threshold = Math.max(percentile(own.map(frame => frame.db), 0.1) + 10, -50);
   const speech = frames.map(frame => !frame.skip && frame.db > threshold);
+  // Loudness alone also picks up machinery and bursts of noise. Abstain if pitch tracking
+  // cannot corroborate most candidate frames; do not turn those gaps into learner pauses.
+  const loud = own.filter(frame => frame.db > threshold);
+  if (!loud.length || loud.filter(frame => frame.f0 >= 70 && frame.f0 <= 400).length < loud.length / 2) return empty;
   // Bridge very short dips inside a word, then drop blips too short to be speech.
   for (let i = 0; i < frames.length;) {
     if (speech[i]) { i++; continue; }
@@ -119,20 +136,26 @@ export function summarizeDelivery(input: readonly DeliveryFrame[]): DeliverySumm
   }
   const segments: Segment[] = [];
   const turnStarts: (number | null)[] = [null];
-  let turn = 0, botFrom: number | null = null;
+  let turn = 0, botFrom: number | null = null, interrupted = false;
   for (let i = 0; i < frames.length; i++) {
     if (frames[i].skip) {
       botFrom ??= frames[i].t;
+      if (frames[i].unavailable) interrupted = true;
       continue;
     }
     if (botFrom !== null) {
       // A skipped stretch of 300 ms or more (Bột speaking, or the mic muted) separates two learner turns.
-      if (frames[i].t - botFrom >= 300) { turn++; turnStarts[turn] = frames[i].t; }
+      if (interrupted || frames[i].t - botFrom >= 300) { turn++; turnStarts[turn] = interrupted ? null : frames[i].t; }
+      interrupted = false;
       botFrom = null;
+    } else if (i > 0 && frames[i].t - frames[i - 1].t > 200) {
+      // The sampling loop stalled. Neither speech duration nor a pause spans missing frames.
+      turn++;
+      turnStarts[turn] = null;
     }
     if (!speech[i]) continue;
     const previous = segments.at(-1);
-    if (previous && previous.last === i - 1) { previous.last = i; previous.to = frames[i].t + span(i); }
+    if (previous && previous.turn === turn && previous.last === i - 1) { previous.last = i; previous.to = frames[i].t + span(i); }
     else segments.push({ from: frames[i].t, to: frames[i].t + span(i), first: i, last: i, turn });
   }
   // Speech is voiced: a loud stretch with almost no pitch (a click, a door, steady noise) is not the learner talking.
@@ -199,12 +222,14 @@ export function summarizeDelivery(input: readonly DeliveryFrame[]): DeliverySumm
       lastPeak = i;
     }
   }
+  // A stationary tone without syllabic modulation is also produced by tonal background noise.
+  if (peaks < 3 && (pitchRangeSt === null || pitchRangeSt < 0.5)) return empty;
   return {
     version: 1, enough: true, speechMs, turns,
     latencyMs: latencies.length ? round(median(latencies)) : null,
     pauses: pauseLengths.length, longestPauseMs: pauseLengths.length ? round(Math.max(...pauseLengths)) : null,
     pitchRangeSt, ends,
-    syllablesPerSecond: round(Math.min(15, peaks / (speechMs / 1000)), 1),
+    syllablesPerSecond: peaks >= 3 ? round(Math.min(15, peaks / (speechMs / 1000)), 1) : null,
   };
 }
 
@@ -248,12 +273,12 @@ export class DeliveryMeter {
   }
   /** A stretch without measurement (reconnecting) separates turns instead of reading as a pause. */
   gap(now: number) {
-    if (this.frames.length < maxFrames) this.frames.push({ t: now, db: -120, f0: 0, skip: true });
+    if (this.frames.length < maxFrames) this.frames.push({ t: now, db: -120, f0: 0, skip: true, unavailable:true });
   }
-  sample(now: number, skip: boolean) {
+  sample(now: number, skip: boolean, unavailable = false) {
     if (!this.analyser || now - this.last < frameGapMs || this.frames.length >= maxFrames) return;
     this.last = now;
-    if (skip) { this.frames.push({ t: now, db: -120, f0: 0, skip: true }); return; }
+    if (skip || unavailable) { this.frames.push({ t: now, db: -120, f0: 0, skip: true, unavailable }); return; }
     const buffer = this.buffer ??= new Float32Array(this.analyser.fftSize);
     this.analyser.getFloatTimeDomainData(buffer);
     const { db, f0 } = frameFeatures(buffer, this.sampleRate);

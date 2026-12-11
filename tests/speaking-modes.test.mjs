@@ -210,7 +210,7 @@ test('a discussion exercise completes only after a confirmed close with enough h
   const short=await saveSpeakingResult(db,first,two,null,true,new Date(now.getTime()+2000));
   assert.equal(short.level,'insufficient');
   assert.equal(short.completedAssignment,0);
-  assert.match(short.feedback,/đã ghi nhận 2/);
+  assert.match(short.feedback,/Đã ghi nhận 2 lượt nghe và đáp/);
   assert.equal(db.sqlite.prepare('SELECT completed_at FROM language_assignments WHERE id=?').get(id).completed_at,null);
 
   const {call:second}=await admitSpeakingCall(db,household,owner,input(),now.getTime()+60_000);
@@ -218,7 +218,7 @@ test('a discussion exercise completes only after a confirmed close with enough h
   const done=await saveSpeakingResult(db,second,three,null,true,new Date(now.getTime()+70_000));
   assert.equal(done.level,'independent');
   assert.equal(done.completedAssignment,1);
-  assert.match(done.feedback,/không chấm ngữ pháp/);
+  assert.match(done.feedback,/Chưa đủ bằng chứng để nhận xét cách dùng từ và đặt câu/);
   assert.equal(db.sqlite.prepare('SELECT completed_at FROM language_assignments WHERE id=?').get(id).completed_at,done.finishedAt);
   assert.deepEqual(db.sqlite.prepare("SELECT * FROM language_assignments WHERE id='la_00000000000000000001'").get(),before);
 });

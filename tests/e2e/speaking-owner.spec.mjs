@@ -23,12 +23,13 @@ test('a failed delivery shows an honest error, sets no code and opens nothing',a
 
 test('the exercise links once to Settings; sign-in and consent live there; a ready call shows only topic, goal, hints and Start',async({page})=>{
   await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
-  await fakePeer(page);
+  await fakePeer(page,{voiced:true});
   await page.goto('/');
   await resetMail(page.request);
   await page.getByRole('button',{name:'Người học thử'}).click();
   await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
-  await page.goto('/?noi='+assigned);
+  await page.goto('/?sach='+ownerBook);
+  await page.getByRole('list',{name:'Bài học hiện có'}).getByRole('link',{name:/^Mở bài Nói · Đổi giờ hẹn/}).click();
   // Not set up: one sentence and one link. No consent boxes, no Start, no microphone.
   await expect(page.getByText('Bài Nói chưa bật trên máy này. Bật trong Hồ sơ → Cài đặt cá nhân → Bài Nói.',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
@@ -85,6 +86,7 @@ test('the exercise links once to Settings; sign-in and consent live there; a rea
   await page.evaluate(()=>window.__link('connected'));
   await expect(page.locator('.speaking-state')).toHaveText('Đang nghe');
   expect(await page.evaluate(()=>window.__micRequests)).toBe(2);
+  await expect.poll(()=>page.evaluate(()=>window.__micFrames),{timeout:30_000}).toBeGreaterThan(270);
   await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
   expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
 
@@ -93,12 +95,34 @@ test('the exercise links once to Settings; sign-in and consent live there; a rea
   await page.getByRole('button',{name:'Xem kết quả'}).click();
   const heading=page.getByRole('heading',{name:/^Kết quả: /});
   await expect(heading).toBeFocused();
-  await expect(page.getByText('Theo bản chép lời tự động của cuộc gọi.')).toBeVisible();
-  // The fake microphone has no float samples: the page says nothing was measured instead of showing a score.
-  await expect(page.getByText(/^Không có số đo cách nói cho lượt này/)).toBeVisible();
-  await expect(page.getByText(/Độ rõ khi phát âm chưa được đo/)).toBeVisible();
+  await expect(page.getByText(/CEFR A2/)).toBeVisible();
+  await expect(page.getByText(/Tự đề nghị đổi hẹn/)).toBeVisible();
+  await expect(page.getByText(/hạ giọng.*lên giọng.*giữ ngang/)).toBeVisible();
+  await expect(page.getByText(/âm tiết mỗi giây/)).toBeVisible();
+  await expect(page.getByText(/khoảng nghỉ từ 1 đến 8 giây/)).toBeVisible();
+  await expect(page.getByText(/Chưa đo được mức người nghe hiểu/)).toBeVisible();
   await expect(page.getByRole('button',{name:'Gọi lượt mới'})).toBeVisible();
   expect(await page.evaluate(()=>window.__micRequests)).toBe(2);
+
+  await page.getByRole('link',{name:'Về sổ'}).click();
+  await page.getByRole('link',{name:/^Mở bài Nói · Trò chuyện/}).click();
+  await page.getByRole('button',{name:'Bắt đầu gọi'}).click();
+  await expect.poll(()=>page.evaluate(()=>window.__peers[2]?.answered)).toBe(true);
+  const heard=page.waitForResponse(response=>response.request().method()==='POST'
+    && response.request().postDataJSON()?.action==='playback' && response.request().postDataJSON().toMs>=3000);
+  await page.evaluate(()=>{
+    window.__link('connected');
+    window.__fixtureEvents.onmessage({data:JSON.stringify({type:'session.started'})});
+    window.__discussionStart=performance.now();
+  });
+  expect((await heard).status()).toBe(200);
+  await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Kết quả: Độc lập'})).toBeFocused();
+  await expect(page.getByText(/CEFR A2–B1/)).toBeVisible();
+  await expect(page.getByText(/3 lượt nghe và đáp/)).toBeVisible();
+  await expect(page.getByText(/Bản chép có từ nối chỉ lý do/)).toBeVisible();
+  await expect(page.getByText(/Chưa đủ âm thanh rõ/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'Xong bài'})).toBeVisible();
 });
 
 test('everyone else fails closed, and a profile switch or lock ends the owner step-up',async({page,baseURL})=>{

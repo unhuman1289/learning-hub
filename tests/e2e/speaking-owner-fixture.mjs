@@ -9,8 +9,8 @@ export const resetMail=async(request,extra={})=>expect((await request.post('/__f
 export const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
 export const consent={microphone:true,retention:'openai-standard-30d'};
 
-export async function fakePeer(page) {
-  await page.addInitScript(()=>{
+export async function fakePeer(page,{voiced=false}={}) {
+  await page.addInitScript(voiced=>{
     window.__micRequests=0;
     Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{
       window.__micRequests++;
@@ -20,27 +20,45 @@ export async function fakePeer(page) {
     }}});
     HTMLMediaElement.prototype.play=async()=>{};
     HTMLMediaElement.prototype.pause=()=>{};
+    const playhead=()=>window.__discussionStart ? (performance.now()-window.__discussionStart)/1000 : 0;
+    if (voiced) {
+      Object.defineProperty(HTMLMediaElement.prototype,'paused',{configurable:true,get:()=>!window.__discussionStart});
+      Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{configurable:true,get:playhead});
+    }
     window.AudioContext=class {
       state='running';
-      createAnalyser(){return {fftSize:512,getByteTimeDomainData(samples){samples.fill(128);}};}
+      sampleRate=48000;
+      createAnalyser(){return {fftSize:512,getByteTimeDomainData(samples){
+        const seconds=playhead();
+        samples.fill(seconds>0 && seconds<3.2 ? 156 : 128);
+      },
+        getFloatTimeDomainData(samples){
+          const frame=window.__micFrames++;
+          const offset=frame%90;
+          if (offset<30) {samples.fill(0);return;}
+          const hz=200-(offset-30)*0.8;
+          const amplitude=0.15+0.07*Math.sin(frame*0.9);
+          for (let i=0;i<samples.length;i++) samples[i]=amplitude*Math.sin(2*Math.PI*hz*i/48000);
+        }};}
       createMediaStreamSource(){return {connect(){}};}
       async resume(){}
       async close(){}
     };
+    if (voiced) {window.BaseAudioContext=window.AudioContext;window.__micFrames=0;}
     window.__peers=[];
     window.RTCPeerConnection=class {
       constructor(){window.__peers.push(this);}
       iceGatheringState='complete';
       connectionState='new';
-      createDataChannel(){return {};}
+      createDataChannel(){return window.__fixtureEvents={};}
       addTrack(){}
       async createOffer(){return {type:'offer',sdp:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'};}
       async setLocalDescription(description){this.localDescription=description;}
-      async setRemoteDescription(){this.ontrack?.({track:{kind:'audio'},streams:[new MediaStream()]});}
+      async setRemoteDescription(){this.ontrack?.({track:{kind:'audio'},streams:[new MediaStream()]});this.answered=true;}
       close(){this.closed=true;this.connectionState='closed';}
     };
     window.__link=state=>{const peer=window.__peers.at(-1);peer.connectionState=state;peer.onconnectionstatechange?.();};
-  });
+  },voiced);
 }
 
 /** The exercise's one deep link to Hồ sơ → Cài đặt cá nhân → Bài Nói; returns the open dialog. */

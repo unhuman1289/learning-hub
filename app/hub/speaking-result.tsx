@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { minSpeechMs, type DeliverySummary } from "../../lib/speaking/delivery";
+import { deliveryRemark, minSpeechMs, type DeliverySummary } from "../../lib/speaking/delivery";
 import type { SpeakingResult, Transcript } from "./use-speaking-call";
 
 const levels:Record<string,string>={independent:"Độc lập",assisted:"Có hỗ trợ",insufficient:"Chưa đủ dữ liệu"};
@@ -17,11 +17,15 @@ function deliveryRows(delivery:DeliverySummary) {
   const rows:[string,ReactNode][]=[["Thời gian bạn nói",duration(delivery.speechMs)+(delivery.turns ? ` trong ${delivery.turns} lượt` : "")]];
   if (delivery.latencyMs!==null) rows.push(["Bắt đầu trả lời","khoảng "+seconds(delivery.latencyMs)+" sau khi Bột nói xong (trung vị)"]);
   rows.push(["Ngắt nghỉ",delivery.pauses
-    ? `${delivery.pauses} lần dừng từ 1 giây trở lên trong lượt nói; dài nhất ${seconds(delivery.longestPauseMs ?? 0)}`
-    : "Không có lần dừng nào từ 1 giây trở lên trong lượt nói"]);
+    ? `${delivery.pauses} khoảng nghỉ từ 1 đến 8 giây trong lượt nói, dài nhất ${seconds(delivery.longestPauseMs ?? 0)}`
+    : "Chưa ghi nhận khoảng nghỉ từ 1 đến 8 giây trong lượt nói"]);
   if (delivery.pitchRangeSt!==null) rows.push(["Cao độ",`Giọng lên xuống trong khoảng ${decimal.format(delivery.pitchRangeSt)} bán cung`]);
-  if (delivery.ends) rows.push(["Cuối câu",`${delivery.ends.fall} lần hạ giọng, ${delivery.ends.rise} lần lên giọng, ${delivery.ends.level} lần giữ ngang`]);
-  if (delivery.syllablesPerSecond!==null) rows.push(["Nhịp",`khoảng ${decimal.format(delivery.syllablesPerSecond)} âm tiết mỗi giây khi nói (ước lượng)`]);
+  rows.push(["Ngữ điệu cuối cụm",delivery.ends
+    ? `Trước chỗ nghỉ, máy ghi nhận ${delivery.ends.fall} lần hạ giọng, ${delivery.ends.rise} lần lên giọng và ${delivery.ends.level} lần giữ ngang.`
+    : "Chưa đủ tín hiệu cao độ ở cuối cụm để nhận xét."]);
+  rows.push(["Nhịp nói",delivery.syllablesPerSecond
+    ? `Khoảng ${decimal.format(delivery.syllablesPerSecond)} âm tiết mỗi giây khi nói (ước lượng theo nhịp âm lượng).`
+    : "Chưa đo được nhịp nói."]);
   return rows;
 }
 
@@ -52,16 +56,17 @@ export function SpeakingResultView({result,transcript,actions}:{
     <h2 id="speaking-result-heading" tabIndex={-1}>Kết quả: {levels[result.level] ?? "Nhận xét"}</h2>
     <div className="lh-speaking-result-part">
       <h3>Nội dung</h3>
-      <p className="lh-speaking-source">Theo bản chép lời tự động của cuộc gọi.</p>
+      <p className="lh-speaking-source">Dựa trên bản chép lời tự động, lượt nghe và câu trả lời trong bài.</p>
       <ul>{content.map(([label,text],index)=><li key={index}>{label && <b>{label}: </b>}{text}</li>)}</ul>
     </div>
     <div className="lh-speaking-result-part">
       <h3>Cách nói</h3>
-      <p className="lh-speaking-source">Đo trên máy bạn từ âm thanh mic khi Bột không nói. Đây là số đo, không phải điểm: không đánh giá ngữ điệu đúng hay sai, không chấm accent.</p>
+      <p className="lh-speaking-source">Trình duyệt đo từ mic khi Bột im lặng. Bạn có thể dùng các số đo để thử cách ngắt ý và lên xuống giọng.</p>
+      {delivery?.enough && <p>{deliveryRemark(delivery)}</p>}
       {!delivery ? <p>Không có số đo cách nói cho lượt này (trình duyệt không đo được, hoặc lượt từ trước khi có tính năng này).</p>
-        : !delivery.enough ? <p>Không đủ âm thanh để đo cách nói: cần ít nhất {minSpeechMs/1000} giây bạn nói, đo được {seconds(delivery.speechMs)}.</p>
+        : !delivery.enough ? <p>Chưa đủ âm thanh rõ để nhận xét nhịp, khoảng nghỉ và ngữ điệu. Cần ít nhất {minSpeechMs/1000} giây tiếng nói đo được.</p>
         : <dl>{deliveryRows(delivery).map(([term,value])=><div key={term}><dt>{term}</dt><dd>{value}</dd></div>)}</dl>}
-      <p className="lh-speaking-source">Độ rõ khi phát âm chưa được đo: đường gọi hiện tại không có tín hiệu đáng tin cho việc này.</p>
+      <p className="lh-speaking-source"><b>Độ dễ hiểu và độ chính xác phát âm.</b> Chưa đo được mức người nghe hiểu lời bạn hay từng âm bạn phát ra.</p>
     </div>
     {transcript && (transcript.lines.length
       ? <details className="lh-speaking-transcript">

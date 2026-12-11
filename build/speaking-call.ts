@@ -250,9 +250,10 @@ export class SpeakingCallRoom {
     const assessment=this.scenario ? speakingAssessment(this.scenario) : null;
     if (this.scenario && assessment) {
       const checkpoint=speakingCheckpoint(this.evidence,this.fragments,this.scenario.locale,this.outputWindows,
-        assessment==='discussion' ? 'discussion' : 'roleplay');
+        assessment==='discussion' ? 'discussion' : 'roleplay',true);
+      const relevant=[...checkpoint.offers,...(checkpoint.help ?? [])];
       const playback=this.audibleWindows.filter(window=>
-        checkpoint.offers.some(offer=>window.toMs>=offer.fromMs && window.fromMs<=offer.toMs));
+        relevant.some(range=>window.toMs>=range.fromMs && window.fromMs<=range.toMs));
       this.evidence=evidenceAtCheckpoint(checkpoint,playback);
       sealed={generation,checkpoint,playback,at:this.now()};
     }
@@ -322,14 +323,15 @@ export class SpeakingCallRoom {
         }
       }
       if (next.state.generation!==room.control.generation) {
-        room.proof={...emptySpeakingEvidence(),assisted:room.proof.assisted ||
-          (room.control.generation===this.evidenceGeneration && this.evidence.assisted)};
+        const latest=room.control.generation===this.evidenceGeneration ? this.evidence : room.proof;
+        room.proof={...emptySpeakingEvidence(),assisted:room.proof.assisted || latest.assisted,
+          givenAnswer:room.proof.givenAnswer || latest.givenAnswer};
         delete room.sealed;
       }
       if ((event.type==='end' || event.type==='deadline') && room.control.phase==='active') {
         if (room.sealed?.generation!==room.control.generation) {
           room.proof=room.control.generation===this.evidenceGeneration ? {...this.evidence}
-            : {...emptySpeakingEvidence(),assisted:room.proof.assisted};
+            : {...emptySpeakingEvidence(),assisted:room.proof.assisted,givenAnswer:room.proof.givenAnswer};
           if (this.sealedEvidence?.generation===room.control.generation) room.sealed=this.sealedEvidence;
         }
       }
@@ -372,7 +374,7 @@ export class SpeakingCallRoom {
       await this.syncStatus();
       return issue(409,'Lượt gọi đã hết giờ.');
     }
-    this.evidence={...emptySpeakingEvidence(),assisted:active.room.proof.assisted};
+    this.evidence={...emptySpeakingEvidence(),assisted:active.room.proof.assisted,givenAnswer:active.room.proof.givenAnswer};
     this.transcript.begin(create.generation);
     this.transcriptUntil=0;
     this.evidenceGeneration=create.generation;

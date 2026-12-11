@@ -1,8 +1,9 @@
 import { notebookLanguageSql } from '../subjects/intent.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { ApiError } from '../api-error.ts';
-import { assessesRescheduling, speakingAssessment, type SpeakingScenario } from './contracts.ts';
-import { classifyDiscussionEvidence, classifySpeakingEvidence, discussionFeedback, speakingFeedback, type SpeakingEvidence } from './evidence.ts';
+import { speakingAssessment, type SpeakingScenario } from './contracts.ts';
+import type { SpeakingEvidence } from './evidence.ts';
+import { assessSpeakingPractice } from './rubric.ts';
 import { resolveSpeakingNotebook, type StoredCall } from './store.ts';
 import { deliverySummary, type DeliverySummary } from './delivery.ts';
 
@@ -53,12 +54,7 @@ export async function saveSpeakingResult(db:EvidenceDb,call:StoredCall,evidence:
   const scenario=JSON.parse(call.scenario) as SpeakingScenario;
   const notebook=await resolveSpeakingNotebook(db,call.learner_id,call.subject_id);
   if (notebook.locale!==scenario.locale) throw new ApiError(409,'Ngôn ngữ của sổ vừa thay đổi.');
-  const assessment=speakingAssessment(scenario);
-  // Discussion has no listening question; an answer cannot change its participation count.
-  const level=assessment==='rescheduling' ? classifySpeakingEvidence(evidence,answer)
-    : assessment==='discussion' && answer===null ? classifyDiscussionEvidence(evidence) : 'insufficient';
-  const feedback=assessment==='discussion' ? discussionFeedback(evidence)
-    : speakingFeedback(scenario.locale,evidence,answer,assessesRescheduling(scenario));
+  const {level,feedback}=assessSpeakingPractice(speakingAssessment(scenario),evidence,answer,delivery);
   const completeAssignment=Boolean(complete && call.assignment_id && level!=='insufficient');
   const finishedAt=now.toISOString();
   await db.batch([

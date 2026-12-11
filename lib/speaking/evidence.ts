@@ -6,7 +6,8 @@ type Mode = NonNullable<SpeakingScenario['mode']>;
  * Role-play fills the rescheduling fields. Discussion reuses them for "the partner asked" (requestedChange), "a heard
  * question got an answer" (replied) and counts heard-and-answered partner turns in `exchanges`.
  */
-export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean; spoke?:boolean; exchanges?:number };
+type LanguageForm = 'reason' | 'pastTime' | 'gehenAuxiliary';
+export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean; spoke?:boolean; exchanges?:number; givenAnswer?:boolean; languageForm?:LanguageForm };
 export const emptySpeakingEvidence = ():SpeakingEvidence =>
   ({heard:false,requestedChange:false,replied:false,assisted:false,observed:false,playback:false});
 
@@ -128,7 +129,10 @@ function substantiveClauses(text:string,locale:SpeakingLocale) {
 const confirmsSchedule=(text:string,locale:SpeakingLocale)=>
   !/[?？]/u.test(text) && !rejection[locale].test(text) && confirms[locale].test(text.trim());
 
-type SpeakingCheckpoint={offers:(AudioWindow & {confirmed:boolean})[]; assisted:boolean; observed:boolean; mode?:'discussion'; exchangesBefore?:number};
+type PromptWindow = AudioWindow & {confirmed:boolean; languageForm?:LanguageForm};
+type HelpWindow=AudioWindow & {model:boolean};
+type SpeakingCheckpoint={offers:PromptWindow[]; assisted:boolean; observed:boolean; mode?:'discussion'; exchangesBefore?:number;
+  help?:HelpWindow[]; givenBefore?:boolean};
 
 /** A reply long enough to count as an answer, not a one-word acknowledgement. */
 const answers:Record<SpeakingLocale,(text:string)=>boolean>={
@@ -137,36 +141,81 @@ const answers:Record<SpeakingLocale,(text:string)=>boolean>={
 };
 export const discussionExchangesNeeded=3;
 
+// The partner uses a spoken introduction when offering example wording. A normal question or the
+// time offered by the receptionist is part of the task. Neither is itself a model answer.
+const modelIntro:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:du (?:kannst|könntest) sagen|sie (?:können|könnten) sagen|sag(?:en sie)? zum beispiel|sprich(?: mir)? nach)\b[\s:,„"“]+/iu,
+  'zh-CN':/^(?:(?:(?:你|您)可以说|(?:请)?跟我说)[：:，,、\s“「]+|(?:你|您)可以这样说[：:，,、\s“「]*)/u,
+};
+const hintIntro:Record<SpeakingLocale,RegExp>={'de-DE':/^(?:ein )?tipp\s*[:,]/iu,'zh-CN':/^提示[：:，,]/u};
+const asksForHelp:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:wie (?:sagt man das|sage ich das)|(?:kannst du|können sie) mir (?:bitte )?helfen)[?!.\s]*$/iu,
+  'zh-CN':/^(?:怎么说|这(?:个|句)?怎么说|(?:你|您)?能帮我吗)[？?。\s]*$/u,
+};
+const wordsOnly=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+
+/** Match explicit modelling or a whole answer copied from a preceding example. Keep only the playback interval. */
+function helpWindows(turns:ReturnType<typeof captionLines>,locale:SpeakingLocale,providerAudio:readonly AudioWindow[],final:boolean) {
+  const windows:HelpWindow[]=[];
+  for (const [index,turn] of turns.entries()) {
+    if (turn.who!=='bot' || turn.end-turn.at<120 || !covers(turn,providerAudio,40)) continue;
+    const reply=turns[index+1];
+    if (reply?.who!=='learner' || reply.at<Math.max(turn.at,turn.end-200) || !reply.text.trim()) continue;
+    const words=wordsOnly(reply.text);
+    const copied=(final || turns[index+2]?.who==='bot') && answers[locale](words) &&
+      substantiveClauses(turn.text,locale).some(clause=>!/[?？]/u.test(clause) && wordsOnly(clause)===words);
+    const model=modelIntro[locale].test(turn.text.trim()) || copied;
+    if (model || hintIntro[locale].test(turn.text.trim())) windows.push({fromMs:turn.at,toMs:turn.end,model});
+  }
+  return windows;
+}
+
+// Bounded observations on the learner side of the transcript, not a general grammar grader.
+const reasonLink:Record<SpeakingLocale,RegExp>={
+  'de-DE':/\p{L}.+\b(?:weil|denn)\s+\p{L}+\s+\p{L}+/iu,
+  'zh-CN':/因为\s*\p{Script=Han}{2,}/u,
+};
+function observedLanguageForm(text:string,locale:SpeakingLocale):LanguageForm|undefined {
+  if (locale==='de-DE' && /^ich habe (?:gestern |heute )?(?:nach hause|in den park|zur schule) gegangen[.!\s]*$/iu.test(text.trim())) return 'gehenAuxiliary';
+  if (reasonLink[locale].test(text)) return 'reason';
+  const pastTime=locale==='de-DE' ? /\b(?:gestern|letzte[ns]? (?:woche|wochenende|monat))\b/iu : /(?:昨天|上周|上个星期|上个周末)/u;
+  return pastTime.test(text) ? 'pastTime' : undefined;
+}
+
 /**
  * Discussion: each partner turn that the provider voiced is a prompt; the next learner turn that starts after it and
  * is a real answer confirms it. Only prompts the browser also played count (evidenceAtCheckpoint). Fragments are a
  * rolling window, so the count never drops below what an earlier checkpoint already proved.
  */
 function discussionCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
-  providerAudio:readonly AudioWindow[]):SpeakingCheckpoint {
-  const offers:(AudioWindow & {confirmed:boolean})[]=[];
+  providerAudio:readonly AudioWindow[],final:boolean):SpeakingCheckpoint {
+  const offers:PromptWindow[]=[];
   let assisted=previous.assisted;
-  let open:(AudioWindow & {confirmed:boolean})|null=null;
-  for (const turn of captionLines(fragments)) {
+  let open:PromptWindow|null=null;
+  const turns=captionLines(fragments);
+  for (const turn of turns) {
     if (turn.who==='bot') {
+      open=null;
       if (substantiveClauses(turn.text,locale).length && turn.end-turn.at>=120 && covers(turn,providerAudio,40)) {
         open={fromMs:turn.at,toMs:turn.end,confirmed:false};
         offers.push(open);
       }
       continue;
     }
-    if (repeatRequest[locale].test(turn.text.trim())) { assisted=true; continue; }
+    if (repeatRequest[locale].test(turn.text.trim()) || asksForHelp[locale].test(turn.text.trim())) { assisted=true; continue; }
     if (open && turn.at>=open.toMs-200 && answers[locale](substantiveClauses(turn.text,locale).join(' '))) {
       open.confirmed=true;
+      open.languageForm=observedLanguageForm(turn.text,locale);
       open=null;
     }
   }
-  return {offers:offers.slice(-24),assisted,observed:previous.observed,mode:'discussion',exchangesBefore:previous.exchanges ?? 0};
+  return {offers:offers.slice(-24),assisted,observed:previous.observed,mode:'discussion',exchangesBefore:previous.exchanges ?? 0,
+    help:helpWindows(turns,locale,providerAudio,final),givenBefore:previous.givenAnswer};
 }
 
 export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
-  providerAudio:readonly AudioWindow[],mode:Mode='roleplay'):SpeakingCheckpoint {
-  if (mode==='discussion') return discussionCheckpoint(previous,fragments,locale,providerAudio);
+  providerAudio:readonly AudioWindow[],mode:Mode='roleplay',final=false):SpeakingCheckpoint {
+  if (mode==='discussion') return discussionCheckpoint(previous,fragments,locale,providerAudio,final);
   const turns=captionLines(fragments);
   const reply=turns.findLast(turn=>turn.who==='learner' && substantiveClauses(turn.text,locale).length>0);
   const acknowledgments=reply ? turns.slice(turns.indexOf(reply)+1)
@@ -178,11 +227,14 @@ export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly 
     acknowledgments.every(turn=>turn.clauses.every(clause=>acceptsUpdate[locale].test(clause)));
   let requestOpen=false;
   let awaitingRepeat=false;
+  let askedForHelp=false;
   let candidates:typeof turns=[];
   let repetitions=0;
   for (const turn of turns) {
     if (turn.who==='learner') {
       for (const phrase of substantiveClauses(turn.text,locale)) {
+        const help=repeatRequest[locale].test(phrase) || asksForHelp[locale].test(phrase);
+        if (help) askedForHelp=true;
         if (withdrawnRequest[locale].test(phrase)) {
           requestOpen=false;
           awaitingRepeat=false;
@@ -193,7 +245,7 @@ export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly 
           awaitingRepeat=false;
           candidates=[];
           repetitions=0;
-        } else if (requestOpen && repeatRequest[locale].test(phrase)) {
+        } else if (requestOpen && help) {
           awaitingRepeat=repetitions>0;
         } else {
           requestOpen=false;
@@ -202,6 +254,9 @@ export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly 
         }
       }
     } else if (requestOpen) {
+      // Giving a confirmation formula after a genuine offer is help. It cannot provide the offer itself.
+      const introduction=modelIntro[locale].exec(turn.text.trim());
+      if (introduction && confirmsSchedule(turn.text.trim().slice(introduction[0].length).replace(/[„“”"「」]/gu,''),locale)) continue;
       const statements=substantiveClauses(turn.text,locale).filter(clause=>!asksToConfirm[locale].test(clause));
       if (!statements.length) continue;
       const valid=statements.every(clause=>availableOffer[locale].test(clause) ||
@@ -219,18 +274,25 @@ export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly 
   }
   const offers=candidates.slice(-8).map(turn=>({fromMs:turn.at,toMs:turn.end,confirmed:confirmed && !!reply && reply.at>=turn.end}));
   const repeatedPrompt=repetitions>1;
-  return {offers,assisted:previous.assisted || repeatedPrompt,observed:previous.observed};
+  return {offers,assisted:previous.assisted || repeatedPrompt || askedForHelp,observed:previous.observed,
+    help:helpWindows(turns,locale,providerAudio,final),givenBefore:previous.givenAnswer};
 }
 
 export function evidenceAtCheckpoint(checkpoint:SpeakingCheckpoint,playback:readonly AudioWindow[]):SpeakingEvidence {
-  const {offers,assisted,observed}=checkpoint;
+  const {offers,observed}=checkpoint;
+  const help=checkpoint.help?.filter(window=>covers({at:window.fromMs,end:window.toMs},playback,60)) ?? [];
+  const givenAnswer=checkpoint.givenBefore || help.some(window=>window.model);
+  const assisted=checkpoint.assisted || givenAnswer || help.length>0;
   const played=offers.filter(offer=>covers({at:offer.fromMs,end:offer.toMs},playback,60));
   if (checkpoint.mode==='discussion') {
     const exchanges=Math.max(checkpoint.exchangesBefore ?? 0,played.filter(offer=>offer.confirmed).length);
-    return {assisted,observed,heard:!!played.length,requestedChange:!!offers.length,replied:exchanges>0,
+    const forms=played.filter(offer=>offer.confirmed).map(offer=>offer.languageForm);
+    const languageForm=forms.includes('gehenAuxiliary') ? 'gehenAuxiliary' : forms.includes('reason') ? 'reason' : forms.find(Boolean);
+    return {assisted,observed,givenAnswer,languageForm,
+      heard:!!played.length,requestedChange:!!offers.length,replied:exchanges>0,
       playback:!!played.length,spoke:offers.some(offer=>offer.confirmed),exchanges};
   }
-  return {assisted,observed,heard:!!played.length,requestedChange:!!offers.length,
+  return {assisted,observed,givenAnswer,heard:!!played.length,requestedChange:!!offers.length,
     replied:played.some(offer=>offer.confirmed),playback:!!played.length,spoke:offers.some(offer=>offer.confirmed)};
 }
 
@@ -243,33 +305,12 @@ export function markSpeakingEvidence(previous:SpeakingEvidence,fragments:readonl
 export function classifySpeakingEvidence(evidence:SpeakingEvidence,answer:string|null):SpeakingFeedbackLevel {
   if (!evidence.observed || !evidence.playback || !evidence.heard || !evidence.requestedChange || !evidence.replied || answer!=='thu-5-1030')
     return 'insufficient';
-  return evidence.assisted ? 'assisted' : 'independent';
-}
-
-export function speakingFeedback(locale:SpeakingLocale,evidence:SpeakingEvidence,answer:string|null,assessed:boolean) {
-  const listened=assessed && evidence.observed && evidence.playback && evidence.heard && answer==='thu-5-1030';
-  const spoke=assessed && evidence.observed && evidence.requestedChange && (evidence.spoke ?? evidence.replied);
-  const listening=listened
-    ? evidence.assisted ? 'Bạn đã xác nhận đúng giờ hẹn khi có hỗ trợ.' : 'Bạn đã nghe và xác nhận đúng giờ hẹn.'
-    : 'Chưa đủ dữ liệu để xác nhận bạn nghe đúng giờ hẹn.';
-  const example=locale==='de-DE' ? 'Donnerstag um halb elf passt mir.' : '星期四上午十点半可以。';
-  const speaking=spoke
-    ? 'Bạn đã đề nghị đổi giờ và xác nhận lịch.'
-    : 'Hãy đề nghị đổi giờ và nhắc lại ngày, giờ khi xác nhận.';
-  return `Nghe · ${listening}\nNói · ${speaking} Ví dụ: ${example}`;
+  return evidence.assisted || evidence.givenAnswer ? 'assisted' : 'independent';
 }
 
 /** Participation only: heard partner turns that got a real answer. It does not grade grammar or pronunciation. */
 export function classifyDiscussionEvidence(evidence:SpeakingEvidence):SpeakingFeedbackLevel {
   if (!evidence.observed || !evidence.playback || !evidence.heard || (evidence.exchanges ?? 0)<discussionExchangesNeeded)
     return 'insufficient';
-  return evidence.assisted ? 'assisted' : 'independent';
-}
-
-export function discussionFeedback(evidence:SpeakingEvidence) {
-  const exchanges=evidence.observed && evidence.playback ? evidence.exchanges ?? 0 : 0;
-  const counted=exchanges>=discussionExchangesNeeded
-    ? `Bạn đã trả lời ${exchanges} câu hỏi sau khi nghe${evidence.assisted ? ', có lúc cần nhắc lại' : ''}.`
-    : `Chưa đủ dữ liệu: cần ít nhất ${discussionExchangesNeeded} lượt trả lời sau khi nghe câu hỏi (đã ghi nhận ${exchanges}).`;
-  return `Trao đổi · ${counted}\nNhận xét này chỉ đếm lượt trao đổi đã nghe và trả lời; không chấm ngữ pháp hay phát âm.`;
+  return evidence.assisted || evidence.givenAnswer ? 'assisted' : 'independent';
 }

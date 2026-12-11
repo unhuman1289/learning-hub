@@ -4,7 +4,7 @@ import '../../scripts/wrangler-env.mjs';
 import { ASSISTED_LESSONS, AUDIO, DICTATION_RETRY_LESSON, LISTENING_LESSON, VOICE_HASHES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
 import { runLocalD1 } from '../../scripts/local-db.mjs';
 import { pcmWav } from '../../lib/audio/wav.ts';
-import { practiceTopic } from '../../lib/speaking/contracts.ts';
+import { discussionTopic, practiceTopic } from '../../lib/speaking/contracts.ts';
 import { berlinDay } from '../../lib/daily-policy.ts';
 
 import { appointmentStep,journeyBook,journeyId,readId,scenario,skillId,writeId } from '../fixtures/language-journey.mjs';
@@ -136,6 +136,15 @@ if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
       SELECT 'les_'||printf('%020x',1000000+i),'demo-adult','sub_88888888888888888888',
         json_object('title','Bài lưu thử '||i),'2025-09-10','2025-09-11T09:00:00Z','3','skill','review','extra','2025-09-11T09:00:00Z'
       FROM n;
+  `]);
+}
+if (process.env.E2E_SPEAKING_OWNER === '1') {
+  runLocalD1(['execute','learning-hub','--command',`
+    INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
+      VALUES('job_discussion_fixture','plan','daily','scheduled','demo-adult','sub_88888888888888888888','2025-11-28',40,'succeeded','fixture-discussion','t','t','2099');
+    INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+      VALUES('la_66666666666666666661','demo-adult','sub_88888888888888888888','2025-11-28','speak','job_discussion_fixture',
+        '${JSON.stringify(discussionTopic('de-DE'))}',5,'t');
   `]);
 }
 if (process.env.E2E_JOURNEY === '1') {
