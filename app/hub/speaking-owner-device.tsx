@@ -84,7 +84,7 @@ export function OwnerSpeakingVerification() {
       <p role="status" className="leading-6">Đã xác minh trên trình duyệt này trong 15 phút. Thiết bị này không được ghi nhớ.</p>
       <button type="button" disabled={busy} className="lh-text-button min-h-11" onClick={()=>void forget()}>Khóa lại</button>
     </> : <OwnerStepUp onDone={done} />}
-    <p className="text-sm leading-6 text-muted">Chỉ đăng nhập trên máy riêng. Máy này đăng xuất khi bỏ không 180 ngày, khi xoá dữ liệu trang hoặc đổi hồ sơ. Đổi email, vai trò hay người giám hộ đăng xuất mọi máy.</p>
+    <p className="text-sm leading-6 text-muted">Chỉ đăng nhập trên máy riêng. Mỗi trình duyệt mới cần đăng nhập một lần bằng mã email (chỉ gửi khi bạn bấm); sau đó không cần mã cho từng cuộc gọi. Máy này đăng xuất khi bỏ không 180 ngày, khi xoá dữ liệu trang hoặc đổi hồ sơ. Đổi email, vai trò hay người giám hộ đăng xuất mọi máy.</p>
     {state.enrolled && (state.steppedUp || state.remembered || verified) && <div className="space-y-2 border-t border-rule pt-3">
       <p className="text-sm leading-6">Đăng xuất bài Nói trên mọi máy, kể cả máy này; cuộc gọi đang mở sẽ kết thúc. Sau đó mỗi máy cần mã email lại.</p>
       <button type="button" disabled={busy} className="lh-text-button min-h-11" onClick={()=>void everywhere()}>Đăng xuất trên mọi máy</button>

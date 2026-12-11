@@ -6,7 +6,10 @@ import {registerHooks} from 'node:module';
 import {memoryDb} from './d1-adapter.mjs';
 import {HOUSE_COOKIE,PROFILE_COOKIE,signValue} from '../lib/household.ts';
 import {OWNER_COOKIE,ownerPilot,ownerPermitHash} from '../lib/speaking/owner.ts';
-import {enrollOwner,OWNER_DEVICE_COOKIE,OWNER_DEVICE_IDLE_MS,OWNER_DEVICE_LIMIT,OWNER_DEVICE_MAX_MS,ownerDeviceUntil,rememberOwnerDevice,touchOwnerDevice} from '../lib/speaking/owner-device.ts';
+import {enrollOwner,OWNER_DEVICE_COOKIE,OWNER_DEVICE_IDLE_MS,ownerDeviceUntil,ownerGeneration,rememberOwnerDevice,touchOwnerDevice} from '../lib/speaking/owner-device.ts';
+
+/** Enrolls the pilot the way a verified code does and returns the generation. */
+async function enrolled(db,pilot,now){const generation=await ownerGeneration(db,pilot,now);assert.ok(await enrollOwner(db,pilot,generation,now));return generation;}
 
 const runtime = globalThis.ownerDeviceFixture = {env:{},headers:new Headers()};
 const hooks = registerHooks({
@@ -131,7 +134,7 @@ test('a remembered private browser renews the short permit without a new e-mail,
   const reply=await verified(me,mail,true);
   assert.deepEqual(await reply.json(),{steppedUp:true,expiresInSeconds:900,remembered:true});
   const line=reply.headers.getSetCookie().find(value=>value.startsWith(OWNER_DEVICE_COOKIE+'='));
-  assert.match(line,/^lh_speaking_device=[a-f0-9]{64}; Path=\/api; HttpOnly; SameSite=Strict; Max-Age=34560000; Secure$/);
+  assert.match(line,/^lh_speaking_device=[a-f0-9]{64}; Path=\/api; HttpOnly; SameSite=Strict; Max-Age=15552000; Secure$/);
   const token=me.jar.get(OWNER_DEVICE_COOKIE);
   const [row]=deviceRows(db);
   assert.equal(row.learner_id,owner);
@@ -152,7 +155,9 @@ test('a remembered private browser renews the short permit without a new e-mail,
   assert.match(await ownerPermitHash(db,me.header(),secret,ownerPilot(runtime.env),owner),/^[a-f0-9]{64}$/);
   assert.equal(mail.sent.length,1,'no new e-mail');
   assert.ok(deviceRows(db)[0].last_used_at>=row.created_at);
-  assert.equal(me.jar.get(OWNER_DEVICE_COOKIE),token,'resume never rotates the token');
+  assert.equal(me.jar.get(OWNER_DEVICE_COOKIE),token,'resume keeps the token');
+  assert.match(resumed.headers.getSetCookie().find(value=>value.startsWith(OWNER_DEVICE_COOKIE+'=')),
+    new RegExp('^lh_speaking_device='+token+'; Path=/api; HttpOnly; SameSite=Strict; Max-Age=15552000; Secure$'),'and renews its lifetime on use');
   for (const entry of logs) assert.ok(!entry.includes(token) && !entry.includes(ownerAddress) && !entry.includes(mail.code()),entry);
 });
 
@@ -251,25 +256,23 @@ test('verifying without the box on a remembered browser forgets it',async t=>{
   assert.ok(deviceRows(db)[0].revoked_at);
 });
 
-test('no fixed re-verification: a sign-in renews on use, ends after 180 idle days or 400 days, and on e-mail, role or guardian changes',async t=>{
+test('no fixed re-verification: a sign-in renews on use with no total cap, ends after 180 idle days, and on e-mail, role or guardian changes',async t=>{
   const db=setup(t);
   quietLogs(t);
   const pilot=ownerPilot(runtime.env);
   const at=Date.now();
   const day=86_400_000;
   const signIn=async(now=at)=>{
-    const line=await rememberOwnerDevice(db,secret,pilot,null,true,await enrollOwner(db,pilot,now),now);
+    const line=await rememberOwnerDevice(db,secret,pilot,null,true,await enrolled(db,pilot,now),now);
     return OWNER_DEVICE_COOKIE+'='+line.split(';')[0].split('=')[1];
   };
   const kept=await signIn();
-  // Used every 150 days, it stays open well past any 30-day mark, up to the 400-day cap.
-  for (const used of [150,300]) {
+  // Used every 150 days, it stays open past 30 days, past 400 days and on: no total cap.
+  for (const used of [150,300,450,600,750]) {
     assert.ok(await touchOwnerDevice(db,secret,pilot,kept,at+used*day),'day '+used);
-    assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,kept,at+used*day),at+Math.min(used*day+OWNER_DEVICE_IDLE_MS,OWNER_DEVICE_MAX_MS));
+    assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,kept,at+used*day),at+used*day+OWNER_DEVICE_IDLE_MS);
   }
-  assert.ok(await ownerDeviceUntil(db,secret,pilot,owner,kept,at+OWNER_DEVICE_MAX_MS-1));
-  assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,kept,at+OWNER_DEVICE_MAX_MS),null,'400 days after sign-in');
-  assert.equal(await touchOwnerDevice(db,secret,pilot,kept,at+OWNER_DEVICE_MAX_MS),null);
+  assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,kept,at+750*day+OWNER_DEVICE_IDLE_MS),null,'180 days after the last use');
   const idle=await signIn();
   assert.ok(await ownerDeviceUntil(db,secret,pilot,owner,idle,at+OWNER_DEVICE_IDLE_MS-1));
   assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,idle,at+OWNER_DEVICE_IDLE_MS),null,'180 days without use');
@@ -298,16 +301,22 @@ test('no fixed re-verification: a sign-in renews on use, ends after 180 idle day
   assert.ok(await ownerDeviceUntil(db,secret,pilot,owner,device,at+1));
 });
 
-test('at most three browsers stay remembered; a fourth ends the oldest',async t=>{
+test('no browser count: every open sign-in stays; only ended or expired rows are cleaned up',async t=>{
   const db=setup(t);
   const pilot=ownerPilot(runtime.env);
   const at=Date.now();
+  const generation=await enrolled(db,pilot,at);
+  const signIn=async now=>OWNER_DEVICE_COOKIE+'='+(await rememberOwnerDevice(db,secret,pilot,null,true,generation,now)).split(';')[0].split('=')[1];
   const devices=[];
-  const generation=await enrollOwner(db,pilot,at);
-  for (let i=0;i<=OWNER_DEVICE_LIMIT;i++) {
-    const line=await rememberOwnerDevice(db,secret,pilot,null,true,generation,at+i);
-    devices.push(OWNER_DEVICE_COOKIE+'='+line.split(';')[0].split('=')[1]);
-  }
-  assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,devices[0],at+10),null);
-  for (const device of devices.slice(1)) assert.ok(await ownerDeviceUntil(db,secret,pilot,owner,device,at+10));
+  for (let i=0;i<6;i++) devices.push(await signIn(at+i));
+  for (const device of devices) assert.ok(await ownerDeviceUntil(db,secret,pilot,owner,device,at+10),'six browsers all stay signed in');
+  // One ended by hand, one left unused past its idle expiry while another keeps being used.
+  db.sqlite.prepare('UPDATE speaking_owner_devices SET revoked_at=? WHERE rowid=(SELECT min(rowid) FROM speaking_owner_devices)').run(at+20);
+  const later=at+OWNER_DEVICE_IDLE_MS+100;
+  for (const device of devices.slice(2)) assert.ok(await touchOwnerDevice(db,secret,pilot,device,at+OWNER_DEVICE_IDLE_MS-1));
+  assert.equal(deviceRows(db).length,6);
+  const fresh=await signIn(later);
+  assert.equal(deviceRows(db).length,5,'the ended and the expired row are deleted');
+  for (const device of [...devices.slice(2),fresh]) assert.ok(await ownerDeviceUntil(db,secret,pilot,owner,device,later+1),'active browsers are kept');
+  for (const device of devices.slice(0,2)) assert.equal(await ownerDeviceUntil(db,secret,pilot,owner,device,later+1),null);
 });

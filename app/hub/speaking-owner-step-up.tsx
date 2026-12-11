@@ -70,7 +70,7 @@ export function OwnerStepUp({onDone,resume=false}:{onDone:(remembered:boolean)=>
   }
   if (busy==="resume") return <p role="status" className="leading-6">Đang mở bằng đăng nhập trên máy này…</p>;
   return <div className="space-y-3">
-    <p className="leading-6">Bài Nói đang thử riêng cho hồ sơ này. Nhập mã một lần gửi qua email để đăng nhập bài Nói trên trình duyệt này.</p>
+    <p className="leading-6">Bài Nói đang thử riêng cho hồ sơ này. Trình duyệt này chưa đăng nhập: cần một mã email, chỉ gửi khi bạn bấm “Gửi mã tới email”. Trên máy riêng, tick “Ghi nhớ thiết bị này” để không phải nhập mã lại, kể cả cho từng cuộc gọi.</p>
     {recipient && <p className="text-sm leading-6">Mã gửi tới <span translate="no">{recipient}</span></p>}
     {sent && <form className="space-y-3" onSubmit={event=>void verify(event)}>
       <p role="status" className="leading-6">Đã gửi mã{recipient ? <> tới <span translate="no">{recipient}</span></> : null}. Mã dùng được trong 10 phút.</p>

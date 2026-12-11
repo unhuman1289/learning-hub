@@ -5,9 +5,9 @@ import { getHubUser } from '../../../../lib/auth/session';
 import { ApiError, apiFailure } from '../../../../lib/api-error';
 import { parseSpeakingRequest, revokeBrowserSpeaking, speakRoom } from '../../../../lib/speaking/http';
 import { clearOwnerStepUp, issueOwnerStepUp, OWNER_STEP_UP_MS, ownerEligible, ownerPermitHash, ownerPilot, OwnerScopeChanged } from '../../../../lib/speaking/owner';
-import { clearOwnerCode, OWNER_CODE_MS, ownerCodePending, ownerRecipientHint, sendOwnerCode, verifyOwnerCode } from '../../../../lib/speaking/owner-code';
+import { clearOwnerCode, OWNER_CODE_MS, ownerCodePending, consumeOwnerCode, ownerRecipientHint, sendOwnerCode } from '../../../../lib/speaking/owner-code';
 import { clearOwnerDevice, enrollmentGuard, enrollOwner, forgetOwnerDevice, OWNER_DEVICE_COOKIE, ownerDeviceUntil, ownerEnrollment, rememberOwnerDevice,
-  signInGuard, signOutOwnerEverywhere, touchOwnerDevice } from '../../../../lib/speaking/owner-device';
+  renewedDeviceCookie, signInGuard, signOutOwnerEverywhere, touchOwnerDevice } from '../../../../lib/speaking/owner-device';
 import { householdSessionKey, readCookie } from '../../../../lib/household';
 
 export const dynamic = 'force-dynamic';
@@ -81,16 +81,21 @@ export async function POST(request: Request) {
       }
       const reply = new Headers(headers);
       reply.append('Set-Cookie', await issueOwnerStepUp(db, env.PROFILE_COOKIE_SECRET, pilot, secure, signInGuard(pilot, signIn)));
+      // Same token, fresh lifetime: an active browser stays signed in without ever reaching the browser's cookie limit.
+      const renewed = renewedDeviceCookie(cookies, secure);
+      if (renewed) reply.append('Set-Cookie', renewed);
       return Response.json({ steppedUp: true, expiresInSeconds: OWNER_STEP_UP_MS / 1000, remembered: true, rememberedUntil: signIn.until },
         { headers: reply });
     }
-    if (await verifyOwnerCode(db, env, pilot, request, body.code) !== 'verified') {
+    // The code is consumed only while the generation it was sent under is current (no sign-out or eligibility change since).
+    const generation = await consumeOwnerCode(db, env, pilot, request, body.code);
+    if (generation === null) {
       console.warn('Speaking owner code rejected');
       await new Promise(resolve => setTimeout(resolve, 300));
       throw new ApiError(403, 'Mã chưa đúng, đã dùng hoặc đã hết hạn. Có thể gửi mã mới.');
     }
     // One verified code enrolls the exact account, profile, notebook and project (kept if already enrolled).
-    const generation = await enrollOwner(db, pilot);
+    if (!await enrollOwner(db, pilot, generation)) throw new OwnerScopeChanged();
     const permit = await issueOwnerStepUp(db, env.PROFILE_COOKIE_SECRET, pilot, secure, enrollmentGuard(pilot, generation));
     const reply = new Headers(headers);
     reply.append('Set-Cookie', permit);

@@ -287,3 +287,76 @@ test('a sign-out or eligibility change that lands mid-request leaves no permit o
   assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM speaking_owner_devices WHERE revoked_at IS NULL').get().n,0);
   assert.equal(laptop.jar.get(OWNER_DEVICE_COOKIE),undefined,'no sign-in cookie was set');
 });
+
+test('a code e-mailed before "Đăng xuất trên mọi máy" or an eligibility change can never enroll or sign in',async t=>{
+  const {db}=setup(t);
+  const mail=mailbox(t);
+  quietLogs(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,11,9)});
+  const phone=await browser(owner,'a');
+  await signIn(phone,mail);
+  const counts=()=>({
+    enrolled:enrollments(db)[0].enrolled_at!==null,
+    signIns:db.sqlite.prepare('SELECT count(*) AS n FROM speaking_owner_devices WHERE revoked_at IS NULL').get().n,
+    permits:db.sqlite.prepare('SELECT count(*) AS n FROM speaking_owner_permits').get().n,
+  });
+
+  // A second browser asks for a code; the owner then signs out everywhere from the phone.
+  const laptop=await browser(owner,'b');
+  t.mock.timers.setTime(Date.now()+61_000);
+  assert.equal((await laptop.post({action:'send'})).status,200);
+  const early=mail.code();
+  assert.equal((await phone.post({action:'sign-out-everywhere'})).status,200);
+  assert.deepEqual(counts(),{enrolled:false,signIns:0,permits:0});
+  const stale=await laptop.post({action:'verify',code:early,remember:true});
+  assert.equal(stale.status,403,'the earlier code is outdated');
+  assert.deepEqual(counts(),{enrolled:false,signIns:0,permits:0},'nothing was re-enrolled');
+  assert.equal(laptop.jar.get(OWNER_DEVICE_COOKIE),undefined);
+
+  // Same with an eligibility change that is later undone: the code sent before it stays dead.
+  t.mock.timers.setTime(Date.now()+61_000);
+  assert.equal((await laptop.post({action:'send'})).status,200);
+  const beforeChange=mail.code();
+  db.sqlite.prepare(`INSERT INTO guardians(guardian_id,learner_id,created_by,created_at) VALUES('${other}',?,'${other}','t')`).run(owner);
+  db.sqlite.prepare('DELETE FROM guardians').run();
+  assert.equal((await laptop.post({action:'verify',code:beforeChange,remember:true})).status,403);
+  assert.deepEqual(counts(),{enrolled:false,signIns:0,permits:0});
+
+  // A code sent after the change enrolls normally, under the new generation.
+  t.mock.timers.setTime(Date.now()+61_000);
+  const generationBefore=enrollments(db)[0].generation;
+  await signIn(laptop,mail);
+  assert.deepEqual(counts(),{enrolled:true,signIns:1,permits:1});
+  assert.equal(enrollments(db)[0].generation,generationBefore);
+});
+
+test('a sign-out landing between code consumption and enrollment leaves no enrollment, permit or sign-in',async t=>{
+  const {db}=setup(t);
+  const mail=mailbox(t);
+  quietLogs(t);
+  const pilot=ownerPilot(runtime.env);
+  const phone=await browser(owner,'a');
+  assert.equal((await phone.post({action:'send'})).status,200);
+  const prepare=db.prepare.bind(db);
+  let armed=true;
+  db.prepare=sql=>{
+    if (armed && sql.includes('UPDATE speaking_owner_enrollments SET enrolled_at')) {
+      armed=false;
+      const statement=prepare(sql);
+      return {bind:(...values)=>{
+        const bound=statement.bind(...values);
+        return {...bound,first:async()=>{await signOutOwnerEverywhere(db,pilot);return bound.first();}};
+      }};
+    }
+    return prepare(sql);
+  };
+  t.after(()=>{db.prepare=prepare;});
+  const reply=await phone.post({action:'verify',code:mail.code(),remember:true});
+  assert.equal(reply.status,409);
+  assert.equal(armed,false,'the race point was reached');
+  assert.equal(enrollments(db)[0].enrolled_at,null);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM speaking_owner_permits').get().n,0);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM speaking_owner_devices WHERE revoked_at IS NULL').get().n,0);
+  assert.equal(phone.jar.get(OWNER_COOKIE),undefined);
+  assert.equal(phone.jar.get(OWNER_DEVICE_COOKIE),undefined);
+});

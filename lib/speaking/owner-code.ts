@@ -2,6 +2,7 @@ import { escapeHtml, sendAuthEmail, type ResendBindings } from '../auth/email.ts
 import { sha256Hex } from '../hash.ts';
 import { householdSessionKey, readCookie, type HouseholdBindings } from '../household.ts';
 import type { OwnerBindings, OwnerPilot } from './owner.ts';
+import { ownerGeneration } from './owner-device.ts';
 
 /**
  * One-time e-mail code for the owner-only Speaking pilot (docs/ops/SPEAKING-OWNER-PILOT.md).
@@ -95,18 +96,21 @@ export async function sendOwnerCode(db: Db, env: OwnerCodeBindings, pilot: Owner
   if (!secret || !recipient?.email || !binding) return { status: 'failed' };
   const code = newOwnerCode();
   const digest = await codeDigest(secret, pilot, binding, code);
+  // The code belongs to the enrollment generation current now; a later sign-out or eligibility change outdates it.
+  const generation = await ownerGeneration(db, pilot, now);
   const stale = now - OWNER_CODE_WINDOW_MS;
   const claimed = await db.prepare(`INSERT INTO speaking_owner_codes
-      (learner_id,account_id,project_id,binding_hash,code_digest,state,attempts,sent_at,expires_at,sends,window_started_at)
-    VALUES(?1,?2,?3,?4,?5,'sending',0,?6,?7,1,?6)
+      (learner_id,account_id,project_id,binding_hash,code_digest,state,attempts,sent_at,expires_at,sends,window_started_at,generation)
+    VALUES(?1,?2,?3,?4,?5,'sending',0,?6,?7,1,?6,?11)
     ON CONFLICT(learner_id) DO UPDATE SET account_id=excluded.account_id,project_id=excluded.project_id,
-      binding_hash=excluded.binding_hash,code_digest=excluded.code_digest,state='sending',attempts=0,
+      binding_hash=excluded.binding_hash,code_digest=excluded.code_digest,state='sending',attempts=0,generation=excluded.generation,
       sent_at=excluded.sent_at,expires_at=excluded.expires_at,
       sends=CASE WHEN window_started_at<=?8 THEN 1 ELSE sends+1 END,
       window_started_at=CASE WHEN window_started_at<=?8 THEN excluded.window_started_at ELSE window_started_at END
     WHERE sent_at<=?9 AND (window_started_at<=?8 OR sends<?10)
     RETURNING learner_id`)
-    .bind(pilot.profile, pilot.account, pilot.project, binding, digest, now, now + OWNER_CODE_MS, stale, now - OWNER_CODE_HOLD_MS, OWNER_CODE_SENDS)
+    .bind(pilot.profile, pilot.account, pilot.project, binding, digest, now, now + OWNER_CODE_MS, stale, now - OWNER_CODE_HOLD_MS, OWNER_CODE_SENDS,
+      generation)
     .first<{ learner_id: string }>();
   if (claimed?.learner_id !== pilot.profile) return { status: 'held' };
   const settle = (state: 'sent' | 'failed') => db.prepare(`UPDATE speaking_owner_codes SET state=?
@@ -131,24 +135,35 @@ export async function sendOwnerCode(db: Db, env: OwnerCodeBindings, pilot: Owner
 }
 
 /**
- * Counts the attempt first, then compares the keyed digest, then consumes the code with a single conditional write.
- * Wrong, expired, used, failed, replaced, other-browser and other-session codes all give the same answer.
+ * Counts the attempt first, then compares the keyed digest, then consumes the code with a single conditional write
+ * that also requires the enrollment generation the code was sent under to be still current. Returns that generation,
+ * or null. Wrong, expired, used, failed, replaced, outdated, other-browser and other-session codes all give null.
  */
-export async function verifyOwnerCode(db: Db, env: OwnerCodeBindings, pilot: OwnerPilot, request: Request, code: string,
-  now = Date.now()): Promise<VerifyOutcome> {
+export async function consumeOwnerCode(db: Db, env: OwnerCodeBindings, pilot: OwnerPilot, request: Request, code: string,
+  now = Date.now()): Promise<number | null> {
   const secret = env.PROFILE_COOKIE_SECRET;
   const binding = await requestBinding(request, env, readCookie(request.headers.get('cookie'), OWNER_CODE_COOKIE));
-  if (!secret || !binding || !/^\d{6}$/.test(code)) return 'rejected';
+  if (!secret || !binding || !/^\d{6}$/.test(code)) return null;
   const counted = await db.prepare(`UPDATE speaking_owner_codes SET attempts=attempts+1
     WHERE learner_id=? AND account_id=? AND project_id=? AND binding_hash=? AND state='sent' AND expires_at>? AND attempts<?
     RETURNING code_digest`).bind(pilot.profile, pilot.account, pilot.project, binding, now, OWNER_CODE_ATTEMPTS)
     .first<{ code_digest: string }>();
   const digest = await codeDigest(secret, pilot, binding, code);
-  if (!counted || !sameHex(counted.code_digest, digest)) return 'rejected';
+  if (!counted || !sameHex(counted.code_digest, digest)) return null;
   const used = await db.prepare(`UPDATE speaking_owner_codes SET state='used'
-    WHERE learner_id=? AND code_digest=? AND binding_hash=? AND state='sent' AND expires_at>? RETURNING learner_id`)
-    .bind(pilot.profile, digest, binding, now).first<{ learner_id: string }>();
-  return used?.learner_id === pilot.profile ? 'verified' : 'rejected';
+    WHERE learner_id=? AND code_digest=? AND binding_hash=? AND state='sent' AND expires_at>?
+      AND generation=(SELECT e.generation FROM speaking_owner_enrollments e WHERE e.learner_id=? AND e.account_id=?
+        AND e.subject_id=? AND e.project_id=?)
+    RETURNING learner_id, generation`)
+    .bind(pilot.profile, digest, binding, now, pilot.profile, pilot.account, pilot.subject, pilot.project)
+    .first<{ learner_id: string; generation: number }>();
+  return used?.learner_id === pilot.profile ? used.generation : null;
+}
+
+/** consumeOwnerCode as a plain outcome. */
+export async function verifyOwnerCode(db: Db, env: OwnerCodeBindings, pilot: OwnerPilot, request: Request, code: string,
+  now = Date.now()): Promise<VerifyOutcome> {
+  return await consumeOwnerCode(db, env, pilot, request, code, now) === null ? 'rejected' : 'verified';
 }
 
 /**

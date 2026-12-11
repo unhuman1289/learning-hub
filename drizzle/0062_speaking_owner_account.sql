@@ -15,6 +15,9 @@ CREATE TABLE speaking_owner_enrollments (
 );
 CREATE INDEX speaking_owner_enrollments_account ON speaking_owner_enrollments(account_id);
 ALTER TABLE speaking_owner_devices ADD COLUMN generation INTEGER;
+-- A code is sent under the generation current at Send and is consumed only while it is still current, so a code
+-- e-mailed before "Đăng xuất trên mọi máy" or an eligibility change can never enroll again. Older codes have none.
+ALTER TABLE speaking_owner_codes ADD COLUMN generation INTEGER;
 
 -- The same events that end remembered browsers (migration 0061) also end the enrollment, so the next sign-in needs a
 -- fresh code under a new generation. Nothing here ever re-enrolls.
