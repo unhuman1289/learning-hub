@@ -25,6 +25,7 @@ export type Job = {
   lease_token_sha256: string | null;
   lease_expires_at: string | null;
   lease_count: number;
+  openai_calls?: number;
   context_hash: string | null;
   context_snapshot: string | null;
   result_hash: string | null;

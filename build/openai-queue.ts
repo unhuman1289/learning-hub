@@ -200,10 +200,10 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const logAudioFailure = (event: string, details: object) => console.warn(JSON.stringify({
         component: 'openai-queue-tts', jobId: id, leaseCount: active.lease_count, event, ...details,
       }));
-      const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, beforeFetch: async () => {
+      const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, priceTable: env.AI_PRICE_TABLE, beforeFetch: async lane => {
         const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1
           ${active.assignment_protocol===1 ? ',assignment_call_serial=openai_calls+1' : ''}
-          WHERE id=? AND openai_calls<${openAiCallLimitSql('ai_jobs')}
+          WHERE id=? AND openai_calls<${lane === 'assess' ? '1' : openAiCallLimitSql('ai_jobs')}
           AND status='leased' AND lease_token_sha256=? AND ?=1
           AND ${job.kind==='plan' ? planSourcesAllowedSql : jobKnowledgeAllowedSql}
           ${openingStillCurrent}

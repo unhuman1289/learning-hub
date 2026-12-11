@@ -332,7 +332,7 @@ export async function applyResult(
     .prepare(
       `UPDATE ai_jobs SET status=${finalStatus},error=${finalError},result_hash=?,outcome=${outcomeSql},usage=?,cost_usd=?,updated_at=?,finished_at=? WHERE id=? AND apply_token=?`,
     )
-    .bind(...(validNoop ? [now.toISOString(),now.toISOString()] : []), hash, ...params, JSON.stringify(usage), estimateCost(usage, priceTable), now.toISOString(), now.toISOString(), id, token);
+    .bind(...(validNoop ? [now.toISOString(),now.toISOString()] : []), hash, ...params, JSON.stringify(usage), estimateCost(usage, priceTable, job.openai_calls ?? 0), now.toISOString(), now.toISOString(), id, token);
   const cleanup = db.prepare('DELETE FROM ai_apply_guards WHERE token LIKE ?').bind(token + ':%');
   let claimed = false;
   try {

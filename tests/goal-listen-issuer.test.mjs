@@ -1,3 +1,4 @@
+import { solReceipt } from './fixtures/sol-receipt.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -223,7 +224,7 @@ async function runWriter(data, mutate, validate, { maxRounds, tamperContext, sav
     fetcher: async (url, init) => {
       assert.equal(url, 'https://api.openai.com/v1/responses');
       calls.engine.push(JSON.parse(init.body));
-      return Response.json({ status: 'completed', usage: { input_tokens: 0, output_tokens: 0 },
+      return Response.json({ ...solReceipt,
         output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(makeReply()) }] }] });
     },
   }) : {

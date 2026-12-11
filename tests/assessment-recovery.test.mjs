@@ -1,3 +1,4 @@
+import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
@@ -685,7 +686,7 @@ test('a canonical job keeps the valid grade through two supersessions and an ove
       contract: 'assess-result/1', contextHash: context.contextHash, summary: 'Bản tóm tắt từ lượt cũ', grades,
       diagnosis: [], masteryProposals: [], errorPatternUpdates: [], reviewProposals: [], recheckDecision: null,
     };
-    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+    return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
   });
   const prepare = db.prepare;
   let observedOldEvidence = false;

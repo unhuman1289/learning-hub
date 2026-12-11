@@ -1,3 +1,4 @@
+import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { fixedGoalListenError, fixedGoalListenResult, fixedGoalListenUnavailable, germanFixedListenFocus, mandarinFixedListenFocus } from '../lib/ai-jobs/fixed-goal-listen.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -429,7 +430,7 @@ for (const variant of ['daily','mixed daily','durable daily','default German dai
         }
         const result = draft(context,entry,refId);
         if (isRequest) result.explorations[0].subjectId = foreign ? 'sub_00000000000000000000' : null;
-        return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+        return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
       });
     const saved = await readJob(db,id);
     assert.ok(calls.length);

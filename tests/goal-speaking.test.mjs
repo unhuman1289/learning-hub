@@ -1,3 +1,4 @@
+import { solReceipt } from './fixtures/sol-receipt.mjs';
 // Scheduled Goal lessons with an optional Speak exercise for the exact owner-pilot book, through the real
 // queue consumer with a closed fake for the provider. Synthetic data; no network, e-mail or provider call.
 import {test} from 'node:test';
@@ -69,8 +70,7 @@ function lessonResult(context,speaking) {
   return result;
 }
 
-const reply=body=>Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(body)}]}],
-  usage:{input_tokens:1,output_tokens:1}});
+const reply=body=>Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(body)}]}]});
 const speakRows=(db,subject=book)=>db.sqlite.prepare("SELECT * FROM language_assignments WHERE subject_id=? AND skill='speak'").all(subject);
 
 async function scheduled(t,db,env,subject,choose) {

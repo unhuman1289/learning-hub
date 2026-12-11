@@ -1,3 +1,4 @@
+import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -603,8 +604,7 @@ test('loss of one prepared audio object requeues the same language job without l
       const schema=JSON.parse(JSON.parse(request.body).input.split('\n')[1]);
       assert.ok(!schema.properties.languagePlan.properties.assignments.items.oneOf.some(branch=>branch.properties.skill.const==='listen'));
       const snapshot=JSON.parse((await readJob(db,id)).context_snapshot);
-      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(snapshot,[reading()]))}]}],
-        usage:{input_tokens:1,output_tokens:1}});
+      return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(snapshot,[reading()]))}]}]});
     });
   assert.equal(calls,1);
   const saved=await readJob(db,id);
@@ -635,8 +635,7 @@ for (const [label, policy, offered] of [
       const lane=context.languagePlan.lanes.find(lane=>lane.skill==='speak');
       assert.equal(lane.reason,offered ? 'eligible' : 'call_unavailable');
       const body=result(context,offered ? [reading(),speaking()] : [reading()]);
-      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(body)}]}],
-        usage:{input_tokens:1,output_tokens:1}});
+      return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(body)}]}]});
     });
   assert.equal(calls,1);
   assert.equal(acks,1);
@@ -663,8 +662,7 @@ test('Queue preflights both audio variants before spending and retries an afford
       if (planCalls===2) assert.match(request.input,/Rút ngắn hội thoại hoặc bỏ bài Nghe/);
       const context=JSON.parse((await readJob(db,job.id)).context_snapshot);
       const body=result(context,planCalls===1 ? [reading(),listening()] : [reading()]);
-      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(body)}]}],
-        usage:{input_tokens:1,output_tokens:1}});
+      return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(body)}]}]});
     });
   assert.equal(acks,1);
   assert.equal(planCalls,2);
@@ -731,8 +729,7 @@ for (const [locale, failure, expectedSpeech, succeeds] of [
       const context=JSON.parse((await readJob(db,id)).context_snapshot);
       assert.equal(context.languagePlan.priority,'read');
       const json=journeyResult(context,[read,listen,write],scenario);
-      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(json)}]}],
-        usage:{input_tokens:1,output_tokens:1}});
+      return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(json)}]}]});
     }
     assert.equal(url,'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
     const rejectTurn=++speechCalls===4;
@@ -825,8 +822,7 @@ test('built-in Queue classifies non-plan envelopes before reading TTS scope',asy
     async (url)=>{
       assert.equal(url,'https://api.openai.com/v1/responses');
       const context=JSON.parse((await readJob(db,job.id)).context_snapshot);
-      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(context,[reading()]))}]}],
-        usage:{input_tokens:1,output_tokens:1}});
+      return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(context,[reading()]))}]}]});
     });
   assert.equal((await readJob(db,job.id)).status,'succeeded');
   assert.equal(reads.length,1);
@@ -873,8 +869,7 @@ test('flagged Queue saves normal and slow multi-turn WAV variants above 1 MiB wi
     if(url.endsWith('/responses')) {
       const context=JSON.parse((await readJob(db,job.id)).context_snapshot);
       assert.deepEqual(context.tts.voices,openAiRealtimeLanguageVoices);
-      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(context,[entry]))}]}],
-        usage:{input_tokens:1,output_tokens:1}});
+      return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(context,[entry]))}]}]});
     }
     assert.equal(url,'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
     turns++;
@@ -1219,7 +1214,7 @@ for (const change of ['notebook scope','active version','owned link']) {
         const context = JSON.parse((await readJob(db,id)).context_snapshot);
         assert.equal(context.languagePlan.protocol,1);
         assert.deepEqual(context.languagePlan.readingSources.map(source=>source.id),['library-source']);
-        return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',
+        return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',
           text:JSON.stringify(result(context,[reading(),listening()]))}]}]});
       });
     assert.equal(injected,true);

@@ -1,3 +1,4 @@
+import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openNotebook } from '../lib/subjects/service.ts';
@@ -632,7 +633,7 @@ test('built-in goal queue accepts text or rejects injected audio without leaving
         const result=openingResult(context,false);
         if (media) result.subjects[0].primaryLesson.items[0].audio={lang:'de-DE',rate:0.8,maxPlays:2,transcript:'after_answer',
           lines:[{speaker:'a',text:'Fiktive Audioeinschleusung.'}]};
-        return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+        return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
       });
     const saved=await readJob(db,id);
     assert.deepEqual(fetches,['/v1/responses']);

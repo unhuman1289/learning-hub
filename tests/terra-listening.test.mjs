@@ -76,14 +76,16 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry } = {}) {
     if (url === 'https://api.openai.com/v1/responses') {
       assert.equal(body.store, false);
       const context = JSON.parse(body.input.split('<context>\n')[1].split('\n</context>')[0]);
-      if (body.model === 'gpt-6-luna') {
+      assert.equal(body.model, 'gpt-6.2-sol');
+      assert.equal(body.reasoning.effort, 'medium');
+      if (body.text.format.type === 'json_schema') {
         assessCalls++;
         assert.equal(context.attempts.length, 6);
         const heard = context.attempts.filter(item => item.transcript);
         assert.deepEqual(heard.map(item => item.input), ['short', 'long']);
         assert.deepEqual(heard.map(item => item.transcript), lesson.items.slice(0, 2).map(item => item.audio.lines));
         assert(context.attempts.every(item => item.rubric.length === 2 && item.solution && !item.autoGrade && !item.key));
-        return Response.json({ status: 'completed', model: body.model, usage: { input_tokens: 100, output_tokens: 100 },
+        return Response.json({ status: 'completed', model: body.model, usage: { input_tokens: 100, output_tokens: 100, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 } },
           output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
             contract: 'assess-result/1', summary: 'Đã đối chiếu lời thoại và bài làm.',
             grades: context.attempts.map(item => ({
@@ -96,7 +98,7 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry } = {}) {
         });
       }
       terraCalls++;
-      assert.equal(body.model, 'gpt-6.1-terra');
+      assert.equal(body.text.format.type, 'json_object');
       assert.match(body.instructions, /gradingMode: whole-lesson/);
       const schema = JSON.parse(body.input.split('optional fields:\n')[1].split('\nDữ liệu')[0]);
       const lessonSchema = schema.properties.explorations.items.properties.lesson;
@@ -127,7 +129,7 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry } = {}) {
       Object.assign(result.explorations[0], { subjectId: subject.id, requestId: request.id });
       mutate?.(result.explorations[0].lesson);
       return Response.json({
-        status: 'completed', model: body.model, usage: { input_tokens: 100, output_tokens: 100 },
+        status: 'completed', model: body.model, usage: { input_tokens: 100, output_tokens: 100, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 } },
         output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }],
       });
     }

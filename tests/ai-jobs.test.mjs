@@ -1,3 +1,4 @@
+import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { gradingQuality } from '../lib/quality.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -1805,7 +1806,7 @@ test('classified setup recovers missing dispatch, makes one provider call and ke
     assert.match(prompt, /notebookSetup/);
     const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
     const result = notebookOpeningResult(context, {purpose:'language',targetLanguage:'malformed_locale'}, 'zh-hsk');
-    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+    return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
   });
   const env = { DB:db,OPENAI_ENABLED:'false',OPENAI_API_KEY:'synthetic-fixture' };
   await run(env);
@@ -1886,7 +1887,7 @@ test('classified GDPT survives reply loss and honours two written formats from t
       const result = notebookOpeningResult(context,{purpose:'knowledge',targetLanguage:null},'vn-gdpt-2018-toan');
       result.subjects[0].notebookSetup.framework.levelFrom = 'Lớp 7';
       completeWrittenOpening(result, true);
-      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+      return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
     });
   const saved = await readJob(db, job.id);
   assert.deepEqual(offeredKinds.sort(), ['long','short']);
@@ -1920,7 +1921,7 @@ test('classified language opening applies the same one-format policy in schema a
       const context = JSON.parse((await readJob(db, job.id)).context_snapshot);
       const result = notebookOpeningResult(context,{purpose:'language',targetLanguage:'de-DE'},'de-cefr');
       completeWrittenOpening(result, false);
-      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+      return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
     });
   const saved = await readJob(db, job.id);
   assert.deepEqual(kinds,['short']);
@@ -1966,7 +1967,7 @@ test('classified reservation rejects expired jobs, expired leases and inactive l
         assert.equal(context.subjects[0].opening.title,'Nghe thử tiếng Đức');
         const result = notebookOpeningResult(context,{purpose:'language',targetLanguage:'de-DE'},'de-cefr');
         completeWrittenOpening(result,false);
-        return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+        return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
       });
     await run();
     await maintainJobs(db,new Date());
@@ -2297,11 +2298,12 @@ test('Queue sends a child photo as private image data and stops for deleted phot
       const context=JSON.parse(captured.input[0].content[0].text.split('\n')[2]);
       const a=context.attempts[0];
       const result={contract:'assess-result/1',contextHash:context.contextHash,summary:'Chấm bài thử',grades:[{attemptId:a.attemptId,result:'incorrect',score:0,rubricScores:a.rubric.map(r=>({criterion:r.criterion,points:0,max:r.points})),feedback:'Xem lại cách chia động từ.',correction:'',errors:[{skillId:a.skills[0],label:'Lỗi thử',category:'application',evidence:'Paul mögen'}],checkItem:null}],diagnosis:[],masteryProposals:[],errorPatternUpdates:[],reviewProposals:[],recheckDecision:null,usage:{model:'fake',inputTokens:0,outputTokens:0,ms:0}};
-      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+      return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
     });
     if (captured) {
       const body=captured, content=body.input[0].content;
-      assert.equal(body.model,'gpt-6-luna');
+      assert.equal(body.model,'gpt-6.2-sol');
+      assert.equal(body.reasoning.effort,'medium');
       assert.equal(content[1].image_url,'data:image/png;base64,AQIDBA==');
       assert(!JSON.stringify(body).includes(learner));
       assert(!JSON.stringify(body).includes('Test adult'));
@@ -2310,11 +2312,12 @@ test('Queue sends a child photo as private image data and stops for deleted phot
       assert.match(content[0].text,/Người học/);
     }
     assert.equal(acks,1);
-    assert.equal(calls,mode==='child'?1:mode==='limit'?2:0);
-    if(mode==='limit') assert.equal(db.sqlite.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').get(job.id).openai_calls,2);
+    assert.equal(calls,mode==='child' || mode==='limit' ? 1 : 0);
+    if(mode==='limit') assert.equal(db.sqlite.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').get(job.id).openai_calls,1);
     const saved=await readJob(db,job.id);
     if(mode==='child') {
       assert.equal(saved.status,'succeeded',saved.error);
+      assert.equal(saved.cost_usd, 70 / 1e6);
       db.sqlite.prepare("INSERT INTO guardians VALUES('guardian',?,'admin','2026-11-18')").run(learner);
       const {canAccessLearner}=await import('../lib/access.ts');
       assert.equal(await canAccessLearner(db,{id:'guardian'},learner,'read_work'),true);
@@ -2342,7 +2345,7 @@ test('Queue grades short off-topic answers and blank attempts without fabricated
    const result={contract:'assess-result/1',contextHash:ctx.contextHash,summary:'',grades:[{attemptId:a.attemptId,result:blank?'ungradable':'incorrect',score:0,
     rubricScores:blank?[]:a.rubric.map(r=>({criterion:r.criterion,points:0,max:r.points})),feedback:'Hãy trả lời theo yêu cầu.',correction:'',errors:[],checkItem:null}],
     diagnosis:[],masteryProposals:[],errorPatternUpdates:[],reviewProposals:[],recheckDecision:null};
-   return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+   return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
   });
   const saved=await readJob(db,job.id);assert.equal(saved.status,'succeeded',saved.error);assert.equal(calls,1);
   const grade=db.sqlite.prepare('SELECT result,score,errors FROM grades WHERE job_id=?').get(job.id);
@@ -2350,7 +2353,7 @@ test('Queue grades short off-topic answers and blank attempts without fabricated
  }
 });
 
-test('Queue retains safe validation diagnostic after two invalid assessment responses', async t => {
+test('Queue retains safe validation diagnostic after one invalid assessment response without rebilling on redelivery', async t => {
  const {consumeOpenAi}=await import('../build/openai-queue.ts');
  const {db,lesson}=await assigned();t.after(()=>db.sqlite.close());
  await saveDraft(db,learner,lesson,{revision:0,answers:{i3:{answer:'ok lah'}}},now);
@@ -2360,9 +2363,11 @@ test('Queue retains safe validation diagnostic after two invalid assessment resp
  await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>assert.fail('unexpected retry')}]},env,()=> 'prompt',async(_url,request)=>{
   calls++;const body=JSON.parse(request.body),ctx=JSON.parse((typeof body.input==='string'?body.input:body.input[0].content[0].text).split('\n')[2]),a=ctx.attempts[0];
   const result={contract:'assess-result/1',summary:'',grades:[{attemptId:a.attemptId,result:'incorrect',score:0,rubricScores:'invalid',feedback:'private response',correction:'',errors:[],checkItem:null}],diagnosis:[],masteryProposals:[],errorPatternUpdates:[],reviewProposals:[],recheckDecision:null};
-  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+  return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
  });
- const saved=await readJob(db,job.id);assert.equal(saved.status,'failed');assert.equal(calls,2);
+ await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>assert.fail()}]},env,()=> 'prompt',async()=>assert.fail('duplicate paid call'));
+ const saved=await readJob(db,job.id);assert.equal(saved.status,'failed');assert.equal(calls,1);
+ assert.equal(saved.openai_calls,1);
  assert.match(saved.error,/^contract_error:invalid_type \/grades\/0\/rubricScores$/);assert.doesNotMatch(saved.error,/private response|ok lah/);
 });
 
@@ -2383,11 +2388,11 @@ test('Queue matches normalized rubric names on first validation and saves origin
     if(kind==='duplicate')scores[1].criterion=scores[0].criterion;
     if(kind==='missing')scores.pop();if(kind==='wrong_max')scores[0].max+=1;
     const result={contract:'assess-result/1',summary:'',grades:[{attemptId:a.attemptId,result:'incorrect',score:0,rubricScores:scores,feedback:'Hãy trả lời theo yêu cầu.',correction:'',errors:[],checkItem:null}],diagnosis:[],masteryProposals:[],errorPatternUpdates:[],reviewProposals:[],recheckDecision:null};
-    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+    return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
    });
   } finally {console.info=original;}
   const saved=await readJob(db,job.id), valid=['normalized','wrong_max'].includes(kind);
-  assert.equal(saved.status,valid?'succeeded':'failed',saved.error);assert.equal(calls,valid?1:2);
+  assert.equal(saved.status,valid?'succeeded':'failed',saved.error);assert.equal(calls,1);
   assert.ok(logs.some(line=>line.includes('assess_first_validation') && line.includes(`"passed":${valid}`)));
   if(valid){const grade=db.sqlite.prepare('SELECT rubric_scores FROM grades WHERE job_id=?').get(job.id);
    const item=JSON.parse(db.sqlite.prepare("SELECT payload FROM lesson_items WHERE lesson_id=? AND item_id='i3'").get(lesson).payload);
@@ -2465,7 +2470,7 @@ test('Queue saves score and result derived from rubric even when model disagrees
  await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>assert.fail()}]},env,()=> 'prompt',async(_url,request)=>{
   calls++;const body=JSON.parse(request.body),ctx=JSON.parse((typeof body.input==='string'?body.input:body.input[0].content[0].text).split('\n')[2]),a=ctx.attempts[0];
   const result={contract:'assess-result/1',summary:'',grades:[{attemptId:a.attemptId,result:'correct',score:1,rubricScores:a.rubric.map(r=>({criterion:r.criterion,points:0,max:r.points})),feedback:'Hãy thử lại.',correction:'',errors:[],checkItem:null}],diagnosis:[],masteryProposals:[],errorPatternUpdates:[],reviewProposals:[],recheckDecision:null};
-  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+  return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
  });
  const saved=await readJob(db,job.id);assert.equal(saved.status,'succeeded',saved.error);assert.equal(calls,1);
  const grade=db.sqlite.prepare('SELECT result,score FROM grades WHERE job_id=?').get(job.id);assert.equal(grade.result,'incorrect');assert.equal(grade.score,0);
@@ -2765,7 +2770,7 @@ test('Queue cleans auxiliary assess fields before validation and saves rubric-de
  try {await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>assert.fail()}]},env,()=> 'prompt',async(_url,request)=>{
   calls++;const body=JSON.parse(request.body),ctx=JSON.parse((typeof body.input==='string'?body.input:body.input[0].content[0].text).split('\n')[2]),a=ctx.attempts[0];
   const result={contract:'assess-result/1',summary:'',grades:[{attemptId:a.attemptId,result:'correct',score:1,rubricScores:a.rubric.map(r=>({criterion:r.criterion,points:0,max:0})),feedback:'Thử lại.',correction:'',errors:[],checkItem:{id:'wrong id'}}],diagnosis:[{attemptId:a.attemptId,errors:[]}],masteryProposals:[],errorPatternUpdates:[],reviewProposals:[],recheckDecision:null};
-  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+  return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
  });}finally{console.info=old;}
  const saved=await readJob(db,job.id);assert.equal(saved.status,'succeeded',saved.error);assert.equal(calls,1);
  const grade=db.sqlite.prepare('SELECT result,score,rubric_scores FROM grades WHERE job_id=?').get(job.id);assert.equal(grade.result,'incorrect');assert.equal(grade.score,0);
@@ -2783,7 +2788,7 @@ test('Queue drops only unsupported mastery proposals and saves the valid proposa
  try {await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>{},retry:()=>assert.fail()}]},env,()=> 'prompt',async(_url,request)=>{
   calls++;const body=JSON.parse(request.body),ctx=JSON.parse((typeof body.input==='string'?body.input:body.input[0].content[0].text).split('\n')[2]),a=ctx.attempts[0];
   const result={contract:'assess-result/1',summary:'',grades:[{attemptId:a.attemptId,result:'incorrect',score:0,rubricScores:a.rubric.map(r=>({criterion:r.criterion,points:0,max:r.points})),feedback:'Hãy thử lại.',correction:'',errors:[],checkItem:null}],diagnosis:[],masteryProposals:[{skillId:a.skills[0],status:'needs_review',reason:'valid proposal',evidenceAttemptIds:[a.attemptId]},{skillId:a.skills[0],status:'needs_review',reason:'private invalid',evidenceAttemptIds:['att_missing']}],errorPatternUpdates:[],reviewProposals:[],recheckDecision:null};
-  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+  return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
  });}finally{console.info=original;}
  const saved=await readJob(db,job.id);assert.equal(saved.status,'succeeded',saved.error);assert.equal(calls,1);
  assert.ok(logs.some(x=>x.includes('assess_cleanup')&&x.includes('mastery_proposal')));assert.ok(logs.every(x=>!x.includes('private invalid')));
@@ -2913,7 +2918,7 @@ test('W7b queue logs useful 422 and contract messages without lesson or answer t
       result.summary = 'Unpublished draft title';
       result.subjects[0].subjectId = secret;
       if (calls++ === 0) result[secret] = secret;
-      return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }] });
+      return Response.json({ ...solReceipt, output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }] });
     });
   assert.equal(calls, 2);
   assert.equal((await readJob(db, queued.id)).status, 'failed');
@@ -2958,7 +2963,7 @@ for (const changeAt of ['revision before OpenAI', 'slot before OpenAI', 'revisio
           title: 'Bước luyện thử ' + index, objective: 'Viết câu', situation: 'Công việc',
           skills: [context.subjects[0].skills[0].skillId], band: 2, kind: 'new',
         }));
-        return Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }] });
+        return Response.json({ ...solReceipt, output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }] });
       });
     const stale = await readJob(db, job.id);
     assert.ok(changed, JSON.stringify(logs));

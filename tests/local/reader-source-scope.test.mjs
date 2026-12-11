@@ -1,3 +1,4 @@
+import { solReceipt } from '../fixtures/sol-receipt.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -145,7 +146,7 @@ for (const moment of ['valid','before model','before grade commit']) test(`built
     const frozen=JSON.parse((await readJob(db,job.id)).context_snapshot);
     assert.equal(frozen.knowledge,undefined);
     assert.doesNotMatch(request.body,/NOTE_GLOBAL|NOTE_SCOPED/);
-    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(frozen))}]}]});
+    return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result(frozen))}]}]});
   });
   assert.equal(injected,moment!=='valid');
   assert.equal(calls,1);
@@ -324,7 +325,7 @@ for (const withdraw of [false,true]) test(`built-in plan reserves and dispatches
       const context=JSON.parse((await readJob(db,job.id)).context_snapshot);
       assert.deepEqual(context.knowledge.notes.map(note=>note.sourceId),['roadmap-only']);
       assert.match(request.body,readingMetadata);
-      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(readingResult(context))}]}]});
+      return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(readingResult(context))}]}]});
     });
   assert.equal(injected,withdraw);
   assert.equal(calls,withdraw?0:1);

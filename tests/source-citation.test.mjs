@@ -1,3 +1,4 @@
+import { solReceipt } from './fixtures/sol-receipt.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -323,7 +324,7 @@ function sourceTransport(db, delivered, verify, choose = (_, notes) => notes.map
     delivered.push(prompt.subjects[0].subjectId);
     const notes = prompt.knowledge?.notes ?? [];
     const selected = [...new Set(choose(frozen,notes).filter(Boolean))];
-    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',
+    return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',
       text:JSON.stringify(dailyWriterResult(frozen,selected))}]}]});
   };
 }

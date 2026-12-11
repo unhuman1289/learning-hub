@@ -27,6 +27,7 @@ Mỗi lần lập kế hoạch, planner trả lời năm câu hỏi, luôn dựa
 **Nguyên tắc kế thừa từ Project Eck:**
 
 - Chính xác hơn tốc độ. Không đoán phần không rõ.
+- Đối chiếu nguồn bổ trợ với phạm vi và nguồn đã mở của sổ. Khi nguồn mâu thuẫn chưa thể phân giải, bỏ chi tiết tranh chấp và ghi câu hỏi vào khoảng trống kiến thức.
 - Chỉ dùng kiến thức đã học, trừ khi chủ đích giới thiệu kiến thức mới.
 - Tiến lên khi đã đủ bằng chứng, không phải khi đã làm đủ số bài.
 - Một lỗi lặp lại cần cách dạy khác, không cần thêm câu giống nhau.

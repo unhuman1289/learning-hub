@@ -12,7 +12,7 @@ export async function consumeCalibration(db: D1Database, env: Cloudflare.Env, id
   const token = await claimCalibration(db, id);
   if (!token) return 'not-claimed';
   try {
-    const engine = openAiEngine({apiKey: env.OPENAI_API_KEY, kind: 'assess', purpose: 'submission', fetcher,
+    const engine = openAiEngine({apiKey: env.OPENAI_API_KEY, kind: 'assess', purpose: 'submission', fetcher, priceTable:env.AI_PRICE_TABLE,
       beforeFetch: () => reserveCalibrationCall(db, id, token)});
     const metrics = await runCalibration(fixture, id, engine, prompt);
     const now = new Date(), stamp = now.toISOString(), day = berlinDay(now);

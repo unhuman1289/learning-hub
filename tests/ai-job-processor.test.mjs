@@ -1,3 +1,4 @@
+import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { openAiEngine } from '../lib/ai/openai.mjs';
 import { uploadPlanAudio } from '../lib/ai/upload-plan-audio.mjs';
 import { audioVariant } from '../lib/audio/hash.mjs';
@@ -701,7 +702,7 @@ for (const retry of ['timing', 'duplicate dry-run rejection']) test('OpenAI dail
     if (calls === 2) assert.match(request.input, retry === 'timing' ? /tổng số phút/ : /duplicate_item/);
     const draft = retry === 'timing' && calls === 1 ? mismatched : result;
     return Response.json({
-      status: 'completed', usage: { input_tokens: 0, output_tokens: 0 },
+      ...solReceipt,
       output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(draft) }] }],
     });
   } });

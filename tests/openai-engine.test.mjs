@@ -9,15 +9,18 @@ const input = {
 };
 
 test('OpenAI uses Responses, a strict schema, and the intended model for each job', async () => {
-  for (const [kind, purpose, model] of [
-    ['assess', 'submission', 'gpt-6-luna'],
-    ['assess', 'recheck', 'gpt-6.1-terra'],
-    ['plan', 'daily', 'gpt-6.1-terra'],
+  for (const [kind, purpose, model, effort, diagnosisOnly = false] of [
+    ['assess', 'submission', 'gpt-6.2-sol', 'medium'],
+    ['assess', 'submission', 'gpt-6-luna', 'none', true],
+    ['assess', 'recheck', 'gpt-6.1-terra', 'low'],
+    ...['initial', 'daily', 'request'].map(purpose => ['plan', purpose, 'gpt-6.2-sol', 'medium']),
   ]) {
     const engine = openAiEngine({ apiKey: 'test-key', kind, purpose, fetcher: async (url, request) => {
       assert.equal(url, 'https://api.openai.com/v1/responses');
       const body = JSON.parse(request.body);
       assert.equal(body.model, model);
+      assert.deepEqual(body.reasoning, { effort });
+      assert.equal(body.service_tier, 'default');
       assert.equal(body.store, false);
       if (kind === 'plan') {
         assert.equal(body.text.format.type, 'json_object');
@@ -29,15 +32,15 @@ test('OpenAI uses Responses, a strict schema, and the intended model for each jo
       }
       assert.equal(request.redirect, 'manual');
       return Response.json({
-        status: 'completed',
+        status: 'completed', model,
         output: [
           { type: 'reasoning' },
           { type: 'message', content: [{ type: 'output_text', text: '{"score":1,"comment":null}' }] },
         ],
-        usage: { input_tokens: 31, output_tokens: 20, input_tokens_details: { cached_tokens: 12 } },
+        usage: { input_tokens: 31, output_tokens: 20, input_tokens_details: { cached_tokens: 12, cache_write_tokens: 2 } },
       });
     } });
-    const result = await engine.run(input);
+    const result = await engine.run({ ...input, diagnosisOnly });
     assert.deepEqual(result.json, { score: 1 });
     assert.equal(result.usage.inputTokens, 31);
     assert.equal(result.usage.outputTokens, 20);
@@ -125,7 +128,7 @@ test('Queue serves child profiles and sensitive text notebooks (decision 11.3), 
 });
 
 test('incomplete response preserves its safe status and token-limit reason',async()=>{
- const engine=openAiEngine({apiKey:'fake',kind:'assess',purpose:'submission',fetcher:async()=>Response.json({status:'incomplete',incomplete_details:{reason:'max_output_tokens'},usage:{input_tokens:12,output_tokens:6000}})});
+ const engine=openAiEngine({apiKey:'fake',kind:'assess',purpose:'submission',fetcher:async()=>Response.json({model:'gpt-6.2-sol',status:'incomplete',incomplete_details:{reason:'max_output_tokens'},usage:{input_tokens:12,output_tokens:6000,input_tokens_details:{cached_tokens:0,cache_write_tokens:0}}})});
  await assert.rejects(engine.run(input),error=>error.invalidCode==='response_status_incomplete_max_output_tokens' && error.usage.outputTokens===6000);
 });
 
@@ -134,4 +137,29 @@ test('cached input is optional and is priced as part of input, not in addition',
   const prices = JSON.stringify({ demo: { input: 2, output: 4, cacheRead: 0.5 } });
   assert.equal(estimateCost({ model: 'demo', inputTokens: 100, outputTokens: 10, cachedInputTokens: 40 }, prices), 0.00018);
   assert.equal(estimateCost({ model: 'demo', inputTokens: 100, outputTokens: 10 }, prices), 0.00024);
+});
+
+test('Sol refuses unpriced configuration before reservation and requires a matching metered receipt', async () => {
+  const { solReceipt } = await import('./fixtures/sol-receipt.mjs');
+  for (const priceTable of ['{}', 'null', 'invalid', '{"gpt-6.2-sol":{"input":2,"output":10}}']) {
+    const engine = openAiEngine({ apiKey: 'fixture', kind: 'assess', priceTable,
+      beforeFetch: () => assert.fail('Unexpected reservation'), fetcher: () => assert.fail('Unexpected request') });
+    await assert.rejects(engine.run(input), /price table/);
+  }
+  for (const change of [{ model: 'gpt-6-luna' }, { model: undefined }, { service_tier: 'priority' },
+    { usage: undefined }, { usage: { input_tokens: 10, output_tokens: 4 } },
+    { usage: { ...solReceipt.usage, input_tokens_details: { cached_tokens: 9, cache_write_tokens: 2 } } },
+    { usage: { ...solReceipt.usage, output_tokens: 0 } }]) {
+    const engine = openAiEngine({ apiKey: 'fixture', kind: 'assess', fetcher: async () => Response.json({ ...solReceipt, ...change }) });
+    await assert.rejects(engine.run(input), /not confirmed/);
+  }
+});
+
+test('Sol estimates one metered Standard response with cache reads, writes and long-context pricing', async () => {
+  const { estimateCost } = await import('../lib/ai-jobs/cost.ts');
+  const usage = { model: 'gpt-6.2-sol', inputTokens: 100, cachedInputTokens: 30, cacheWriteTokens: 20, outputTokens: 10 };
+  assert.equal(estimateCost(usage, undefined, 1), 253 / 1e6);
+  assert.equal(estimateCost({ ...usage, inputTokens: 272001 }, undefined, 1), ((271951 * 2 + 3 + 50) * 2 + 150) / 1e6);
+  assert.equal(estimateCost(usage, undefined, 2), null);
+  assert.equal(estimateCost({ ...usage, cacheWriteTokens: undefined }, undefined, 1), null);
 });
