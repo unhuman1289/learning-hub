@@ -66,6 +66,9 @@ export const studyTime = sqliteTable('study_time', {
  userId:text('user_id').notNull(),day:text('day').notNull(),track:text('track').notNull(),
  seconds:integer('seconds').notNull().default(0),updated:text('updated').notNull(),
 },table=>[primaryKey({columns:[table.userId,table.day,table.track]})]);
+export const studyBatches = sqliteTable('study_batches', {
+ userId:text('user_id').notNull(),batchId:text('batch_id').notNull(),
+},table=>[primaryKey({columns:[table.userId,table.batchId]})]);
 export const learnerSettings = sqliteTable('learner_settings', {
  userId:text('user_id').primaryKey(),dailyTargetMinutes:integer('daily_target_minutes').notNull().default(60),updated:text('updated').notNull(),
  role:text('role').notNull().default('adult'),displayName:text('display_name'),explainLanguage:text('explain_language').notNull().default('vi'),
