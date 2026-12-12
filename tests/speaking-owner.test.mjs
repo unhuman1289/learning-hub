@@ -141,10 +141,10 @@ test('with the household path off only the owner has access, and the household p
   assert.equal(await canStartSpeaking(db,pilotEnv,owner,'2026-12-10'),true);
   assert.deepEqual(await speakingAccess(db,householdEnv,other),{quota:{owner:2,total:4},owner:false});
   assert.equal(await ownerCallState(db,householdEnv,owner,null),null,'household path needs no owner step-up');
-  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,null),{steppedUp:false,signedIn:false,consent:true,ready:false});
+  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,null),{steppedUp:false,signedIn:false,consent:true,ready:false,audioFeedback:false});
   assert.equal(await ownerCallState(db,pilotEnv,other,null),null);
   const stepUp=cookieHeader(await issueOwnerStepUp(db,secret,ownerPilot(pilotEnv),true,anyScope));
-  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,stepUp),{steppedUp:true,signedIn:false,consent:true,ready:true});
+  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,stepUp),{steppedUp:true,signedIn:false,consent:true,ready:true,audioFeedback:false});
 });
 
 test('owner admission needs step-up and the consent persisted in Settings; everyone else is refused before any call row',async t=>{

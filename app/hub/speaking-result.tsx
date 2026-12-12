@@ -44,8 +44,10 @@ function coverageNote(coverage:Transcript["coverage"]) {
  * The result of one call: the transcript-based check and the microphone-based delivery measures are kept apart and
  * each says where it comes from. Missing evidence is said as such, never filled with a score.
  */
-export function SpeakingResultView({result,transcript,actions}:{
+export function SpeakingResultView({result,transcript,actions,audio}:{
   result:SpeakingResult;transcript:Transcript|null;actions:ReactNode;
+  /** Owner pilot only: the trial pronunciation feedback, kept apart from both parts above. */
+  audio?:ReactNode;
 }) {
   const content=result.feedback.split("\n").filter(Boolean).map(line=>{
     const at=line.indexOf(" · ");
@@ -68,6 +70,7 @@ export function SpeakingResultView({result,transcript,actions}:{
         : <dl>{deliveryRows(delivery).map(([term,value])=><div key={term}><dt>{term}</dt><dd>{value}</dd></div>)}</dl>}
       <p className="lh-speaking-source"><b>Độ dễ hiểu và độ chính xác phát âm.</b> Chưa đo được mức người nghe hiểu lời bạn hay từng âm bạn phát ra.</p>
     </div>
+    {audio}
     {transcript && (transcript.lines.length
       ? <details className="lh-speaking-transcript">
         <summary>Bản chép lời (không lưu)</summary>

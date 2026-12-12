@@ -32,6 +32,8 @@ declare namespace Cloudflare {
     SPEAKING_OWNER_OPENAI_PROJECT?: string;
     SPEAKING_OWNER_RETENTION?: string;
     SPEAKING_OWNER_PER_DAY?: string;
+    /** Trial post-call pronunciation feedback (docs/ops/SPEAKING-AUDIO-FEEDBACK.md): on only when it equals SPEAKING_OWNER_PROFILE_ID. */
+    SPEAKING_AUDIO_FEEDBACK?: string;
     OPENAI_SPEECH_MAX_PER_JOB?: string;
     OPENAI_REALTIME_TTS_SUBJECT_IDS?: string;
     HOUSEHOLD_LIMITER?: RateLimit;

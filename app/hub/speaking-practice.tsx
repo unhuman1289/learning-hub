@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SpeakingCallScreen, type CallBrief } from "./speaking-call-screen";
 import { SpeakingResultView } from "./speaking-result";
+import { SpeakingAudioFeedback } from "./speaking-audio-feedback";
 import { buttonClass } from "./ui";
 import { apiJson } from "./api";
 import { useSpeakingCall } from "./use-speaking-call";
@@ -11,7 +12,7 @@ import "./speaking-practice.css";
 
 const questionOptions=[["thu-5-1030","Thứ Năm, 10:30"],["thu-5-1130","Thứ Năm, 11:30"],["thu-6-1030","Thứ Sáu, 10:30"]] as const;
 type PreviousCall={pending:boolean;uncertain?:boolean;canClose?:boolean;today?:SpeakingDay};
-export type OwnerSetup={steppedUp:boolean;signedIn?:boolean;consent?:boolean;ready?:boolean};
+export type OwnerSetup={steppedUp:boolean;signedIn?:boolean;consent?:boolean;ready?:boolean;audioFeedback?:boolean};
 export type LatestCall={id:string;phase:string;saved:boolean};
 const previousEndpoint="/api/speaking/calls/pending";
 const previousErrorText="Chưa kiểm tra được phiên cũ.";
@@ -152,7 +153,9 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
     </form> : call.error ? <button type="button" className={buttonClass("secondary","lh-cta")} disabled={call.saving}
         onClick={()=>void call.save(null)}>Thử lại</button>
       : <p role="status">Đang chấm kết quả…</p>)}
-    {call.phase==="result" && call.result && <SpeakingResultView result={call.result} transcript={call.transcript} actions={<>
+    {call.phase==="result" && call.result && <SpeakingResultView result={call.result} transcript={call.transcript}
+      audio={<SpeakingAudioFeedback clipMs={call.clipMs} state={call.audioFeedback} onSend={()=>void call.sendAudioFeedback()} onDiscard={call.discardClip} />}
+      actions={<>
       {assignmentId && completable && call.result.level!=="insufficient" && !completedNow &&
         <button type="button" disabled={call.saving} className={buttonClass("primary","lh-cta")} onClick={()=>void call.complete()}>Xong bài</button>}
       {completedNow && <p role="status">Đã hoàn thành bài Nói.</p>}

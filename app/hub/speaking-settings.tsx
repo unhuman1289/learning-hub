@@ -7,6 +7,7 @@ import { SpeakingDeclarationSettings } from "./speaking-declaration-settings";
 import { lockOwnerStepUp, OwnerStepUp, readOwnerState, signOutOwnerEverywhere, type OwnerState } from "./speaking-owner-step-up";
 import { SPEAKING_SETUP_CHANGED } from "../../lib/speaking/contracts";
 import { OWNER_CONSENT_NOTICE, OWNER_CONSENT_VERSION, ownerConsentHash } from "../../lib/speaking/owner-consent-notice";
+import { AUDIO_FEEDBACK_NOTICE, AUDIO_FEEDBACK_VERSION, audioFeedbackHash } from "../../lib/speaking/audio-feedback-notice";
 
 const stepUpUrl="/api/speaking/owner";
 const dayFormat=new Intl.DateTimeFormat("vi-VN",{timeZone:"Europe/Berlin",day:"2-digit",month:"2-digit",year:"numeric"});
@@ -40,8 +41,9 @@ export function SpeakingSettings({ownProfile,ownName,focus=false}:{ownProfile:st
 }
 
 function OwnerSpeakingSettings({state,ownName,reload,focus}:{state:OwnerState;ownName:string;reload:()=>void;focus:boolean}) {
-  const [busy,setBusy]=useState<"lock"|"everywhere"|"on"|"off"|null>(null);
+  const [busy,setBusy]=useState<"lock"|"everywhere"|"on"|"off"|"audio-on"|"audio-off"|null>(null);
   const [agreed,setAgreed]=useState(false);
+  const [audioAgreed,setAudioAgreed]=useState(false);
   const [error,setError]=useState("");
   const [message,setMessage]=useState("");
   const heading=useRef<HTMLHeadingElement>(null);
@@ -63,6 +65,7 @@ function OwnerSpeakingSettings({state,ownName,reload,focus}:{state:OwnerState;ow
       await work();
       setMessage(done);
       setAgreed(false);
+      setAudioAgreed(false);
       reload();
     } catch (cause) {
       setError((cause as Error).message || "Chưa lưu được. Hãy thử lại.");
@@ -75,6 +78,14 @@ function OwnerSpeakingSettings({state,ownName,reload,focus}:{state:OwnerState;ow
   },"Đã bật Bài Nói.");
   const switchOff=()=>run("off",()=>apiJson(stepUpUrl,{method:"POST",json:{action:"withdraw-consent"}}),
     "Đã tắt Bài Nói. Cuộc gọi đang mở (nếu có) đã được yêu cầu kết thúc.");
+  const audioOn=()=>run("audio-on",async()=>{
+    if (!state.steppedUp) await apiJson(stepUpUrl,{method:"POST",json:{action:"resume"}});
+    await apiJson(stepUpUrl,{method:"POST",json:{action:"audio-consent",version:AUDIO_FEEDBACK_VERSION,hash:await audioFeedbackHash()}});
+  },"Đã bật nhận xét phát âm (thử nghiệm).");
+  const audioOff=()=>run("audio-off",()=>apiJson(stepUpUrl,{method:"POST",json:{action:"withdraw-audio-consent"}}),
+    "Đã tắt nhận xét phát âm. Đoạn ghi đang giữ trên trang (nếu có) đã được xoá.");
+  const audio=state.audioFeedback;
+  const audioNotice=<ul className="lh-speaking-notice">{AUDIO_FEEDBACK_NOTICE.map(line=><li key={line}>{line}</li>)}</ul>;
   const status=granted ? signedIn ? "Đang bật." : "Đã đồng ý, nhưng trình duyệt này chưa đăng nhập." : "Đang tắt.";
   const notice=<ul className="lh-speaking-notice">{OWNER_CONSENT_NOTICE.map(line=><li key={line}>{line}</li>)}</ul>;
   return <section aria-labelledby="speaking-settings-heading" className="lh-speaking-settings mt-5 grid gap-3 border-t border-line pt-4 text-ink">
@@ -112,6 +123,24 @@ function OwnerSpeakingSettings({state,ownName,reload,focus}:{state:OwnerState;ow
           {busy==="on" ? "Đang bật…" : "Bật Bài Nói"}</button></div>
       </>}
     </div>
+
+    {audio && granted && <div className="grid gap-2 border-t border-line pt-3">
+      <h4 className="text-sm font-semibold">Nhận xét phát âm (thử nghiệm)</h4>
+      {audio.granted ? <>
+        <p className="text-sm leading-6">Đang bật{audio.grantedAt ? ` từ ngày ${dayFormat.format(new Date(audio.grantedAt))}` : ""}. Sau mỗi cuộc gọi, đoạn ghi chỉ được gửi khi bạn bấm và xác nhận.</p>
+        <details className="text-sm"><summary className="min-h-11 cursor-pointer content-center">Xem lại điều đã đồng ý</summary>{audioNotice}</details>
+        <div><button type="button" disabled={!!busy} className="notebook-button" onClick={()=>void audioOff()}>{busy==="audio-off" ? "Đang tắt…" : "Tắt nhận xét phát âm"}</button></div>
+      </> : <>
+        {audio.changed && <p className="text-sm leading-6">Bài Nói hoặc nội dung dưới đây đã thay đổi từ lần bạn đồng ý. Đọc lại và đồng ý để bật lại.</p>}
+        {audioNotice}
+        <label className="flex min-h-11 items-start gap-3 text-sm leading-6">
+          <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={audioAgreed} disabled={!!busy || !signedIn} onChange={event=>setAudioAgreed(event.target.checked)} />
+          <span>Tôi đã đọc và đồng ý cho nhận xét phát âm thử nghiệm.</span>
+        </label>
+        <div><button type="button" disabled={!!busy || !audioAgreed || !signedIn} className="notebook-button" onClick={()=>void audioOn()}>
+          {busy==="audio-on" ? "Đang bật…" : "Bật nhận xét phát âm"}</button></div>
+      </>}
+    </div>}
 
     {state.enrolled && signedIn && <div className="grid gap-2 border-t border-line pt-3">
       <p className="text-sm leading-6">Đăng xuất Bài Nói trên mọi máy, kể cả máy này; cuộc gọi đang mở sẽ kết thúc. Sau đó mỗi máy cần mã email lại. Đồng ý vẫn giữ nguyên.</p>

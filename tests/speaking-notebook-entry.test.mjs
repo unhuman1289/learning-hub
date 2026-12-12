@@ -98,7 +98,7 @@ test('the scoped owner sees the routine Speak exercise as an open row in the not
   const brief=await opened.json();
   assert.equal(brief.callAvailable,false);
   assert.deepEqual(brief.callBlocked,{reason:'setup'});
-  assert.deepEqual(brief.owner,{steppedUp:false,signedIn:false,consent:false,ready:false});
+  assert.deepEqual(brief.owner,{steppedUp:false,signedIn:false,consent:false,ready:false,audioFeedback:false});
   assert.ok(brief.scenario.hints.length>0,'tips for the task');
   assert.equal(brief.scenario.criteria,undefined,'what is graded stays on the server');
 });

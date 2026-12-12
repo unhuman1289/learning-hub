@@ -9,7 +9,9 @@ const stepUpUrl="/api/speaking/owner";
 export type OwnerConsent={granted:boolean;grantedAt:number|null;changed:boolean;endedBy:"eligibility"|null};
 export type OwnerState={codePending:boolean;remembered:boolean;rememberedUntil:number|null;enrolled?:boolean;steppedUp?:boolean;
   /** Masked form of the exact recipient the server would mail, e.g. "a•••@u•••.de". Never the full address. */
-  recipient?:string|null;consent?:OwnerConsent;notebook?:string|null};
+  recipient?:string|null;consent?:OwnerConsent;notebook?:string|null;
+  /** Null or absent while the trial pronunciation feedback is switched off for this deployment. */
+  audioFeedback?:{granted:boolean;grantedAt:number|null;changed:boolean}|null};
 
 /**
  * Owner-only pilot, in Settings → Bài Nói: a one-time code e-mailed to the account's verified address signs this

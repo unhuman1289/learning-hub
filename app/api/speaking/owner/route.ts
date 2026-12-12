@@ -11,6 +11,8 @@ import { clearOwnerDevice, enrollmentGuard, enrollOwner, forgetOwnerDevice, OWNE
 import { householdSessionKey, readCookie } from '../../../../lib/household';
 import { grantOwnerConsent, ownerConsentState, withdrawOwnerConsent } from '../../../../lib/speaking/owner-consent';
 import { OWNER_CONSENT_VERSION } from '../../../../lib/speaking/owner-consent-notice';
+import { AUDIO_FEEDBACK_VERSION } from '../../../../lib/speaking/audio-feedback-notice';
+import { audioConsentState, audioFeedbackOn, grantAudioConsent, withdrawAudioConsent } from '../../../../lib/speaking/audio-feedback';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -31,6 +33,10 @@ const stepUpRequest = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('consent'), version: z.literal(OWNER_CONSENT_VERSION), hash: z.string().regex(/^[a-f0-9]{64}$/) }),
   // "Tắt Bài Nói": withdraws consent and ends an open call. Allowed to anyone on the profile; it only removes access.
   z.strictObject({ action: z.literal('withdraw-consent') }),
+  // Trial pronunciation feedback: a consent of its own (exact notice), only while Speaking is on and the switch names
+  // this profile. Withdrawing it is always allowed.
+  z.strictObject({ action: z.literal('audio-consent'), version: z.literal(AUDIO_FEEDBACK_VERSION), hash: z.string().regex(/^[a-f0-9]{64}$/) }),
+  z.strictObject({ action: z.literal('withdraw-audio-consent') }),
 ]);
 const endOpenOwnerCall = async (db: ReturnType<typeof storage>, profile: string) => {
   const open = await db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND owner_permit_hash IS NOT NULL AND status='open' AND abandoned_at IS NULL")
@@ -38,6 +44,9 @@ const endOpenOwnerCall = async (db: ReturnType<typeof storage>, profile: string)
   if (open) await speakRoom(profile, open.id, 'end').catch(() => undefined);
 };
 const scopeChanged = 'Quyền bài Nói vừa thay đổi. Hãy xác minh lại.';
+/** Null while the trial switch is off for this deployment: Settings then shows nothing about it. */
+const audioFeedbackState = async (db: ReturnType<typeof storage>, pilot: NonNullable<ReturnType<typeof ownerPilot>>) =>
+  audioFeedbackOn(env, pilot) ? audioConsentState(db, pilot) : null;
 
 /**
  * Owner-only step-up for the Speaking pilot: e-mail a one-time code to the configured account's verified address,
@@ -54,7 +63,14 @@ export async function POST(request: Request) {
     // Every other profile, and every unconfigured deployment, gets the same answer.
     if (!user?.profileMode || !pilot || user.id !== pilot.profile || !await ownerEligible(db, pilot, env)) throw notFound();
     // Switching Speaking off only removes access, so it is never held back by the limiter.
+    if (body.action === 'withdraw-audio-consent') {
+      await withdrawAudioConsent(db, pilot);
+      return Response.json({ audioFeedback: await audioFeedbackState(db, pilot) }, { headers });
+    }
     if (body.action === 'withdraw-consent') {
+      // Turning Speaking off turns the audio feedback off too: implied by its Speaking revision, and recorded while the
+      // switch is on (so this path never needs migration 0064 while the feature is off).
+      if (audioFeedbackOn(env, pilot)) await withdrawAudioConsent(db, pilot);
       await withdrawOwnerConsent(db, pilot);
       await endOpenOwnerCall(db, pilot.profile);
       return Response.json({ consent: await ownerConsentState(db, pilot) }, { headers });
@@ -74,6 +90,14 @@ export async function POST(request: Request) {
       return Response.json({ sent: true, expiresInSeconds: OWNER_CODE_MS / 1000 }, { headers: { ...headers, 'Set-Cookie': sent.cookie } });
     }
     const cookies = request.headers.get('cookie');
+    if (body.action === 'audio-consent') {
+      if (!audioFeedbackOn(env, pilot)) throw notFound();
+      const permit = await ownerPermitHash(db, cookies, env.PROFILE_COOKIE_SECRET, pilot, user.id);
+      if (!permit) throw new ApiError(403, 'Hãy đăng nhập Bài Nói trên trình duyệt này trước khi bật.');
+      if (!await grantAudioConsent(db, pilot, permit, body.hash))
+        throw new ApiError(409, 'Bài Nói chưa bật, thông báo vừa thay đổi hoặc quyền trên máy này vừa hết. Hãy tải lại trang rồi đọc lại.');
+      return Response.json({ audioFeedback: await audioFeedbackState(db, pilot) }, { headers });
+    }
     if (body.action === 'consent') {
       const permit = await ownerPermitHash(db, cookies, env.PROFILE_COOKIE_SECRET, pilot, user.id);
       if (!permit) throw new ApiError(403, 'Hãy đăng nhập Bài Nói trên trình duyệt này trước khi bật.');
@@ -156,6 +180,7 @@ export async function GET(request: Request) {
       enrolled: await ownerEnrollment(db, pilot) !== null,
       steppedUp: !!await ownerPermitHash(db, cookies, env.PROFILE_COOKIE_SECRET, pilot, user.id),
       recipient: await ownerRecipientHint(db, pilot), consent: await ownerConsentState(db, pilot),
+      audioFeedback: await audioFeedbackState(db, pilot),
       notebook: (await db.prepare('SELECT title FROM subjects WHERE id=? AND learner_id=?').bind(pilot.subject, pilot.profile).first<{ title: string }>())?.title ?? null,
     }, { headers });
   } catch (error) {

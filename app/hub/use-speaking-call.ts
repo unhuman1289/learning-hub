@@ -2,16 +2,22 @@
 
 import { useCallback,useEffect,useRef,useState } from "react";
 import { apiJson } from "./api";
-import { OWNER_SETUP_CODE, speakingBlockMessage, speakingConsentVersion, type SpeakingBlock } from "../../lib/speaking/contracts";
+import { OWNER_SETUP_CODE, SPEAKING_SETUP_CHANGED, speakingBlockMessage, speakingConsentVersion, type SpeakingBlock } from "../../lib/speaking/contracts";
 import { captionLines, type AudioWindow, type readCaption } from "../../lib/speaking/evidence";
 import { canMeasure, DeliveryMeter, type DeliverySummary } from "../../lib/speaking/delivery";
 import type { TranscriptCoverage, TranscriptLine } from "../../lib/speaking/transcript";
+import { ClipRecorder } from "../../lib/speaking/audio-clip";
+import { AUDIO_CLIP_KEEP_MS } from "../../lib/speaking/audio-feedback-notice";
+import type { AudioFeedback } from "../../lib/speaking/audio-feedback";
 
 const ownerStepUpCode="owner_step_up";
 
 export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string};
 export type SpeakingResult={id:string;level:string;feedback:string;completedAssignment:number;assignmentId?:string|null;locale?:string;delivery?:DeliverySummary|null};
-type OwnerPreflight={steppedUp:boolean;signedIn?:boolean;consent?:boolean;ready?:boolean};
+type OwnerPreflight={steppedUp:boolean;signedIn?:boolean;consent?:boolean;ready?:boolean;audioFeedback?:boolean};
+export type AudioFeedbackState={state:"sending"}|{state:"done";feedback:AudioFeedback}|{state:"error";message:string};
+/** Bột's voice can still be in the room (echo, trailing syllable) just after the level drops: keep skipping this long. */
+const botTailMs=300;
 type CallPhase="ready"|"connecting"|"active"|"network"|"ending"|"review"|"result";
 type Captions=readonly NonNullable<ReturnType<typeof readCaption>>[];
 /** The post-call transcript from the room's memory, with what it may be missing. Empty lines: no longer available. */
@@ -80,12 +86,32 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
   const started=useRef(false);
   const intent=useRef<string>(undefined);
   const pendingStart=useRef<Readonly<{turn:number;requestId:string}>|null>(null);
+  // Trial pronunciation feedback (owner pilot, separate consent): a short learner-only clip in page memory only.
+  const clip=useRef<ClipRecorder|null>(null);
+  const clipTap=useRef<{node:ScriptProcessorNode;sink:GainNode}|null>(null);
+  const clipGate=useRef({skip:true,at:-Infinity});
+  const botHeardAt=useRef(-Infinity);
+  const clipTimer=useRef(0);
+  const [clipReady,setClipReady]=useState<{callId:string;ms:number}|null>(null);
+  const [audioFeedback,setAudioFeedback]=useState<AudioFeedbackState|null>(null);
+
+  /** Forgets the clip: zeroed and dropped. Called on every exit, timeout, new call, Settings change and after sending. */
+  const dropClip=useCallback(()=>{
+    clearTimeout(clipTimer.current);
+    clip.current?.clear();
+    clip.current=null;
+    setClipReady(null);
+  },[]);
 
   const dispose=useCallback(()=>{
     opening.current=false;
     remoteLevel.current=0;
     micTap.current?.source.disconnect?.();
     micTap.current=null;
+    const tap=clipTap.current;
+    clipTap.current=null;
+    if (tap) {tap.node.onaudioprocess=null;tap.node.disconnect();tap.sink.disconnect();}
+    clipGate.current={skip:true,at:-Infinity};
     clearTimeout(linkTimers.current.connect);
     clearTimeout(linkTimers.current.grace);
     setUnstable(false);
@@ -136,6 +162,13 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     meter.current=null;
     const turn=++operation.current;
     dispose();
+    // A clip with enough clear speech waits for the person's explicit choice on the result screen, at most 10 minutes.
+    const recorder=clip.current;
+    if (recorder && id && recorder.usable && !document.hidden) {
+      clearTimeout(clipTimer.current);
+      clipTimer.current=window.setTimeout(dropClip,AUDIO_CLIP_KEEP_MS);
+      setClipReady({callId:id,ms:recorder.durationMs});
+    } else dropClip();
     setTalking(false);
     const snapshot=retainCaptions && !document.hidden ? currentCaptions.current : [];
     clearCaptions();
@@ -153,7 +186,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     } catch {
       if (operation.current===turn) setError("Đã tắt mic. Đang chờ máy chủ xác nhận kết thúc.");
     }
-  },[clearCaptions,dispose]);
+  },[clearCaptions,dispose,dropClip]);
 
   const record=useCallback(async (action:"playback"|"captions",observation?:AudioWindow)=>{
     const current=active.current;
@@ -193,7 +226,30 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       micTap.current?.source.disconnect?.();
       micTap.current={stream,source};
       (meter.current ??= new DeliveryMeter()).attach(analyser,context.sampleRate);
+      tapClip(context,source);
     } catch { /* The call works without delivery measures; the result then says they could not be measured. */ }
+  }
+
+  /**
+   * Only with the separate audio consent current at Start. Feeds the in-memory clip from the same microphone source;
+   * a block is skipped unless the watch loop confirmed within 250 ms that Bột is silent and the mic is live.
+   */
+  function tapClip(context:AudioContext,source:MediaStreamAudioSourceNode) {
+    if (!clip.current || typeof context.createScriptProcessor!=="function") return;
+    try {
+      const node=context.createScriptProcessor(4096,1,1);
+      const sink=context.createGain();
+      sink.gain.value=0;
+      node.onaudioprocess=event=>{
+        const gate=clipGate.current;
+        clip.current?.push(event.inputBuffer.getChannelData(0),context.sampleRate,
+          gate.skip || performance.now()-gate.at>250 || document.hidden);
+      };
+      source.connect(node);
+      node.connect(sink);
+      sink.connect(context.destination);
+      clipTap.current={node,sink};
+    } catch { /* No clip: the result then simply offers no pronunciation feedback. */ }
   }
 
   function monitorSpeech(stream:MediaStream) {
@@ -245,8 +301,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
         }
         // Leave out frames while Bột is audible or the learner muted the mic: only the learner's own voice is measured.
         const own=mic.current?.getAudioTracks()[0];
-        meter.current?.sample(performance.now(),isSpeaking,
-          context.state!=="running" || !own || !own.enabled || own.muted || own.readyState==="ended" || document.hidden);
+        const micOff=context.state!=="running" || !own || !own.enabled || own.muted || own.readyState==="ended" || document.hidden;
+        meter.current?.sample(performance.now(),isSpeaking,micOff);
+        const now=performance.now();
+        if (isSpeaking) botHeardAt.current=now;
+        clipGate.current={skip:micOff || now-botHeardAt.current<botTailMs,at:now};
         const playhead=audio.current?.currentTime ?? 0;
         if (mediaOrigin.current!==null) {
           const at=Math.floor(performance.now()-mediaOrigin.current);
@@ -284,7 +343,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     const turn=++operation.current;
     started.current=true;
     if (reconnect) meter.current?.gap(performance.now());
-    else meter.current=null;
+    else {meter.current=null;dropClip();setAudioFeedback(null);}
     dispose();
     clearCaptions();
     setTranscript(null);
@@ -330,6 +389,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
           if (operation.current===turn) {opening.current=false;setPhase("ready");}
           return;
         }
+      }
+      if (!reconnect && brief.owner?.audioFeedback) {
+        clip.current?.clear();
+        clip.current=new ClipRecorder();
       }
     } catch (cause) {
       if (operation.current!==turn) return;
@@ -526,6 +589,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       }
       if (peer.current || opening.current) void close(false);
       else clearCaptions();
+      dropClip();
     };
     const leave=()=>{
       operation.current++;
@@ -536,6 +600,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       // Leaving or closing the page ends the call; it still counts as today's attempt, and its result stays available.
       if (id) void apiJson(callUrl+"/"+id,{method:"POST",json:{action:"end",...(delivery && {delivery})},keepalive:true}).catch(()=>{});
       clearCaptions();
+      dropClip();
     };
     const pageHide=()=>{
       if (opening.current) void close(false);
@@ -544,13 +609,16 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     document.addEventListener("visibilitychange",hide);
     window.addEventListener("pagehide",pageHide);
     window.addEventListener("lh:profile-change",leave);
+    // Consent changed in Settings (for example the audio feedback switched off): the kept clip is forgotten.
+    window.addEventListener(SPEAKING_SETUP_CHANGED,dropClip);
     return ()=>{
+      window.removeEventListener(SPEAKING_SETUP_CHANGED,dropClip);
       document.removeEventListener("visibilitychange",hide);
       window.removeEventListener("pagehide",pageHide);
       window.removeEventListener("lh:profile-change",leave);
       leave();
     };
-  },[clearCaptions,close,dispose]);
+  },[clearCaptions,close,dispose,dropClip]);
 
   /** Saves and shows the result of the finished call. Never completes the assignment; that is `complete()`. */
   async function save(answer:string|null) {
@@ -624,6 +692,8 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     operation.current++;
     dispose();
     clearCaptions();
+    dropClip();
+    setAudioFeedback(null);
     active.current=null;
     intent.current=undefined;
     setSession(null);
@@ -632,6 +702,27 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     setError("");
     setRemaining(300);
     setPhase("ready");
+  }
+
+  /**
+   * The deliberate, confirmed action on the result screen: the clip leaves page memory here (cleared before the request
+   * is sent), goes once to this call's feedback route, and is never kept or retried.
+   */
+  async function sendAudioFeedback() {
+    const ready=clipReady;
+    const recorder=clip.current;
+    if (!ready || !recorder || audioFeedback?.state==="sending" || active.current?.id!==ready.callId) return;
+    const data=recorder.takeWavBase64();
+    dropClip();
+    if (!data) {setAudioFeedback({state:"error",message:"Đoạn ghi không còn đủ rõ để gửi."});return;}
+    setAudioFeedback({state:"sending"});
+    try {
+      const saved=await apiJson<{feedback:AudioFeedback}>(callUrl+"/"+ready.callId+"/audio-feedback",{method:"POST",
+        json:{requestId:crypto.randomUUID(),audio:data}});
+      if (active.current?.id===ready.callId) setAudioFeedback({state:"done",feedback:saved.feedback});
+    } catch (cause) {
+      if (active.current?.id===ready.callId) setAudioFeedback({state:"error",message:(cause as Error).message});
+    }
   }
 
   function toggleMute() {
@@ -689,6 +780,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
 
   const ui={phase,error,session,result,remaining,muted,talking,unstable,allowAudio,cc,captions:captionLines(captions),
     reviewCaptions:captionLines(reviewCaptions),reviewAvailable,transcript,saving,
+    clipMs:clipReady?.ms ?? null,audioFeedback,sendAudioFeedback,discardClip:dropClip,
     connect,close,save,complete,openPrevious,startOver,toggleMute,toggleCaptions,showReviewCaptions,startAudio};
   return {ui,audio,remoteLevel};
 }

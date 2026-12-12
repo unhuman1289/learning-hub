@@ -11,8 +11,10 @@ import { speakingDeadlineMs } from './control.ts';
 import { OWNER_STEP_UP_CODE, ownerEligible, ownerPilot, ownerPermitHash, ownerPermitActive, type OwnerBindings } from './owner.ts';
 import { consentGuard, ownerConsentCurrent } from './owner-consent.ts';
 import { ownerDeviceUntil } from './owner-device.ts';
+import { audioConsentCurrent, audioFeedbackOn } from './audio-feedback.ts';
 
 export type SpeakingBindings = OwnerBindings & {
+  SPEAKING_AUDIO_FEEDBACK?:string;
   OPENAI_ENABLED?:string; OPENAI_API_KEY?:string; SPEAKING_ENABLED?:string;
   SPEAKING_PRIVACY_VERIFIED?:string; SPEAKING_ENDPOINT_ZDR_VERIFIED?:string;
   SPEAKING_PER_LEARNER?:string; SPEAKING_PER_DAY?:string;
@@ -62,7 +64,9 @@ export async function ownerCallState(db:EvidenceDb,env:SpeakingBindings,learner:
   const steppedUp=!!await ownerPermitHash(db,cookies,env.PROFILE_COOKIE_SECRET,pilot,learner);
   const signedIn=!!await ownerDeviceUntil(db,env.PROFILE_COOKIE_SECRET,pilot,learner,cookies);
   const consent=await ownerConsentCurrent(db,pilot);
-  return {steppedUp,signedIn,consent,ready:consent && (steppedUp || signedIn)};
+  // The page keeps a short clip of the learner's microphone only when this is true at Start.
+  const audioFeedback=consent && audioFeedbackOn(env,pilot) && await audioConsentCurrent(db,pilot);
+  return {steppedUp,signedIn,consent,ready:consent && (steppedUp || signedIn),audioFeedback};
 }
 
 export async function currentOwnerPermit(db:EvidenceDb,env:SpeakingBindings,learner:string,cookies:string|null,now=Date.now()) {
