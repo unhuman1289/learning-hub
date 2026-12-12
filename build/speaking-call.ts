@@ -82,14 +82,14 @@ export class SpeakingCallRoom {
     if (at>=room.control.deadlineAt && !['closed','uncertain'].includes(room.control.phase))
       await this.end('deadline');
     const scopeAllowed=() => callScopeAllowed(db,this.env,call,body.ownerPermit,this.now());
-    if (call.owner_permit_hash && body.action!=='end' && !await scopeAllowed())
+    if (body.action!=='end' && !await scopeAllowed())
       return issue(403,'Quyền mở cuộc gọi đã thay đổi.');
     switch (body.action) {
       case 'connect':
       case 'reconnect':
         return body.offer && body.generation!==undefined ? this.connect(call,body.offer,body.generation,body.ownerPermit) : issue(400,'Thiếu kết nối âm thanh.');
       case 'end': {
-        const reporting=['active','closed'].includes(room.control.phase) && (!call.owner_permit_hash || await scopeAllowed());
+        const reporting=['active','closed'].includes(room.control.phase) && await scopeAllowed();
         if (reporting && body.playback?.length)
           await this.mergeFinalPlayback(body.playback.filter(interval=>!this.addPlayback(room,interval)));
         if (reporting && body.delivery!==undefined) await this.keepDelivery(body.delivery);
@@ -436,7 +436,7 @@ export class SpeakingCallRoom {
       }
       return issue(503,'Chưa xác nhận được đường điều khiển cuộc gọi.');
     }
-    return Response.json({...this.publicState(current),answer:answer.answer},{headers:noCache});
+    return Response.json({...this.publicState(current),answer:answer.answer,audioFeedback:call.profile_audio===1 && this.env.SPEAKING_AUDIO_FEEDBACK==='true'},{headers:noCache});
   }
 
   private async ensureSideband(id:string,generation:number) {
@@ -583,7 +583,7 @@ export class SpeakingCallRoom {
     if (!room || !this.env.DB) return;
     if (room.syncPending) await this.syncStatus();
     const call=await readCall(this.env.DB,room.owner,room.id);
-    if (call?.owner_permit_hash && ['reserved','connecting','active','replacing'].includes(room.control.phase)
+    if (call && ['reserved','connecting','active','replacing'].includes(room.control.phase)
         && !await callScopeAllowed(this.env.DB,this.env,call,call.owner_permit_hash,this.now()))
       await this.end('end',false);
     if (this.now()>=room.control.deadlineAt && !['closed','uncertain'].includes(room.control.phase))

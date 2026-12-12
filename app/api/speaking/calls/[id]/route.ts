@@ -5,7 +5,7 @@ import { ApiError, apiFailure } from '../../../../../lib/api-error';
 import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
 import { maxSpeakingConnections } from '../../../../../lib/speaking/control';
 import { speakingAction, speakingCallId } from '../../../../../lib/speaking/contracts';
-import { canReconnectSpeaking,callReadAllowed,callScopeAllowed,currentOwnerPermit,readCall } from '../../../../../lib/speaking/store';
+import { canReconnectSpeaking,callReadAllowed,callScopeAllowed,callRequestPermit,readCall } from '../../../../../lib/speaking/store';
 import { completeFromSpeakingResult, readKeptEvidence, readSpeakingResult, saveSpeakingResult } from '../../../../../lib/speaking/results';
 import { parseSpeakingRequest, speakRoom } from '../../../../../lib/speaking/http';
 import { type SpeakingEvidence } from '../../../../../lib/speaking/evidence';
@@ -13,12 +13,13 @@ import { type SpeakingEvidence } from '../../../../../lib/speaking/evidence';
 export const dynamic='force-dynamic';
 type Context={params:Promise<{id:string}>};
 
-async function callOwner(context:Context) {
+async function callOwner(request:Request,context:Context) {
   const {id}=await context.params;
   if (!speakingCallId.test(id)) throw new ApiError(404,'Không tìm thấy cuộc gọi.');
   const db=storage();
-  const user=await getHubUser(db);
+  const user=await getHubUser(db,request.headers);
   if (!user) throw new ApiError(401,'Cần đăng nhập.');
+  if (!user.profileMode || user.role!=='learner') throw new ApiError(403,'Hãy mở hồ sơ của bạn để gọi.');
   return {db,user,id};
 }
 
@@ -30,9 +31,9 @@ async function ownedCall({db,user,id}:Awaited<ReturnType<typeof callOwner>>) {
 
 export async function GET(request:Request,context:Context) {
   try {
-    const owner=await callOwner(context);
+    const owner=await callOwner(request,context);
     const {id,db,user,call}=await ownedCall(owner);
-    const permit=call.owner_permit_hash ? await currentOwnerPermit(db,env,user.id,request.headers.get('cookie')) : null;
+    const permit=call.owner_permit_hash ? await callRequestPermit(db,env,call,request) : null;
     const scope={...(permit && {ownerPermit:permit})};
     const query=new URL(request.url).searchParams;
     if (query.get('preflight')==='1') {
@@ -51,8 +52,7 @@ export async function GET(request:Request,context:Context) {
       }
       return Response.json({callAvailable},{headers:privateHeaders});
     }
-    const cookies=request.headers.get('cookie');
-    if (!await callReadAllowed(db,env,call,cookies)) throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
+    if (!await callReadAllowed(db,env,call,request)) throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
     const saved=await readSpeakingResult(db,user.id,id);
     if (saved) return Response.json({id,phase:'closed',result:saved},{headers:privateHeaders});
     // Another browser of the same person, or a renewed permit: the state from D1, without touching the live room.
@@ -67,13 +67,13 @@ export async function GET(request:Request,context:Context) {
 export async function POST(request:Request,context:Context) {
   try {
     const command=await parseSpeakingRequest(request,speakingAction);
-    const {db,user,call}=await ownedCall(await callOwner(context));
-    const permit=call.owner_permit_hash ? await currentOwnerPermit(db,env,user.id,request.headers.get('cookie')) : null;
+    const {db,user,call}=await ownedCall(await callOwner(request,context));
+    const permit=call.owner_permit_hash ? await callRequestPermit(db,env,call,request) : null;
     const scope={...(permit && {ownerPermit:permit})};
     if (command.action==='result' || command.action==='complete') {
       // Evaluating or completing a finished call reads only what D1 kept: no provider, no microphone. It needs a current
       // permit of this browser for this profile, not the one that started the call.
-      if (!await callReadAllowed(db,env,call,request.headers.get('cookie'))) throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
+      if (!await callReadAllowed(db,env,call,request)) throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
       if (command.action==='complete') {
         if (!await readSpeakingResult(db,user.id,call.id)) throw new ApiError(409,'Hãy xem kết quả trước khi hoàn thành bài.');
         return Response.json({result:await completeFromSpeakingResult(db,user.id,call.id,new Date())},{headers:privateHeaders});
@@ -94,7 +94,7 @@ export async function POST(request:Request,context:Context) {
       const result=await saveSpeakingResult(db,call,kept.proof,command.answer,command.completeAssignment,new Date(),kept.delivery ?? null);
       return Response.json({result},{headers:privateHeaders});
     }
-    const ownerDenied=call.owner_permit_hash && !await callScopeAllowed(db,env,call,permit,Date.now());
+    const ownerDenied=!await callScopeAllowed(db,env,call,permit,Date.now());
     if (ownerDenied) {
       // Only a payload-free, close-only path remains after revocation.
       if (command.action==='end') return speakRoom(user.id,call.id,'end');

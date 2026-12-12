@@ -6,13 +6,12 @@ import { sha256Hex } from '../hash.ts';
 import { addDays } from '../learner-model/rules.ts';
 import type { Job } from '../ai-jobs/context/common.ts';
 import { discussionTopic, plannedDiscussion, practiceTopic, type SpeakingScenario } from './contracts.ts';
-import { ownerPilot } from './owner.ts';
-import { readySpeakingLocale, type SpeakingBindings } from './store.ts';
+import { profileGrantGuard, profileSpeakingConfig } from './profile-access.ts';
+import { readySpeakingLocale, speakingAccess, type SpeakingBindings } from './store.ts';
 
 /**
  * Optional Speak exercise beside a scheduled Goal lesson (docs/ops/SPEAKING-OWNER-PILOT.md).
- * Exact owner-pilot book only: the household path, other profiles and other books never get an offer. The offer
- * also needs the notebook voice control on, no call in progress and no earlier Speak exercise still open.
+ * An eligible notebook inherits the profile's Speaking grant. The offer also needs the notebook voice control on, no call in progress and no earlier Speak exercise still open.
  * The planner may pick role-play, a topical discussion or nothing; the server writes the scenario and roles.
  */
 const historyDays = 28;
@@ -23,9 +22,7 @@ function scheduledGoalDaily(job: Job, subjectId: string) {
     job.language_plan !== 1 && job.subject_id === subjectId;
 }
 
-async function exactPilotLocale(db: EvidenceDb, env: SpeakingBindings, job: Job, subjectId: string) {
-  const pilot = ownerPilot(env);
-  if (!pilot || pilot.profile !== job.learner_id || pilot.subject !== subjectId) return null;
+async function goalSpeakingLocale(db: EvidenceDb, env: SpeakingBindings, job: Job, subjectId: string) {
   return readySpeakingLocale(db, env, job.learner_id, subjectId);
 }
 
@@ -39,7 +36,7 @@ const speakAllowedSql = `coalesce((SELECT c.tts_enabled FROM ai_subject_controls
 
 export async function readGoalSpeakingOffer(db: EvidenceDb, env: SpeakingBindings, job: Job, subjectId: string): Promise<GoalSpeakingOffer | null> {
   if (!scheduledGoalDaily(job, subjectId)) return null;
-  const locale = await exactPilotLocale(db, env, job, subjectId);
+  const locale = await goalSpeakingLocale(db, env, job, subjectId);
   if (!locale) return null;
   const facts = await db.prepare(`SELECT
       (SELECT count(*) FROM language_assignments a WHERE a.learner_id=s.learner_id AND a.subject_id=s.id AND a.skill='speak' AND a.learning_day>=?) AS offered,
@@ -81,7 +78,11 @@ export async function goalSpeakingWrite(db: EvidenceDb, env: SpeakingBindings, j
     issue('/goalAssignment/speaking/topic', 'goal_speaking', 'Chủ đề nói có thể chứa định danh.');
     return { plan, statement: null };
   }
-  if (await exactPilotLocale(db, env, job, subjectId) !== offer.locale) return { plan, statement: null };
+  if (await goalSpeakingLocale(db, env, job, subjectId) !== offer.locale) return { plan, statement: null };
+  const access=await speakingAccess(db,env,job.learner_id);
+  const config=profileSpeakingConfig(env);
+  if (!access || !config || (access.subject && access.subject!==subjectId)) return { plan, statement:null };
+  const consent=access.revision ? await profileGrantGuard(job.learner_id,config.project,access.revision) : {sql:'1',params:[]};
   const id = 'la_' + (await sha256Hex(job.id + ':speak')).slice(0, 20);
   const pick = Number.parseInt(id.at(-1)!, 16) % 2;
   const scenario: SpeakingScenario = choice.mode === 'roleplay'
@@ -90,11 +91,11 @@ export async function goalSpeakingWrite(db: EvidenceDb, env: SpeakingBindings, j
   plan.assignmentId = id;
   const statement = db.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,reader_lesson_id,scenario,est_minutes,created_at)
     SELECT ?,s.learner_id,s.id,?,'speak',?,NULL,?,?,? FROM subjects s
-    WHERE s.id=? AND s.learner_id=? AND ${speakAllowedSql}
+    WHERE s.id=? AND s.learner_id=? AND ${speakAllowedSql} AND ${consent.sql}
       AND EXISTS(SELECT 1 FROM learning_lessons l WHERE l.id=? AND l.origin_job_id=? AND l.user_id=s.learner_id
         AND l.subject_id=s.id AND l.assigned_date=? AND l.slot='primary')
       AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
     .bind(id, job.learning_day, job.id, JSON.stringify(scenario), speakMinutes, now.toISOString(),
-      subjectId, job.learner_id, lessonId, job.id, job.learning_day, job.id, token);
+      subjectId, job.learner_id, ...consent.params, lessonId, job.id, job.learning_day, job.id, token);
   return { plan, statement };
 }

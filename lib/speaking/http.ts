@@ -5,6 +5,8 @@ import { privateHeaders } from '../lesson-v2/route-helpers';
 import type { EvidenceDb } from '../evidence/submit';
 import { revokeOwnerStepUp } from './owner';
 import { revokeOwnerCode } from './owner-code';
+import { profileSession } from './profile-access';
+import { householdMode, profileFromCookie } from '../household';
 import { forgetOwnerDevice } from './owner-device';
 import { readBoundedText } from '../mcp/body';
 import type { DeliverySummary } from './delivery';
@@ -45,6 +47,20 @@ export async function speakRoom(learner:string,id:string,action:string,extra?:{g
 
 export async function revokeBrowserSpeaking(db:EvidenceDb,request:Request) {
   await revokeOwnerCode(db,request,env);
+  if (householdMode(env)==='access') {
+    const learner=await profileFromCookie(request.headers.get('cookie'),env.PROFILE_COOKIE_SECRET);
+    const session=learner && await profileSession(db,env,learner,request);
+    if (learner && session) {
+      const open=await db.prepare(`UPDATE speaking_calls SET profile_session_revoked_at=?
+        WHERE learner_id=? AND owner_permit_hash=? AND profile_revision IS NOT NULL AND status='open'
+        AND profile_session_revoked_at IS NULL RETURNING id`).bind(Date.now(),learner,session).first<{id:string}>();
+      await db.prepare(`UPDATE speaking_calls SET profile_session_revoked_at=?
+        WHERE learner_id=? AND owner_permit_hash=? AND profile_revision IS NOT NULL
+          AND profile_session_revoked_at IS NULL AND profile_session_until>?
+        RETURNING id`).bind(Date.now(),learner,session,Date.now()).first();
+      if (open) await speakRoom(learner,open.id,'end').catch(()=>undefined);
+    }
+  }
   // A remembered browser is forgotten too: otherwise the next visit would renew the permit that was just ended.
   await forgetOwnerDevice(db,request.headers.get('cookie'),env.PROFILE_COOKIE_SECRET);
   const revoked=await revokeOwnerStepUp(db,request.headers.get('cookie'),env.PROFILE_COOKIE_SECRET);

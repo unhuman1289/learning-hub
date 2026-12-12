@@ -68,7 +68,7 @@ export function SpeakingResultView({result,transcript,actions,audio}:{
       {!delivery ? <p>Không có số đo cách nói cho lượt này (trình duyệt không đo được, hoặc lượt từ trước khi có tính năng này).</p>
         : !delivery.enough ? <p>Chưa đủ âm thanh rõ để nhận xét nhịp, khoảng nghỉ và ngữ điệu. Cần ít nhất {minSpeechMs/1000} giây tiếng nói đo được.</p>
         : <dl>{deliveryRows(delivery).map(([term,value])=><div key={term}><dt>{term}</dt><dd>{value}</dd></div>)}</dl>}
-      <p className="lh-speaking-source"><b>Độ dễ hiểu và độ chính xác phát âm.</b> Chưa đo được mức người nghe hiểu lời bạn hay từng âm bạn phát ra.</p>
+      <p className="lh-speaking-source">Các số đo trên máy mô tả nhịp và cao độ. Nhận xét giọng nói, khi có đủ bằng chứng, dựa trên đoạn mic của lượt gọi.</p>
     </div>
     {audio}
     {transcript && (transcript.lines.length

@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import type { SqlGuard } from './profile-access.ts';
 import type { OwnerPilot } from './owner.ts';
 import { consentGuard } from './owner-consent.ts';
 import { AUDIO_CLIP_MAX_MS, AUDIO_FEEDBACK_VERSION, audioFeedbackHash, MAX_CLIP_SEGMENTS, type ClipSegment } from './audio-feedback-notice.ts';
@@ -281,10 +282,13 @@ export async function readAudioFeedback(db: Db, learner: string, callId: string,
  * already claimed it or consent ended meanwhile. Nothing about the clip but its length is written.
  */
 export async function claimAudioFeedback(db: Db, pilot: OwnerPilot, callId: string, requestId: string, clipMs: number, now = Date.now()) {
-  const guard = await audioConsentGuard(pilot);
+  return claimSpeakingAudio(db,pilot.profile,callId,requestId,clipMs,await audioConsentGuard(pilot),now);
+}
+
+export async function claimSpeakingAudio(db:Db,learner:string,callId:string,requestId:string,clipMs:number,guard:SqlGuard,now=Date.now()) {
   const claimed = await db.prepare(`INSERT INTO speaking_audio_feedback (call_id,learner_id,request_id,status,clip_ms,created_at)
     SELECT ?,?,?,'pending',?,? WHERE ${guard.sql} ON CONFLICT(call_id) DO NOTHING RETURNING call_id`)
-    .bind(callId, pilot.profile, requestId, clipMs, now, ...guard.params).first<{ call_id: string }>();
+    .bind(callId, learner, requestId, clipMs, now, ...guard.params).first<{ call_id: string }>();
   return !!claimed;
 }
 
@@ -292,7 +296,10 @@ export async function claimAudioFeedback(db: Db, pilot: OwnerPilot, callId: stri
  * Finishes the claim with the derived result only. Feedback that arrives after consent was withdrawn is not kept.
  */
 export async function finishAudioFeedback(db: Db, pilot: OwnerPilot, callId: string, result: ProviderResult & { usage: Usage }, now = Date.now()) {
-  const guard = await audioConsentGuard(pilot);
+  return finishSpeakingAudio(db,pilot.profile,callId,result,await audioConsentGuard(pilot),now);
+}
+
+export async function finishSpeakingAudio(db:Db,learner:string,callId:string,result:ProviderResult & {usage:Usage},guard:SqlGuard,now=Date.now()) {
   const status = result.kind === 'ok' ? 'done' : result.kind === 'abstain' ? 'abstained' : 'failed';
   const outcome = result.kind === 'ok' ? JSON.stringify({ summary: result.summary, notes: result.notes, partnerEcho: result.partnerEcho })
     : result.kind === 'abstain' ? JSON.stringify({ reason: result.reason }) : null;
@@ -300,7 +307,7 @@ export async function finishAudioFeedback(db: Db, pilot: OwnerPilot, callId: str
     WHERE call_id=? AND learner_id=? AND status='pending'`;
   const tokens = [result.usage.input ?? null, result.usage.output ?? null];
   if (status !== 'failed') {
-    await db.prepare(`${update} AND ${guard.sql}`).bind(status, outcome, ...tokens, now, callId, pilot.profile, ...guard.params).run();
+    await db.prepare(`${update} AND ${guard.sql}`).bind(status, outcome, ...tokens, now, callId, learner, ...guard.params).run();
   }
-  await db.prepare(update).bind('failed', null, ...tokens, now, callId, pilot.profile).run();
+  await db.prepare(update).bind('failed', null, ...tokens, now, callId, learner).run();
 }

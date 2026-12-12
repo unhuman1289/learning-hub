@@ -233,7 +233,7 @@ Bài đổi lịch luyện A2 qua một giao dịch quen thuộc. Bài trò chuy
 | Thực hiện nhiệm vụ | Kiểm tra yêu cầu và xác nhận lịch, hoặc số lượt nghe và đáp của bài trò chuyện. Ghi rõ khi có gợi ý, phụ đề hoặc đã nghe câu mẫu. Số lượt tự nó chỉ cho biết mức tham gia. |
 | Dùng ngôn ngữ | Chỉ nhận xét mẫu câu, từ nối hoặc cách diễn đạt đã nhận diện trong bản chép tự động. Một ví dụ đơn lẻ chỉ hỗ trợ nhận xét về ví dụ đó. |
 | Cách nói | Dùng số đo trên máy khi tín hiệu đủ rõ. Nhịp âm lượng ước lượng tốc độ, khoảng lặng cho biết chỗ nghỉ, cao độ cho biết hướng giọng ở cuối cụm. Các số đo này không xác định chỗ nhấn có hợp ý câu hay không. |
-| Độ dễ hiểu và độ chính xác phát âm | Cần bằng chứng nghe trực tiếp gắn với lời đã nói và ý người nghe hiểu. Đường gọi hiện tại chưa đo được hai tiêu chí này. Giọng vùng miền hoặc giọng nước ngoài không làm giảm kết quả. |
+| Phát âm, trọng âm và ngữ điệu | Với đồng ý của hồ sơ, nhận xét thêm từ tối đa 15 giây của chính lượt gọi. Dẫn ví dụ nghe rõ và đề xuất một cách luyện. Bỏ qua khi giọng khó xác định, có nhiều giọng chồng nhau hoặc tín hiệu quá yếu. Nhận xét này không đổi kết quả bài và không trừ điểm vì giọng vùng miền hoặc giọng nước ngoài. |
 | Tương tác | Ghi nhận cặp lượt nghe và trả lời khi có xác nhận phát âm thanh. Độc thoại không có yêu cầu tương tác. |
 
 Mỗi lượt có một việc cụ thể để thử lần sau. Bằng chứng thiếu hoặc có nhiễu được ghi là chưa quan sát hoặc chưa đo được. Mức Độc lập/Có hỗ trợ chỉ áp dụng cho nhiệm vụ trong lượt luyện, không quy đổi thành điểm thi.

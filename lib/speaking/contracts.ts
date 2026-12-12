@@ -32,7 +32,7 @@ export function speakingBlockMessage(block:SpeakingBlock|null|undefined) {
     case 'quota': return block.limit
       ? `Hôm nay đã dùng ${block.used ?? block.limit}/${block.limit} lượt gọi. Lượt mới mở lại sau ${speakingResetText(block.resetAt)}.`
       : `Hôm nay đã hết lượt gọi. Lượt mới mở lại sau ${speakingResetText(block.resetAt)}.`;
-    case 'setup': return 'Bài Nói chưa bật trên máy này. Bật trong Hồ sơ → Cài đặt cá nhân → Bài Nói.';
+    case 'setup': return 'Mở Hồ sơ → Cài đặt cá nhân → Bài Nói để kiểm tra thiết lập.';
     case 'pending': return 'Cuộc gọi trước chưa đóng xong. Đợi vài giây rồi bấm Bắt đầu gọi lại.';
     case 'completed': return 'Bài Nói này đã hoàn thành.';
     case 'deferred': return 'Hãy đưa bước tùy chọn trở lại trước khi mở cuộc gọi.';

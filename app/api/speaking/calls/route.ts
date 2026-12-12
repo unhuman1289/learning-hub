@@ -5,6 +5,7 @@ import { ApiError, apiFailure } from '../../../../lib/api-error';
 import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { startSpeakingInput } from '../../../../lib/speaking/contracts';
 import { admitSpeakingCall, findExpiredOpenCall, currentOwnerPermit, resolveSpeakingNotebook, speakingAccess } from '../../../../lib/speaking/store';
+import { profileIdentity } from '../../../../lib/speaking/profile-access';
 import { OWNER_STEP_UP_CODE } from '../../../../lib/speaking/owner';
 import { listSpeakingResults } from '../../../../lib/speaking/results';
 import { parseSpeakingRequest, speakRoom } from '../../../../lib/speaking/http';
@@ -15,7 +16,7 @@ const signIn=()=>Response.json({error:'Cần đăng nhập.'},{status:401,header
 export async function GET(request:Request) {
   try {
     const db=storage();
-    const user=await getHubUser(db);
+    const user=await getHubUser(db,request.headers);
     if (!user) return signIn();
     const subject=new URL(request.url).searchParams.get('subject');
     if (!subject || !/^sub_[0-9a-f]{20}$/.test(subject)) throw new ApiError(404,'Không tìm thấy sổ.');
@@ -28,23 +29,25 @@ export async function GET(request:Request) {
 export async function POST(request:Request) {
   try {
     const db=storage();
-    const user=await getHubUser(db);
+    const user=await getHubUser(db,request.headers);
     if (!user) return signIn();
+    if (!user.profileMode || user.role!=='learner') throw new ApiError(403,'Hãy mở hồ sơ của bạn để gọi.');
     const input=await parseSpeakingRequest(request,startSpeakingInput);
     const access=await speakingAccess(db,env,user.id);
     if (!env.SPEAKING_ROOM || !access) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
-    // Owner-only pilot: this browser must hold a fresh e-mail code step-up for this exact profile.
-    const permit=access.owner ? await currentOwnerPermit(db,env,user.id,request.headers.get('cookie')) : null;
-    if (access.owner && !permit) throw new ApiError(403,'Hãy xác minh lại bằng mã gửi qua email để mở cuộc gọi.',OWNER_STEP_UP_CODE);
+    // The durable grant still needs a personal session for the profile opening this call.
+    const identity=access.revision ? await profileIdentity(db,env,user.id,request) : null;
+    const permit=access.revision ? identity?.session : await currentOwnerPermit(db,env,user.id,request.headers.get('cookie'));
+    if (access.owner && !permit) throw new ApiError(403,'Hãy mở Cài đặt Bài Nói.',OWNER_STEP_UP_CODE);
     const now=Date.now();
     const expired=await findExpiredOpenCall(db,user.id,now);
     if (expired) {
       await resolveSpeakingNotebook(db,user.id,input.subjectId);
       // A room may never have received the initial request. Only the room can safely clear the reservation.
-      const state=await speakRoom(user.id,expired.id,'status');
+      const state=await speakRoom(user.id,expired.id,'end');
       if (!state.ok) return state;
     }
-    const {call,created}=await admitSpeakingCall(db,env,user.id,input,now,{permit});
+    const {call,created}=await admitSpeakingCall(db,env,user.id,input,now,{permit,identity});
     if (!created) {
       const state=await speakRoom(user.id,call.id,'status',permit ? {ownerPermit:permit} : undefined);
       if (!state.ok || (await state.clone().json() as {generation?:number}).generation!==0 || call.status!=='open') return state;

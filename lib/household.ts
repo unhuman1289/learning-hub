@@ -111,7 +111,7 @@ export async function householdSessionKey(request: Request, b: HouseholdBindings
 
 const jwks = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 /** A Cloudflare Access user assertion for this application (people, not service tokens). */
-export async function verifyAccessUser(token: string, issuer: string, audience: string, keyResolver?: JWTVerifyGetKey) {
+async function accessIdentity(token: string, issuer: string, audience: string, keyResolver?: JWTVerifyGetKey) {
   try {
     let keys = keyResolver;
     if (!keys) {
@@ -119,10 +119,25 @@ export async function verifyAccessUser(token: string, issuer: string, audience: 
       jwks.set(issuer, keys as ReturnType<typeof createRemoteJWKSet>);
     }
     const { payload } = await jwtVerify(token, keys, { issuer, audience, algorithms: ['RS256'], clockTolerance: 5 });
-    return typeof payload.email === 'string' && payload.email.length > 3 && typeof payload.sub === 'string' && payload.sub.length > 0;
+    return typeof payload.email === 'string' && payload.email.length > 3 && typeof payload.sub === 'string' && payload.sub.length > 0
+      && typeof payload.exp === 'number' && payload.exp * 1000 > Date.now()
+      ? {email:payload.email,until:payload.exp * 1000} : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export async function verifyAccessUser(token: string, issuer: string, audience: string, keyResolver?: JWTVerifyGetKey) {
+  return !!await accessIdentity(token, issuer, audience, keyResolver);
+}
+
+export async function householdAccessIdentity(request: Request, b: HouseholdBindings) {
+  if (householdMode(b) !== 'access') return null;
+  const token=request.headers.get('cf-access-jwt-assertion');
+  const domain=b.ACCESS_TEAM_DOMAIN?.trim(), audience=b.APP_ACCESS_AUD?.trim();
+  if (!token || !domain || !audience) return null;
+  const identity=await accessIdentity(token,new URL(domain.startsWith('https://') ? domain : 'https://'+domain).origin,audience);
+  return identity && {...identity, session:await sha256Hex(token)};
 }
 
 const passthrough = ['/api/automation/', '/api/health'];

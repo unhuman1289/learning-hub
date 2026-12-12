@@ -21,18 +21,20 @@ type Briefing = Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignmen
 const SpeakingPractice=lazy(()=>import("./speaking-practice").then(module=>({default:module.SpeakingPractice})));
 
 export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { id:string; learner:string|null; go:(route:Route)=>void; returnTo?:Route; topic?:boolean }) {
-  const [briefing,setBriefing] = useState<Briefing|null>(null);
-  const [error,setError] = useState("");
+  const key=JSON.stringify([id,learner,topic]);
+  const [loaded,setLoaded]=useState<{key:string;briefing?:Briefing;error?:string}|null>(null);
+  const briefing=loaded?.key===key ? loaded.briefing : undefined;
+  const error=loaded?.key===key ? loaded.error : undefined;
   const [reload,setReload] = useState(0);
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const request = new AbortController();
     const url=topic ? "/api/speaking/topic?subject="+id : "/api/speaking/"+id+learnerQuery(learner);
     apiJson<Briefing>(url,{signal:request.signal})
-      .then(saved=>{ if (!request.signal.aborted) setBriefing(saved); })
-      .catch(cause=>{ if (!request.signal.aborted) setError(cause.message); });
+      .then(saved=>{ if (!request.signal.aborted) setLoaded({key,briefing:saved}); })
+      .catch(cause=>{ if (!request.signal.aborted) setLoaded({key,error:cause.message}); });
     return () => request.abort();
-  },[id,learner,reload,topic]);
+  },[id,key,learner,reload,topic]);
   // Settings (consent, sign-in) changed in the profile dialog: read the exercise again. No microphone is involved.
   useEffect(()=>{
     const again=()=>setReload(value=>value+1);
@@ -46,7 +48,7 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
   const language = task?.locale==="de-DE" ? "Tiếng Đức" : "Tiếng Trung";
   return <div className="lh-speaking-shell">
     <RouteLink route={back} go={go} className="lh-text-button lh-back">{back.view==="journey" ? "Về tình huống" : back.view==="book" ? "Về sổ" : "Về Bàn học"}</RouteLink>
-    {!task ? error ? <p role="alert">{error} <button type="button" className={buttonClass("secondary")} onClick={()=>{setError("");setReload(value=>value+1);}}>Thử lại</button></p>
+    {!task ? error ? <p role="alert">{error} <button type="button" className={buttonClass("secondary")} onClick={()=>{setLoaded(null);setReload(value=>value+1);}}>Thử lại</button></p>
       : <p role="status">Đang mở bài Nói…</p> : <>
       <section className="lh-panel lh-sheet lh-call-brief">
         <header className="lh-call-brief-title">
@@ -64,7 +66,7 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
         </>}
         {(briefing.callAvailable || briefing.callBlocked?.reason==="setup") && !briefing.completedAt && !learner
           ? <Suspense fallback={<p role="status">Đang tải…</p>}>
-            <SpeakingPractice subjectId={briefing.subjectId} assignmentId={topic ? null : id} owner={briefing.owner} latestCall={briefing.latestCall}
+            <SpeakingPractice key={key} subjectId={briefing.subjectId} assignmentId={topic ? null : id} owner={briefing.owner} latestCall={briefing.latestCall}
               assessmentAvailable={!!briefing.assessmentAvailable} completable={!!briefing.completable}
               brief={{title:task.title,goal:task.goal,locale:task.locale,language,aid:task.aid}} />
           </Suspense>

@@ -154,7 +154,7 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
         onClick={()=>void call.save(null)}>Thử lại</button>
       : <p role="status">Đang chấm kết quả…</p>)}
     {call.phase==="result" && call.result && <SpeakingResultView result={call.result} transcript={call.transcript}
-      audio={<SpeakingAudioFeedback clipMs={call.clipMs} state={call.audioFeedback} onSend={()=>void call.sendAudioFeedback()} onDiscard={call.discardClip} />}
+      audio={<SpeakingAudioFeedback state={call.audioFeedback} />}
       actions={<>
       {assignmentId && completable && call.result.level!=="insufficient" && !completedNow &&
         <button type="button" disabled={call.saving} className={buttonClass("primary","lh-cta")} onClick={()=>void call.complete()}>Xong bài</button>}

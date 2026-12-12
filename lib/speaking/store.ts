@@ -1,4 +1,5 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
+import { householdMode } from '../household.ts';
 import { ApiError } from '../api-error.ts';
 import { berlinDay, nextBerlinCutoff } from '../daily-policy.ts';
 import { randomId, sha256Hex } from '../hash.ts';
@@ -8,12 +9,13 @@ import { readSpeakingAssignment } from '../lesson-v2/language-assignments.ts';
 import { localeForSpeaking, OWNER_SETUP_CODE, practiceTopic, speakingBlockMessage, speakingConsentVersion, type SpeakingBlock, type SpeakingDay, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
 import { speakingDeadlineMs } from './control.ts';
-import { OWNER_STEP_UP_CODE, ownerEligible, ownerPilot, ownerPermitHash, ownerPermitActive, type OwnerBindings } from './owner.ts';
+import { OWNER_STEP_UP_CODE, ownerEligible, ownerPilot, ownerPermitHash, ownerPermitActive } from './owner.ts';
 import { consentGuard, ownerConsentCurrent } from './owner-consent.ts';
-import { ownerDeviceUntil } from './owner-device.ts';
-import { audioConsentCurrent, audioFeedbackOn } from './audio-feedback.ts';
+import { ownerDeviceUntil, ownerEnrollment } from './owner-device.ts';
+import { currentProfileGrant, profileGrantGuard, profileIdentity, profileSpeakingConfig, profileVerificationGuard,
+  type ProfileBindings, type ProfileIdentity } from './profile-access.ts';
 
-export type SpeakingBindings = OwnerBindings & {
+export type SpeakingBindings = ProfileBindings & {
   SPEAKING_AUDIO_FEEDBACK?:string;
   OPENAI_ENABLED?:string; OPENAI_API_KEY?:string; SPEAKING_ENABLED?:string;
   SPEAKING_PRIVACY_VERIFIED?:string; SPEAKING_ENDPOINT_ZDR_VERIFIED?:string;
@@ -24,6 +26,7 @@ export type SpeakingBindings = OwnerBindings & {
 type Quota = {owner:number;total:number};
 export type StoredCall = {
   id:string; learner_id:string; subject_id:string; assignment_id:string|null; request_id:string; request_hash:string; scenario:string;
+  profile_revision?:number|null; profile_session_until?:number|null; profile_audio?:number|null; profile_session_revoked_at?:number|null;
   owner_permit_hash?:string|null; owner_project_id?:string|null; owner_key_hash?:string|null; evidence?:string|null; started_at:number; deadline_at:number; abandoned_at:number|null; consent_version:number; status:'open'|'closed'|'uncertain';
 };
 
@@ -40,33 +43,34 @@ export function speakingReady(env:SpeakingBindings) {
   return !!env.SPEAKING_ROOM && !!speakingQuota(env);
 }
 
-/**
- * Who may use Speaking: everyone eligible on the household path, or, with that path off, only the configured
- * owner profile while it is still an eligible adult (lib/speaking/owner.ts). `owner` calls need a fresh step-up to start.
- */
-export async function speakingAccess(db:EvidenceDb,env:SpeakingBindings,learner:string):Promise<{quota:Quota;owner:boolean;subject?:string}|null> {
-  const household=speakingQuota(env);
-  if (household) return {quota:household,owner:false};
+type SpeakingAccess = {quota:Quota;owner:true;subject?:string;revision?:number};
+
+export async function speakingAccess(db:EvidenceDb,env:SpeakingBindings,learner:string):Promise<SpeakingAccess|null> {
+  const config=profileSpeakingConfig(env);
+  if (!config) return null;
+  const revision=householdMode(env)==='access' ? await currentProfileGrant(db,learner,config.project) : null;
+  if (revision) return {quota:config.quota,owner:true,revision};
   const pilot=ownerPilot(env);
-  if (!pilot || learner!==pilot.profile || !await ownerEligible(db,pilot,env)) return null;
-  // The owner pilot covers exactly one configured notebook.
+  if (!pilot || learner!==pilot.profile || !await ownerEligible(db,pilot,env) || !await ownerEnrollment(db,pilot) ||
+    !await ownerConsentCurrent(db,pilot)) return null;
+  // Existing limited consent still covers its original notebook and personal browser proof.
   return {quota:pilot.quota,owner:true,subject:pilot.subject};
 }
 
-/**
- * Null unless this learner is on the owner-only path. Then: whether this browser holds a current permit, whether it is
- * signed in (and can renew one without a code), and whether Speaking is switched on in Settings (persisted consent).
- * `ready` means Start can go ahead: the page renews the permit itself when needed, before any microphone.
- */
-export async function ownerCallState(db:EvidenceDb,env:SpeakingBindings,learner:string,cookies:string|null) {
-  const pilot=ownerPilot(env);
-  if (!pilot || speakingQuota(env) || learner!==pilot.profile || !await ownerEligible(db,pilot,env)) return null;
-  const steppedUp=!!await ownerPermitHash(db,cookies,env.PROFILE_COOKIE_SECRET,pilot,learner);
-  const signedIn=!!await ownerDeviceUntil(db,env.PROFILE_COOKIE_SECRET,pilot,learner,cookies);
-  const consent=await ownerConsentCurrent(db,pilot);
-  // The page keeps a short clip of the learner's microphone only when this is true at Start.
-  const audioFeedback=consent && audioFeedbackOn(env,pilot) && await audioConsentCurrent(db,pilot);
-  return {steppedUp,signedIn,consent,ready:consent && (steppedUp || signedIn),audioFeedback};
+export async function ownerCallState(db:EvidenceDb,env:SpeakingBindings,learner:string,request:Request,subject:string) {
+  const config=profileSpeakingConfig(env);
+  if (!config) return null;
+  const access=await speakingAccess(db,env,learner);
+  if (access?.subject===subject) {
+    const pilot=ownerPilot(env)!;
+    const cookies=request.headers.get('cookie');
+    const steppedUp=!!await ownerPermitHash(db,cookies,env.PROFILE_COOKIE_SECRET,pilot,learner);
+    const signedIn=!!await ownerDeviceUntil(db,env.PROFILE_COOKIE_SECRET,pilot,learner,cookies);
+    return {steppedUp,signedIn,ready:steppedUp || signedIn,audioFeedback:false};
+  }
+  const identity=await profileIdentity(db,env,learner,request);
+  const ready=!!identity && identity.verifiedAt!==null && !!access?.revision;
+  return {steppedUp:ready,signedIn:ready,ready,audioFeedback:ready && config.audio};
 }
 
 export async function currentOwnerPermit(db:EvidenceDb,env:SpeakingBindings,learner:string,cookies:string|null,now=Date.now()) {
@@ -76,21 +80,37 @@ export async function currentOwnerPermit(db:EvidenceDb,env:SpeakingBindings,lear
 }
 
 export async function callScopeAllowed(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,permit:string|null|undefined,now:number) {
-  const access=await speakingAccess(db,env,call.learner_id);
-  if (!call.owner_permit_hash) return !!access && !access.owner;
+  if (!call.owner_permit_hash || permit!==call.owner_permit_hash || !await scopedCallCredential(env,call)) return false;
+  const config=profileSpeakingConfig(env);
+  if (!config) return false;
+  if (call.profile_revision) {
+    if (householdMode(env)!=='access') return false;
+    const guard=await profileCallGuard(call,now,false);
+    return !!await db.prepare(`SELECT 1 WHERE ${guard.sql}`).bind(...guard.params).first();
+  }
   const pilot=ownerPilot(env);
-  return !!access?.owner && !!pilot && permit===call.owner_permit_hash && call.owner_project_id===pilot.project &&
-    !!await scopedCallCredential(env,call) && await ownerPermitActive(db,pilot,permit,now) && await ownerConsentCurrent(db,pilot);
+  return !!pilot && call.learner_id===pilot.profile && call.subject_id===pilot.subject && await ownerEligible(db,pilot,env) &&
+    await ownerPermitActive(db,pilot,permit,now) && !!await ownerEnrollment(db,pilot) && await ownerConsentCurrent(db,pilot);
 }
 
-/**
- * Reading or evaluating a finished call of one's own (no provider, no microphone). On the owner path it needs a
- * current permit of this browser for the pilot owner, not the exact permit that started the call, so the result is
- * still there after a permit renewal or on the person's other signed-in browser. Never for another profile.
- */
-export async function callReadAllowed(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,cookies:string|null,now=Date.now()) {
+export async function profileCallGuard(call:StoredCall,now:number,audio:boolean) {
+  const grant=await profileGrantGuard(call.learner_id,call.owner_project_id!,call.profile_revision!);
+  return {sql:`(${grant.sql} AND EXISTS(SELECT 1 FROM speaking_calls c WHERE c.id=? AND c.learner_id=? AND c.profile_revision=?
+    AND c.profile_session_revoked_at IS NULL AND c.profile_session_until>? AND c.abandoned_at IS NULL
+    ${audio ? "AND c.profile_audio=1 AND c.status='closed'" : ''})
+    AND EXISTS(${eligibleNotebookSql()}))`,
+    params:[...grant.params,call.id,call.learner_id,call.profile_revision,now,call.subject_id,call.learner_id]};
+}
+
+export async function callRequestPermit(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,request:Request) {
+  if (!call.profile_revision) return currentOwnerPermit(db,env,call.learner_id,request.headers.get('cookie'));
+  return (await profileIdentity(db,env,call.learner_id,request))?.session ?? null;
+}
+
+export async function callReadAllowed(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,request:Request) {
   if (!call.owner_permit_hash) return true;
-  return !!await currentOwnerPermit(db,env,call.learner_id,cookies,now);
+  if (await profileIdentity(db,env,call.learner_id,request)) return true;
+  return !call.profile_revision && !!await currentOwnerPermit(db,env,call.learner_id,request.headers.get('cookie'));
 }
 
 /** Cleanup may continue when the pilot kill switch is off, but never with a rotated key or other project. */
@@ -114,7 +134,7 @@ export async function resolveSpeakingNotebook(db:EvidenceDb,learner:string,subje
 
 export async function readySpeakingLocale(db:EvidenceDb,env:SpeakingBindings,learner:string,subjectId:string) {
   const access=env.SPEAKING_ROOM ? await speakingAccess(db,env,learner) : null;
-  if (!access || (access.owner && access.subject!==subjectId)) return null;
+  if (!access || (access.subject && access.subject!==subjectId)) return null;
   try { return (await resolveSpeakingNotebook(db,learner,subjectId)).locale; }
   catch (error) {
     if (error instanceof ApiError && error.status===404) return null;
@@ -178,28 +198,34 @@ export async function canReconnectSpeaking(db:EvidenceDb,env:SpeakingBindings,ca
 }
 
 export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learner:string,input:StartSpeakingInput,now:number,
-  owner:{permit?:string|null}={}) {
+  owner:{permit?:string|null;identity?:ProfileIdentity|null}={}) {
   const access=await speakingAccess(db,env,learner);
   if (!access) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
   const {quota}=access;
-  if (access.owner && input.subjectId!==access.subject) throw new ApiError(404,'Sổ này chưa có cuộc gọi.');
+  if (access.subject && input.subjectId!==access.subject) throw new ApiError(404,'Sổ này chưa có cuộc gọi.');
   if (input.consentVersion!==speakingConsentVersion) throw new ApiError(400,'Cần đồng ý với thông báo quyền riêng tư hiện tại.');
-  const pilot=access.owner ? ownerPilot(env) : null;
-  if (access.owner) {
-    if (!pilot || !owner.permit || !await ownerPermitActive(db,pilot,owner.permit,now)) throw new ApiError(403,'Hãy xác minh lại bằng mã gửi qua email để mở cuộc gọi.',OWNER_STEP_UP_CODE);
-    // Consent is what the person chose in Settings, read here and again inside the insert below; never a request flag.
-    if (!await ownerConsentCurrent(db,pilot)) throw new ApiError(403,speakingBlockMessage({reason:'setup'}),OWNER_SETUP_CODE);
-  }
-  const consent=pilot ? await consentGuard(pilot) : {sql:'1',params:[]};
-  const permit = access.owner ? owner.permit ?? null : null;
-  const keyHash=pilot && env.OPENAI_API_KEY ? await sha256Hex(env.OPENAI_API_KEY) : null;
+  const config=profileSpeakingConfig(env)!;
+  const revision=access.revision ?? null;
+  const identity=owner.identity;
+  const pilot=revision ? null : ownerPilot(env);
+  if (revision && (!identity || identity.verifiedAt===null || identity.until<=now))
+    throw new ApiError(403,speakingBlockMessage({reason:'setup'}),OWNER_SETUP_CODE);
+  if (!revision && (!pilot || !owner.permit || !await ownerPermitActive(db,pilot,owner.permit,now)))
+    throw new ApiError(403,'Hãy mở Cài đặt Bài Nói.',OWNER_STEP_UP_CODE);
+  const permit = revision ? identity!.session : owner.permit!;
+  const consent=revision ? await profileGrantGuard(learner,config.project,revision) : await consentGuard(pilot!);
+  const authorization=revision ? profileVerificationGuard(learner,identity!) : {
+    sql:'EXISTS(SELECT 1 FROM speaking_owner_permits WHERE learner_id=? AND permit_hash=? AND account_id=? AND project_id=? AND expires_at>?)',
+    params:[learner,permit,pilot!.account,pilot!.project,now],
+  };
+  const keyHash=await sha256Hex(env.OPENAI_API_KEY!);
   const notebook=await resolveSpeakingNotebook(db,learner,input.subjectId);
   const requestHash=await sha256Hex(JSON.stringify([input.subjectId,input.assignmentId,input.consentVersion]));
   const findReplay=async()=>{
     const replay=await db.prepare('SELECT * FROM speaking_calls WHERE learner_id=? AND request_id=?')
       .bind(learner,input.requestId).first<StoredCall>();
     if (!replay) return null;
-    if ((replay.owner_permit_hash ?? null)!==permit || (replay.owner_key_hash ?? null)!==keyHash || (permit && (!pilot || !await ownerPermitActive(db,pilot,permit,now))))
+    if ((replay.owner_permit_hash ?? null)!==permit || (replay.owner_key_hash ?? null)!==keyHash || (replay.profile_revision ?? null)!==revision || !await callScopeAllowed(db,env,replay,permit,now))
       throw new ApiError(403,'Quyền mở cuộc gọi đã thay đổi.',OWNER_STEP_UP_CODE);
     if (replay.abandoned_at!=null) throw new ApiError(409,'Lượt gọi cũ đã được bỏ theo dõi. Hãy bắt đầu lượt mới.');
     if (replay.request_hash!==requestHash) throw new ApiError(409,'Mã bắt đầu cuộc gọi đã dùng cho tình huống khác.');
@@ -218,21 +244,21 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   if (!scenario || scenario.locale!==notebook.locale) throw new ApiError(404,'Không tìm thấy bài Nói để bắt đầu.');
   const id=randomId('sp_');
   const row=await db.prepare(`INSERT OR IGNORE INTO speaking_calls
-    (id,learner_id,subject_id,assignment_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status,owner_permit_hash,owner_project_id,owner_key_hash)
-    SELECT ?,?,?,?,?,?,?,?,?,?,?,'open',?,?,?
+    (id,learner_id,subject_id,assignment_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status,owner_permit_hash,owner_project_id,owner_key_hash,profile_revision,profile_session_until,profile_audio)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?
     WHERE EXISTS(${eligibleNotebookSql()} AND (${notebookLanguageSql('s')})=?)
       AND (? IS NULL OR EXISTS(SELECT 1 FROM language_assignments a WHERE a.id=? AND a.learner_id=? AND a.subject_id=?
         AND a.skill='speak' AND a.completed_at IS NULL AND a.learning_day<=? AND a.scenario=?
         AND NOT EXISTS(SELECT 1 FROM language_journey_steps st WHERE st.assignment_id=a.id AND st.deferred_at IS NOT NULL)))
-      AND (? IS NULL OR EXISTS(SELECT 1 FROM speaking_owner_permits WHERE learner_id=? AND permit_hash=? AND account_id=? AND project_id=? AND expires_at>?))
+      AND ${authorization.sql}
       AND ${consent.sql}
       AND (SELECT count(*) FROM speaking_calls WHERE learning_day=?)<?
       AND (SELECT count(*) FROM speaking_calls WHERE learning_day=? AND learner_id=?)<?
     RETURNING *`)
     .bind(id,learner,input.subjectId,input.assignmentId,input.requestId,requestHash,JSON.stringify(scenario),input.consentVersion,
-      day,now,now+speakingDeadlineMs,permit,pilot?.project ?? null,keyHash,input.subjectId,learner,notebook.targetLanguage,
+      day,now,now+speakingDeadlineMs,permit,config.project,keyHash,revision,revision ? identity!.until : null,revision && config.audio ? 1 : null,input.subjectId,learner,notebook.targetLanguage,
       input.assignmentId,input.assignmentId,learner,input.subjectId,day,JSON.stringify(scenario),
-      permit,learner,permit,pilot?.account ?? null,pilot?.project ?? null,now,...consent.params,day,quota.total,day,learner,quota.owner).first<StoredCall>();
+      ...authorization.params,...consent.params,day,quota.total,day,learner,quota.owner).first<StoredCall>();
   if (row) return {call:row,created:true};
   const concurrent=await findReplay();
   if (concurrent) return concurrent;

@@ -1,5 +1,18 @@
 # Bài Nói thử riêng cho chủ tài khoản (owner-only pilot)
 
+## Bài Nói theo hồ sơ, từ migration 0065
+
+Hồ sơ tự bật trong **Hồ sơ → Cài đặt cá nhân → Bài Nói**. Luồng mới yêu cầu Cloudflare Access xác thực danh tính cá nhân. Email Access phải khớp email đã xác minh của chính tài khoản hồ sơ hoặc liên kết từ enrollment cũ. Hồ sơ chỉ có email giả trong bộ chọn cần một liên kết danh tính đã được chứng minh trước khi bật. Trình duyệt từng xác minh mã của pilot vẫn dùng được quyền cũ trong sổ cũ, nếu quyền còn hiệu lực. Cổng mật khẩu chung không cấp phiên cá nhân.
+
+Mỗi hồ sơ giữ một lần xác minh email trong D1 cho đến khi bị thu hồi hoặc điều kiện thay đổi. Người đã xác minh từ pilot đọc thông báo mới và bấm bật một lần, không nhận mã nữa. Nội dung đồng ý bao gồm cuộc gọi và nhận xét giọng nói tự động trên các sổ phù hợp hiện có và sau này. Tắt Bài Nói giữ trạng thái xác minh. Thu hồi xác minh hoặc đổi email buộc xác minh lại. Lượt đang mở được chặn khi quyền hết hiệu lực và tiến trình phòng gọi tiếp tục đóng hoặc đối soát.
+
+Dùng `SPEAKING_OWNER_PILOT=true`, project/key đã duyệt, chế độ `openai-standard-30d`, `OPENAI_ENABLED`, Room và limiter. Luồng mới không dùng ba ID pilot để cấp quyền. Trần `SPEAKING_OWNER_PER_DAY` giữ tối đa 3 lượt theo ngày Berlin và dùng chung giữa các sổ, các máy và các hồ sơ. `SPEAKING_AUDIO_FEEDBACK=true` mở nhận xét tự động. Có thể tắt cờ audio riêng trong khi vẫn giữ chấm chính. Kiểm tra cấu hình giữ dữ liệu thực tế của cả hai API, backup D1, review và phê duyệt trước khi phát hành.
+
+Khi quay lui mã về `prod-20261212-2`, tắt cờ pilot và audio cũ trước, hoàn tất đóng/đối soát phòng còn mở bằng project/key đã ghim, và giữ migration 0065. Không phục hồi bản sao toàn bộ D1 để quay lui mã.
+
+## Lịch sử pilot theo một sổ
+
+
 **Trạng thái:** code đã có, **chưa bật ở đâu**. Production giữ `SPEAKING_ENABLED=false` và không có biến `SPEAKING_OWNER_*`; khi đó mọi hồ sơ đều thấy "Cuộc gọi đang tạm tắt" như trước.
 
 ## Cách hoạt động

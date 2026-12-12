@@ -1,5 +1,16 @@
 # Nhận xét phát âm (thử nghiệm) — pilot riêng của Vũ
 
+## Gửi tự động theo đồng ý của hồ sơ, từ migration 0065
+
+Người học đọc một thông báo trong Cài đặt Bài Nói. Khi cuộc gọi được xác nhận đã đóng, trang tự gửi tối đa một đoạn WAV 15 giây từ chính mic của lượt đó, nếu có đủ tiếng nói. Mỗi lượt có tối đa một lần xử lý. Đoạn âm thanh ở trong bộ nhớ của trang và request, rồi được bỏ. D1 chỉ giữ kết quả dẫn xuất, số liệu và trạng thái. Quyền của phiên mở cuộc gọi và revision đồng ý được kiểm tra trong cả lệnh giữ lượt và lệnh lưu nhận xét. Nội dung nhận xét chỉ đọc được sau khi đã ghi kết quả chính.
+
+Bật bằng `SPEAKING_AUDIO_FEEDBACK=true` khi project và chế độ lưu giữ của cả hai API đã được xác nhận. Giá trị ID hồ sơ của pilot cũ không bật gửi tự động. Tắt riêng cờ này để dừng nhận đoạn mới. Kiểm tra mở rộng hồ sơ và hướng dẫn quay lui trong [runbook Bài Nói](SPEAKING-OWNER-PILOT.md).
+
+Kiểm tra hồi quy với dữ liệu tổng hợp bằng `node --experimental-strip-types --test tests/speaking-profile.test.mjs`. Kết quả giả xác nhận luồng quyền và xử lý, còn chất lượng âm thanh và hành vi nhà cung cấp cần kiểm tra riêng khi được phê duyệt.
+
+## Lịch sử gửi thủ công của pilot
+
+
 Tính năng thử nghiệm trên đường owner pilot của Bài Nói ([SPEAKING-OWNER-PILOT.md](SPEAKING-OWNER-PILOT.md)). Sau một cuộc gọi đã đóng, người học có thể chủ động gửi **một** đoạn ngắn giọng của chính mình để nhận nhận xét về âm, trọng âm, ngữ điệu và nhịp nói. Kết quả bài Nói (chấm theo bản chép lời) và hạn mức cuộc gọi giữ nguyên.
 
 ## Vì sao là lần gửi riêng sau cuộc gọi
