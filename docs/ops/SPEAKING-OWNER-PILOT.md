@@ -1,4 +1,4 @@
-# Bài Nói thử riêng cho chủ tài khoản (owner-only pilot)
+# Bài Nói theo hồ sơ
 
 ## Bài Nói theo hồ sơ, từ migration 0065
 
@@ -8,14 +8,20 @@ Hồ sơ tự bật trong **Hồ sơ → Cài đặt cá nhân → Bài Nói**. 
 
 Mỗi hồ sơ giữ một lần xác minh email trong D1 cho đến khi bị thu hồi hoặc điều kiện thay đổi. Người đã xác minh từ pilot đọc thông báo mới và bấm bật một lần, không nhận mã nữa. Nội dung đồng ý bao gồm cuộc gọi và nhận xét giọng nói tự động trên các sổ phù hợp hiện có và sau này. Tắt Bài Nói giữ trạng thái xác minh. Nút tắt nhận xét trong bản giao diện cũ cũng rút đồng ý chung để dừng gửi âm thanh. Thu hồi xác minh hoặc đổi email buộc xác minh lại. Lượt đang mở được chặn khi quyền hết hiệu lực và tiến trình phòng gọi tiếp tục đóng hoặc đối soát.
 
-Dùng `SPEAKING_OWNER_PILOT=true`, project/key đã duyệt, chế độ `openai-standard-30d`, `OPENAI_ENABLED`, Room và limiter. Luồng mới không dùng ba ID pilot để cấp quyền. Các cờ gọi chỉ bằng cửa hộ gia đình đã ngừng cấp phiên Live. Quyền pilot cũ vẫn giới hạn ở sổ cũ và phiên OTP cá nhân cho đến khi được nâng cấp. Trần `SPEAKING_OWNER_PER_DAY` giữ tối đa 3 lượt theo ngày Berlin và dùng chung giữa các sổ, các máy và các hồ sơ. `SPEAKING_AUDIO_FEEDBACK=true` mở nhận xét tự động. Có thể tắt cờ audio riêng trong khi vẫn giữ chấm chính. Kiểm tra cấu hình giữ dữ liệu thực tế của cả hai API, backup D1, review và phê duyệt trước khi phát hành.
+## Checklist phát hành và quay lui 0065
 
-Khi quay lui mã về `prod-20261212-2`, tắt cờ pilot và audio cũ trước, hoàn tất đóng/đối soát phòng còn mở bằng project/key đã ghim, và giữ migration 0065. Không phục hồi bản sao toàn bộ D1 để quay lui mã.
+Mốc production được bàn giao là `prod-20261212-2` tại `0f8c9df34944de4f77bd4cee9e0ddb94baa7922f`, chưa có binding `SPEAKING_AUDIO_FEEDBACK`. Astra duyệt mã ở `a43a17221bcbcf645f44158450d1ae87c8229256`. Đối chiếu lại mốc đang phục vụ trước mọi thay đổi. Duyệt mã chưa phải duyệt phát hành.
+
+1. **Chuẩn bị.** Chốt SHA ứng viên và CI xanh. Sau khi được duyệt staging, dùng đúng mã và D1 staging với hồ sơ demo người lớn. Kiểm tra nâng cấp từ 0064, thiết bị pilot có phiên cá nhân còn hiệu lực, trình duyệt chỉ chọn hồ sơ, sổ đủ điều kiện mới, thu hồi và quay lui. Kiểm tra Safari iPhone và Chrome Android, thêm trình duyệt trong Zalo hoặc Messenger nếu đổi lối vào. Trước khi phát hành production, đối chiếu checkout sạch chuyên dụng, đúng Worker/DB, quyền cập nhật và tag `prod-YYYYMMDD-N` của SHA ứng viên thuộc `origin/main`. Bước `node scripts/release.mjs prepare production` liệt kê migration còn chờ. So với mốc live, thay đổi migration dự kiến chỉ có `0065_speaking_profile.sql` của bản đã duyệt. Dừng nếu thấy migration khác còn chờ, 0064 còn chờ, hoặc 0065 đã được áp từ bản khác.
+2. **Áp schema và đưa mã lên khi Bài Nói còn tắt.** Sau phê duyệt production, lưu bản sao D1 production vào nơi riêng tư và xác nhận đọc được. Giữ `SPEAKING_ENABLED=false`, `SPEAKING_OWNER_PILOT` vắng mặt hoặc khác `true`, và `SPEAKING_AUDIO_FEEDBACK` vắng mặt. Tắt pilot cũ trước nếu đang bật, để đóng hoặc đối soát phòng còn mở bằng đúng project/key đã ghim. Áp 0065 tường minh, xác nhận hết migration chờ rồi deploy từ checkout đã tag. Kiểm tra `/api/health` báo `status=ok`, `environment=production`, đúng SHA/tag và `d1=connected`. Kiểm tra AI Queue và đọc lại một job thật đã có theo đúng ID. Job thành công phải có `outcome` đã lưu, gồm ID bài đã lưu nếu là job soạn bài. Không tạo job hay gọi nhà cung cấp chỉ để kiểm tra.
+3. **Chỉ mở cho Vũ, giữ audio hậu kỳ tắt.** Trước khi xin duyệt bật `SPEAKING_OWNER_PILOT=true`, giữ `HOUSEHOLD_GATE=passphrase` và kiểm tra D1 chỉ đọc rằng Vũ có enrollment pilot đã hoàn tất, đã chuyển đúng ngày/thế hệ và là hồ sơ duy nhất có thể thiết lập qua liên kết đủ điều kiện. Hồ sơ phải hoạt động, hiển thị, là người lớn và không có giám hộ. Tài khoản email liên kết phải hoạt động, có địa chỉ thật đã xác minh và đủ điều kiện. Kiểm tra cả đường pilot cũ chỉ giới hạn đúng hồ sơ và sổ đã duyệt. Ba biến ID cũ (`SPEAKING_OWNER_PROFILE_ID`, `SPEAKING_OWNER_ACCOUNT_ID`, `SPEAKING_OWNER_SUBJECT_ID`) không giới hạn quyền 0065. Nếu có hồ sơ khác có thể tự bật, hoặc chưa xác nhận được phạm vi, giữ pilot tắt. Không chuyển sang Access, thêm liên kết, bật `SPEAKING_OWNER_FIRST_SPEAK` hay mở rộng sang hồ sơ khác trong pha này.
+4. **Cấu hình và kiểm tra sau khi bật.** Giữ `OPENAI_ENABLED=true`, đúng `SPEAKING_ROOM`, `PROFILE_COOKIE_SECRET`, `HOUSEHOLD_LIMITER` và binding mail `RESEND_API_KEY`, `EMAIL_FROM` hiện có. Đối chiếu binding mà không in giá trị bí mật. Đối chiếu `SPEAKING_OWNER_OPENAI_PROJECT`, `OPENAI_API_KEY` hiện có và quyền Live của project, cùng chế độ thực tế đã duyệt cho `SPEAKING_OWNER_RETENTION=openai-standard-30d`. Giữ hạn mức `SPEAKING_OWNER_PER_DAY` đã duyệt, tối đa 3 lượt tổng mỗi ngày Berlin. Không dùng cờ ZDR cũ để cấp quyền. Giữ `SPEAKING_AUDIO_FEEDBACK` vắng mặt, kể cả khi đã bật Live. Kiểm lại health, Queue và outcome đã lưu. Vũ tự đọc và chấp thuận thông báo mới trong Cài đặt. Máy có phiên OTP cá nhân hợp lệ dùng lại xác minh, máy chỉ chọn hồ sơ bị chặn. Quyền của Vũ bao phủ sổ hiện tại và sau này thuộc hồ sơ, đang hoạt động, độ nhạy thường, ngoài Khám phá và có nội dung Nói phù hợp bằng tiếng Đức hoặc tiếng Trung. Pha này vẫn gửi giọng nói cần cho cuộc gọi Live. Trình duyệt không giữ đoạn mic để gửi nhận xét hậu kỳ.
+5. **Duyệt riêng trước khi bật audio hoặc mở rộng.** Chỉ đặt `SPEAKING_AUDIO_FEEDBACK=true` sau khi owner duyệt riêng và xác nhận quyền của project, định dạng đầu vào và chính sách lưu giữ thực tế của cả Live lẫn Responses. Giá trị ID hồ sơ của 0064 không dùng cho 0065. Xin duyệt riêng cho việc gọi nhà cung cấp thật, gửi email thật hoặc mở cho hồ sơ khác. Nếu được phép thử thật, chỉ chạy lượt được duyệt và đọc lại cuộc gọi đã đóng, kết quả chính và tối đa một dòng nhận xét dẫn xuất, không có âm thanh lưu. Ghi lại kết quả bằng trạng thái và số đếm.
+6. **Quay lui.** Dừng riêng nhận xét bằng cách bỏ `SPEAKING_AUDIO_FEEDBACK` hoặc đặt khác `true`. Nếu cần dừng Live, tắt thêm `SPEAKING_OWNER_PILOT` để chặn lượt mới, rồi đóng hoặc đối soát phòng còn mở bằng đúng project/key đã ghim. Kiểm tra đã dừng và quyền đã rút không sống lại. Nếu owner duyệt quay lui mã, dùng lại `prod-20261212-2` tại SHA nêu trên từ checkout phát hành, giữ pilot và audio tắt, giữ schema và dữ liệu 0065. Không chạy migration ngược hay restore toàn bộ D1 để quay lui mã. Xác nhận lại health đúng SHA quay lui, Queue và outcome đã lưu.
 
 ## Lịch sử pilot theo một sổ
 
-
-**Trạng thái:** code đã có, **chưa bật ở đâu**. Production giữ `SPEAKING_ENABLED=false` và không có biến `SPEAKING_OWNER_*`; khi đó mọi hồ sơ đều thấy "Cuộc gọi đang tạm tắt" như trước.
+> Phần dưới ghi lại hành vi của pilot cũ để đối chiếu. Cấu hình ID, mốc release và cách thử của giai đoạn này đã được thay thế. Dùng checklist 0065 ở trên cho phát hành và quay lui.
 
 ## Cách hoạt động
 
@@ -43,7 +49,7 @@ Khi quay lui mã về `prod-20261212-2`, tắt cờ pilot và audio cũ trước
   - Đổi cấu hình pilot sang tài khoản, sổ hay project khác: đăng nhập cũ không hợp lệ cho cấu hình mới; ghi danh mới sang `generation` mới nên đổi ngược lại cũng không mở lại đăng nhập cũ.
   - Sau khi áp 0062, các trình duyệt đã "ghi nhớ" theo kiểu cũ (0061, không có `generation`) không còn dùng được: Vũ nhập mã email một lần trên mỗi máy riêng.
   - Hồ sơ khác, trình duyệt của người khác chọn hồ sơ Vũ (chưa đăng nhập), hay đăng nhập của tài khoản khác đều không lấy được permit. Log không có token, mã hay địa chỉ email.
-  - Thu hồi khẩn cấp không cần deploy: `UPDATE speaking_owner_enrollments SET generation=generation+1, enrolled_at=NULL` (hoặc tắt `SPEAKING_OWNER_PILOT`).
+  - Pilot trước đây dùng thế hệ ghi danh để thu hồi. Với 0065, dùng Cài đặt Bài Nói hoặc bước dừng trong checklist ở trên.
 - **Một chỗ để cài đặt: Hồ sơ → Cài đặt cá nhân → Bài Nói** (`app/hub/speaking-settings.tsx`). Đăng nhập bằng mã email, "Ghi nhớ thiết bị này", "Đăng xuất trên máy này", "Đăng xuất trên mọi máy", bật/tắt Bài Nói và thông báo dữ liệu đều ở đây, trên điện thoại lẫn máy tính. Không còn mục riêng trong menu hồ sơ và không còn ô đồng ý trước mỗi cuộc gọi. Bài Nói chưa cài xong chỉ hiện một câu và một nút "Mở Cài đặt Bài Nói" (mở hộp Hồ sơ ở đúng mục). Hồ sơ khác vẫn thấy phần tự khai báo cũ.
 - **Đồng ý có phiên bản, thu hồi được** (`lib/speaking/owner-consent.ts`, `lib/speaking/owner-consent-notice.ts`, migration `0063_speaking_owner_consent.sql`).
   - Người dùng đọc thông báo (6 câu: mic chỉ bật khi bấm "Bắt đầu gọi" và quyền mic của trình duyệt là riêng; giọng nói tới OpenAI, nhật ký lạm dụng tối đa 30 ngày, không phải ZDR; không ghi âm, không lưu bản chép lời, phụ đề và bản chép lời chỉ trong bộ nhớ khoảng 2 phút sau khi kết thúc; Hub lưu gì; chỉ hội thoại giả định; tắt lúc nào cũng được), tự tick "Tôi đã đọc và đồng ý" rồi bấm "Bật Bài Nói".
@@ -85,34 +91,9 @@ Khi quay lui mã về `prod-20261212-2`, tắt cờ pilot và audio cũ trước
   - **Planner không bảo đảm có bài Nói.** Đường planner chỉ chạy cho sổ ngôn ngữ còn dùng job kế hoạch ngôn ngữ (`language_plan=1`). Sổ đã qua writer Goal (`GOAL_ASSIGNMENT_WRITER` có sổ này, `GOAL_ASSIGNMENT_DAILY_FROM_DAY` đang hiệu lực, `subjects.opening_protocol=1`, hoặc sổ đã có job `assignment_protocol=1`) không bao giờ nhận làn Nói từ planner. Với sổ ngôn ngữ cũ, có bài Nói hay không là do OpenAI chọn.
   - **Bài Nói đầu tiên, tất định** (`lib/speaking/first-speak.ts`, mặc định tắt). Khi `SPEAKING_OWNER_FIRST_SPEAK` bằng đúng `SPEAKING_OWNER_SUBJECT_ID`, nhịp cron 5 phút (ngoài khung 00:00) lưu một bài Nói cho đúng sổ đó, không gọi AI. Bài có job neo bình thường (`kind='plan'`, `purpose='daily'`, `trigger='on_demand'`, `status='succeeded'`; `outcome` ghi ID bài). ID job và ID bài cố định theo hồ sơ và sổ, nên mỗi sổ có tối đa một bài như vậy; chạy lại chỉ đọc bài đã lưu. Kịch bản do server chọn và có cách chấm. Điều kiện kiểm trong cùng lệnh ghi: sổ chưa từng có bài Nói; hôm đó không có job hằng ngày đang `queued`/`leased`, không có job Goal và không có bài chính đơn. Nếu Goal giữ lượt hôm nay thì chỉ ghi khi Goal không đủ điều kiện hôm nay (sau mốc 00:00 điều kiện này không mở lại trong ngày), nên không chiếm chỗ bài chính nào. Với planner ngôn ngữ cũ, các làn độc lập: bài Nói chỉ làm làn Nói thành `assigned_today`. Bài Nói chưa xong không chặn bài chính của ngày sau. Kết quả `day_taken` hoặc `regular_pending` nghĩa là sẽ thử lại ở nhịp sau, nên ngày lưu là **ngày Berlin đầu tiên còn trống chỗ**, không phải một ngày cố định. Nếu Vũ hoàn thành bài chính trước 00:00 mỗi ngày trên sổ Goal thì chưa có ngày trống.
 
-## Biến cần đặt (Worker secrets, không commit)
+## Cấu hình lịch sử
 
-| Biến | Giá trị | Bằng chứng cần có trước khi đặt |
-|---|---|---|
-| `SPEAKING_OWNER_PILOT` | `true` | Owner duyệt bật thử. |
-| `SPEAKING_OWNER_PROFILE_ID` | `user.id` của hồ sơ Vũ | Truy vấn D1 chỉ đọc cho thấy hồ sơ đó `active` và hiển thị trong nhà (có trong `HOUSEHOLD_LEGACY_PROFILE_IDS` hoặc là `prf_…`), `learner_settings.role='adult'`, và không có dòng `guardians` nào. |
-| `SPEAKING_OWNER_SUBJECT_ID` | `subjects.id` của sổ tiếng Đức của Vũ | Truy vấn chỉ đọc cho thấy sổ thuộc hồ sơ Vũ, `status='active'`, `learning_purpose='language'`, `target_language` là tiếng Đức. Cuộc gọi, bài Nói và làn Nói của planner chỉ mở cho đúng sổ này. |
-| `SPEAKING_OWNER_FIRST_SPEAK` | đúng giá trị `SPEAKING_OWNER_SUBJECT_ID` (không đặt = tắt) | Chỉ đặt khi truy vấn chỉ đọc cho thấy sổ chưa có dòng `language_assignments` với `skill='speak'`. Giá trị khác ID sổ, kể cả `true`, đều tắt. Xóa secret sau khi đã thấy bài. |
-| `SPEAKING_OWNER_ACCOUNT_ID` | `user.id` của tài khoản Hub có email đã xác minh | Truy vấn chỉ đọc cho thấy tài khoản có `email_verified=1`, `status='active'` và email là hộp thư Vũ dùng. Nếu hồ sơ Vũ chính là tài khoản cũ thì hai ID trùng nhau. Không cần mật khẩu. |
-| `RESEND_API_KEY`, `EMAIL_FROM` | Giữ nguyên binding thư hiện có | Gửi thư thật chưa được kiểm tra; lượt staging đầu tiên phải xác nhận thư tới hộp thư Vũ. |
-| `SPEAKING_OWNER_OPENAI_PROJECT` | `proj_…` | Dashboard OpenAI cho thấy khóa production thuộc project này, có quyền Live và project dùng đúng chế độ lưu giữ. Worker không suy ra project từ key và không ghi key vào dữ liệu. |
-| `OPENAI_API_KEY` | Giữ nguyên khóa production hiện có | Không tạo hoặc sao chép khóa. Tạo, nối và đóng đều dùng cùng khóa đã ghim lúc đặt cuộc gọi. Tắt pilot bằng công tắc riêng, không thu hồi khóa dùng chung với bài Nghe và soạn bài. Không thay khóa khi phiên còn chưa rõ. |
-| `SPEAKING_OWNER_RETENTION` | `openai-standard-30d` | Dashboard cho thấy project dùng lưu giữ mặc định, hoặc chặt hơn. Lời đồng ý dựa trên mức mặc định. **Không** đặt `SPEAKING_ENDPOINT_ZDR_VERIFIED` hay `SPEAKING_PRIVACY_VERIFIED` cho thử nghiệm này. |
-| `SPEAKING_OWNER_PER_DAY` | `1`–`3` | Owner chọn. Giá trị lớn hơn vẫn bị chặn ở 3. |
-
-**Nâng riêng pilot của Vũ lên 3 lượt/ngày** (cần owner duyệt đúng lệnh này cho production; chỉ đổi biến của đường thử riêng, không đổi đường cả nhà hay hồ sơ khác):
-
-```sh
-# Chỉ đọc: lượt hôm nay (ngày Berlin) của hồ sơ pilot.
-npx wrangler d1 execute <DB> --env production --remote --command \
-  "SELECT status,count(*) FROM speaking_calls WHERE learner_id='<SPEAKING_OWNER_PROFILE_ID>' AND learning_day='<YYYY-MM-DD>' GROUP BY status"
-# Ghi (sau khi owner duyệt): nhập 3 khi được hỏi.
-npx wrangler secret put SPEAKING_OWNER_PER_DAY --env production
-```
-
-`wrangler secret put` tạo ngay một phiên bản Worker mới với mã đang chạy; không cần deploy lại và không đổi migration. Hiệu lực từ request kế tiếp, kể cả trong cùng ngày Berlin (cuộc gọi đã có vẫn được tính). Hoàn tác: đặt lại `1`. Sau khi đổi: `/api/health` bình thường, hồ sơ Vũ thấy "Lượt gọi hôm nay: 1/3", hồ sơ khác vẫn "Cuộc gọi đang tạm tắt".
-
-Các binding sau đã có ở production: `OPENAI_ENABLED=true`, `OPENAI_API_KEY`, `HOUSEHOLD_GATE`, `PROFILE_COOKIE_SECRET`, `HOUSEHOLD_LIMITER`, Durable Object `SPEAKING_ROOM`. Migration 0058 thêm bảng permit và các cột nullable; migration 0059 thêm bảng `speaking_owner_codes`. Worker chỉ chấp nhận HTTP 201 cho scoped create. Trước khi gửi SDP về máy người dùng, sideband được xác thực bằng đúng key/project cho đúng session và phải phản hồi hai lệnh mới mute rồi unmute với đúng `client_event_id`; không dựa vào `session.started` phát lại. Nếu không chứng minh được quyền điều khiển, không trả SDP và vẫn thử đóng ID đã biết bằng đúng key. Đóng thành công cần `session.closed` khớp ID. Lượt verify thật phải ghi riêng bằng chứng project/key, kiểm tra fake transport không phải provider proof và kiểm tra một cuộc gọi hai chiều trên iPhone; chưa mở production.
+Các biến `SPEAKING_OWNER_PROFILE_ID`, `SPEAKING_OWNER_ACCOUNT_ID` và `SPEAKING_OWNER_SUBJECT_ID` từng giới hạn pilot theo một hồ sơ, tài khoản và sổ. Migration 0058–0063 và thứ tự bật pilot thời đó chỉ còn là lịch sử. Không áp lại những migration này theo tài liệu pilot.
 
 Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
 
@@ -123,34 +104,7 @@ Tài liệu OpenAI dùng làm căn cứ, đọc ngày 10/12/2026:
   - Trạng thái ứng dụng là "None, or 30 days if stored".
   - ZDR chỉ dùng được sau khi OpenAI duyệt trước.
 
-## Thứ tự bật (owner duyệt từng bước)
-
-1. Review và merge PR. CI phải xanh.
-2. **Staging:**
-   - Đặt các biến trên cho một hồ sơ QA người lớn trên staging. Không dùng dữ liệu trẻ em.
-   - Chạy một cuộc gọi thật trên iPhone Safari để kiểm tra:
-     - quyền mic;
-     - loa ngoài hay loa trong;
-     - nút "Bật loa" khi trình duyệt chặn tự phát;
-     - khóa màn hình hoặc chuyển ứng dụng thì cuộc gọi kết thúc;
-     - "Nối lại".
-   - Cuộc gọi thật **tốn phí**: khoảng $0.05/phút khi hoạt động, cộng 15 giây khởi tạo cho mỗi phiên.
-3. **Production:**
-   - Sao lưu D1 theo quy trình phát hành.
-   - Áp migration `0058_speaking_owner_permits.sql`, `0059_speaking_owner_codes.sql`, `0060_goal_speaking.sql`, `0061_speaking_owner_devices.sql`, `0062_speaking_owner_account.sql` và `0063_speaking_owner_consent.sql` một cách tường minh (`wrangler d1 migrations apply … --env production --remote`), rồi kiểm tra danh sách migration.
-   - Deploy từ checkout đã tag.
-   - Đặt secrets bằng `wrangler secret put … --env production`.
-4. **Kiểm tra sau khi bật:**
-   - `/api/health` và AI Queue vẫn bình thường.
-   - Hồ sơ khác thấy "Cuộc gọi đang tạm tắt".
-   - Hồ sơ Vũ thấy "Mở Cài đặt Bài Nói" trong bài Nói; trong Hồ sơ → Cài đặt cá nhân → Bài Nói thấy "Gửi mã tới email", nhận thư, đọc thông báo và tự bật. Sau 0063 Vũ phải đồng ý một lần (chưa có dòng đồng ý nào), kể cả trên máy đã ghi nhớ.
-   - Sau một cuộc gọi, `speaking_calls.status='closed'` và D1 không có bản chép lời.
-   - Nếu đặt `SPEAKING_OWNER_FIRST_SPEAK`: sau nhịp 5 phút đầu tiên còn trống chỗ, log Worker có `Owner first Speak saved.`; truy vấn chỉ đọc thấy đúng một job `dedupe_key LIKE '%:speaking-first:v1'` ở `succeeded` và một dòng `language_assignments` `skill='speak'` có `job_id` đó; bài hiện trong "Bài học hiện có" của sổ. Các bài, job và điểm khác không đổi.
-   - **Bài Nói trong bài Goal theo lịch:** khi sổ đúng của Vũ dùng Goal (`GOAL_ASSIGNMENT_WRITER`), bật giọng đọc của sổ và không còn bài Nói hay cuộc gọi đang mở, job Goal 00:00 Berlin được đề nghị một bài Nói tùy chọn (đóng vai hoặc thảo luận chủ đề, tối đa 5 phút). Planner có thể trả `speaking: null`. `outcome.goalAssignment.speaking` tách `planned` (planner chọn gì) khỏi `assignmentId` (bài đã lưu thật). Lỗi phần Nói không làm mất bài viết. Hồ sơ khác, sổ khác hoặc sổ tắt giọng đọc không nhận đề nghị.
-   - Job kế hoạch kế tiếp của sổ tiếng Đức có `outcome` ghi bài Nói (`language_assignments.skill='speak'`) chỉ khi planner chọn buổi Nói; nếu không, sổ vẫn bình thường và chưa có bài Nói. Các bài và điểm cũ không đổi.
-5. **Tắt khẩn cấp:** xóa secret `SPEAKING_OWNER_PILOT` hoặc đặt khác `true`. Route và Durable Object sẽ từ chối tạo phiên Live mới ngay. Cuộc gọi đang mở vẫn đóng được.
-
-## Kiểm thử local (chỉ dữ liệu và kết nối giả)
+## Kiểm thử local của pilot cũ (dữ liệu và kết nối giả)
 
 ```sh
 node --experimental-strip-types --test tests/speaking-owner.test.mjs tests/speaking-owner-account.test.mjs tests/speaking-owner-quota.test.mjs tests/speaking-delivery.test.mjs tests/speaking-call.test.mjs

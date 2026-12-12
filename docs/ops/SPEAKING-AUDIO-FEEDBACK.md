@@ -1,14 +1,16 @@
-# Nhận xét phát âm (thử nghiệm) — pilot riêng của Vũ
+# Nhận xét giọng nói
 
 ## Gửi tự động theo đồng ý của hồ sơ, từ migration 0065
 
 Người học đọc một thông báo trong Cài đặt Bài Nói. Khi cuộc gọi được xác nhận đã đóng, trang tự gửi tối đa một đoạn WAV 15 giây từ chính mic của lượt đó, nếu có đủ tiếng nói. Máy chủ xác nhận lại quyền gửi trong phản hồi kết thúc hoặc kiểm tra trạng thái. Khi đã rút quyền, phản hồi này yêu cầu trình duyệt xóa đoạn. Mỗi lượt có tối đa một lần xử lý. Đoạn âm thanh ở trong bộ nhớ của trang và request, rồi được bỏ. D1 chỉ giữ kết quả dẫn xuất, số liệu và trạng thái. Quyền của phiên mở cuộc gọi và revision đồng ý được kiểm tra trong cả lệnh giữ lượt và lệnh lưu nhận xét. Nội dung nhận xét chỉ đọc được sau khi đã ghi kết quả chính. Nếu phản hồi cho phép gửi và thao tác rút quyền xảy ra đồng thời, Hub kiểm tra lại trước khi đọc nội dung, trước khi chuyển tiếp và khi lưu. Yêu cầu đã đến OpenAI không thể thu hồi.
 
-Bật bằng `SPEAKING_AUDIO_FEEDBACK=true` khi project và chế độ lưu giữ của cả hai API đã được xác nhận. Giá trị ID hồ sơ của pilot cũ không bật gửi tự động. Tắt riêng cờ này để dừng nhận đoạn mới. Kiểm tra mở rộng hồ sơ và hướng dẫn quay lui trong [runbook Bài Nói](SPEAKING-OWNER-PILOT.md).
+Phát hành, bật audio và quay lui theo checklist 0065 trong runbook Bài Nói. [Checklist phát hành và quay lui 0065](SPEAKING-OWNER-PILOT.md#checklist-phát-hành-và-quay-lui-0065)
 
 Kiểm tra hồi quy với dữ liệu tổng hợp bằng `node --experimental-strip-types --test tests/speaking-profile.test.mjs`. Kết quả giả xác nhận luồng quyền và xử lý, còn chất lượng âm thanh và hành vi nhà cung cấp cần kiểm tra riêng khi được phê duyệt.
 
 ## Lịch sử gửi thủ công của pilot
+
+> Phần dưới chỉ giải thích pilot 0064 và các kiểm thử của giai đoạn đó. Hướng dẫn cũ dùng ID hồ sơ cho `SPEAKING_AUDIO_FEEDBACK`, áp 0064 và quay về `prod-20261212-1` tại `43d69dc` đã được thay thế. Không chạy lại các bước đó cho 0065.
 
 
 Tính năng thử nghiệm trên đường owner pilot của Bài Nói ([SPEAKING-OWNER-PILOT.md](SPEAKING-OWNER-PILOT.md)). Sau một cuộc gọi đã đóng, người học có thể chủ động gửi **một** đoạn ngắn giọng của chính mình để nhận nhận xét về âm, trọng âm, ngữ điệu và nhịp nói. Kết quả bài Nói (chấm theo bản chép lời) và hạn mức cuộc gọi giữ nguyên.
@@ -25,7 +27,7 @@ Theo tài liệu chính thức, phiên GPT-Live với `delegation:{type:'client'
 | Khoảng 600 token ngữ cảnh/phút; tính phí 1.200 token input/phút | audio-understanding (như trên) |
 | Nhật ký giám sát lạm dụng giữ tối đa 30 ngày theo mặc định; không phải ZDR | https://developers.openai.com/api/docs/guides/your-data |
 
-**Chưa kiểm chứng:** nhà cung cấp có thực sự nhận request này với key và project production hay không. Không có lệnh gọi trả phí nào được chạy; lần thử đầu tiên là lần Vũ tự gửi sau khi phát hành.
+**Bằng chứng ở thời điểm ghi chú pilot:** chưa xác minh nhà cung cấp chấp nhận request với key và project production. Khi đó chưa có lượt gọi trả phí.
 
 ## Luồng và ranh giới
 
@@ -75,43 +77,7 @@ Theo tài liệu chính thức, phiên GPT-Live với `delegation:{type:'client'
 
 Chi phí cho mỗi lần gửi (đoạn 15 giây): khoảng 300 token âm thanh, khoảng 700 token chỉ dẫn và tối đa 1.500 token output. Tổng dưới khoảng USD 0,07, tối đa 1 lần cho mỗi cuộc gọi, tối đa 3 cuộc gọi mỗi ngày.
 
-## Phát hành (cần owner duyệt; không tự deploy)
-
-Đang chạy production: `prod-20261212-1` = `43d69dc`, cũng là `origin/main` (kiểm tra ngày 12/12/2026). Ứng viên là các commit nằm ngay trên `43d69dc`, nên đưa vào `main` bằng fast-forward, không kéo theo thay đổi nào khác. `scripts/release.mjs` yêu cầu HEAD có đúng một tag `prod-YYYYMMDD-N` và nằm trong `origin/main`. Vì vậy cần đẩy lên `main` trước (do owner hoặc coordinator làm).
-
-**Kiểm tra trước, không in giá trị bí mật nào:**
-
-1. Trong checkout phát hành, `git rev-parse HEAD` phải đúng commit ứng viên đã review. Lệnh `git diff --name-only 43d69dc HEAD -- drizzle` chỉ được in ra `drizzle/0064_speaking_audio_feedback.sql`.
-2. `node scripts/release.mjs prepare production` (chạy test, typecheck, lint, build và `d1 migrations list --remote`, chỉ đọc). Danh sách migration **chưa áp** phải có đúng một dòng là `0064_speaking_audio_feedback.sql`. Nếu thấy thêm migration khác thì dừng: lệnh apply sẽ áp tất cả migration đang chờ.
-3. 0064 chỉ tạo hai bảng mới và một index. Không có `ALTER`, `DROP`, `UPDATE`, `DELETE` hay trigger nào. Mã cũ không đọc hai bảng này.
-
-**Các bước:**
-
-1. Sao lưu D1 production theo quy trình phát hành.
-2. Áp migration: `npx wrangler d1 migrations apply DB --config wrangler.jsonc --env production --remote`, sau đó `… migrations list` phải không còn migration nào chờ. Lệnh deploy không tự áp migration.
-3. Deploy từ checkout đã tag: `LEARNING_HUB_RELEASE=1 npm run deploy:production`. Khi chưa đặt công tắc, mọi thứ chạy như bản hiện tại:
-   - `ownerCallState` không đọc hai bảng mới;
-   - Cài đặt không hiện mục mới;
-   - route trả 404.
-4. Bật công tắc. Owner tự chạy trong terminal của mình: `npx wrangler secret put SPEAKING_AUDIO_FEEDBACK --env production`. Ở dấu nhắc ẩn, dán **cùng** ID hồ sơ đang dùng cho `SPEAKING_OWNER_PROFILE_ID`, lấy từ chỗ owner đang giữ giá trị đó. Không đưa giá trị vào tham số dòng lệnh, `echo`, log hay tin nhắn. Secret không đọc ngược ra được, nên không ai cần xem giá trị.
-   - Nếu dán sai: tính năng vẫn tắt, mọi route trả 404. Như vậy là an toàn khi lỗi.
-   - `wrangler secret put` tạo ngay một phiên bản Worker mới với mã đang chạy. Nếu lỡ đặt trước bước deploy thì mã cũ bỏ qua công tắc này.
-   - Không cần secret mới nào khác: route dùng binding `OPENAI_API_KEY` sẵn có trong runtime.
-5. Kiểm tra sau khi bật, không thay Vũ thử và không có lệnh gọi trả phí:
-   - `/api/health` và AI Queue bình thường.
-   - Hồ sơ khác không thấy gì mới.
-   - Giá trị khớp mà không cần xem nó: hồ sơ Vũ (đang có permit, Bài Nói bật) thấy mục "Nhận xét phát âm (thử nghiệm)" trong Cài đặt Bài Nói, ở trạng thái tắt. Nói cách khác, `GET /api/speaking/owner` trả `audioFeedback` khác `null`. Nếu không thấy mục này nghĩa là giá trị chưa khớp: đặt lại theo bước 4.
-   - Sau khi Vũ tự bật và tự gửi: đúng một dòng `speaking_audio_feedback` cho cuộc gọi đó, `status` thuộc `done|abstained|failed`, `outcome` không chứa âm thanh. Log có một dòng `speaking-audio-feedback` với `http` và số token. `speaking_history` của cuộc gọi đó không đổi.
-   - Nếu `http` là 400 hoặc 404 từ nhà cung cấp: mô hình hoặc định dạng chưa được nhận với project này. Tắt công tắc và báo lại; không thử lại thay Vũ.
-
-**Hoàn tác:**
-
-1. Tắt tính năng: `npx wrangler secret delete SPEAKING_AUDIO_FEEDBACK --env production`. Có hiệu lực từ request kế tiếp, không cần deploy. Route trả 404, Cài đặt không hiện mục này, cuộc gọi mới không giữ đoạn ghi nào.
-2. Nếu cần quay về mã cũ: deploy lại `prod-20261212-1` từ checkout phát hành. Làm bước 1 trước.
-3. Giữ nguyên hai bảng của 0064, không cần migration ngược và không cần khôi phục D1. Mã cũ không đọc hai bảng này, còn trong đó chỉ có dòng đồng ý và nhận xét ngắn.
-4. Dừng khẩn cấp toàn bộ Bài Nói vẫn theo [SPEAKING-OWNER-PILOT.md](SPEAKING-OWNER-PILOT.md).
-
-## Kiểm thử (chỉ dữ liệu và kết nối giả)
+## Kiểm thử của pilot gửi thủ công (dữ liệu và kết nối giả)
 
 ```sh
 node --experimental-strip-types --test tests/speaking-audio-feedback.test.mjs
