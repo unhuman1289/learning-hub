@@ -83,12 +83,16 @@ export async function POST(request:Request,context:Context) {
     // Claim immediately before the provider call. Both writes use the original call's exact revision and session.
     if (request.signal.aborted) throw new ApiError(400,'Lượt gửi đã dừng.');
     const claimedAt=Date.now();
-    if (!await claimSpeakingAudio(db,learner,call.id,parsed.data.requestId,clip.ms,await profileCallGuard(call,claimedAt,true),claimedAt)) {
+    if (!await claimSpeakingAudio(db,learner,call.id,parsed.data.requestId,clip.ms,await profileCallGuard(call,claimedAt,true,FEEDBACK_WINDOW_MS),claimedAt)) {
       const raced=await readAudioFeedback(db,learner,call.id);
       if (raced) return Response.json({feedback:await visibleFeedback(db,learner,call.id,raced)},{headers:privateHeaders});
       throw new ApiError(403,'Quyền nhận xét giọng nói vừa thay đổi.',consentCode);
     }
-    const result=request.signal.aborted ? {kind:'failed' as const,usage:{},status:0}
+    // The SQL claim fences concurrent POSTs. Check again at dispatch in case withdrawal
+    // or a profile switch committed while the claim acknowledgement was on its way back.
+    const dispatchAt=Date.now(), guard=await profileCallGuard(call,dispatchAt,true,FEEDBACK_WINDOW_MS);
+    const permitted=!!await db.prepare(`SELECT 1 WHERE ${guard.sql}`).bind(...guard.params).first();
+    const result=request.signal.aborted || !permitted ? {kind:'failed' as const,usage:{},status:0}
       : clip.voicedMs<MIN_VOICED_MS ? {kind:'abstain' as const,reason:'no_learner_speech' as const,usage:{},status:0}
       : await callAudioFeedback(apiKey,scenario.data.locale,parsed.data.audio,parsed.data.segments);
     const finishedAt=Date.now();

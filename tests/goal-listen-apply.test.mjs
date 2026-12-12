@@ -23,7 +23,7 @@ import { insertLessonV2, readLessonV2 } from '../lib/lesson-v2/store.ts';
 import { createRequest, parseRequest, readRequest } from '../lib/requests/service.ts';
 import { parseSubjectPatch } from '../lib/subjects/policy.ts';
 import { updateSubject } from '../lib/subjects/service.ts';
-import { speakingReady } from '../lib/speaking/store.ts';
+import { profileSpeakingConfig } from '../lib/speaking/profile-access.ts';
 import { readFileSync } from 'node:fs';
 import { skillIdForKey } from '../lib/hash.ts';
 import { memoryDb } from './d1-adapter.mjs';
@@ -1406,6 +1406,6 @@ test('default listening never enables Gọi Bột: the production config keeps l
   const production = config.slice(config.indexOf('"production": {'));
   const vars = JSON.parse('{' + /"vars": \{([^}]*)\}/.exec(production)[1] + '}');
   assert.equal(vars.SPEAKING_ENABLED, 'false');
-  assert.equal(speakingReady({...vars, OPENAI_API_KEY:'synthetic-not-a-key', SPEAKING_ROOM:{},
-    SPEAKING_PRIVACY_VERIFIED:'true', SPEAKING_ENDPOINT_ZDR_VERIFIED:'true', SPEAKING_PER_LEARNER:'5', SPEAKING_PER_DAY:'20'}), false);
+  assert.equal(profileSpeakingConfig({...vars, OPENAI_API_KEY:'synthetic-not-a-key', SPEAKING_ROOM:{},
+    SPEAKING_PRIVACY_VERIFIED:'true', SPEAKING_ENDPOINT_ZDR_VERIFIED:'true', SPEAKING_PER_LEARNER:'5', SPEAKING_PER_DAY:'20'}), null);
 });

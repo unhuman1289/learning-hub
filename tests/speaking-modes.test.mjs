@@ -2,6 +2,7 @@
 // the call evidence and the saved result. Synthetic data only; no provider or network is used.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {grantConsentRow, verifiedLegacyPermit} from './speaking-owner-consent-fixture.mjs';
 import {memoryDb} from './d1-adapter.mjs';
 import {queueDaily} from '../lib/ai-jobs/queue.ts';
 import {leaseJobs,readJob} from '../lib/ai-jobs/lease.ts';
@@ -25,13 +26,11 @@ const pilot={
   SPEAKING_OWNER_PILOT:'true',SPEAKING_OWNER_PROFILE_ID:owner,SPEAKING_OWNER_ACCOUNT_ID:owner,SPEAKING_OWNER_SUBJECT_ID:book,
   SPEAKING_OWNER_OPENAI_PROJECT:'proj_SyntheticFixture01',SPEAKING_OWNER_RETENTION:'openai-standard-30d',SPEAKING_OWNER_PER_DAY:'2',
 };
-const household={OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_ROOM:{},SPEAKING_ENABLED:'true',
-  SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'5'};
 const client={id:'test-runner',scopes:['jobs:plan'],purposes:['daily'],triggers:['scheduled'],learnerIds:[owner]};
 const capability={kinds:['plan'],max:1,capabilities:['lesson-v3','adaptive-plan','language-plan-v1','language-scenario-v1'],
   runner:{name:'synthetic',version:'1',model:'none'}};
 
-function setup(t,{second=false}={}) {
+async function setup(t,{second=false}={}) {
   const db=memoryDb({through:'0055'});
   t.after(()=>db.sqlite.close());
   db.sqlite.exec(`CREATE TRIGGER fixture_baseline_language_queue AFTER INSERT ON ai_jobs
@@ -42,6 +41,8 @@ function setup(t,{second=false}={}) {
     VALUES(?,?,?,'skill','active','language','de-DE',?,'t','t')`);
   subject.run(book,owner,'Deutsch',owner);
   if (second) subject.run(otherBook,owner,'Deutsch 2',owner);
+  await grantConsentRow(db,{profile:owner,account:owner,subject:book,project:pilot.SPEAKING_OWNER_OPENAI_PROJECT});
+  verifiedLegacyPermit(db,{profile:owner,account:owner,project:pilot.SPEAKING_OWNER_OPENAI_PROJECT},'a'.repeat(64),now.getTime()+600_000);
   return db;
 }
 
@@ -133,7 +134,7 @@ test('discussion evidence counts only heard partner turns that got a real answer
 });
 
 test('the existing planner apply creates the Speak exercise for the exact pilot book, idempotently',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   const {job,lease,context}=await leased(db);
   assert.equal(context.languagePlan.speakingLocale,'de-DE');
   assert.equal(context.languagePlan.lanes.find(lane=>lane.skill==='speak').available,true);
@@ -158,7 +159,7 @@ test('the existing planner apply creates the Speak exercise for the exact pilot 
 });
 
 test('a planner-proposed discussion keeps its topic words and gets the server frame',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   const {job,lease,context}=await leased(db);
   assert.equal((await applyResult(db,client,job.id,lease.leaseToken,plan(context,[discussionEntry]),false,now,undefined,undefined,[],{speaking:pilot})).status,200);
   const scenario=JSON.parse(saved(db)[0].scenario);
@@ -166,7 +167,7 @@ test('a planner-proposed discussion keeps its topic words and gets the server fr
   assert.equal(scenario.partnerRole,'Người quen');
   assert.equal(speakingAssessment(scenario),'discussion');
   const unsafe={...discussionEntry,scenario:{...discussionEntry.scenario,situation:'Gọi cho tôi qua +49 151 2345 6789 nhé.'}};
-  const db2=setup(t);
+  const db2=await setup(t);
   const second=await leased(db2);
   const rejected=await applyResult(db2,client,second.job.id,second.lease.leaseToken,plan(second.context,[unsafe]),false,now,undefined,undefined,[],{speaking:pilot});
   assert.notEqual(rejected.status,200);
@@ -174,7 +175,7 @@ test('a planner-proposed discussion keeps its topic words and gets the server fr
 });
 
 test('another notebook of the same owner gets no Speak lane, and admission refuses it',async t=>{
-  const db=setup(t,{second:true});
+  const db=await setup(t,{second:true});
   assert.equal(await readySpeakingLocale(db,pilot,owner,otherBook),null);
   const {context}=await leased(db,otherBook);
   assert.equal(context.languagePlan.speakingLocale,null);
@@ -185,7 +186,7 @@ test('another notebook of the same owner gets no Speak lane, and admission refus
 });
 
 test('a discussion exercise completes only after a confirmed close with enough heard exchanges; old rows keep their grades',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   const iso=now.toISOString();
   db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
     VALUES('job-modes','plan','daily','scheduled',?,?,?,40,'succeeded','job-modes',?,?,'2099')`).run(owner,book,day,iso,iso);
@@ -204,7 +205,7 @@ test('a discussion exercise completes only after a confirmed close with enough h
   const two={...observed,playback:true,heard:true,requestedChange:true,replied:true,exchanges:2};
   const three={...two,exchanges:3};
 
-  const {call:first}=await admitSpeakingCall(db,household,owner,input(),now.getTime());
+  const {call:first}=await admitSpeakingCall(db,pilot,owner,input(),now.getTime(),{permit:'a'.repeat(64)});
   await assert.rejects(saveSpeakingResult(db,first,three,null,true,new Date(now.getTime()+1000)),{status:409},'no result before a confirmed close');
   await finishSpeakingControl(db,owner,first.id,'closed');
   const short=await saveSpeakingResult(db,first,two,null,true,new Date(now.getTime()+2000));
@@ -213,7 +214,7 @@ test('a discussion exercise completes only after a confirmed close with enough h
   assert.match(short.feedback,/Đã ghi nhận 2 lượt nghe và đáp/);
   assert.equal(db.sqlite.prepare('SELECT completed_at FROM language_assignments WHERE id=?').get(id).completed_at,null);
 
-  const {call:second}=await admitSpeakingCall(db,household,owner,input(),now.getTime()+60_000);
+  const {call:second}=await admitSpeakingCall(db,pilot,owner,input(),now.getTime()+60_000,{permit:'a'.repeat(64)});
   await finishSpeakingControl(db,owner,second.id,'closed');
   const done=await saveSpeakingResult(db,second,three,null,true,new Date(now.getTime()+70_000));
   assert.equal(done.level,'independent');
@@ -224,15 +225,15 @@ test('a discussion exercise completes only after a confirmed close with enough h
 });
 
 test('a discussion result with a listening answer is not graded as complete',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   const iso=now.toISOString();
   db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
     VALUES('job-modes','plan','daily','scheduled',?,?,?,40,'succeeded','job-modes',?,?,'2099')`).run(owner,book,day,iso,iso);
   const id='la_abcdefabcdefabcdefab';
   db.sqlite.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
     VALUES(?,?,?,?,'speak','job-modes',?,5,?)`).run(id,owner,book,day,JSON.stringify(discussionTopic('de-DE','study')),iso);
-  const {call}=await admitSpeakingCall(db,household,owner,startSpeakingInput.parse({requestId:crypto.randomUUID(),subjectId:book,assignmentId:id,
-    consentVersion:2,offer:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'}),now.getTime());
+  const {call}=await admitSpeakingCall(db,pilot,owner,startSpeakingInput.parse({requestId:crypto.randomUUID(),subjectId:book,assignmentId:id,
+    consentVersion:2,offer:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'}),now.getTime(),{permit:'a'.repeat(64)});
   await finishSpeakingControl(db,owner,call.id,'closed');
   const result=await saveSpeakingResult(db,call,{...observed,playback:true,heard:true,exchanges:5},'thu-5-1030',true,new Date(now.getTime()+1000));
   assert.equal(result.level,'insufficient');

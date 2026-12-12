@@ -52,6 +52,7 @@ export const startSpeakingInput = z.strictObject({
   consentVersion:z.literal(speakingConsentVersion),
   // Sent by pages built before consent moved to Settings. Ignored: the owner path now reads the consent persisted in
   // Settings (lib/speaking/owner-consent.ts) instead of trusting a per-call flag.
+  scope:z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
   ownerConsent:z.strictObject({microphone:z.literal(true),retention:z.literal('openai-standard-30d')}).optional(),
   offer,
 });

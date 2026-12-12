@@ -12,11 +12,19 @@ CREATE VIEW speaking_adult_accounts AS
   WHERE u.status='active' AND u.role IN ('admin','learner')
     AND NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=u.id);
 
+-- Legacy email accounts were not required to have learner settings. A missing row is allowed
+-- for the mailbox account, but an explicit non-adult role or guardian still blocks the upgrade.
+CREATE VIEW speaking_verified_accounts AS
+  SELECT u.id,u.email FROM user u WHERE u.status='active' AND u.role IN ('admin','learner')
+    AND u.email_verified=1 AND u.email LIKE '_%@_%' AND u.email NOT LIKE '%@local.invalid'
+    AND NOT EXISTS(SELECT 1 FROM learner_settings s WHERE s.user_id=u.id AND s.role<>'adult')
+    AND NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=u.id);
+
 INSERT OR IGNORE INTO speaking_profile_verifications(learner_id,account_id,generation,verified_at)
 SELECT e.learner_id,e.account_id,e.generation,e.enrolled_at
 FROM speaking_owner_enrollments e JOIN speaking_adult_accounts p ON p.id=e.learner_id
-JOIN speaking_adult_accounts a ON a.id=e.account_id AND a.email_verified=1
-  AND a.email LIKE '_%@_%' AND a.email NOT LIKE '%@local.invalid';
+JOIN speaking_verified_accounts a ON a.id=e.account_id
+WHERE e.enrolled_at IS NOT NULL;
 
 CREATE TABLE speaking_profile_consents (
   learner_id TEXT NOT NULL,
@@ -27,11 +35,16 @@ CREATE TABLE speaking_profile_consents (
   notice_hash TEXT NOT NULL,
   action TEXT NOT NULL CHECK(action IN ('grant','withdraw')),
   acted_at INTEGER NOT NULL,
+  revoke_verification INTEGER NOT NULL DEFAULT 0 CHECK(revoke_verification IN (0,1)),
   PRIMARY KEY (learner_id,revision)
 );
 ALTER TABLE speaking_calls ADD COLUMN profile_revision INTEGER;
 ALTER TABLE speaking_calls ADD COLUMN profile_session_until INTEGER;
 ALTER TABLE speaking_calls ADD COLUMN profile_audio INTEGER;
+ALTER TABLE speaking_calls ADD COLUMN profile_proof TEXT;
+ALTER TABLE speaking_declaration_contexts ADD COLUMN selected_until INTEGER;
+ALTER TABLE speaking_owner_devices ADD COLUMN profile_generation INTEGER;
+ALTER TABLE speaking_owner_devices ADD COLUMN household_hash TEXT;
 ALTER TABLE speaking_calls ADD COLUMN profile_session_revoked_at INTEGER;
 
 -- Invalidation is irreversible for this generation, including a change back to the previous value.
@@ -49,6 +62,10 @@ CREATE TRIGGER speaking_profile_role_changed AFTER UPDATE OF role ON learner_set
 BEGIN
   UPDATE speaking_profile_verifications SET generation=generation+1,verified_at=NULL WHERE learner_id=NEW.user_id OR account_id=NEW.user_id;
 END;
+CREATE TRIGGER speaking_profile_ineligible_settings_added AFTER INSERT ON learner_settings WHEN NEW.role<>'adult'
+BEGIN
+  UPDATE speaking_profile_verifications SET generation=generation+1,verified_at=NULL WHERE learner_id=NEW.user_id OR account_id=NEW.user_id;
+END;
 CREATE TRIGGER speaking_profile_settings_deleted AFTER DELETE ON learner_settings
 BEGIN
   UPDATE speaking_profile_verifications SET generation=generation+1,verified_at=NULL WHERE learner_id=OLD.user_id OR account_id=OLD.user_id;
@@ -63,8 +80,28 @@ BEGIN
 END;
 ALTER TABLE speaking_owner_codes ADD COLUMN profile_code INTEGER;
 CREATE TRIGGER speaking_profile_code_used AFTER UPDATE OF state ON speaking_owner_codes
-WHEN OLD.state='sent' AND NEW.state='used' AND NEW.profile_code=1
+WHEN OLD.state='sent' AND NEW.state='used' AND OLD.profile_code=1 AND NEW.profile_code=2
 BEGIN
   UPDATE speaking_profile_verifications SET verified_at=coalesce(verified_at,CAST(unixepoch('subsecond')*1000 AS INTEGER))
   WHERE learner_id=NEW.learner_id AND account_id=NEW.account_id AND generation=NEW.generation;
+END;
+
+
+-- Withdrawal is one atomic append, including the limited permissions a rollback could still see.
+CREATE TRIGGER speaking_profile_consent_withdrawn AFTER INSERT ON speaking_profile_consents
+WHEN NEW.action='withdraw'
+BEGIN
+  INSERT INTO speaking_owner_consents
+    (learner_id,revision,account_id,subject_id,project_id,purpose,notice_version,notice_hash,action,reason,acted_at)
+  SELECT c.learner_id,c.revision+1,c.account_id,c.subject_id,c.project_id,c.purpose,c.notice_version,c.notice_hash,'withdraw','person',NEW.acted_at
+  FROM speaking_owner_consents c WHERE c.learner_id=NEW.learner_id AND c.action='grant'
+    AND c.revision=(SELECT max(revision) FROM speaking_owner_consents WHERE learner_id=c.learner_id);
+  UPDATE speaking_owner_codes SET state='failed' WHERE learner_id=NEW.learner_id AND state IN ('sending','sent');
+  UPDATE speaking_profile_verifications SET generation=generation+1,verified_at=NULL
+    WHERE learner_id=NEW.learner_id AND NEW.revoke_verification=1;
+  UPDATE speaking_owner_enrollments SET generation=generation+1,enrolled_at=NULL,updated_at=NEW.acted_at
+    WHERE learner_id=NEW.learner_id AND NEW.revoke_verification=1;
+  DELETE FROM speaking_owner_permits WHERE learner_id=NEW.learner_id AND NEW.revoke_verification=1;
+  UPDATE speaking_owner_devices SET revoked_at=NEW.acted_at
+    WHERE learner_id=NEW.learner_id AND revoked_at IS NULL AND NEW.revoke_verification=1;
 END;

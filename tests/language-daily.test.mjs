@@ -1,3 +1,4 @@
+import { grantVerifiedPlannerSpeaking, verifiedSpeakingPlanner } from './speaking-owner-consent-fixture.mjs';
 import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -49,10 +50,7 @@ function lessonPackage(entry) {
     })}))};
 }
 
-const readySpeaking = {
-  OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_ROOM:{},SPEAKING_ENABLED:'true',
-  SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'5',
-};
+const readySpeaking=verifiedSpeakingPlanner;
 
 function setup(t, locale = 'de-DE', through = '0054') {
   const db = memoryDb({through});
@@ -73,6 +71,7 @@ function setup(t, locale = 'de-DE', through = '0054') {
     VALUES('library-note','library-source','Giờ mở cửa','Thư viện minh họa mở cửa lúc mười giờ.',1);
     INSERT INTO knowledge_terms(note_id,term,weight) VALUES('library-note','ngon',4);`);
   db.sqlite.prepare("INSERT INTO knowledge_links(note_id,subject_id,added_seq) VALUES('library-note',?,1)").run(subject);
+  grantVerifiedPlannerSpeaking(db,learner);
   return db;
 }
 
@@ -102,7 +101,7 @@ const listening = () => ({type:'reader',skill:'listen',lesson:{...lessonPackage(
 
 for (const [label, speakingBindings] of [
   ['room absent',{...readySpeaking,SPEAKING_ROOM:undefined}],
-  ['privacy withdrawn',{...readySpeaking,SPEAKING_PRIVACY_VERIFIED:'false'}],
+  ['privacy withdrawn',{...readySpeaking,SPEAKING_OWNER_RETENTION:'different-retention'}],
 ]) {
   test(`automation lease requires server call readiness and still saves Read (${label})`,async t=>{
     const db=setup(t);
@@ -121,7 +120,7 @@ for (const prepared of [false,true]) {
     const previous=await insertLessonV2(db,{learnerId:learner,subjectId:subject,day:yesterday,lesson:lessonPackage(germanLesson)});
     db.sqlite.prepare("UPDATE learning_lessons SET completed_at='2026-03-28T15:00:00Z' WHERE id=?").run(previous);
     const old=db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(previous);
-    const withdrawn={...readySpeaking,SPEAKING_PRIVACY_VERIFIED:'false'};
+    const withdrawn={...readySpeaking,SPEAKING_OWNER_RETENTION:'different-retention'};
     let job,lease,context;
     if (prepared) {
       const before=new Date('2026-03-28T17:00:00Z');
@@ -615,7 +614,7 @@ test('loss of one prepared audio object requeues the same language job without l
 
 for (const [label, policy, offered] of [
   ['room absent',{...readySpeaking,SPEAKING_ROOM:undefined},false],
-  ['ZDR approval withdrawn',{...readySpeaking,SPEAKING_ENDPOINT_ZDR_VERIFIED:'false'},false],
+  ['retention configuration withdrawn',{...readySpeaking,SPEAKING_OWNER_RETENTION:'different-retention'},false],
   ['synthetic ready control',readySpeaking,true],
 ]) test(`the actual Queue independently gates Speak and persists Read (${label})`,async t=>{
   const db=setup(t);

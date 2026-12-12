@@ -4,6 +4,7 @@ import { solReceipt } from './fixtures/sol-receipt.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {consumeOpenAi} from '../build/openai-queue.ts';
+import {grantConsentRow} from './speaking-owner-consent-fixture.mjs';
 import {memoryDb} from './d1-adapter.mjs';
 import {openingResult,languageGoal} from './fixtures/unified-assignment.mjs';
 import {queueDaily} from '../lib/ai-jobs/queue.ts';
@@ -35,7 +36,7 @@ const leaseInput={kinds:['plan'],capabilities:['lesson-v3','roadmap-v2','adaptiv
   runner:{name:'synthetic',version:'1',model:'fixture'}};
 const topic={title:'Trò chuyện: chợ phiên cuối tuần',situation:'Bạn kể về một buổi chợ phiên ở Lübeck.',goal:'Kể ba điều bạn thấy và hỏi lại người nghe.'};
 
-function setup(t) {
+async function setup(t) {
   const db=memoryDb(); t.after(()=>db.sqlite.close());
   const user=db.sqlite.prepare("INSERT INTO user(id,name,email,email_verified,role,status,updated_at) VALUES(?,?,?,1,'admin','active',1)");
   user.run(owner,'Owner',owner+'@example.test');
@@ -51,6 +52,7 @@ function setup(t) {
     subject.run(id,learner,'Deutsch '+id.slice(-1),languageGoal,track,learner);
     skillRow.run(skill(id),id,learner);
   }
+  await grantConsentRow(db,{profile:owner,account:owner,subject:book,project:pilot.SPEAKING_OWNER_OPENAI_PROJECT});
   return db;
 }
 
@@ -94,7 +96,7 @@ async function scheduled(t,db,env,subject,choose) {
 }
 
 test('the scheduled Goal lesson carries one optional Speak exercise for the exact pilot book, planned vs saved',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   const env={DB:db,...pilot,...writer};
   const run=await scheduled(t,db,env,book,offer=>offer ? {mode:'discussion',topic} : null);
   assert.deepEqual([run.calls,run.acks],[1,1]);
@@ -122,14 +124,14 @@ test('the scheduled Goal lesson carries one optional Speak exercise for the exac
 });
 
 test('role-play keeps the server scenario; the planner may also choose no Speak',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   const env={DB:db,...pilot,...writer};
   const run=await scheduled(t,db,env,book,()=>({mode:'roleplay'}));
   const [row]=speakRows(db);
   assert.ok([practiceTopic('de-DE','library'),practiceTopic('de-DE','community')].some(s=>JSON.stringify(s)===row.scenario));
   assert.equal(speakingAssessment(JSON.parse(row.scenario)),'rescheduling');
   assert.deepEqual(JSON.parse(run.job.outcome).goalAssignment.speaking,{planned:'roleplay',assignmentId:row.id,mode:'roleplay'});
-  const db2=setup(t);
+  const db2=await setup(t);
   const none=await scheduled(t,db2,{DB:db2,...pilot,...writer},book,()=>null);
   assert.equal(none.job.status,'succeeded');
   assert.deepEqual(speakRows(db2),[]);
@@ -143,7 +145,7 @@ for (const [label,subject,change] of [
   ['notebook voice turned off',book,db=>db.sqlite.prepare("INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_at,updated_by) VALUES(?,1,0,'t',?)").run(book,owner)],
   ['household path only (no owner pilot)',book,()=>'household'],
 ]) test(`no Speak is offered or saved for ${label}; the written lesson is unchanged`,async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   const household=change(db)==='household';
   const env={DB:db,...writer,...(household ? {OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_ROOM:{},SPEAKING_ENABLED:'true',
     SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'5'} : pilot)};
@@ -154,7 +156,7 @@ for (const [label,subject,change] of [
 });
 
 test('a Speak choice without an offer is a contract error; lost readiness keeps the lesson and records no exercise',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   const env={...pilot,...writer};
   t.mock.timers.enable({apis:['Date'],now});
   db.setSqlClock(now);
@@ -188,8 +190,8 @@ test('the result contract keeps old Goal results valid and rejects a role-play t
   assert.ok(!goalAssignmentResult.safeParse({protocol:1,scenario:null,speaking:{mode:'debate'}}).success);
 });
 
-test('0060 allows Speak only beside the same Goal job primary; every other mix stays refused',t=>{
-  const db=setup(t);
+test('0060 allows Speak only beside the same Goal job primary; every other mix stays refused',async t=>{
+  const db=await setup(t);
   const iso=now.toISOString();
   const job=db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,assignment_protocol,language_plan)
     VALUES(?,'plan','daily',?,?,?,?,40,'succeeded',?,?,?,'2099',?,0)`);

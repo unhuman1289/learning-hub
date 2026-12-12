@@ -9,7 +9,7 @@ import { env } from 'cloudflare:workers';
 import { assessesRescheduling, speakingAssessment, speakingHints, speakingModeOf, speakingPracticeAid, type SpeakingBlock } from '../../../../lib/speaking/contracts';
 import { journeyCallDeferred } from '../../../../lib/lesson-v2/journey';
 import { profileSpeakingConfig } from '../../../../lib/speaking/profile-access';
-import { latestSpeakingCall,ownerCallState,readySpeakingLocale,speakingStartBlock } from '../../../../lib/speaking/store';
+import { canReadProfileSpeaking,latestSpeakingCall,ownerCallState,readySpeakingLocale,speakingStartBlock } from '../../../../lib/speaking/store';
 
 export const dynamic = 'force-dynamic';
 const notFound = () => Response.json({ error: 'Không tìm thấy bài Nói.' }, { status: 404, headers: privateHeaders });
@@ -35,7 +35,8 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     // Preflight right before the mic also checks today's cap and an open call, and says which one refused.
     const callBlocked = blocked ?? (new URL(req.url).searchParams.get('preflight')==='1' ? await speakingStartBlock(db,env,learner,day) : null);
     const callAvailable = !callBlocked;
-    const latestCall = user.id===learner ? await latestSpeakingCall(db,learner,subjectId,assignmentId,day) : null;
+    const latestCall = user.id===learner && user.profileMode && user.role==='learner' && await canReadProfileSpeaking(db,env,learner,req)
+      ? await latestSpeakingCall(db,learner,subjectId,assignmentId,day) : null;
     return Response.json({id:assignmentId,subjectId,subjectTitle,assignedDay,completedAt,callAvailable,...(callBlocked && {callBlocked}),
       ...(owner && {owner}),...(latestCall && {latestCall}),assessmentAvailable:assessesRescheduling(scenario),
       completable:!!speakingAssessment(scenario),mode:speakingModeOf(scenario),scenario:{

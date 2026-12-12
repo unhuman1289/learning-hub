@@ -8,6 +8,7 @@ import {grantConsentRow} from './speaking-owner-consent-fixture.mjs';
 import {HOUSE_COOKIE,PROFILE_COOKIE,signValue} from '../lib/household.ts';
 import {issueOwnerStepUp,ownerPermitHash,ownerPilot} from '../lib/speaking/owner.ts';
 import {withdrawOwnerConsent} from '../lib/speaking/owner-consent.ts';
+import {profileNoticeHash} from '../lib/speaking/profile-notice.ts';
 import {sha256Hex} from '../lib/hash.ts';
 import {AUDIO_FEEDBACK_NOTICE,AUDIO_FEEDBACK_VERSION,audioFeedbackHash} from '../lib/speaking/audio-feedback-notice.ts';
 import {OWNER_CONSENT_NOTICE,ownerConsentHash} from '../lib/speaking/owner-consent-notice.ts';
@@ -44,7 +45,7 @@ const env={
   OPENAI_ENABLED:'true',OPENAI_API_KEY:apiKey,SPEAKING_ENABLED:'false',
   SPEAKING_OWNER_PILOT:'true',SPEAKING_OWNER_PROFILE_ID:owner,SPEAKING_OWNER_ACCOUNT_ID:owner,SPEAKING_OWNER_SUBJECT_ID:subject,
   SPEAKING_OWNER_OPENAI_PROJECT:'proj_SyntheticFixture01',SPEAKING_OWNER_RETENTION:'openai-standard-30d',SPEAKING_OWNER_PER_DAY:'2',
-  SPEAKING_ROOM:{},SPEAKING_AUDIO_FEEDBACK:owner,
+  SPEAKING_ROOM:{},SPEAKING_AUDIO_FEEDBACK:'true',
 };
 const pilot=ownerPilot(env);
 const scenario={locale:'de-DE',title:'Termin verschieben',situation:'Synthetische Übung.',learnerRole:'Kunde',partnerRole:'Praxis',
@@ -66,6 +67,7 @@ async function setup(t,overrides={}) {
   db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
     VALUES(?,?,'Sổ tiếng Đức thử','skill','active','language','de-DE',?,'t','t')`).run(subject,owner,owner);
   await grantConsentRow(db,pilot);
+  db.sqlite.prepare('INSERT INTO speaking_profile_verifications (learner_id,account_id,verified_at) VALUES(?,?,1)').run(owner,owner);
   setEnv({...env,DB:db,...overrides});
   return db;
 }
@@ -97,12 +99,20 @@ async function browser(db,profile,{permit=true}={}) {
 }
 
 let calls=0;
-function insertCall(db,{learner=owner,status='closed',startedAt=Date.now()-60_000}={}) {
+function insertCall(db,{learner=owner,status='closed',startedAt=Date.now()-60_000,history=false}={}) {
   const id='sp_'+String(++calls).padStart(20,'0');
   db.sqlite.prepare(`INSERT INTO speaking_calls(id,learner_id,subject_id,assignment_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status,
       owner_permit_hash,owner_project_id,owner_key_hash) VALUES(?,?,?,NULL,?,?,?,2,'2026-12-12',?,?,?,?,?,?)`)
     .run(id,learner,subject,crypto.randomUUID(),'h'.repeat(64),JSON.stringify(scenario),startedAt,startedAt+300_000,status,
       'a'.repeat(64),env.SPEAKING_OWNER_OPENAI_PROJECT,null);
+  if (history) db.sqlite.prepare(`INSERT INTO speaking_history
+    (id,learner_id,subject_id,locale,title,level,feedback,finished_at,completed_assignment)
+    VALUES(?,?,?,'de-DE','Sổ thử','independent','Nhận xét chính','2026-12-12',0)`).run(id,learner,subject);
+  const grant=db.sqlite.prepare(`SELECT revision FROM speaking_profile_consents
+    WHERE learner_id=? AND action='grant' ORDER BY revision DESC LIMIT 1`).get(learner);
+  const permit=db.sqlite.prepare('SELECT permit_hash,expires_at FROM speaking_owner_permits WHERE learner_id=?').get(learner);
+  if (grant && permit) db.sqlite.prepare(`UPDATE speaking_calls SET owner_permit_hash=?,profile_revision=?,profile_audio=1,
+    profile_proof='permit',profile_session_until=? WHERE id=?`).run(permit.permit_hash,grant.revision,permit.expires_at,id);
   return id;
 }
 async function keyCall(db,id) {
@@ -259,50 +269,48 @@ test('audio consent needs this browser\'s permit and a current Speaking consent,
   assert.deepEqual(db.sqlite.prepare('SELECT action FROM speaking_audio_consents ORDER BY revision').all().map(row=>row.action),['grant','grant','grant','withdraw']);
 });
 
-test('Settings: the switch is invisible while off, needs this browser and the exact notice, and Speaking off turns it off',async t=>{
-  const db=await setup(t,{SPEAKING_AUDIO_FEEDBACK:undefined});
+async function activate(me) {
+  const state=await (await me.owner()).json();
+  const response=await me.owner({action:'consent',scope:state.scope,revision:state.revision,hash:await profileNoticeHash()});
+  assert.equal(response.status,200,await response.text());
+}
+
+test('Settings grants both purposes only with a personal proof and the exact displayed notice',async t=>{
+  const db=await setup(t);
   const me=await browser(db,owner);
-  assert.equal((await (await me.owner()).json()).audioFeedback,null);
-  const consent={action:'audio-consent',version:AUDIO_FEEDBACK_VERSION,hash:await audioFeedbackHash()};
-  assert.equal((await me.owner(consent)).status,404,'off: cannot be granted');
-  setEnv({...env,DB:db,SPEAKING_AUDIO_FEEDBACK:other});
-  assert.equal((await (await me.owner()).json()).audioFeedback,null,'a switch naming another profile is off');
-  setEnv({...env,DB:db});
-  assert.deepEqual((await (await me.owner()).json()).audioFeedback,{granted:false,grantedAt:null,changed:false});
-  assert.equal((await (await browser(db,owner,{permit:false})).owner(consent)).status,403,'the profile choice alone cannot grant it');
+  const state=await (await me.owner()).json();
+  const consent={action:'consent',scope:state.scope,revision:state.revision,hash:await profileNoticeHash()};
+  assert.equal((await (await browser(db,owner,{permit:false})).owner(consent)).status,409);
   assert.equal((await me.owner({...consent,hash:'0'.repeat(64)})).status,409);
-  assert.equal((await (await browser(db,other,{permit:false})).owner(consent)).status,404,'other profiles get the same 404');
-  const granted=await me.owner(consent);
-  assert.equal(granted.status,200);
-  assert.equal((await granted.json()).audioFeedback.granted,true);
-  assert.equal((await me.owner({action:'withdraw-consent'})).status,200);
-  assert.deepEqual((await (await me.owner()).json()).audioFeedback,{granted:false,grantedAt:null,changed:false});
-  assert.equal((await me.owner(consent)).status,409,'Speaking must be on first');
+  assert.equal((await me.owner({action:'audio-consent',version:AUDIO_FEEDBACK_VERSION,hash:await audioFeedbackHash()})).status,400);
+  assert.equal((await me.owner(consent)).status,200);
+  assert.equal((await me.owner({action:'withdraw-audio-consent'})).status,200);
+  assert.equal((await (await me.owner()).json()).granted,false);
 });
 
-test('the route admits only the owner\'s own closed call with both consents and a current permit; everyone else gets 404',async t=>{
+test('the route admits only a closed call opened by this person under current unified consent; everyone else gets 404',async t=>{
   const db=await setup(t);
   const seen=openai(t,()=>answer({status:'ok',summary:'Khá rõ.',notes:[]}));
   const me=await browser(db,owner);
-  const id=await keyCall(db,insertCall(db));
+  const old=await keyCall(db,insertCall(db));
   const body={requestId:crypto.randomUUID(),audio:clip(3)};
-  assert.equal((await me.feedback(id,body)).status,403,'no audio consent yet');
-  assert.equal((await (await me.feedback(id,body)).json()).code,'audio_feedback_consent');
-  await grantAudio(db,me);
-  for (const overrides of [{SPEAKING_AUDIO_FEEDBACK:undefined},{SPEAKING_AUDIO_FEEDBACK:'true'},{SPEAKING_AUDIO_FEEDBACK:other},{SPEAKING_OWNER_PILOT:'false'},
+  await activate(me);
+  assert.equal((await me.feedback(old,body)).status,404,'a call opened before consent cannot acquire audio permission');
+  const id=await keyCall(db,insertCall(db));
+  for (const overrides of [{SPEAKING_AUDIO_FEEDBACK:undefined},{SPEAKING_AUDIO_FEEDBACK:other},{SPEAKING_OWNER_PILOT:'false'},
     {SPEAKING_OWNER_PILOT:'false',SPEAKING_ENABLED:'true',SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'4'},
-    {SPEAKING_OWNER_SUBJECT_ID:'sub_bbbbbbbbbbbbbbbbbbbb'}]) {
+    {SPEAKING_OWNER_OPENAI_PROJECT:'proj_ChangedProject01'}]) {
     setEnv({...env,DB:db,...overrides});
     assert.equal((await me.feedback(id,body)).status,404,JSON.stringify(overrides));
   }
   setEnv({...env,DB:db});
   assert.equal((await (await browser(db,other,{permit:false})).feedback(id,body)).status,404);
-  assert.equal((await (await browser(db,owner,{permit:false})).feedback(id,body)).status,403,'needs this browser\'s permit');
+  assert.equal((await (await browser(db,owner,{permit:false})).feedback(id,body)).status,404,'needs this browser\'s permit');
   assert.equal((await me.feedback(id,body,{origin:'https://elsewhere.example'})).status,403);
   assert.equal((await me.feedback('sp_'+'f'.repeat(20),body)).status,404);
   assert.equal((await me.feedback(await keyCall(db,insertCall(db,{status:'open'})),body)).status,409);
   assert.equal((await me.feedback(await keyCall(db,insertCall(db,{startedAt:Date.now()-16*60_000})),body)).status,410);
-  assert.equal((await me.feedback(insertCall(db),body)).status,503,'a rotated key or other project is never used');
+  assert.equal((await me.feedback(insertCall(db),body)).status,404,'a rotated key or other project is never used');
   assert.equal((await me.feedback(id,{...body,audio:clip(1)})).status,400);
   assert.equal((await me.feedback(id,{...body,extra:true})).status,400);
   // The phrase timing must describe this clip: starts at 0, increasing, inside it, at most 32 phrases, numbers only.
@@ -320,8 +328,8 @@ test('one confirmed request per call: native audio to the documented model, deri
   const note={area:'sounds',heard:'„Termin“ nghe như „Tämin“.',tip:'Giữ âm r nhẹ ở cuối âm tiết.'};
   const seen=openai(t,()=>answer({status:'ok',summary:'Dễ hiểu; vài âm cần chú ý.',notes:[note,note,note,note]}));
   const me=await browser(db,owner);
-  await grantAudio(db,me);
-  const id=await keyCall(db,insertCall(db));
+  await activate(me);
+  const id=await keyCall(db,insertCall(db,{history:true}));
   const audio=clip(4);
   const before=db.sqlite.prepare('SELECT count(*) AS n FROM speaking_history').get().n;
   const reply=await me.feedback(id,{requestId:crypto.randomUUID(),audio});
@@ -373,7 +381,7 @@ test('silence, overlap, provider errors and malformed answers give no feedback a
   let reply=()=>answer({status:'overlap',summary:'',notes:[]});
   const seen=openai(t,()=>reply());
   const me=await browser(db,owner);
-  await grantAudio(db,me);
+  await activate(me);
   const silent=await keyCall(db,insertCall(db));
   const quiet=await me.feedback(silent,{requestId:crypto.randomUUID(),audio:clip(3,0)});
   assert.deepEqual((await quiet.json()).feedback,{status:'abstained',reason:'no_learner_speech',clipMs:3000});
@@ -399,12 +407,12 @@ test('feedback that arrives after consent was withdrawn is not kept, and an unfi
   const db=await setup(t);
   quietLogs(t);
   const me=await browser(db,owner);
-  await grantAudio(db,me);
-  openai(t,async()=>{await withdrawAudioConsent(db,pilot);return answer({status:'ok',summary:'Rõ.',notes:[]});});
+  await activate(me);
+  openai(t,async()=>{assert.equal((await me.owner({action:'withdraw-consent'})).status,200);return answer({status:'ok',summary:'Rõ.',notes:[]});});
   const id=await keyCall(db,insertCall(db));
   assert.deepEqual((await (await me.feedback(id,{requestId:crypto.randomUUID(),audio:clip(3)})).json()).feedback,{status:'failed',clipMs:3000});
   assert.equal(rows(db)[0].outcome,null);
-  await grantAudio(db,me);
+  await activate(me);
   const stale=await keyCall(db,insertCall(db));
   db.sqlite.prepare("INSERT INTO speaking_audio_feedback(call_id,learner_id,request_id,status,clip_ms,created_at) VALUES(?,?,?,'pending',3000,?)")
     .run(stale,owner,crypto.randomUUID(),Date.now()-STALE_CLAIM_MS-1);
@@ -418,11 +426,11 @@ test('phrase timing reaches the model as numbers; "partner only" and "unclear" a
   const note={area:'melody',heard:'„Wie bitte?“ lên giọng ở cuối.',tip:'Giữ lên giọng ở câu hỏi có/không.'};
   const seen=openai(t,()=>answer({speaker:speakers[seen.length-1],status:'ok',summary:'Dễ hiểu.',notes:[note]}));
   const me=await browser(db,owner);
-  await grantAudio(db,me);
+  await activate(me);
   const segments=[{atMs:0,afterPartnerMs:null},{atMs:1400,afterPartnerMs:620}];
   const results=[];
   for (let i=0;i<3;i++) {
-    const id=await keyCall(db,insertCall(db));
+    const id=await keyCall(db,insertCall(db,{history:true}));
     results.push((await (await me.feedback(id,{requestId:crypto.randomUUID(),audio:clip(3),segments})).json()).feedback);
   }
   assert.equal(seen[0].body.input[1].content[1].text.split('\n').slice(0,3).join('\n'),['Phrase timing measured in the learner\'s page (not audio):',

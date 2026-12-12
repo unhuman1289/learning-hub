@@ -7,14 +7,13 @@ import { captionLines, type AudioWindow, type readCaption } from "../../lib/spea
 import { canMeasure, DeliveryMeter, type DeliverySummary } from "../../lib/speaking/delivery";
 import type { TranscriptCoverage, TranscriptLine } from "../../lib/speaking/transcript";
 import { ClipRecorder } from "../../lib/speaking/audio-clip";
-import { AUDIO_CLIP_KEEP_MS } from "../../lib/speaking/audio-feedback-notice";
 import type { AudioFeedback } from "../../lib/speaking/audio-feedback";
 
 const ownerStepUpCode="owner_step_up";
 
-export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string;audioFeedback?:boolean};
+export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string;audioFeedback?:boolean;audioUploadAllowed?:boolean};
 export type SpeakingResult={id:string;level:string;feedback:string;completedAssignment:number;assignmentId?:string|null;locale?:string;delivery?:DeliverySummary|null};
-type OwnerPreflight={steppedUp:boolean;signedIn?:boolean;consent?:boolean;ready?:boolean;audioFeedback?:boolean};
+type OwnerPreflight={steppedUp:boolean;signedIn?:boolean;consent?:boolean;ready?:boolean;audioFeedback?:boolean;startScope?:string};
 export type AudioFeedbackState={state:"unavailable"}|{state:"sending"}|{state:"done";feedback:AudioFeedback}|{state:"error";message:string};
 /** Bột's voice can still be in the room (echo, trailing syllable) just after the level drops: keep skipping this long. */
 const botTailMs=300;
@@ -27,6 +26,7 @@ const callUrl="/api/speaking/calls";
 const connectTimeoutMs=12_000;
 // WebRTC "disconnected" often recovers by itself (Safari network handover); "failed"/"closed" do not.
 const disconnectGraceMs=5_000;
+const clipCloseWaitMs=30_000;
 
 function gatherOffer(peer:RTCPeerConnection) {
   if (peer.iceGatheringState==="complete") return Promise.resolve();
@@ -196,7 +196,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     const recorder=clip.current;
     if (recorder && id && recorder.usable && !document.hidden) {
       clearTimeout(clipTimer.current);
-      clipTimer.current=window.setTimeout(dropClip,AUDIO_CLIP_KEEP_MS);
+      clipTimer.current=window.setTimeout(dropClip,clipCloseWaitMs);
       clipReady.current=id;
     } else {
       dropClip();
@@ -217,7 +217,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       const saved=await apiJson<CallSession>(callUrl+"/"+id,{method:"POST",json:{action:"end",...(playback && {playback}),...(delivery && {delivery})},keepalive:true});
       if (operation.current!==turn) return;
       setPhase(saved.phase==="closed" ? "review" : "ending");
-      if (saved.phase==="closed") void sendAudioFeedback(id);
+      if (saved.phase==="closed") {
+        if (saved.audioUploadAllowed===true) void sendAudioFeedback(id);
+        else dropClip();
+      }
       if (saved.phase==="uncertain") dropClip();
     } catch {
       if (operation.current===turn) setError("Đã tắt mic. Đang chờ máy chủ xác nhận kết thúc.");
@@ -280,7 +283,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       node.onaudioprocess=event=>{
         const gate=clipGate.current, now=performance.now();
         clip.current?.push(event.inputBuffer.getChannelData(0),context.sampleRate,
-          !collectAudio.current || gate.skip || now-gate.at>250 || document.hidden,
+          !collectAudio.current || peer.current?.connectionState!=="connected" || gate.skip || now-gate.at>250 || document.hidden,
           Number.isFinite(botHeardAt.current) ? now-botHeardAt.current : null);
       };
       source.connect(node);
@@ -397,6 +400,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     if (!reconnect && pending && pending.turn!==turn && pending.requestId===intent.current) intent.current=undefined;
     const requestId=intent.current ??= crypto.randomUUID();
     opening.current=true;
+    let startScope:string|undefined;
     const preflightUrl = reconnect ? last && callUrl+"/"+last.id+"?preflight=1&generation="+last.generation
       : assignmentId ? "/api/speaking/"+assignmentId+"?preflight=1"
       : "/api/speaking/topic?subject="+subjectId+"&preflight=1";
@@ -411,6 +415,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
         if (brief?.callBlocked?.reason==="setup") onSetupNeeded?.();
         return;
       }
+      startScope=brief.owner?.startScope;
       // A signed-in browser renews its short permit here, before the mic; it never asks for a code on the lesson page.
       if (!reconnect && brief.owner && !brief.owner.steppedUp) {
         try {
@@ -539,7 +544,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
         const dispatched={turn,requestId};
         pendingStart.current=dispatched;
         try {
-          saved=await apiJson<CallSession>(callUrl,{method:"POST",json:{requestId,subjectId,assignmentId,consentVersion:speakingConsentVersion,offer}});
+          saved=await apiJson<CallSession>(callUrl,{method:"POST",json:{requestId,subjectId,assignmentId,consentVersion:speakingConsentVersion,offer,...(startScope && {scope:startScope})}});
         } finally {
           if (pendingStart.current===dispatched) pendingStart.current=null;
         }
@@ -618,7 +623,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       pending=true;
       attempts++;
       void apiJson<CallSession>(callUrl+"/"+session.id).then(state=>{
-        if (live && state.phase==="closed") {setPhase("review");setError("");void sendAudioFeedback(session.id);}
+        if (live && state.phase==="closed") {
+          setPhase("review");setError("");
+          if (state.audioUploadAllowed===true) void sendAudioFeedback(session.id);
+          else dropClip();
+        }
         if (live && state.phase==="uncertain") {dropClip();setError("Mic đã tắt. Máy chủ chưa xác nhận được phiên đã đóng.");}
       }).catch(()=>{}).finally(()=>{pending=false;});
     },1800);

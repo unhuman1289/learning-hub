@@ -2,7 +2,7 @@
 
 ## Gửi tự động theo đồng ý của hồ sơ, từ migration 0065
 
-Người học đọc một thông báo trong Cài đặt Bài Nói. Khi cuộc gọi được xác nhận đã đóng, trang tự gửi tối đa một đoạn WAV 15 giây từ chính mic của lượt đó, nếu có đủ tiếng nói. Mỗi lượt có tối đa một lần xử lý. Đoạn âm thanh ở trong bộ nhớ của trang và request, rồi được bỏ. D1 chỉ giữ kết quả dẫn xuất, số liệu và trạng thái. Quyền của phiên mở cuộc gọi và revision đồng ý được kiểm tra trong cả lệnh giữ lượt và lệnh lưu nhận xét. Nội dung nhận xét chỉ đọc được sau khi đã ghi kết quả chính.
+Người học đọc một thông báo trong Cài đặt Bài Nói. Khi cuộc gọi được xác nhận đã đóng, trang tự gửi tối đa một đoạn WAV 15 giây từ chính mic của lượt đó, nếu có đủ tiếng nói. Máy chủ xác nhận lại quyền gửi trong phản hồi kết thúc hoặc kiểm tra trạng thái. Khi đã rút quyền, phản hồi này yêu cầu trình duyệt xóa đoạn. Mỗi lượt có tối đa một lần xử lý. Đoạn âm thanh ở trong bộ nhớ của trang và request, rồi được bỏ. D1 chỉ giữ kết quả dẫn xuất, số liệu và trạng thái. Quyền của phiên mở cuộc gọi và revision đồng ý được kiểm tra trong cả lệnh giữ lượt và lệnh lưu nhận xét. Nội dung nhận xét chỉ đọc được sau khi đã ghi kết quả chính. Nếu phản hồi cho phép gửi và thao tác rút quyền xảy ra đồng thời, Hub kiểm tra lại trước khi đọc nội dung, trước khi chuyển tiếp và khi lưu. Yêu cầu đã đến OpenAI không thể thu hồi.
 
 Bật bằng `SPEAKING_AUDIO_FEEDBACK=true` khi project và chế độ lưu giữ của cả hai API đã được xác nhận. Giá trị ID hồ sơ của pilot cũ không bật gửi tự động. Tắt riêng cờ này để dừng nhận đoạn mới. Kiểm tra mở rộng hồ sơ và hướng dẫn quay lui trong [runbook Bài Nói](SPEAKING-OWNER-PILOT.md).
 

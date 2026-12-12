@@ -2,6 +2,7 @@
 // (Goal and the legacy language planner). Synthetic data only; no provider, e-mail or network.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {grantConsentRow} from './speaking-owner-consent-fixture.mjs';
 import {memoryDb} from './d1-adapter.mjs';
 import {queueDaily} from '../lib/ai-jobs/queue.ts';
 import {leaseJobs,readJob} from '../lib/ai-jobs/lease.ts';
@@ -28,7 +29,7 @@ const client={id:'test-runner',scopes:['jobs:plan'],purposes:['daily'],triggers:
 const capability={kinds:['plan'],max:1,capabilities:['lesson-v3','adaptive-plan','language-plan-v1','language-scenario-v1'],
   runner:{name:'synthetic',version:'1',model:'none'}};
 
-function setup(t,{second=false}={}) {
+async function setup(t,{second=false}={}) {
   const db=memoryDb({through:'0055'});
   t.after(()=>db.sqlite.close());
   db.sqlite.prepare("INSERT INTO user(id,name,email,email_verified,role,status,updated_at) VALUES(?,'Synthetic owner','owner@example.test',1,'admin','active',1)").run(owner);
@@ -37,6 +38,7 @@ function setup(t,{second=false}={}) {
     VALUES(?,?,?,'skill','active','language','de-DE',?,'t','t')`);
   subject.run(book,owner,'Deutsch',owner);
   if (second) subject.run(otherBook,owner,'Deutsch 2',owner);
+  await grantConsentRow(db,{profile:owner,account:owner,subject:book,project:pilot.SPEAKING_OWNER_OPENAI_PROJECT});
   return db;
 }
 const rows=db=>({
@@ -49,7 +51,7 @@ const openPrimary=(db,completedAt=null)=>db.sqlite.prepare(`INSERT INTO learning
   VALUES('les_open_primary',?,?,'2026-03-28','{"title":"Bài hôm qua"}','t','3','primary','new',?)`).run(owner,book,completedAt);
 
 test('off unless the flag names the exact pilot book; nothing is written',async t=>{
-  const db=setup(t,{second:true});
+  const db=await setup(t,{second:true});
   for (const env of [pilot,{...pilot,SPEAKING_OWNER_FIRST_SPEAK:'true'},{...pilot,SPEAKING_OWNER_FIRST_SPEAK:otherBook},
     {...on,SPEAKING_OWNER_PILOT:'false'},{...on,SPEAKING_OWNER_SUBJECT_ID:'sub_nope'}])
     assert.deepEqual(await seedOwnerFirstSpeak(db,env,now),{status:'off'});
@@ -57,7 +59,7 @@ test('off unless the flag names the exact pilot book; nothing is written',async 
 });
 
 test('exact adult owner only: a guardian link, a missing call room or an open call leaves the book unchanged',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   assert.equal((await seedOwnerFirstSpeak(db,{...on,SPEAKING_ROOM:undefined},now)).status,'not_ready');
   db.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES('usr_guardian','G','g@example.test','admin','active',1)").run();
   db.sqlite.prepare("INSERT INTO guardians(guardian_id,learner_id,created_by,created_at) VALUES('usr_guardian',?,'usr_guardian','t')").run(owner);
@@ -70,7 +72,7 @@ test('exact adult owner only: a guardian link, a missing call room or an open ca
 });
 
 test('legacy language planner: one tracked first Speak, replay-safe, independent of the other lanes',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   const first=await seedOwnerFirstSpeak(db,on,now);
   const ids=await firstSpeakIds(owner,book);
   assert.deepEqual(first,{status:'saved',...ids,learningDay:day});
@@ -102,7 +104,7 @@ test('legacy language planner: one tracked first Speak, replay-safe, independent
 });
 
 test('legacy language planner: an in-flight daily job is never disturbed; a finished one is preserved',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   await queueDaily(db,{},now);
   const queued=rows(db).jobs;
   assert.equal(queued.length,1);
@@ -115,7 +117,7 @@ test('legacy language planner: an in-flight daily job is never disturbed; a fini
 });
 
 test('Goal writer: never takes a slot Goal would use today, and never blocks a later Goal day',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   const env={...on,...goal};
   // Goal is eligible and has not written yet: wait for it.
   assert.equal(await goalDailyEligible(db,owner,book,day),true);
@@ -131,7 +133,7 @@ test('Goal writer: never takes a slot Goal would use today, and never blocks a l
 });
 
 test('Goal writer: a day Goal cannot use gets the first Speak; the next Goal day still opens',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   const env={...on,...goal};
   openPrimary(db);
   assert.equal(await goalDailyEligible(db,owner,book,day),false);
@@ -148,7 +150,7 @@ test('Goal writer: a day Goal cannot use gets the first Speak; the next Goal day
 });
 
 test('a day that already has a single primary lesson is left unchanged',async t=>{
-  const db=setup(t);
+  const db=await setup(t);
   db.sqlite.prepare(`INSERT INTO learning_lessons(id,user_id,subject_id,assigned_date,payload,updated,package_version,slot,kind)
     VALUES('les_today',?,?,?,'{"title":"Bài hôm nay"}','t','3','primary','new')`).run(owner,book,day);
   const before=rows(db);

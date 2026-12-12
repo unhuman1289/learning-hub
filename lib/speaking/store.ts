@@ -12,7 +12,7 @@ import { speakingDeadlineMs } from './control.ts';
 import { OWNER_STEP_UP_CODE, ownerEligible, ownerPilot, ownerPermitHash, ownerPermitActive } from './owner.ts';
 import { consentGuard, ownerConsentCurrent } from './owner-consent.ts';
 import { ownerDeviceUntil, ownerEnrollment } from './owner-device.ts';
-import { currentProfileGrant, profileGrantGuard, profileIdentity, profileSpeakingConfig, profileVerificationGuard,
+import { currentProfileGrant, profileGrantGuard, profileCandidate, profileIdentity, profileSpeakingConfig, profileActorGuard, profileProofGuard, legacyPersonalProof, profileStartScope,
   type ProfileBindings, type ProfileIdentity } from './profile-access.ts';
 
 export type SpeakingBindings = ProfileBindings & {
@@ -26,29 +26,16 @@ export type SpeakingBindings = ProfileBindings & {
 type Quota = {owner:number;total:number};
 export type StoredCall = {
   id:string; learner_id:string; subject_id:string; assignment_id:string|null; request_id:string; request_hash:string; scenario:string;
-  profile_revision?:number|null; profile_session_until?:number|null; profile_audio?:number|null; profile_session_revoked_at?:number|null;
+  profile_proof?:ProfileIdentity['kind']|null; profile_revision?:number|null; profile_session_until?:number|null; profile_audio?:number|null; profile_session_revoked_at?:number|null;
   owner_permit_hash?:string|null; owner_project_id?:string|null; owner_key_hash?:string|null; evidence?:string|null; started_at:number; deadline_at:number; abandoned_at:number|null; consent_version:number; status:'open'|'closed'|'uncertain';
 };
-
-// Enable live traffic only after verifying household safeguards and ZDR for this endpoint and project.
-export function speakingQuota(env:SpeakingBindings):Quota|null {
-  if (env.SPEAKING_OWNER_PILOT==='true' || env.OPENAI_ENABLED!=='true' || env.SPEAKING_ENABLED!=='true' || !env.OPENAI_API_KEY ||
-      env.SPEAKING_PRIVACY_VERIFIED!=='true' || env.SPEAKING_ENDPOINT_ZDR_VERIFIED!=='true') return null;
-  const owner=Number(env.SPEAKING_PER_LEARNER), total=Number(env.SPEAKING_PER_DAY);
-  if (!Number.isSafeInteger(owner) || !Number.isSafeInteger(total) || owner<1 || total<owner) return null;
-  return {owner:Math.min(owner,5),total:Math.min(total,20)};
-}
-
-export function speakingReady(env:SpeakingBindings) {
-  return !!env.SPEAKING_ROOM && !!speakingQuota(env);
-}
 
 type SpeakingAccess = {quota:Quota;owner:true;subject?:string;revision?:number};
 
 export async function speakingAccess(db:EvidenceDb,env:SpeakingBindings,learner:string):Promise<SpeakingAccess|null> {
   const config=profileSpeakingConfig(env);
   if (!config) return null;
-  const revision=householdMode(env)==='access' ? await currentProfileGrant(db,learner,config.project) : null;
+  const revision=await currentProfileGrant(db,learner,config.project);
   if (revision) return {quota:config.quota,owner:true,revision};
   const pilot=ownerPilot(env);
   if (!pilot || learner!==pilot.profile || !await ownerEligible(db,pilot,env) || !await ownerEnrollment(db,pilot) ||
@@ -69,8 +56,10 @@ export async function ownerCallState(db:EvidenceDb,env:SpeakingBindings,learner:
     return {steppedUp,signedIn,ready:steppedUp || signedIn,audioFeedback:false};
   }
   const identity=await profileIdentity(db,env,learner,request);
+  if (!identity && !access && !await profileCandidate(db,env,learner,request)) return null;
   const ready=!!identity && identity.verifiedAt!==null && !!access?.revision;
-  return {steppedUp:ready,signedIn:ready,ready,audioFeedback:ready && config.audio};
+  return {steppedUp:ready,signedIn:ready,ready,audioFeedback:ready && config.audio,
+    ...(identity && access?.revision && ready && {startScope:await profileStartScope(env,learner,identity,subject,access.revision)})};
 }
 
 export async function currentOwnerPermit(db:EvidenceDb,env:SpeakingBindings,learner:string,cookies:string|null,now=Date.now()) {
@@ -84,7 +73,7 @@ export async function callScopeAllowed(db:EvidenceDb,env:SpeakingBindings,call:S
   const config=profileSpeakingConfig(env);
   if (!config) return false;
   if (call.profile_revision) {
-    if (householdMode(env)!=='access') return false;
+    if (!call.profile_proof || (call.profile_proof==='access')!==(householdMode(env)==='access')) return false;
     const guard=await profileCallGuard(call,now,false);
     return !!await db.prepare(`SELECT 1 WHERE ${guard.sql}`).bind(...guard.params).first();
   }
@@ -93,24 +82,34 @@ export async function callScopeAllowed(db:EvidenceDb,env:SpeakingBindings,call:S
     await ownerPermitActive(db,pilot,permit,now) && !!await ownerEnrollment(db,pilot) && await ownerConsentCurrent(db,pilot);
 }
 
-export async function profileCallGuard(call:StoredCall,now:number,audio:boolean) {
+export async function profileCallGuard(call:StoredCall,now:number,audio:boolean,uploadWindow?:number) {
   const grant=await profileGrantGuard(call.learner_id,call.owner_project_id!,call.profile_revision!);
-  return {sql:`(${grant.sql} AND EXISTS(SELECT 1 FROM speaking_calls c WHERE c.id=? AND c.learner_id=? AND c.profile_revision=?
+  const proof=call.profile_proof && call.owner_permit_hash
+    ? profileProofGuard(call.learner_id,{kind:call.profile_proof,session:call.owner_permit_hash},now)
+    : {sql:'0',params:[]};
+  return {sql:`(${grant.sql} AND ${proof.sql} AND EXISTS(SELECT 1 FROM speaking_calls c WHERE c.id=? AND c.learner_id=? AND c.profile_revision=?
     AND c.profile_session_revoked_at IS NULL AND c.profile_session_until>? AND c.abandoned_at IS NULL
-    ${audio ? "AND c.profile_audio=1 AND c.status='closed'" : ''})
+    ${audio ? "AND c.profile_audio=1 AND c.status='closed'" : ''}
+    ${uploadWindow===undefined ? '' : 'AND c.deadline_at+?>=?'})
     AND EXISTS(${eligibleNotebookSql()}))`,
-    params:[...grant.params,call.id,call.learner_id,call.profile_revision,now,call.subject_id,call.learner_id]};
+    params:[...grant.params,...proof.params,call.id,call.learner_id,call.profile_revision,now,...(uploadWindow===undefined ? [] : [uploadWindow,now]),call.subject_id,call.learner_id]};
 }
 
 export async function callRequestPermit(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,request:Request) {
   if (!call.profile_revision) return currentOwnerPermit(db,env,call.learner_id,request.headers.get('cookie'));
-  return (await profileIdentity(db,env,call.learner_id,request))?.session ?? null;
+  const identity=await profileIdentity(db,env,call.learner_id,request);
+  return identity?.verifiedAt!=null && identity.kind===call.profile_proof ? identity.session : null;
+}
+
+export async function canReadProfileSpeaking(db:EvidenceDb,env:SpeakingBindings,learner:string,request:Request) {
+  return (await profileIdentity(db,env,learner,request))?.verifiedAt!=null ||
+    !!await legacyPersonalProof(db,env,learner,request);
 }
 
 export async function callReadAllowed(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,request:Request) {
   if (!call.owner_permit_hash) return true;
-  if (await profileIdentity(db,env,call.learner_id,request)) return true;
-  return !call.profile_revision && !!await currentOwnerPermit(db,env,call.learner_id,request.headers.get('cookie'));
+  if (call.profile_revision) return (await profileIdentity(db,env,call.learner_id,request))?.verifiedAt!=null;
+  return canReadProfileSpeaking(db,env,call.learner_id,request);
 }
 
 /** Cleanup may continue when the pilot kill switch is off, but never with a rotated key or other project. */
@@ -214,9 +213,11 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
     throw new ApiError(403,'Hãy mở Cài đặt Bài Nói.',OWNER_STEP_UP_CODE);
   const permit = revision ? identity!.session : owner.permit!;
   const consent=revision ? await profileGrantGuard(learner,config.project,revision) : await consentGuard(pilot!);
-  const authorization=revision ? profileVerificationGuard(learner,identity!) : {
-    sql:'EXISTS(SELECT 1 FROM speaking_owner_permits WHERE learner_id=? AND permit_hash=? AND account_id=? AND project_id=? AND expires_at>?)',
-    params:[learner,permit,pilot!.account,pilot!.project,now],
+  const authorization=revision ? profileActorGuard(learner,identity!,now) : {
+    sql:`EXISTS(SELECT 1 FROM speaking_owner_permits p JOIN speaking_owner_enrollments e ON e.learner_id=p.learner_id
+      AND e.account_id=p.account_id AND e.project_id=p.project_id AND e.enrolled_at IS NOT NULL
+      WHERE p.learner_id=? AND p.permit_hash=? AND p.account_id=? AND p.project_id=? AND e.subject_id=? AND p.expires_at>?)`,
+    params:[learner,permit,pilot!.account,pilot!.project,pilot!.subject,now],
   };
   const keyHash=await sha256Hex(env.OPENAI_API_KEY!);
   const notebook=await resolveSpeakingNotebook(db,learner,input.subjectId);
@@ -225,9 +226,9 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
     const replay=await db.prepare('SELECT * FROM speaking_calls WHERE learner_id=? AND request_id=?')
       .bind(learner,input.requestId).first<StoredCall>();
     if (!replay) return null;
+    if (replay.abandoned_at!=null) throw new ApiError(409,'Lượt gọi cũ đã được bỏ theo dõi. Hãy bắt đầu lượt mới.');
     if ((replay.owner_permit_hash ?? null)!==permit || (replay.owner_key_hash ?? null)!==keyHash || (replay.profile_revision ?? null)!==revision || !await callScopeAllowed(db,env,replay,permit,now))
       throw new ApiError(403,'Quyền mở cuộc gọi đã thay đổi.',OWNER_STEP_UP_CODE);
-    if (replay.abandoned_at!=null) throw new ApiError(409,'Lượt gọi cũ đã được bỏ theo dõi. Hãy bắt đầu lượt mới.');
     if (replay.request_hash!==requestHash) throw new ApiError(409,'Mã bắt đầu cuộc gọi đã dùng cho tình huống khác.');
     return {call:replay,created:false};
   };
@@ -244,8 +245,8 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   if (!scenario || scenario.locale!==notebook.locale) throw new ApiError(404,'Không tìm thấy bài Nói để bắt đầu.');
   const id=randomId('sp_');
   const row=await db.prepare(`INSERT OR IGNORE INTO speaking_calls
-    (id,learner_id,subject_id,assignment_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status,owner_permit_hash,owner_project_id,owner_key_hash,profile_revision,profile_session_until,profile_audio)
-    SELECT ?,?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?
+    (id,learner_id,subject_id,assignment_id,request_id,request_hash,scenario,consent_version,learning_day,started_at,deadline_at,status,owner_permit_hash,owner_project_id,owner_key_hash,profile_revision,profile_session_until,profile_audio,profile_proof)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,'open',?,?,?,?,?,?,?
     WHERE EXISTS(${eligibleNotebookSql()} AND (${notebookLanguageSql('s')})=?)
       AND (? IS NULL OR EXISTS(SELECT 1 FROM language_assignments a WHERE a.id=? AND a.learner_id=? AND a.subject_id=?
         AND a.skill='speak' AND a.completed_at IS NULL AND a.learning_day<=? AND a.scenario=?
@@ -256,7 +257,7 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
       AND (SELECT count(*) FROM speaking_calls WHERE learning_day=? AND learner_id=?)<?
     RETURNING *`)
     .bind(id,learner,input.subjectId,input.assignmentId,input.requestId,requestHash,JSON.stringify(scenario),input.consentVersion,
-      day,now,now+speakingDeadlineMs,permit,config.project,keyHash,revision,revision ? identity!.until : null,revision && config.audio ? 1 : null,input.subjectId,learner,notebook.targetLanguage,
+      day,now,now+speakingDeadlineMs,permit,config.project,keyHash,revision,revision ? identity!.until : null,revision && config.audio ? 1 : null,revision ? identity!.kind : null,input.subjectId,learner,notebook.targetLanguage,
       input.assignmentId,input.assignmentId,learner,input.subjectId,day,JSON.stringify(scenario),
       ...authorization.params,...consent.params,day,quota.total,day,learner,quota.owner).first<StoredCall>();
   if (row) return {call:row,created:true};

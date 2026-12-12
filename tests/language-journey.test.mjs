@@ -1,3 +1,4 @@
+import { grantVerifiedPlannerSpeaking, verifiedSpeakingPlanner } from './speaking-owner-consent-fixture.mjs';
 import { berlinDay } from '../lib/daily-policy.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,10 +34,7 @@ const request = {
   kinds:['plan'],max:1,capabilities:['lesson-v3','adaptive-plan','language-plan-v1','language-journey-v1'],
   runner:{name:'fixture',version:'1',model:'fixture'},
 };
-const calls = {
-  OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-no-provider',SPEAKING_ROOM:{},SPEAKING_ENABLED:'true',
-  SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'8',
-};
+const calls=verifiedSpeakingPlanner;
 const noCall = async()=>null;
 const migration = readFileSync(new URL('../drizzle/0050_language_journeys.sql',import.meta.url),'utf8');
 
@@ -64,6 +62,7 @@ function seed(t,{source=true,through='0054'}={}) {
       INSERT INTO knowledge_terms(note_id,term,weight) VALUES('fixture-library-note','ngon',4);`);
     db.sqlite.prepare("INSERT INTO knowledge_links(note_id,subject_id,added_seq) VALUES('fixture-library-note',?,1)").run(subject);
   }
+  grantVerifiedPlannerSpeaking(db,learner);
   return db;
 }
 

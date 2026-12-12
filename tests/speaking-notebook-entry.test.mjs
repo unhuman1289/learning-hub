@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
 import {hashPassword} from 'better-auth/crypto';
+import {grantConsentRow} from './speaking-owner-consent-fixture.mjs';
 import {memoryDb} from './d1-adapter.mjs';
 import {MANAGE_COOKIE,signValue} from '../lib/household.ts';
 import {practiceTopic} from '../lib/speaking/contracts.ts';
@@ -65,6 +66,7 @@ async function setup(t,env=pilotEnv) {
     task.run(id,learner,book,day,'job-'+id,JSON.stringify(practiceTopic('de-DE')),now);
   }
   Object.assign(runtime.env,{DB:db},env);
+  await grantConsentRow(db,{profile:owner,account:owner,subject:ownerBook,project:pilotEnv.SPEAKING_OWNER_OPENAI_PROJECT});
   return db;
 }
 
@@ -98,7 +100,7 @@ test('the scoped owner sees the routine Speak exercise as an open row in the not
   const brief=await opened.json();
   assert.equal(brief.callAvailable,false);
   assert.deepEqual(brief.callBlocked,{reason:'setup'});
-  assert.deepEqual(brief.owner,{steppedUp:false,signedIn:false,consent:false,ready:false,audioFeedback:false});
+  assert.deepEqual(brief.owner,{steppedUp:false,signedIn:false,ready:false,audioFeedback:false});
   assert.ok(brief.scenario.hints.length>0,'tips for the task');
   assert.equal(brief.scenario.criteria,undefined,'what is graded stays on the server');
 });

@@ -1,3 +1,4 @@
+import { grantVerifiedPlannerSpeaking, verifiedSpeakingPlanner } from './speaking-owner-consent-fixture.mjs';
 import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -761,8 +762,8 @@ async function addHistoricalJourney(db) {
   const oldDate=new Date('2026-03-28T08:00:00Z');
   const {id}=await enqueue(db,{}, {kind:'plan',purpose:'daily',learnerId:learner,subjectId:journeyBook},oldDate);
   db.sqlite.prepare('UPDATE ai_jobs SET journey_version=1 WHERE id=?').run(id);
-  const speaking={OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-no-provider',SPEAKING_ROOM:{},SPEAKING_ENABLED:'true',
-    SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'8'};
+  grantVerifiedPlannerSpeaking(db,learner);
+  const speaking=verifiedSpeakingPlanner;
   const [oldLease]=await leaseJobs(db,client,{...leaseInput,jobId:id,capabilities:[...capabilities,
     'language-plan-v1','language-journey-v1','language-scenario-v1']},'test',oldDate,speaking);
   const context=JSON.parse((await readJob(db,id)).context_snapshot);

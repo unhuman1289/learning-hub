@@ -5,7 +5,7 @@ import { ApiError, apiFailure } from '../../../../lib/api-error';
 import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { practiceTopic, speakingHints, speakingPracticeAid } from '../../../../lib/speaking/contracts';
 import { berlinDay } from '../../../../lib/daily-policy';
-import { latestSpeakingCall,ownerCallState,speakingStartBlock,readySpeakingLocale,resolveSpeakingNotebook } from '../../../../lib/speaking/store';
+import { canReadProfileSpeaking,latestSpeakingCall,ownerCallState,speakingStartBlock,readySpeakingLocale,resolveSpeakingNotebook } from '../../../../lib/speaking/store';
 
 export const dynamic='force-dynamic';
 export async function GET(request:Request) {
@@ -27,7 +27,8 @@ export async function GET(request:Request) {
     const callBlocked=setup ?? (new URL(request.url).searchParams.get('preflight')==='1'
       ? ready ? await speakingStartBlock(db,env,user.id,day) : {reason:'off' as const} : null);
     const callAvailable=ready && !callBlocked;
-    const latestCall=await latestSpeakingCall(db,user.id,id,null,day);
+    const latestCall=user.profileMode && user.role==='learner' && await canReadProfileSpeaking(db,env,user.id,request)
+      ? await latestSpeakingCall(db,user.id,id,null,day) : null;
     return Response.json({subjectId:id,completedAt:null,assessmentAvailable:true,completable:true,mode:'roleplay',scenario:{...scenario,hints:speakingHints(topic),aid:speakingPracticeAid(topic)},callAvailable,
       ...(callBlocked && {callBlocked}),...(owner && {owner}),...(latestCall && {latestCall})},{headers:privateHeaders});
   } catch (error) {

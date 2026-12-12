@@ -21,11 +21,11 @@ export const OWNER_CODE_ATTEMPTS = 5;
 export const OWNER_CODE_HOLD_MS = 60 * 1000;
 export const OWNER_CODE_SENDS = 5;
 export const OWNER_CODE_WINDOW_MS = 60 * 60 * 1000;
-const codePath = '/api/speaking/owner';
+const codePath = '/api';
 const nonceShape = /^[a-f0-9]{32}$/;
 
 export type SendOutcome = { status: 'sent'; cookie: string } | { status: 'held' } | { status: 'failed' };
-type ProfileCode = { generation:number; recipient:string; guard:SqlGuard };
+type ProfileCode = { generation:number; recipient:string; guard:SqlGuard; selection:string };
 
 export type VerifyOutcome = 'verified' | 'rejected';
 
@@ -54,14 +54,16 @@ function sameHex(a: string, b: string) {
 }
 
 /** The household session this request came through plus this browser's code nonce; null when either is missing. */
-async function requestBinding(request: Request, env: OwnerCodeBindings, nonce: string | null) {
+async function requestBinding(request: Request, env: OwnerCodeBindings, nonce: string | null,selection?:string) {
   const session = await householdSessionKey(request, env);
-  return session && nonce && nonceShape.test(nonce) ? sha256Hex(`speaking-owner-code-binding:${session}:${nonce}`) : null;
+  return session && nonce && nonceShape.test(nonce) ? sha256Hex(`speaking-owner-code-binding:${session}:${nonce}${selection ? `:${selection}` : ''}`) : null;
 }
 
 function codeCookie(value: string, maxAgeSeconds: number, secure: boolean) {
   return `${OWNER_CODE_COOKIE}=${value}; Path=${codePath}; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
 }
+export const clearLegacyOwnerCode = (secure:boolean) =>
+  `${OWNER_CODE_COOKIE}=; Path=/api/speaking/owner; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`;
 export const clearOwnerCode = (secure: boolean) => codeCookie('', 0, secure);
 
 /** The configured account's verified address. Never taken from the request. */
@@ -95,7 +97,7 @@ export async function sendOwnerCode(db: Db, env: OwnerCodeBindings, pilot: Owner
   const secret = env.PROFILE_COOKIE_SECRET;
   const recipient = await ownerRecipient(db, pilot);
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)).buffer);
-  const binding = await requestBinding(request, env, nonce);
+  const binding = await requestBinding(request, env, nonce,profile?.selection);
   if (!secret || !recipient?.email || !binding || (profile && profile.recipient!==recipient.email)) return { status: 'failed' };
   const code = newOwnerCode();
   const digest = await codeDigest(secret, pilot, binding, code, !!profile);
@@ -120,7 +122,8 @@ export async function sendOwnerCode(db: Db, env: OwnerCodeBindings, pilot: Owner
     .first<{ learner_id: string }>();
   if (claimed?.learner_id !== pilot.profile) return { status: 'held' };
   const settle = (state: 'sent' | 'failed') => db.prepare(`UPDATE speaking_owner_codes SET state=?
-    WHERE learner_id=? AND code_digest=? AND state='sending' RETURNING learner_id`).bind(state, pilot.profile, digest).first<{ learner_id: string }>();
+    WHERE learner_id=? AND code_digest=? AND state='sending' AND (${state==='sent' ? guard.sql : '1'}) RETURNING learner_id`)
+    .bind(state,pilot.profile,digest,...(state==='sent' ? guard.params : [])).first<{ learner_id: string }>();
   const minutes = OWNER_CODE_MS / 60_000;
   const text = `Mã mở bài Nói: ${code}\n\nMã dùng được một lần trong ${minutes} phút, chỉ trên trình duyệt vừa yêu cầu. ` +
     'Nếu bạn không yêu cầu mã này, hãy bỏ qua thư.';
@@ -148,7 +151,7 @@ export async function sendOwnerCode(db: Db, env: OwnerCodeBindings, pilot: Owner
 export async function consumeOwnerCode(db: Db, env: OwnerCodeBindings, pilot: OwnerPilot, request: Request, code: string,
   now = Date.now(), profile?:ProfileCode): Promise<number | null> {
   const secret = env.PROFILE_COOKIE_SECRET;
-  const binding = await requestBinding(request, env, readCookie(request.headers.get('cookie'), OWNER_CODE_COOKIE));
+  const binding = await requestBinding(request, env, readCookie(request.headers.get('cookie'), OWNER_CODE_COOKIE),profile?.selection);
   if (!secret || !binding || !/^\d{6}$/.test(code)) return null;
   const counted = await db.prepare(`UPDATE speaking_owner_codes SET attempts=attempts+1
     WHERE learner_id=? AND account_id=? AND project_id=? AND binding_hash=? AND state='sent' AND expires_at>? AND attempts<?
@@ -162,7 +165,7 @@ export async function consumeOwnerCode(db: Db, env: OwnerCodeBindings, pilot: Ow
         AND e.subject_id=? AND e.project_id=?)`,
     params:[pilot.profile,pilot.account,pilot.subject,pilot.project],
   };
-  const used = await db.prepare(`UPDATE speaking_owner_codes SET state='used'
+  const used = await db.prepare(`UPDATE speaking_owner_codes SET state='used'${profile ? ',profile_code=2' : ''}
     WHERE learner_id=? AND code_digest=? AND binding_hash=? AND state='sent' AND expires_at>?
       AND ${guard.sql}
     RETURNING learner_id, generation`)
@@ -181,20 +184,20 @@ export async function verifyOwnerCode(db: Db, env: OwnerCodeBindings, pilot: Own
  * Whether this browser, in this household session, has a delivered code that can still be entered. Read-only, so a
  * Safari tab reloaded after a trip to the mail app shows the code field again instead of asking for a new code.
  */
-export async function ownerCodePending(db: Db, env: OwnerCodeBindings, pilot: OwnerPilot, request: Request, now = Date.now(), generation?:number) {
-  const binding = await requestBinding(request, env, readCookie(request.headers.get('cookie'), OWNER_CODE_COOKIE));
+export async function ownerCodePending(db: Db, env: OwnerCodeBindings, pilot: OwnerPilot, request: Request, now = Date.now(), profile?:Pick<ProfileCode,'generation'|'selection'>) {
+  const binding = await requestBinding(request, env, readCookie(request.headers.get('cookie'), OWNER_CODE_COOKIE),profile?.selection);
   if (!binding) return false;
   return !!await db.prepare(`SELECT 1 FROM speaking_owner_codes WHERE learner_id=? AND account_id=? AND project_id=?
       AND binding_hash=? AND state='sent' AND expires_at>? AND attempts<?
-      ${generation===undefined ? '' : 'AND profile_code=1 AND generation=?'}`)
-    .bind(pilot.profile, pilot.account, pilot.project, binding, now, OWNER_CODE_ATTEMPTS,...(generation===undefined ? [] : [generation])).first();
+      ${profile ? 'AND profile_code=1 AND generation=?' : ''}`)
+    .bind(pilot.profile, pilot.account, pilot.project, binding, now, OWNER_CODE_ATTEMPTS,...(profile ? [profile.generation] : [])).first();
 }
 
 /** Forgets any code this browser asked for. Only ever removes access. */
-export async function revokeOwnerCode(db: Db, request: Request, env: OwnerCodeBindings) {
+export async function revokeOwnerCode(db: Db, request: Request, env: OwnerCodeBindings,selection?:string) {
   const nonce = readCookie(request.headers.get('cookie'), OWNER_CODE_COOKIE);
-  const binding = await requestBinding(request, env, nonce);
+  const binding = await requestBinding(request, env, nonce,selection);
   if (!binding) return;
-  await db.prepare("UPDATE speaking_owner_codes SET state='failed' WHERE binding_hash=? AND state IN ('sending','sent') RETURNING learner_id")
-    .bind(binding).first();
+  await db.prepare("UPDATE speaking_owner_codes SET state='failed' WHERE binding_hash IN (?,?) AND state IN ('sending','sent') RETURNING learner_id")
+    .bind(binding,selection ? await requestBinding(request,env,nonce) : null).first();
 }

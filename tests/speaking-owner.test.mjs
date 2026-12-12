@@ -124,7 +124,7 @@ test('step-up cookie is short-lived, path-scoped, HttpOnly and bound to profile,
   assert.equal(clearOwnerStepUp(false),OWNER_COOKIE+'=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0');
 });
 
-test('with the household path off only the owner has access, and the household path keeps its own rules',async t=>{
+test('the legacy owner retains their scoped access and the shared household flags cannot authorize a call',async t=>{
   const db=await setup(t);
   assert.deepEqual(await speakingAccess(db,pilotEnv,owner),{quota:{owner:2,total:2},owner:true,subject:ownerSubject});
   // Exactly one notebook: another notebook of the same owner has no call.
@@ -139,12 +139,12 @@ test('with the household path off only the owner has access, and the household p
   assert.equal(await readySpeakingLocale(db,{...pilotEnv,SPEAKING_ROOM:undefined},owner,ownerSubject),null);
   assert.equal(await canStartSpeaking(db,pilotEnv,other,'2026-12-10'),false);
   assert.equal(await canStartSpeaking(db,pilotEnv,owner,'2026-12-10'),true);
-  assert.deepEqual(await speakingAccess(db,householdEnv,other),{quota:{owner:2,total:4},owner:false});
-  assert.equal(await ownerCallState(db,householdEnv,owner,null),null,'household path needs no owner step-up');
-  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,null),{steppedUp:false,signedIn:false,consent:true,ready:false,audioFeedback:false});
-  assert.equal(await ownerCallState(db,pilotEnv,other,null),null);
+  assert.equal(await speakingAccess(db,householdEnv,other),null);
+  assert.equal(await ownerCallState(db,householdEnv,owner,new Request('https://fixture.test'),ownerSubject),null,'household path needs no owner step-up');
+  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,new Request('https://fixture.test'),ownerSubject),{steppedUp:false,signedIn:false,ready:false,audioFeedback:false});
+  assert.equal(await ownerCallState(db,pilotEnv,other,new Request('https://fixture.test'),otherSubject),null);
   const stepUp=cookieHeader(await issueOwnerStepUp(db,secret,ownerPilot(pilotEnv),true,anyScope));
-  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,stepUp),{steppedUp:true,signedIn:false,consent:true,ready:true,audioFeedback:false});
+  assert.deepEqual(await ownerCallState(db,pilotEnv,owner,new Request('https://fixture.test',{headers:{cookie:stepUp}}),ownerSubject),{steppedUp:true,signedIn:false,ready:true,audioFeedback:false});
 });
 
 test('owner admission needs step-up and the consent persisted in Settings; everyone else is refused before any call row',async t=>{
@@ -155,7 +155,7 @@ test('owner admission needs step-up and the consent persisted in Settings; every
   await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt),{status:403,code:'owner_step_up'});
   // A per-call flag is no substitute for Settings: without a current grant even a request carrying it is refused.
   await withdrawOwnerConsent(db,ownerPilot(pilotEnv));
-  await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{permit}),{status:403,code:'owner_setup'});
+  await assert.rejects(admitSpeakingCall(db,pilotEnv,owner,start(ownerSubject,{ownerConsent:consent}),startAt,{permit}),{status:503});
   assert.equal(count(),0);
   await grantConsentRow(db,ownerPilot(pilotEnv));
   assert.throws(()=>start(ownerSubject,{ownerConsent:{microphone:true,retention:'zero-data-retention'}}));
@@ -217,7 +217,7 @@ test('the call room re-checks owner access with synthetic transport and never di
     SELECT 'sp_00000000000000000001',?,?,NULL,'synthetic-request','h',scenario,2,learning_day,started_at,deadline_at,'open' FROM speaking_calls WHERE id=?`)
     .run(other,otherSubject,call.id);
   const refused=await send(pilotEnv,other,'sp_00000000000000000001','connect',{generation:0,offer});
-  assert.equal(refused.status,503);
+  assert.equal(refused.status,403);
   // Turning the pilot off fences the owner's next connection too.
   const fenced=await send({...pilotEnv,SPEAKING_OWNER_PILOT:'false'},owner,call.id,'connect',{generation:0,offer});
   assert.equal(fenced.status,403);

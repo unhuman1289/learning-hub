@@ -5,8 +5,7 @@ import { apiFailure } from '../../../../../lib/api-error';
 import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
 import { env } from 'cloudflare:workers';
 import { berlinDay } from '../../../../../lib/daily-policy';
-import { callReadAllowed, callRequestPermit, callScopeAllowed, findPendingSpeakingCall, readCall, speakingDay } from '../../../../../lib/speaking/store';
-import { profileIdentity } from '../../../../../lib/speaking/profile-access';
+import { canReadProfileSpeaking, callReadAllowed, callRequestPermit, callScopeAllowed, findPendingSpeakingCall, readCall, speakingDay } from '../../../../../lib/speaking/store';
 import { parseSpeakingRequest, speakRoom } from '../../../../../lib/speaking/http';
 
 export const dynamic='force-dynamic';
@@ -19,15 +18,16 @@ async function pending(request:Request,end=false) {
     if (!user) return json({error:'Cần đăng nhập.'},401);
     if (!user.profileMode || user.role!=='learner') return json({error:'Hãy mở hồ sơ của bạn để gọi.'},403);
     if (end) await parseSpeakingRequest(request,z.strictObject({action:z.literal('end')}));
+    if (!await canReadProfileSpeaking(db,env,user.id,request)) return json({pending:false});
     const call=await findPendingSpeakingCall(db,user.id);
     // Today's own count and cap, only for a profile with Speaking access, so the page can show it before the mic.
     if (!call) {
-      const today=await profileIdentity(db,env,user.id,request) ? await speakingDay(db,env,user.id,berlinDay()) : null;
+      const today=await speakingDay(db,env,user.id,berlinDay());
       return json({pending:false,...(today && {today})});
     }
     // Ask the original room to reconcile. Never rewrite a provider-unknown row or create a new call.
     const stored=await readCall(db,user.id,call.id);
-    if (!stored || !await callReadAllowed(db,env,stored,request)) return json({pending:!!stored});
+    if (!stored || !await callReadAllowed(db,env,stored,request)) return json({pending:false});
     const permit=await callRequestPermit(db,env,stored,request);
     if (!end && !await callScopeAllowed(db,env,stored,permit,Date.now()))
       return json({pending:stored.status!=='closed',uncertain:stored.status==='uncertain',canClose:stored.status==='open'});

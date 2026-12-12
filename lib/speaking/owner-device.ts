@@ -42,7 +42,19 @@ function deviceCookie(value: string, maxAgeSeconds: number, secure: boolean) {
 }
 export const clearOwnerDevice = (secure: boolean) => deviceCookie('', 0, secure);
 
-async function presentedDigest(cookies: string | null, secret: string | undefined) {
+export async function issueProfileDevice(db:Db,secret:string|undefined,learner:string,account:string,project:string,
+  generation:number,householdHash:string,guard:{sql:string;params:unknown[]},secure:boolean,now=Date.now()) {
+  if (!secret || secret.length<32) return null;
+  const token=hex(crypto.getRandomValues(new Uint8Array(32)).buffer);
+  const digest=await tokenDigest(secret,token);
+  const saved=await db.prepare(`INSERT INTO speaking_owner_devices
+    (token_hash,learner_id,account_id,project_id,created_at,expires_at,profile_generation,household_hash)
+    SELECT ?,?,?,?,?,?,?,? WHERE ${guard.sql} RETURNING token_hash`)
+    .bind(digest,learner,account,project,now,now+OWNER_DEVICE_IDLE_MS,generation,householdHash,...guard.params).first();
+  return saved ? deviceCookie(token,OWNER_DEVICE_IDLE_MS/1000,secure) : null;
+}
+
+export async function presentedDigest(cookies: string | null, secret: string | undefined) {
   const token = readCookie(cookies, OWNER_DEVICE_COOKIE);
   return secret && secret.length >= 32 && token && tokenShape.test(token) ? tokenDigest(secret, token) : null;
 }

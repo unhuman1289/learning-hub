@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {callControl, newCallControl} from '../lib/speaking/control.ts';
@@ -5,12 +6,13 @@ import {memoryDb} from './d1-adapter.mjs';
 import {readLanguageLanes} from '../lib/ai-jobs/language-eligibility.ts';
 import {readOpenSpeakingAssignments,readSpeakingAssignment} from '../lib/lesson-v2/language-assignments.ts';
 import {readAssignmentSummaries} from '../lib/lesson-v2/assignment-summary.ts';
-import {admitSpeakingCall,findPendingSpeakingCall,finishSpeakingControl,latestSpeakingCall,readCall,recordSpeakingTransportTrace,updateClosedEvidence} from '../lib/speaking/store.ts';
+import {admitSpeakingCall as admit,findPendingSpeakingCall,finishSpeakingControl,latestSpeakingCall,readCall,recordSpeakingTransportTrace,updateClosedEvidence} from '../lib/speaking/store.ts';
 import {practiceTopic,startSpeakingInput} from '../lib/speaking/contracts.ts';
 import {captionFragments,classifySpeakingEvidence,emptySpeakingEvidence,markSpeakingEvidence,readCaption} from '../lib/speaking/evidence.ts';
 import { LiveCreateError, liveProvider } from '../lib/speaking/live.ts';
 import {completeFromSpeakingResult,readKeptEvidence,readSpeakingResult,saveSpeakingResult} from '../lib/speaking/results.ts';
 import {SpeakingCallRoom} from '../build/speaking-call.ts';
+import {profileNoticeHash} from '../lib/speaking/profile-notice.ts';
 import {createBackup} from '../lib/backup-store.ts';
 import {buildRestoreSql} from '../lib/backup-contract.mjs';
 
@@ -18,7 +20,26 @@ const startAt=Date.parse('2026-03-29T08:00:00Z');
 const learner='synthetic';
 const subject='sub_aaaaaaaaaaaaaaaaaaaa';
 const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
-const fakeEnv={SPEAKING_ENABLED:'true',SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'3'};
+const fakeEnv={HOUSEHOLD_GATE:'access',PROFILE_COOKIE_SECRET:'s'.repeat(40),SPEAKING_ROOM:{},SPEAKING_OWNER_PILOT:'true',
+  SPEAKING_OWNER_OPENAI_PROJECT:'proj_SyntheticFixture01',SPEAKING_OWNER_RETENTION:'openai-standard-30d',
+  OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_OWNER_PER_DAY:'2'};
+const noticeHash=await profileNoticeHash();
+const session=id=>createHash('sha256').update(id).digest('hex');
+function verifiedProfile(db,id) {
+  db.sqlite.prepare('UPDATE user SET email_verified=1 WHERE id=?').run(id);
+  db.sqlite.prepare('INSERT INTO speaking_profile_verifications (learner_id,account_id,verified_at) VALUES(?,?,1)').run(id,id);
+  db.sqlite.prepare(`INSERT INTO speaking_profile_consents
+    (learner_id,revision,account_id,generation,project_id,notice_hash,action,acted_at) VALUES(?,1,?,1,?,?,'grant',1)`)
+    .run(id,id,fakeEnv.SPEAKING_OWNER_OPENAI_PROJECT,noticeHash);
+  db.sqlite.prepare(`INSERT INTO speaking_declaration_contexts
+    (lineage_digest,context_digest,profile_id,expires_at,selected_until) VALUES(?,?,?,?,?)`)
+    .run(id,session(id),id,startAt+86_400_000,startAt+86_400_000);
+}
+async function admitSpeakingCall(db,env,id,input,now) {
+  const account=db.sqlite.prepare('SELECT email FROM user WHERE id=?').get(id);
+  const identity=account && {account:id,recipient:account.email,kind:'access',session:session(id),generation:1,verifiedAt:1,until:startAt+86_400_000};
+  return admit(db,env,id,input,now,{identity});
+}
 
 function setup(t,locale='de-DE') {
   const db=memoryDb({through:'0051'});
@@ -27,6 +48,7 @@ function setup(t,locale='de-DE') {
   db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')").run(learner);
   db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
     VALUES(?,?,'Sổ ngôn ngữ thử','skill','active','language',?,?,'t','t')`).run(subject,learner,locale,learner);
+  verifiedProfile(db,learner);
   return db;
 }
 
@@ -63,12 +85,15 @@ test('a reconnect at 4:59 keeps the original deadline and a late provider answer
 test('admission requires active ownership, consent, quota, and suppresses duplicate calls',async t=>{
   const db=setup(t,'zh-CN');
   const input=startInput();
-  await assert.rejects(admitSpeakingCall(db,{...fakeEnv,SPEAKING_PER_DAY:undefined},learner,input,startAt),{status:503});
-  await assert.rejects(admitSpeakingCall(db,fakeEnv,'some-other-learner',input,startAt),{status:404});
+  await assert.rejects(admitSpeakingCall(db,{...fakeEnv,SPEAKING_OWNER_PER_DAY:undefined},learner,input,startAt),{status:503});
+  await assert.rejects(admitSpeakingCall(db,fakeEnv,'some-other-learner',input,startAt),{status:503});
+  db.sqlite.exec('SAVEPOINT eligibility');
   db.sqlite.prepare("UPDATE user SET status='disabled' WHERE id=?").run(learner);
-  await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,input,startAt),{status:404});
+  await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,input,startAt),{status:503});
   db.sqlite.prepare("UPDATE user SET status='active' WHERE id=?").run(learner);
   db.sqlite.prepare("UPDATE learner_settings SET role='child' WHERE user_id=?").run(learner);
+  await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,input,startAt),{status:503});
+  db.sqlite.exec('ROLLBACK TO eligibility; RELEASE eligibility');
   assert.throws(()=>startInput({consentVersion:0}));
   assert.throws(()=>startInput({consentVersion:1}));
   await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,{...input,consentVersion:1},startAt),{status:400});
@@ -166,7 +191,12 @@ test('provider uses server-only WebRTC, restricts browser commands and never req
 
 class FixtureSocket extends EventTarget {
   commands=[];
-  send(body){this.commands.push(JSON.parse(body));}
+  send(body){
+    const command=JSON.parse(body);
+    this.commands.push(command);
+    if (command.type==='session.input_audio.mute' || command.type==='session.input_audio.unmute')
+      this.message({type:command.type+'d',client_event_id:command.event_id,event_id:'fresh-synthetic-response'});
+  }
   close(){queueMicrotask(()=>this.dispatchEvent(new Event('close')));}
   message(body){this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(body)}));}
 }
@@ -201,7 +231,7 @@ test('an alarm in a restarted room fences a late replacement and hangs up both k
   let creationCount=0;
   const fake={
     async create(){
-      assert.equal(storage.alarmAt,call.deadline_at);
+      assert.equal(storage.alarmAt,Math.min(call.deadline_at,now+2500));
       if (++creationCount===1) return {id:'live_first',answer:offer};
       entersCreate();
       return late;
@@ -215,7 +245,7 @@ test('an alarm in a restarted room fences a late replacement and hangs up both k
   };
   const room=new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>fake,()=>now);
   const send=(action,extra={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
-    body:JSON.stringify({id:call.id,learner,action,...extra})}));
+    body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action,...extra})}));
   const opened=await send('connect',{generation:0,offer});
   assert.equal(opened.status,200);
   const started=await opened.json();
@@ -373,7 +403,7 @@ test('unknown creates keep the owner locked and known handles retry cleanup afte
   };
   const makeRoom=()=>new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>fake,()=>now);
   const send=(room,action,extra={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
-    body:JSON.stringify({id:call.id,learner,action,...extra})}));
+    body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action,...extra})}));
   const inFlight=send(makeRoom(),'connect',{generation:0,offer});
   await enteredCreate;
   now=call.deadline_at;
@@ -415,24 +445,24 @@ test('one verified explicit result completes only its assigned Speak row and all
   await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,startInput({assignmentId:id}),startAt+6000),{status:404});
 });
 
-test('the pilot and both household verification switches independently block admission',async t=>{
+test('the personal pilot, retention and daily cap are required for admission',async t=>{
   const db=setup(t);
-  for (const binding of ['SPEAKING_ENABLED','SPEAKING_PRIVACY_VERIFIED','SPEAKING_ENDPOINT_ZDR_VERIFIED']) {
+  for (const binding of ['SPEAKING_OWNER_PILOT','SPEAKING_OWNER_RETENTION','SPEAKING_OWNER_PER_DAY']) {
     await assert.rejects(admitSpeakingCall(db,{...fakeEnv,[binding]:undefined},learner,startInput(),startAt),{status:503});
   }
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM speaking_calls').get().n,0);
 });
 
-test('a reserved call cannot reach the provider after either live verification is withdrawn',async t=>{
+test('a reserved call cannot reach the provider after the pilot or retention safeguard is disabled',async t=>{
   const db=setup(t);
   const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
-  for (const binding of ['SPEAKING_PRIVACY_VERIFIED','SPEAKING_ENDPOINT_ZDR_VERIFIED']) {
+  for (const binding of ['SPEAKING_OWNER_PILOT','SPEAKING_OWNER_RETENTION']) {
     const room=new SpeakingCallRoom(roomStorage(),{...fakeEnv,DB:db,[binding]:'false'},
       ()=>assert.fail('provider factory called with live guard disabled'),()=>startAt);
     const command=action=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
-      body:JSON.stringify({learner,id:call.id,action,generation:0,offer})}));
-    assert.equal((await command('connect')).status,503);
-    assert.equal((await command('reconnect')).status,503);
+      body:JSON.stringify({learner,id:call.id,ownerPermit:call.owner_permit_hash,action,generation:0,offer})}));
+    assert.equal((await command('connect')).status,403);
+    assert.equal((await command('reconnect')).status,403);
   }
   assert.equal((await readCall(db,learner,call.id)).status,'open');
 });
@@ -445,7 +475,7 @@ test('a reservation with obsolete consent cannot create or reconnect a provider 
     ()=>assert.fail('provider factory called with obsolete consent'),()=>startAt);
   for (const action of ['connect','reconnect']) {
     const response=await room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
-      body:JSON.stringify({learner,id:call.id,action,generation:0,offer})}));
+      body:JSON.stringify({learner,id:call.id,ownerPermit:call.owner_permit_hash,action,generation:0,offer})}));
     assert.equal(response.status,403);
   }
   assert.equal((await readCall(db,learner,call.id)).status,'open');
@@ -465,7 +495,7 @@ test('missing create response retains a searchable trace and never pays for a bl
   };
   const room=new SpeakingCallRoom(roomStorage(),{...fakeEnv,DB:db},()=>fake,()=>startAt);
   const connect=()=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
-    body:JSON.stringify({id:call.id,learner,action:'connect',generation:0,offer})}));
+    body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action:'connect',generation:0,offer})}));
   assert.equal((await connect()).status,503);
   assert.equal((await connect()).status,409);
   assert.equal((await readCall(db,learner,call.id)).status,'uncertain');
@@ -496,7 +526,7 @@ for (const includeTail of [true,false]) test(
   };
   const newRoom=()=>new SpeakingCallRoom(storage,{...fakeEnv,DB:transactional},()=>fake,()=>now);
   const send=(room,action,extra={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
-    body:JSON.stringify({id:call.id,learner,action,...extra})}));
+    body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action,...extra})}));
   const room=newRoom();
   assert.equal((await send(room,'connect',{generation:0,offer})).status,200);
   const event=(type,id,start,end,text)=>sockets[0].message({type,event_id:id,start_ms:start,end_ms:end,delta:text});
@@ -575,15 +605,16 @@ test('a different rubric stays incomplete even with valid checkpoint evidence',a
   assert.deepEqual(JSON.parse(saved.scenario),scenario);
 });
 
-test('concurrent admissions cannot exceed the household quota across owners with different legacy categories',async t=>{
+test('concurrent admissions cannot exceed the household quota across individually verified adults',async t=>{
   const db=setup(t);
   const second='synthetic-second';
   const secondSubject='sub_bbbbbbbbbbbbbbbbbbbb';
   db.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Second demo','second@example.test','learner','active',1)").run(second);
-  db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','child','{}')").run(second);
+  db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')").run(second);
   db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
     VALUES(?,?,'Sổ ngôn ngữ thứ hai','skill','active','language','zh-CN',?,'t','t')`).run(secondSubject,second,second);
-  const capped={...fakeEnv,SPEAKING_PER_LEARNER:'1',SPEAKING_PER_DAY:'1'};
+  verifiedProfile(db,second);
+  const capped={...fakeEnv,SPEAKING_OWNER_PER_DAY:'1'};
   const attempts=await Promise.allSettled([
     admitSpeakingCall(db,capped,learner,startInput(),startAt),
     admitSpeakingCall(db,capped,second,startInput({subjectId:secondSubject}),startAt),
@@ -610,7 +641,7 @@ test('restart before a transport is armed releases the reservation without an ou
   const fake={async create(){providerCalls++;throw new Error('Unarmed call must never reach the provider');}};
   const newRoom=(binding=db)=>new SpeakingCallRoom(storage,{...fakeEnv,DB:binding},()=>fake,()=>now);
   const inFlight=newRoom(transactional).fetch(new Request('https://speaking-room.internal/control',{method:'POST',
-    body:JSON.stringify({id:call.id,learner,action:'connect',generation:0,offer})}));
+    body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action:'connect',generation:0,offer})}));
   await entered;
   now=call.deadline_at;
   await newRoom().alarm();
@@ -636,7 +667,7 @@ for (const playback of ['complete','late valid','late rejected']) test(
   };
   const makeRoom=()=>new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>fake,()=>now);
   const send=(room,action,extra={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
-    body:JSON.stringify({id:call.id,learner,action,...extra})}));
+    body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action,...extra})}));
   const first=makeRoom();
   assert.equal((await send(first,'connect',{generation:0,offer})).status,200);
   assert.equal((await send(first,'captions',{generation:1})).status,200);
@@ -673,7 +704,7 @@ test('a provider-closed event without usage releases only the matching active We
   };
   const room=new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>fake,()=>startAt);
   const send=(action,body={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
-    body:JSON.stringify({id:call.id,learner,action,...body})}));
+    body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action,...body})}));
   const phase=async()=>await (await send('status')).json();
   assert.equal((await send('connect',{generation:0,offer})).status,200);
   assert.equal((await send('reconnect',{generation:1,offer})).status,200);
@@ -712,7 +743,7 @@ test('late answers wait for authenticated sideband closure and count a terminal 
   };
   const makeRoom=()=>new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>fake,()=>now);
   const send=(room,action,extra={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
-    body:JSON.stringify({id:call.id,learner,action,...extra})}));
+    body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action,...extra})}));
   const room=makeRoom();
   const connecting=send(room,'connect',{generation:0,offer});
   await entered;
@@ -732,7 +763,7 @@ test('late answers wait for authenticated sideband closure and count a terminal 
 test('older language notebooks use trusted intent or the canonical German track, with no writes to subject metadata',async t=>{
   const db=setup(t);
   const update=db.sqlite.prepare('UPDATE subjects SET legacy_track=?,learning_purpose=?,target_language=?,title=?,framework=?,status=? WHERE id=?');
-  const scope={...fakeEnv,SPEAKING_PER_LEARNER:'9',SPEAKING_PER_DAY:'20'};
+  const scope={...fakeEnv,SPEAKING_OWNER_PER_DAY:'9'};
   for (const [index,track,purpose,language,title,framework,status,locale] of [
     [0,'Deutsch',null,null,'Thư viện',null,'active','de-DE'],
     [1,null,'language','zh-CN','Ga tàu',null,'active','zh-CN'],
@@ -742,7 +773,7 @@ test('older language notebooks use trusted intent or the canonical German track,
   ]) {
     update.run(track,purpose,language,title,framework,status,subject);
     const input=startInput();
-    await assert.rejects(admitSpeakingCall(db,scope,'other-profile',input,startAt),{status:404});
+    await assert.rejects(admitSpeakingCall(db,scope,'other-profile',input,startAt),{status:503});
     if (!locale) {
       await assert.rejects(admitSpeakingCall(db,scope,learner,input,startAt),{status:404});
       continue;
@@ -758,7 +789,7 @@ test('older language notebooks use trusted intent or the canonical German track,
       {learning_purpose:purpose,target_language:language});
   }
   update.run('Deutsch',null,null,'Thư viện',null,'active',subject);
-  for (let index=2;index<5;index++) {
+  for (let index=2;index<3;index++) {
     const {call}=await admitSpeakingCall(db,scope,learner,startInput(),startAt+index*1000);
     await finishSpeakingControl(db,learner,call.id,'closed');
   }

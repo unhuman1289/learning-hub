@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
 import {memoryDb} from './d1-adapter.mjs';
 import {HOUSE_COOKIE,PROFILE_COOKIE,signValue} from '../lib/household.ts';
-import {OWNER_COOKIE,ownerPilot,ownerPermitHash} from '../lib/speaking/owner.ts';
+import {ownerPilot} from '../lib/speaking/owner.ts';
 import {OWNER_CODE_COOKIE,OWNER_CODE_MS,newOwnerCode,sendOwnerCode,verifyOwnerCode} from '../lib/speaking/owner-code.ts';
 
 const runtime = globalThis.ownerCodeFixture = {env:{},headers:new Headers()};
@@ -55,6 +55,7 @@ function setup(t,overrides={}) {
   user.run(other,'Synthetic adult','profile+'+other+'@local.invalid',0,'learner');
   const settings=db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')");
   settings.run(owner);settings.run(other);
+  db.sqlite.prepare('INSERT INTO speaking_profile_verifications (learner_id,account_id) VALUES(?,?)').run(owner,owner);
   // No account/password row: the owner has never set a usable password.
   setEnv({...env,DB:db,...overrides});
   return db;
@@ -81,13 +82,18 @@ async function browser(profile,house='house-a') {
     runtime.headers=new Headers({cookie:header()});
     return absorb(await route[method](request(path,method,body)));
   };
+  const select=id=>call(profilesRoute,'/api/profiles','POST',{action:'select',id});
+  await select(profile);
+  const state=async()=> (await (await call(ownerRoute,'/api/speaking/owner','GET')).json());
+  async function act(action,extra={}) {
+    const current=await state();
+    return call(ownerRoute,'/api/speaking/owner','POST',{action,scope:current.scope ?? 'unavailable',revision:current.revision ?? 0,...extra});
+  }
   return {
-    jar,header,request,
-    send:(extra={})=>call(ownerRoute,'/api/speaking/owner','POST',{action:'send',...extra}),
-    verify:code=>call(ownerRoute,'/api/speaking/owner','POST',{action:'verify',code}),
-    lock:()=>call(ownerRoute,'/api/speaking/owner','DELETE'),
-    pending:async()=>{const reply=await call(ownerRoute,'/api/speaking/owner','GET');return reply.status===200 ? (await reply.json()).codePending : reply.status;},
-    select:id=>call(profilesRoute,'/api/profiles','POST',{action:'select',id}),
+    jar,header,request,state,select,
+    send:(extra={})=>act('send',extra),
+    verify:code=>act('verify',{code}),
+    pending:async()=> (await state()).codePending ?? false,
   };
 }
 
@@ -115,7 +121,7 @@ test('codes are six uniform CSPRNG digits and reject the biased tail',()=>{
   assert.equal(newOwnerCode(array=>{array[0]=values.shift();return array;}),'123456');
 });
 
-test('the owner receives a code at the account address, exchanges it once for the permit, and nothing leaks',async t=>{
+test('the owner receives a code at the account address, exchanges it once for a personal browser session, and nothing leaks',async t=>{
   const db=setup(t);
   const mail=mailbox(t);
   const logs=quietLogs(t);
@@ -123,13 +129,13 @@ test('the owner receives a code at the account address, exchanges it once for th
   const sent=await me.send();
   assert.equal(sent.status,200);
   const sentText=await sent.text();
-  assert.deepEqual(JSON.parse(sentText),{sent:true,expiresInSeconds:600});
+  assert.deepEqual(JSON.parse(sentText),{ok:true});
   assert.equal(mail.sent.length,1);
   assert.equal(mail.sent[0].to,ownerAddress);
   const code=mail.code();
   const nonce=me.jar.get(OWNER_CODE_COOKIE);
   assert.ok(!sentText.includes(code) && !sentText.includes(ownerAddress));
-  assert.match(sent.headers.get('set-cookie'),/^lh_speaking_code=[a-f0-9]{32}; Path=\/api\/speaking\/owner; HttpOnly; SameSite=Strict; Max-Age=600; Secure$/);
+  assert.ok(sent.headers.getSetCookie().some(value=>/^lh_speaking_code=[a-f0-9]{32}; Path=\/api; HttpOnly; SameSite=Strict; Max-Age=600; Secure$/.test(value)));
   const row=db.sqlite.prepare('SELECT * FROM speaking_owner_codes').get();
   assert.equal(row.state,'sent');
   assert.ok(!JSON.stringify(row).includes(code),'only a keyed digest is stored');
@@ -139,16 +145,18 @@ test('the owner receives a code at the account address, exchanges it once for th
   const ok=await me.verify(code);
   assert.equal(ok.status,200);
   const okText=await ok.text();
-  assert.deepEqual(JSON.parse(okText),{steppedUp:true,expiresInSeconds:900,remembered:false});
+  assert.deepEqual(JSON.parse(okText),{ok:true});
   const cookies=ok.headers.getSetCookie();
-  assert.ok(!cookies.some(line=>line.startsWith('lh_speaking_device=')),'a browser is never remembered without the explicit box');
-  assert.ok(cookies.some(line=>line.startsWith(OWNER_COOKIE+'=')));
+  assert.ok(cookies.some(line=>line.startsWith('lh_speaking_device=')));
   assert.ok(cookies.some(line=>line.startsWith(OWNER_CODE_COOKIE+'=;')),'code cookie cleared');
-  assert.match(await ownerPermitHash(db,me.header(),secret,ownerPilot(runtime.env),owner),/^[a-f0-9]{64}$/);
-
+  assert.equal((await me.state()).verified,true);
+  const device=db.sqlite.prepare('SELECT * FROM speaking_owner_devices').get();
+  assert.match(device.token_hash,/^[a-f0-9]{64}$/);
+  assert.notEqual(device.token_hash,me.jar.get('lh_speaking_device'));
+  assert.equal(device.generation,null,'the new personal session cannot be used by the legacy client');
   // Replay of a used code, even with the old browser nonce restored, opens nothing.
   me.jar.set(OWNER_CODE_COOKIE,nonce);
-  assert.equal((await me.verify(code)).status,403);
+  assert.equal((await me.verify(code)).status,409);
   for (const line of logs) assert.ok(!line.includes(code) && !line.includes(ownerAddress) && !line.includes('synthetic-mail-key'),line);
 });
 
@@ -159,10 +167,10 @@ test('the recipient never comes from the browser and every other profile gets th
   const me=await browser(owner);
   assert.equal((await me.send({to:'attacker@example.test'})).status,400);
   const them=await browser(other);
-  assert.equal((await them.send()).status,404);
-  assert.equal((await them.verify('123456')).status,404);
+  assert.equal((await them.send()).status,409);
+  assert.equal((await them.verify('123456')).status,409);
   setEnv({...runtime.env,SPEAKING_OWNER_PILOT:'false'});
-  assert.equal((await me.send()).status,404);
+  assert.equal((await me.send()).status,409);
   assert.equal(mail.sent.length,0);
 });
 
@@ -204,7 +212,7 @@ test('a reloaded tab can see that its own code is still waiting; nothing else ca
   const otherSession=await browser(owner,'house-b');
   otherSession.jar.set(OWNER_CODE_COOKIE,me.jar.get(OWNER_CODE_COOKIE));
   assert.equal(await otherSession.pending(),false);
-  assert.equal(await (await browser(other)).pending(),404);
+  assert.equal(await (await browser(other)).pending(),false);
   // Once used, or after five wrong tries, the code is no longer waiting.
   for (let i=0;i<5;i++) await me.verify(wrongCode(mail.code()));
   assert.equal(await me.pending(),false);
@@ -302,6 +310,6 @@ test('a verified address on the configured account is required; unverified accou
   quietLogs(t);
   db.sqlite.prepare('UPDATE user SET email_verified=0 WHERE id=?').run(owner);
   const me=await browser(owner);
-  assert.equal((await me.send()).status,404);
+  assert.equal((await me.send()).status,409);
   assert.equal(mail.sent.length,0);
 });

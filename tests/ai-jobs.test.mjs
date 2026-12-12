@@ -1,3 +1,4 @@
+import { grantVerifiedPlannerSpeaking, verifiedSpeakingPlanner } from './speaking-owner-consent-fixture.mjs';
 import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { gradingQuality } from '../lib/quality.ts';
 import { test } from 'node:test';
@@ -3048,13 +3049,11 @@ test('language planning uses persisted intent and canonical German keeps the leg
     t.after(()=>db.sqlite.close());
     db.sqlite.prepare('UPDATE subjects SET legacy_track=?,learning_purpose=?,target_language=?,title=? WHERE id=?')
       .run(legacyTrack,purpose,language,title,subject);
+    grantVerifiedPlannerSpeaking(db,learner);
     const queued=await enqueue(db,{}, {learnerId:learner,kind:'plan',purpose:'daily',subjectId:subject},now);
     const [lease]=await leaseJobs(db,client,{
       ...input,capabilities:['lesson-v3','adaptive-plan','language-plan-v1','language-scenario-v1','language-journey-v1'],
-    },'test',now,{
-      OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic-fixture',SPEAKING_ROOM:{},SPEAKING_ENABLED:'true',
-      SPEAKING_PRIVACY_VERIFIED:'true',SPEAKING_ENDPOINT_ZDR_VERIFIED:'true',SPEAKING_PER_LEARNER:'2',SPEAKING_PER_DAY:'5',
-    });
+    },'test',now,verifiedSpeakingPlanner);
     assert.equal(lease.jobId,queued.id);
     const job=await readJob(db,queued.id);
     const context=JSON.parse(job.context_snapshot);

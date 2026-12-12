@@ -8,6 +8,8 @@ import { speakingAction, speakingCallId } from '../../../../../lib/speaking/cont
 import { canReconnectSpeaking,callReadAllowed,callScopeAllowed,callRequestPermit,readCall } from '../../../../../lib/speaking/store';
 import { completeFromSpeakingResult, readKeptEvidence, readSpeakingResult, saveSpeakingResult } from '../../../../../lib/speaking/results';
 import { parseSpeakingRequest, speakRoom } from '../../../../../lib/speaking/http';
+import { profileSpeakingConfig } from '../../../../../lib/speaking/profile-access';
+import { FEEDBACK_WINDOW_MS } from '../../../../../lib/speaking/audio-feedback';
 import { type SpeakingEvidence } from '../../../../../lib/speaking/evidence';
 
 export const dynamic='force-dynamic';
@@ -27,6 +29,19 @@ async function ownedCall({db,user,id}:Awaited<ReturnType<typeof callOwner>>) {
   const call=await readCall(db,user.id,id);
   if (!call) throw new ApiError(404,'Không tìm thấy cuộc gọi.');
   return {db,user,id,call};
+}
+
+async function audioUploadAllowed(db:ReturnType<typeof storage>,call:NonNullable<Awaited<ReturnType<typeof readCall>>>,permit:string|null) {
+  const now=Date.now();
+  return call.profile_audio===1 && !!profileSpeakingConfig(env)?.audio &&
+    now<=call.deadline_at+FEEDBACK_WINDOW_MS && await callScopeAllowed(db,env,call,permit,now);
+}
+
+async function roomState(response:Response,db:ReturnType<typeof storage>,call:NonNullable<Awaited<ReturnType<typeof readCall>>>,permit:string|null) {
+  if (!response.ok) return response;
+  const state=await response.json() as {phase:string};
+  return Response.json({...state,audioUploadAllowed:state.phase==='closed' && await audioUploadAllowed(db,call,permit)},
+    {headers:privateHeaders});
 }
 
 export async function GET(request:Request,context:Context) {
@@ -54,11 +69,11 @@ export async function GET(request:Request,context:Context) {
     }
     if (!await callReadAllowed(db,env,call,request)) throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
     const saved=await readSpeakingResult(db,user.id,id);
-    if (saved) return Response.json({id,phase:'closed',result:saved},{headers:privateHeaders});
+    if (saved) return Response.json({id,phase:'closed',result:saved,audioUploadAllowed:await audioUploadAllowed(db,call,permit)},{headers:privateHeaders});
     // Another browser of the same person, or a renewed permit: the state from D1, without touching the live room.
     if (call.owner_permit_hash && !await callScopeAllowed(db,env,call,permit,Date.now()))
       return Response.json({id,phase:call.status,evaluable:call.status==='closed' && !!readKeptEvidence(call.evidence)},{headers:privateHeaders});
-    return await speakRoom(user.id,call.id,'status',scope);
+    return await roomState(await speakRoom(user.id,call.id,'status',scope),db,call,permit);
   } catch (error) {
     return apiFailure(error,'Chưa mở được cuộc gọi.',privateHeaders);
   }
@@ -97,7 +112,7 @@ export async function POST(request:Request,context:Context) {
     const ownerDenied=!await callScopeAllowed(db,env,call,permit,Date.now());
     if (ownerDenied) {
       // Only a payload-free, close-only path remains after revocation.
-      if (command.action==='end') return speakRoom(user.id,call.id,'end');
+      if (command.action==='end' && await callReadAllowed(db,env,call,request)) return roomState(await speakRoom(user.id,call.id,'end'),db,call,null);
       throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
     }
     if (command.action==='reconnect') {
@@ -106,7 +121,8 @@ export async function POST(request:Request,context:Context) {
     }
     if (command.action==='playback') return await speakRoom(user.id,call.id,'playback',{generation:command.generation,fromMs:command.fromMs,toMs:command.toMs,...scope});
     if (command.action==='captions') return await speakRoom(user.id,call.id,'captions',{generation:command.generation,...scope});
-    if (command.action==='end') return await speakRoom(user.id,call.id,'end',{playback:command.playback,delivery:command.delivery,...scope});
+    if (command.action==='end') return roomState(await speakRoom(user.id,call.id,'end',
+      {playback:command.playback,delivery:command.delivery,...scope}),db,call,permit);
     // Captions are shown only after the result is saved, so they cannot help answer the listening question.
     if (!await readSpeakingResult(db,user.id,call.id)) throw new ApiError(409,'Bản chép lời chỉ hiện sau khi có kết quả.');
     return await speakRoom(user.id,call.id,'transcript',scope);

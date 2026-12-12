@@ -5,7 +5,7 @@ import { ApiError, apiFailure } from '../../../../lib/api-error';
 import { privateHeaders } from '../../../../lib/lesson-v2/route-helpers';
 import { startSpeakingInput } from '../../../../lib/speaking/contracts';
 import { admitSpeakingCall, findExpiredOpenCall, currentOwnerPermit, resolveSpeakingNotebook, speakingAccess } from '../../../../lib/speaking/store';
-import { profileIdentity } from '../../../../lib/speaking/profile-access';
+import { profileIdentity, profileStartScope } from '../../../../lib/speaking/profile-access';
 import { OWNER_STEP_UP_CODE } from '../../../../lib/speaking/owner';
 import { listSpeakingResults } from '../../../../lib/speaking/results';
 import { parseSpeakingRequest, speakRoom } from '../../../../lib/speaking/http';
@@ -37,6 +37,10 @@ export async function POST(request:Request) {
     if (!env.SPEAKING_ROOM || !access) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
     // The durable grant still needs a personal session for the profile opening this call.
     const identity=access.revision ? await profileIdentity(db,env,user.id,request) : null;
+    if (access.revision && identity && input.scope!==await profileStartScope(env,user.id,identity,input.subjectId,access.revision)) {
+      await resolveSpeakingNotebook(db,user.id,input.subjectId);
+      throw new ApiError(403,'Hãy mở lại bài Nói để kiểm tra quyền gọi.',OWNER_STEP_UP_CODE);
+    }
     const permit=access.revision ? identity?.session : await currentOwnerPermit(db,env,user.id,request.headers.get('cookie'));
     if (access.owner && !permit) throw new ApiError(403,'Hãy mở Cài đặt Bài Nói.',OWNER_STEP_UP_CODE);
     const now=Date.now();

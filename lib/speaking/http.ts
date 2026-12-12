@@ -5,9 +5,9 @@ import { privateHeaders } from '../lesson-v2/route-helpers';
 import type { EvidenceDb } from '../evidence/submit';
 import { revokeOwnerStepUp } from './owner';
 import { revokeOwnerCode } from './owner-code';
-import { profileSession } from './profile-access';
-import { householdMode, profileFromCookie } from '../household';
-import { forgetOwnerDevice } from './owner-device';
+import { selectionDigest } from './self-declaration-context';
+import { profileFromCookie } from '../household';
+import { forgetOwnerDevice, presentedDigest } from './owner-device';
 import { readBoundedText } from '../mcp/body';
 import type { DeliverySummary } from './delivery';
 
@@ -46,29 +46,17 @@ export async function speakRoom(learner:string,id:string,action:string,extra?:{g
 }
 
 export async function revokeBrowserSpeaking(db:EvidenceDb,request:Request) {
-  await revokeOwnerCode(db,request,env);
-  if (householdMode(env)==='access') {
-    const learner=await profileFromCookie(request.headers.get('cookie'),env.PROFILE_COOKIE_SECRET);
-    const session=learner && await profileSession(db,env,learner,request);
-    if (learner && session) {
-      const open=await db.prepare(`UPDATE speaking_calls SET profile_session_revoked_at=?
-        WHERE learner_id=? AND owner_permit_hash=? AND profile_revision IS NOT NULL AND status='open'
-        AND profile_session_revoked_at IS NULL RETURNING id`).bind(Date.now(),learner,session).first<{id:string}>();
-      await db.prepare(`UPDATE speaking_calls SET profile_session_revoked_at=?
-        WHERE learner_id=? AND owner_permit_hash=? AND profile_revision IS NOT NULL
-          AND profile_session_revoked_at IS NULL AND profile_session_until>?
-        RETURNING id`).bind(Date.now(),learner,session,Date.now()).first();
-      if (open) await speakRoom(learner,open.id,'end').catch(()=>undefined);
-    }
-  }
-  // A remembered browser is forgotten too: otherwise the next visit would renew the permit that was just ended.
-  await forgetOwnerDevice(db,request.headers.get('cookie'),env.PROFILE_COOKIE_SECRET);
-  const revoked=await revokeOwnerStepUp(db,request.headers.get('cookie'),env.PROFILE_COOKIE_SECRET);
-  if (!revoked) return;
-  const open=await db.prepare("SELECT id FROM speaking_calls WHERE learner_id=? AND owner_permit_hash=? AND status='open' AND abandoned_at IS NULL")
-    .bind(revoked.profile,revoked.hash).first<{id:string}>();
-  if (open) {
-    // The local permit is already revoked. The room must prove provider closure separately.
-    await speakRoom(revoked.profile,open.id,'end').catch(()=>undefined);
-  }
+  const cookies=request.headers.get('cookie');
+  const learner=await profileFromCookie(cookies,env.PROFILE_COOKIE_SECRET);
+  const selection=await selectionDigest(cookies,env.PROFILE_COOKIE_SECRET);
+  const device=await presentedDigest(cookies,env.PROFILE_COOKIE_SECRET);
+  // Invalidate each proof before looking for a saved call. A pending admission checks the same proof at INSERT.
+  if (selection) await db.prepare('DELETE FROM speaking_declaration_contexts WHERE context_digest=? RETURNING profile_id').bind(selection).first();
+  await revokeOwnerCode(db,request,env,selection ?? undefined);
+  await forgetOwnerDevice(db,cookies,env.PROFILE_COOKIE_SECRET);
+  const permit=await revokeOwnerStepUp(db,cookies,env.PROFILE_COOKIE_SECRET);
+  if (!learner || !env.SPEAKING_ROOM || !(selection || device || permit)) return;
+  const open=await db.prepare(`SELECT id FROM speaking_calls WHERE learner_id=? AND owner_permit_hash IN (?,?,?)
+    AND status='open' AND abandoned_at IS NULL`).bind(learner,selection,device,permit?.hash ?? null).first<{id:string}>();
+  if (open) await speakRoom(learner,open.id,'end').catch(()=>undefined);
 }
