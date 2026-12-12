@@ -158,6 +158,7 @@ async function setup(t,{legacy=false,passphrase=false,mailboxSettings=true}={}) 
       refreshAccess:async(expiry='1h')=>{token=await assertion(expiry);},
       lock:()=>send(owner,'/api/speaking/owner','DELETE'),
       leave:()=>send(profiles,'/api/profiles','POST',{action:'leave'}),
+      manage:()=>send(profiles,'/api/profiles','POST',{action:'manage'}),
       legacy:action=>send(owner,'/api/speaking/owner','POST',{action}),
       end:id=>send(callRoute,'/api/speaking/calls/'+id,'POST',{action:'end'},id),
       status:id=>send(callRoute,'/api/speaking/calls/'+id,'GET',undefined,id),

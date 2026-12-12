@@ -55,8 +55,10 @@ export async function revokeBrowserSpeaking(db:EvidenceDb,request:Request) {
   await revokeOwnerCode(db,request,env,selection ?? undefined);
   await forgetOwnerDevice(db,cookies,env.PROFILE_COOKIE_SECRET);
   const permit=await revokeOwnerStepUp(db,cookies,env.PROFILE_COOKIE_SECRET);
+  const renewed=device && await db.prepare('DELETE FROM speaking_owner_permits WHERE source_device_hash=? RETURNING permit_hash')
+    .bind(device).first<{permit_hash:string}>();
   if (!learner || !env.SPEAKING_ROOM || !(selection || device || permit)) return;
-  const open=await db.prepare(`SELECT id FROM speaking_calls WHERE learner_id=? AND owner_permit_hash IN (?,?,?)
-    AND status='open' AND abandoned_at IS NULL`).bind(learner,selection,device,permit?.hash ?? null).first<{id:string}>();
+  const open=await db.prepare(`SELECT id FROM speaking_calls WHERE learner_id=? AND owner_permit_hash IN (?,?,?,?)
+    AND status='open' AND abandoned_at IS NULL`).bind(learner,selection,device,permit?.hash ?? null,renewed ? renewed.permit_hash : null).first<{id:string}>();
   if (open) await speakRoom(learner,open.id,'end').catch(()=>undefined);
 }

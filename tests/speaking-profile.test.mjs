@@ -319,3 +319,36 @@ for (const stage of ['before claim','after claim']) test(
     assert.equal(requests.length,0);
     assert.equal(db.sqlite.prepare("SELECT count(*) n FROM speaking_audio_feedback WHERE status='done'").get().n,0);
   });
+
+
+test('a pending Start cannot use a later grant after disable and re-enable on another browser', {timeout:5000}, async t=>{
+  const {db,browser,rooms}=await setup(t,{legacy:true,passphrase:true});
+  const a=await browser({remembered:true}), b=await browser({remembered:true});
+  await enable(a,await a.state());
+  const oldScope=await a.startScope(german);
+  assert.ok(oldScope);
+  let reached,resume,intercept=true;
+  const waiting=new Promise(resolve=>{reached=resolve;});
+  const paused=new Promise(resolve=>{resume=resolve;});
+  runtime.env.DB={...db,prepare(query) {
+    const statement=db.prepare(query);
+    if (!intercept || !query.includes("status='open' AND deadline_at<=?")) return statement;
+    const first=statement.first;
+    statement.first=async()=>{intercept=false;reached();await paused;return first();};
+    return statement;
+  }};
+  const pending=a.start(german,crypto.randomUUID(),null,oldScope);
+  await waiting;
+  try {
+    assert.equal((await b.act(await b.state(),'withdraw')).status,200);
+    await enable(b,await b.state());
+  } finally { resume(); }
+  assert.equal((await pending).status,409);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM speaking_calls').get().n,0);
+  assert.equal(rooms.length,0);
+  const fresh=await a.start();
+  assert.equal(fresh.status,200,await fresh.clone().text());
+  const {id}=await fresh.json();
+  assert.equal((await readCall(db,linked,id)).profile_revision,3);
+  assert.equal(rooms.length,1);
+});

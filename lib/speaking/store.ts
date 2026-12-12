@@ -9,7 +9,7 @@ import { readSpeakingAssignment } from '../lesson-v2/language-assignments.ts';
 import { localeForSpeaking, OWNER_SETUP_CODE, practiceTopic, speakingBlockMessage, speakingConsentVersion, type SpeakingBlock, type SpeakingDay, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
 import { speakingDeadlineMs } from './control.ts';
-import { OWNER_STEP_UP_CODE, ownerEligible, ownerPilot, ownerPermitHash, ownerPermitActive } from './owner.ts';
+import { OWNER_STEP_UP_CODE, ownerEligible, ownerPilot, ownerPermitHash, ownerPermitActive, ownerPermitSourceSql } from './owner.ts';
 import { consentGuard, ownerConsentCurrent } from './owner-consent.ts';
 import { ownerDeviceUntil, ownerEnrollment } from './owner-device.ts';
 import { currentProfileGrant, profileGrantGuard, profileCandidate, profileIdentity, profileSpeakingConfig, profileActorGuard, profileProofGuard, legacyPersonalProof, profileStartScope,
@@ -197,7 +197,7 @@ export async function canReconnectSpeaking(db:EvidenceDb,env:SpeakingBindings,ca
 }
 
 export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learner:string,input:StartSpeakingInput,now:number,
-  owner:{permit?:string|null;identity?:ProfileIdentity|null}={}) {
+  owner:{permit?:string|null;identity?:ProfileIdentity|null;expectedRevision?:number|null}={}) {
   const access=await speakingAccess(db,env,learner);
   if (!access) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');
   const {quota}=access;
@@ -205,6 +205,8 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   if (input.consentVersion!==speakingConsentVersion) throw new ApiError(400,'Cần đồng ý với thông báo quyền riêng tư hiện tại.');
   const config=profileSpeakingConfig(env)!;
   const revision=access.revision ?? null;
+  if (revision!==(owner.expectedRevision ?? null))
+    throw new ApiError(409,'Đồng ý Bài Nói vừa thay đổi. Hãy bấm bắt đầu lại.');
   const identity=owner.identity;
   const pilot=revision ? null : ownerPilot(env);
   if (revision && (!identity || identity.verifiedAt===null || identity.until<=now))
@@ -216,8 +218,9 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   const authorization=revision ? profileActorGuard(learner,identity!,now) : {
     sql:`EXISTS(SELECT 1 FROM speaking_owner_permits p JOIN speaking_owner_enrollments e ON e.learner_id=p.learner_id
       AND e.account_id=p.account_id AND e.project_id=p.project_id AND e.enrolled_at IS NOT NULL
-      WHERE p.learner_id=? AND p.permit_hash=? AND p.account_id=? AND p.project_id=? AND e.subject_id=? AND p.expires_at>?)`,
-    params:[learner,permit,pilot!.account,pilot!.project,pilot!.subject,now],
+      WHERE p.learner_id=? AND p.permit_hash=? AND p.account_id=? AND p.project_id=? AND e.subject_id=? AND p.expires_at>?
+        AND ${ownerPermitSourceSql('p')})`,
+    params:[learner,permit,pilot!.account,pilot!.project,pilot!.subject,now,now],
   };
   const keyHash=await sha256Hex(env.OPENAI_API_KEY!);
   const notebook=await resolveSpeakingNotebook(db,learner,input.subjectId);

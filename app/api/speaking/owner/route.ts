@@ -10,7 +10,7 @@ import { currentProfileGrant, grantProfileSpeaking, legacyPersonalProof, prepare
   profileVerificationGuard, withdrawProfileSpeaking } from '../../../../lib/speaking/profile-access';
 import { householdSessionKey, signValue } from '../../../../lib/household';
 import { sha256Hex } from '../../../../lib/hash';
-import { clearOwnerStepUp, issueOwnerStepUp, ownerEligible, ownerPilot } from '../../../../lib/speaking/owner';
+import { clearOwnerStepUp, issueOwnerStepUp, ownerEligible, ownerPilot, OwnerScopeChanged } from '../../../../lib/speaking/owner';
 import { clearOwnerDevice, issueProfileDevice, ownerEnrollment, renewedDeviceCookie, signInGuard, touchOwnerDevice } from '../../../../lib/speaking/owner-device';
 import { ownerConsentCurrent } from '../../../../lib/speaking/owner-consent';
 import { speakingSelectionSql } from '../../../../lib/speaking/self-declaration-context';
@@ -20,11 +20,13 @@ const headers={'Cache-Control':'private, no-store'};
 const notFound=()=>new ApiError(404,'Không tìm thấy.');
 const identityRequired='Hồ sơ cần email đã liên kết và danh tính cá nhân để bật Bài Nói.';
 const scopeChanged='Hồ sơ hoặc thiết lập vừa thay đổi. Hãy tải lại và thử lại.';
-const actions=z.union([z.strictObject({action:z.enum(['resume','withdraw-consent','withdraw-audio-consent','sign-out-everywhere'])}),z.strictObject({
-  action:z.enum(['send','verify','consent','withdraw','revoke']),
-  scope:z.string().min(1).max(64),revision:z.int().nonnegative(),
-  code:z.string().regex(/^\d{6}$/).optional(),hash:z.string().regex(/^[a-f0-9]{64}$/).optional(),
-})]);
+const scoped={scope:z.string().min(1).max(64),revision:z.int().nonnegative()};
+const actions=z.union([
+  z.strictObject({action:z.enum(['resume','withdraw-consent','withdraw-audio-consent','sign-out-everywhere'])}),
+  z.strictObject({...scoped,action:z.enum(['send','withdraw','revoke'])}),
+  z.strictObject({...scoped,action:z.literal('consent'),hash:z.string().regex(/^[a-f0-9]{64}$/)}),
+  z.strictObject({...scoped,action:z.literal('verify'),code:z.string().regex(/^\d{6}$/),remember:z.boolean().optional()}),
+]);
 
 async function settings(request:Request) {
   const db=storage();
@@ -61,6 +63,8 @@ export async function GET(request:Request) {
     return Response.json({scope,revision,recipient:identity && maskEmail(identity.recipient),
       verified:authenticated,granted:authenticated && !!config && !!await currentProfileGrant(db,learner,config.project),
       canWithdraw,canRevoke:authenticated || !!legacy,
+      canLock:!!legacy || (!!identity && identity.kind!=='access'),
+      canRemember:!!config && !!selection && !!subject && !identity,
       codePending:!!pending,available:!!config && (!!identity || (!!selection && !!subject)),
       ...(legacy && !identity && {blockedActivation:identityRequired})},{headers});
   } catch (error) {
@@ -134,25 +138,28 @@ export async function POST(request:Request) {
       reply.append('Set-Cookie',sent.cookie);
       return Response.json({ok:true},{headers:reply});
     }
-    if (!body.code || await consumeOwnerCode(db,env,pilot,request,body.code,now,challenge)===null) {
+    if (body.action!=='verify' || await consumeOwnerCode(db,env,pilot,request,body.code,now,challenge)===null) {
       await new Promise(resolve=>setTimeout(resolve,300));
       throw new ApiError(403,'Mã chưa đúng, đã dùng hoặc đã hết hạn. Có thể gửi mã mới.');
     }
     if (!identity) {
       const house=await householdSessionKey(request,env);
-      const device=house && await issueProfileDevice(db,env.PROFILE_COOKIE_SECRET,learner,subject.account,config.project,
-        subject.generation,await sha256Hex(house),guard,secure);
+      const device=house && await issueProfileDevice(db,env.PROFILE_COOKIE_SECRET,{
+        learner,account:subject.account,project:config.project,generation:subject.generation,
+        householdHash:await sha256Hex(house),selection:selection.digest,guard,
+      },secure,body.remember===true,now);
       if (!device) throw new ApiError(409,scopeChanged);
       reply.append('Set-Cookie',device);
     }
     reply.append('Set-Cookie',clearOwnerCode(secure));
     return Response.json({ok:true},{headers:reply});
   } catch (error) {
-    return apiFailure(error,'Chưa lưu được cài đặt Bài Nói.',headers);
+    return apiFailure(error instanceof OwnerScopeChanged ? new ApiError(409,scopeChanged) : error,
+      'Chưa lưu được cài đặt Bài Nói.',headers);
   }
 }
 
-/** Locked old clients can still end only this browser's session. */
+/** End only the current browser session and any in-flight proof tied to it. */
 export async function DELETE(request:Request) {
   if (request.headers.get('origin')!==new URL(request.url).origin)
     return Response.json({error:'Nguồn yêu cầu không hợp lệ.'},{status:403,headers});

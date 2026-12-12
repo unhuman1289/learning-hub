@@ -1,7 +1,7 @@
 import { householdAccessIdentity, householdMode, householdSessionKey, signValue, type HouseholdBindings } from '../household.ts';
 import { householdProfileVisible } from '../profiles.ts';
 import { sha256Hex } from '../hash.ts';
-import { OWNER_RETENTION, ownerPermitHash, type OwnerBindings } from './owner.ts';
+import { OWNER_RETENTION, ownerPermitHash, ownerPermitSourceSql, type OwnerBindings } from './owner.ts';
 import { presentedDigest } from './owner-device.ts';
 import { getSpeakingSelection, speakingSelectionSql } from './self-declaration-context.ts';
 import { profileNoticeHash } from './profile-notice.ts';
@@ -85,10 +85,11 @@ export async function profileIdentity(db:Db,env:ProfileBindings,learner:string,r
   const house=await householdSessionKey(request,env);
   if (!house) return null;
   const token=await presentedDigest(request.headers.get('cookie'),env.PROFILE_COOKIE_SECRET);
-  if (token) {
+  const selection=token && await profileSelection(db,env,learner,request);
+  if (token && selection) {
     const device=await db.prepare(`SELECT expires_at FROM speaking_owner_devices
-      WHERE token_hash=? AND learner_id=? AND account_id=? AND profile_generation=? AND household_hash=? AND revoked_at IS NULL AND expires_at>?`)
-      .bind(token,learner,candidate.account,candidate.generation,await sha256Hex(house),now).first<{expires_at:number}>();
+      WHERE token_hash=? AND learner_id=? AND account_id=? AND profile_generation=? AND household_hash=? AND selection_digest=? AND revoked_at IS NULL AND expires_at>?`)
+      .bind(token,learner,candidate.account,candidate.generation,await sha256Hex(house),selection.digest,now).first<{expires_at:number}>();
     if (device) return {...candidate,kind:'device',session:token,until:device.expires_at};
   }
   const legacy=await legacyPersonalProof(db,env,learner,request,now);
@@ -100,13 +101,15 @@ export function profileProofGuard(learner:string,proof:Pick<Proof,'kind'|'sessio
   const enrolled=`EXISTS(SELECT 1 FROM speaking_owner_enrollments e WHERE e.learner_id=d.learner_id
     AND e.account_id=d.account_id AND e.project_id=d.project_id AND e.enrolled_at IS NOT NULL`;
   if (proof.kind==='permit') return {sql:`EXISTS(SELECT 1 FROM speaking_owner_permits d WHERE d.permit_hash=? AND d.learner_id=?
-    AND d.expires_at>? AND ${enrolled}))`,params:[proof.session,learner,now]};
+    AND d.expires_at>? AND ${enrolled}) AND ${ownerPermitSourceSql('d')})`,params:[proof.session,learner,now,now]};
   const legacy=`${enrolled} AND e.generation=d.generation)`;
   const current=`EXISTS(SELECT 1 FROM speaking_profile_verifications v WHERE v.learner_id=d.learner_id AND v.account_id=d.account_id
-    AND v.generation=d.profile_generation AND v.verified_at IS NOT NULL)`;
+    AND v.generation=d.profile_generation AND v.verified_at IS NOT NULL)
+    AND EXISTS(SELECT 1 FROM speaking_declaration_contexts s WHERE s.context_digest=d.selection_digest
+      AND s.profile_id=d.learner_id AND s.selected_until>?)`;
   return {sql:`EXISTS(SELECT 1 FROM speaking_owner_devices d WHERE d.token_hash=? AND d.learner_id=?
     AND d.revoked_at IS NULL AND d.expires_at>? AND (${legacy}${legacyOnly ? '' : ' OR '+current}))`,
-    params:[proof.session,learner,now]};
+    params:[proof.session,learner,now,...(legacyOnly ? [] : [now])]};
 }
 
 /** Persist a link only when the authenticated person owns the eligible account of this profile. */

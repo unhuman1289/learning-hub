@@ -78,15 +78,16 @@ export class OwnerScopeChanged extends Error { constructor() { super('Owner scop
  * this browser's sign-in), so a sign-out or eligibility change that lands mid-request leaves no permit behind.
  */
 export async function issueOwnerStepUp(db: Db, secret: string | undefined, pilot: OwnerPilot, secure: boolean,
-  guard: { sql: string; params: unknown[] }, now = Date.now()) {
+  guard: { sql: string; params: unknown[]; sourceDevice?:string }, now = Date.now()) {
   const nonce = crypto.randomUUID().replaceAll('-', '');
   const expiresAt = now + OWNER_STEP_UP_MS;
   const signed = await signValue(secret, stepUpValue(pilot, expiresAt, nonce));
   const hash = await sha256Hex(signed);
-  const saved = await db.prepare(`INSERT INTO speaking_owner_permits(learner_id,permit_hash,account_id,project_id,expires_at)
-    SELECT ?,?,?,?,? WHERE ${guard.sql}
-    ON CONFLICT(learner_id) DO UPDATE SET permit_hash=excluded.permit_hash,account_id=excluded.account_id,project_id=excluded.project_id,expires_at=excluded.expires_at RETURNING learner_id`)
-    .bind(pilot.profile,hash,pilot.account,pilot.project,expiresAt,...guard.params).first<{learner_id:string}>();
+  const saved = await db.prepare(`INSERT INTO speaking_owner_permits(learner_id,permit_hash,account_id,project_id,expires_at,source_device_hash)
+    SELECT ?,?,?,?,?,? WHERE ${guard.sql}
+    ON CONFLICT(learner_id) DO UPDATE SET permit_hash=excluded.permit_hash,account_id=excluded.account_id,project_id=excluded.project_id,expires_at=excluded.expires_at,
+      source_device_hash=excluded.source_device_hash RETURNING learner_id`)
+    .bind(pilot.profile,hash,pilot.account,pilot.project,expiresAt,guard.sourceDevice ?? null,...guard.params).first<{learner_id:string}>();
   if (saved?.learner_id!==pilot.profile) throw new OwnerScopeChanged();
   return ownerCookie(signed, OWNER_STEP_UP_MS / 1000, secure);
 }
@@ -109,9 +110,19 @@ export async function ownerPermitHash(db: Db, cookies: string | null, secret: st
   return await ownerPermitActive(db,pilot,hash,now) ? hash : null;
 }
 
+/** New permits renewed from a legacy device end with their source browser. Unbound pilot permits keep their original TTL. */
+export function ownerPermitSourceSql(permit:string) {
+  return `(${permit}.source_device_hash IS NULL OR EXISTS(SELECT 1 FROM speaking_owner_devices src
+    JOIN speaking_owner_enrollments se ON se.learner_id=src.learner_id AND se.account_id=src.account_id
+      AND se.project_id=src.project_id AND se.generation=src.generation AND se.enrolled_at IS NOT NULL
+    WHERE src.token_hash=${permit}.source_device_hash AND src.learner_id=${permit}.learner_id
+      AND src.account_id=${permit}.account_id AND src.project_id=${permit}.project_id AND src.revoked_at IS NULL AND src.expires_at>?))`;
+}
+
 export async function ownerPermitActive(db: Db, pilot:OwnerPilot, hash:string, now:number) {
-  return !!await db.prepare('SELECT 1 FROM speaking_owner_permits WHERE learner_id=? AND permit_hash=? AND account_id=? AND project_id=? AND expires_at>?')
-     .bind(pilot.profile,hash,pilot.account,pilot.project,now).first();
+  return !!await db.prepare(`SELECT 1 FROM speaking_owner_permits p WHERE p.learner_id=? AND p.permit_hash=?
+    AND p.account_id=? AND p.project_id=? AND p.expires_at>? AND ${ownerPermitSourceSql('p')}`)
+     .bind(pilot.profile,hash,pilot.account,pilot.project,now,now).first();
 }
 
 /** A different browser cannot revoke this permit by selecting the same public profile. */

@@ -45,6 +45,23 @@ ALTER TABLE speaking_calls ADD COLUMN profile_proof TEXT;
 ALTER TABLE speaking_declaration_contexts ADD COLUMN selected_until INTEGER;
 ALTER TABLE speaking_owner_devices ADD COLUMN profile_generation INTEGER;
 ALTER TABLE speaking_owner_devices ADD COLUMN household_hash TEXT;
+ALTER TABLE speaking_owner_devices ADD COLUMN selection_digest TEXT;
+ALTER TABLE speaking_owner_permits ADD COLUMN source_device_hash TEXT;
+CREATE INDEX speaking_profile_device_selection ON speaking_owner_devices(selection_digest) WHERE revoked_at IS NULL;
+
+-- A response can set its cookie after the browser switched profiles. Invalidate the issuing
+-- selection in D1 even when that browser did not yet have the device token to send back.
+CREATE TRIGGER speaking_profile_device_selection_removed AFTER DELETE ON speaking_declaration_contexts
+BEGIN
+  UPDATE speaking_owner_devices SET revoked_at=CAST(unixepoch('subsecond')*1000 AS INTEGER)
+    WHERE selection_digest=OLD.context_digest AND revoked_at IS NULL;
+END;
+CREATE TRIGGER speaking_profile_device_selection_replaced AFTER UPDATE OF context_digest ON speaking_declaration_contexts
+WHEN NEW.context_digest IS NOT OLD.context_digest
+BEGIN
+  UPDATE speaking_owner_devices SET revoked_at=CAST(unixepoch('subsecond')*1000 AS INTEGER)
+    WHERE selection_digest=OLD.context_digest AND revoked_at IS NULL;
+END;
 ALTER TABLE speaking_calls ADD COLUMN profile_session_revoked_at INTEGER;
 
 -- Invalidation is irreversible for this generation, including a change back to the previous value.

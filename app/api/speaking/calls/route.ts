@@ -51,7 +51,7 @@ export async function POST(request:Request) {
       const state=await speakRoom(user.id,expired.id,'end');
       if (!state.ok) return state;
     }
-    const {call,created}=await admitSpeakingCall(db,env,user.id,input,now,{permit,identity});
+    const {call,created}=await admitSpeakingCall(db,env,user.id,input,now,{permit,identity,expectedRevision:access.revision ?? null});
     if (!created) {
       const state=await speakRoom(user.id,call.id,'status',permit ? {ownerPermit:permit} : undefined);
       if (!state.ok || (await state.clone().json() as {generation?:number}).generation!==0 || call.status!=='open') return state;

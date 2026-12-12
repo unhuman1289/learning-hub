@@ -1,5 +1,5 @@
 import { readCookie } from '../household.ts';
-import type { OwnerPilot } from './owner.ts';
+import { OWNER_STEP_UP_MS, type OwnerPilot } from './owner.ts';
 
 /**
  * "Xác minh một lần cho mọi máy" for the owner-only Speaking pilot (docs/ops/SPEAKING-OWNER-PILOT.md).
@@ -42,16 +42,20 @@ function deviceCookie(value: string, maxAgeSeconds: number, secure: boolean) {
 }
 export const clearOwnerDevice = (secure: boolean) => deviceCookie('', 0, secure);
 
-export async function issueProfileDevice(db:Db,secret:string|undefined,learner:string,account:string,project:string,
-  generation:number,householdHash:string,guard:{sql:string;params:unknown[]},secure:boolean,now=Date.now()) {
+export async function issueProfileDevice(db:Db,secret:string|undefined,scope:{
+  learner:string;account:string;project:string;generation:number;householdHash:string;selection:string;
+  guard:{sql:string;params:unknown[]};
+},secure:boolean,remember:boolean,now=Date.now()) {
   if (!secret || secret.length<32) return null;
   const token=hex(crypto.getRandomValues(new Uint8Array(32)).buffer);
   const digest=await tokenDigest(secret,token);
+  const lifetime=remember ? OWNER_DEVICE_IDLE_MS : OWNER_STEP_UP_MS;
+  const {learner,account,project,generation,householdHash,selection,guard}=scope;
   const saved=await db.prepare(`INSERT INTO speaking_owner_devices
-    (token_hash,learner_id,account_id,project_id,created_at,expires_at,profile_generation,household_hash)
-    SELECT ?,?,?,?,?,?,?,? WHERE ${guard.sql} RETURNING token_hash`)
-    .bind(digest,learner,account,project,now,now+OWNER_DEVICE_IDLE_MS,generation,householdHash,...guard.params).first();
-  return saved ? deviceCookie(token,OWNER_DEVICE_IDLE_MS/1000,secure) : null;
+    (token_hash,learner_id,account_id,project_id,created_at,expires_at,profile_generation,household_hash,selection_digest)
+    SELECT ?,?,?,?,?,?,?,?,? WHERE ${guard.sql} RETURNING token_hash`)
+    .bind(digest,learner,account,project,now,now+lifetime,generation,householdHash,selection,...guard.params).first();
+  return saved ? deviceCookie(token,lifetime/1000,secure) : null;
 }
 
 export async function presentedDigest(cookies: string | null, secret: string | undefined) {
@@ -67,10 +71,11 @@ const enrolledParams = (pilot: OwnerPilot, generation: number) => [pilot.profile
 /** Permit guard: the exact pilot is still enrolled at this generation. */
 export const enrollmentGuard = (pilot: OwnerPilot, generation: number) => ({ sql: enrolledAt, params: enrolledParams(pilot, generation) });
 /** Permit guard: this browser's sign-in is still open under the current enrollment. */
-export const signInGuard = (pilot: OwnerPilot, signIn: { digest: string; generation: number }) => ({
+export const signInGuard = (pilot: OwnerPilot, signIn: { digest: string; generation: number },now=Date.now()) => ({
+  sourceDevice:signIn.digest,
   sql: `${enrolledAt} AND EXISTS(SELECT 1 FROM speaking_owner_devices d WHERE d.token_hash=? AND d.learner_id=? AND d.account_id=?
-    AND d.project_id=? AND d.generation=? AND d.revoked_at IS NULL)`,
-  params: [...enrolledParams(pilot, signIn.generation), signIn.digest, pilot.profile, pilot.account, pilot.project, signIn.generation],
+    AND d.project_id=? AND d.generation=? AND d.revoked_at IS NULL AND d.expires_at>?)`,
+  params: [...enrolledParams(pilot, signIn.generation), signIn.digest, pilot.profile, pilot.account, pilot.project, signIn.generation,now],
 });
 
 /** The current enrollment generation for exactly this pilot, or null when it is not enrolled. */

@@ -38,7 +38,7 @@ function verifiedProfile(db,id) {
 async function admitSpeakingCall(db,env,id,input,now) {
   const account=db.sqlite.prepare('SELECT email FROM user WHERE id=?').get(id);
   const identity=account && {account:id,recipient:account.email,kind:'access',session:session(id),generation:1,verifiedAt:1,until:startAt+86_400_000};
-  return admit(db,env,id,input,now,{identity});
+  return admit(db,env,id,input,now,{identity,expectedRevision:1});
 }
 
 function setup(t,locale='de-DE') {
