@@ -1,3 +1,5 @@
+import { FULL_AUDIO_GRANT } from '../lib/speaking/audio-packet.ts';
+import { fullSpeakingAudioEnabled } from '../lib/speaking/profile-access.ts';
 import { callControl, newCallControl, type CallControl } from '../lib/speaking/control.ts';
 import { speakingAssessment, speakingCallId, speakingConsentVersion, type SpeakingScenario } from '../lib/speaking/contracts.ts';
 import { addAudioWindow, captionFragments, emptySpeakingEvidence, evidenceAtCheckpoint, markSpeakingEvidence, readCaption, reflectedAudioWindow, speakingCheckpoint, type AudioWindow } from '../lib/speaking/evidence.ts';
@@ -436,7 +438,7 @@ export class SpeakingCallRoom {
       }
       return issue(503,'Chưa xác nhận được đường điều khiển cuộc gọi.');
     }
-    return Response.json({...this.publicState(current),answer:answer.answer,audioFeedback:call.profile_audio===1 && this.env.SPEAKING_AUDIO_FEEDBACK==='true'},{headers:noCache});
+    return Response.json({...this.publicState(current),answer:answer.answer,fullAudioFeedback:call.profile_audio===FULL_AUDIO_GRANT && fullSpeakingAudioEnabled(this.env,call.learner_id)},{headers:noCache});
   }
 
   private async ensureSideband(id:string,generation:number) {

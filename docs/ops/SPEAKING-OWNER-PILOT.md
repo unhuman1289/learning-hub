@@ -10,6 +10,8 @@ Mỗi hồ sơ giữ một lần xác minh email trong D1 cho đến khi bị th
 
 ## Checklist phát hành và quay lui 0065
 
+> Checklist này ghi lần phát hành schema 0065. Phiên bản nhận xét toàn bộ lượt gọi có mốc và điều kiện riêng, gồm binding `SPEAKING_OWNER_PROFILE_ID` để giữ audio cho đúng Vũ. [Ngân sách và kiểm tra trước khi phát hành](SPEAKING-AUDIO-FEEDBACK.md#ngân-sách-và-kiểm-tra-trước-khi-phát-hành)
+
 Mốc production được bàn giao là `prod-20261212-2` tại `0f8c9df34944de4f77bd4cee9e0ddb94baa7922f`, chưa có binding `SPEAKING_AUDIO_FEEDBACK`. Astra duyệt mã ở `a43a17221bcbcf645f44158450d1ae87c8229256`. Đối chiếu lại mốc đang phục vụ trước mọi thay đổi. Duyệt mã chưa phải duyệt phát hành.
 
 1. **Chuẩn bị.** Chốt SHA ứng viên và CI xanh. Sau khi được duyệt staging, dùng đúng mã và D1 staging với hồ sơ demo người lớn. Kiểm tra nâng cấp từ 0064, thiết bị pilot có phiên cá nhân còn hiệu lực, trình duyệt chỉ chọn hồ sơ, sổ đủ điều kiện mới, thu hồi và quay lui. Kiểm tra Safari iPhone và Chrome Android, thêm trình duyệt trong Zalo hoặc Messenger nếu đổi lối vào. Trước khi phát hành production, đối chiếu checkout sạch chuyên dụng, đúng Worker/DB, quyền cập nhật và tag `prod-YYYYMMDD-N` của SHA ứng viên thuộc `origin/main`. Bước `node scripts/release.mjs prepare production` liệt kê migration còn chờ. So với mốc live, thay đổi migration dự kiến chỉ có `0065_speaking_profile.sql` của bản đã duyệt. Dừng nếu thấy migration khác còn chờ, 0064 còn chờ, hoặc 0065 đã được áp từ bản khác.

@@ -1,21 +1,6 @@
-/**
- * The exact text a person agrees to in Hồ sơ → Cài đặt cá nhân → Bài Nói before the post-call pronunciation feedback
- * (owner pilot) may keep a short excerpt of their microphone in page memory. It is a consent of its own: the Speaking
- * consent (owner-consent-notice.ts) says no audio is sent anywhere else, so it is never reused for this. Shared by the
- * Settings page (shows it, sends its hash) and the server (recomputes the hash, stores it with the grant).
- */
+/** Historical 0064 permission. Keep the exact strings for existing stored hashes. */
 export const AUDIO_FEEDBACK_VERSION = 'speaking-audio-feedback-v2';
 export const AUDIO_FEEDBACK_PURPOSE = 'speaking-audio-feedback';
-/** The longest excerpt kept and sent, and how long a kept excerpt waits after the call. Stated in the notice. */
-export const AUDIO_CLIP_MAX_MS = 15_000;
-export const AUDIO_CLIP_KEEP_MS = 10 * 60 * 1000;
-/** At most this many kept phrases are described; the page starts a new one only after a pause. */
-export const MAX_CLIP_SEGMENTS = 32;
-/**
- * Where a kept phrase starts in the clip, and how long after Bột was last audible it began in the call (null: Bột had
- * not been heard yet in this call). Numbers measured in the learner's page; no audio of Bột is ever sent.
- */
-export type ClipSegment = { atMs: number; afterPartnerMs: number | null };
 export const AUDIO_FEEDBACK_NOTICE = [
   'Nhận xét phát âm là thử nghiệm riêng, tách khỏi Bài Nói và mặc định tắt. Bật ở đây chưa gửi gì đi.',
   'Khi bật, trong mỗi cuộc gọi trình duyệt giữ tạm một đoạn ngắn (tối đa 15 giây) giọng của bạn từ mic, chỉ lấy lúc Bột im lặng và mic đã yên sau lượt Bột. Đoạn này chỉ nằm trong bộ nhớ của trang, không lưu vào máy hay vào Learning Hub, và tự xoá khi rời trang, sau 10 phút, sau khi gửi, hoặc khi bạn tắt mục này.',

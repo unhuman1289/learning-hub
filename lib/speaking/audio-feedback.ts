@@ -2,38 +2,23 @@ import { z } from 'zod/v4';
 import type { SqlGuard } from './profile-access.ts';
 import type { OwnerPilot } from './owner.ts';
 import { consentGuard } from './owner-consent.ts';
-import { AUDIO_CLIP_MAX_MS, AUDIO_FEEDBACK_VERSION, audioFeedbackHash, MAX_CLIP_SEGMENTS, type ClipSegment } from './audio-feedback-notice.ts';
+import { AUDIO_FEEDBACK_VERSION, audioFeedbackHash } from './audio-feedback-notice.ts';
+import { AUDIO_RESPONSE_TIMEOUT_MS, CLIP_RATE, MAX_CLIP_SEGMENTS, MAX_WAV_BYTES, WAV_HEADER_BYTES, wavBase64, type ClipCoverage, type ClipTiming } from './audio-packet.ts';
+import { speakingDeadlineMs } from './control.ts';
 
-export { MAX_CLIP_SEGMENTS, type ClipSegment };
-
-/**
- * Post-call trial pronunciation feedback for the owner Speaking pilot (migration 0064,
- * docs/ops/SPEAKING-AUDIO-FEEDBACK.md). After a closed call, and only after the person confirms it there, the browser
- * sends one short excerpt of their own microphone (kept in page memory, taken while Bột was silent and the mic had gone
- * quiet after it) with the timing of each kept phrase, and the server forwards both once to the OpenAI Responses API
- * as native audio input. The timing is the only evidence of who spoke besides the audio itself; no second recording. Nothing here stores, queues or logs the audio:
- * it lives in the request being handled and is dropped with it. The text-based result of the call is not changed.
- */
+/** The post-call assessment stays separate from the original call result and never stores the audio. */
 type Row = { first<T>(): Promise<T | null>; run(): Promise<unknown> };
 type Db = { prepare(sql: string): { bind(...values: unknown[]): Row } };
 
 export const AUDIO_FEEDBACK_MODEL = 'gpt-6.3-astra';
 export const AUDIO_FEEDBACK_ENDPOINT = 'https://api.openai.com/v1/responses';
-/** The clip format the browser sends: canonical 44-byte WAV header, mono PCM16 at 16 kHz. */
-export const CLIP_RATE = 16_000;
 export const MIN_CLIP_MS = 2_000;
 export const MIN_VOICED_MS = 1_000;
-const headerBytes = 44;
-const maxClipBytes = headerBytes + AUDIO_CLIP_MAX_MS / 1000 * CLIP_RATE * 2;
-export const MAX_CLIP_BASE64 = Math.ceil(maxClipBytes / 3) * 4;
-/** The request body: the clip, its phrase timing and a request ID; anything larger is refused before it is parsed. */
-export const MAX_FEEDBACK_BODY = MAX_CLIP_BASE64 + 4096;
 
 /** A closed call can be sent for feedback until ten minutes after its five-minute deadline. */
 export const FEEDBACK_WINDOW_MS = 10 * 60 * 1000;
 /** A claim that never finished (the Worker was stopped) is closed as failed after this; it is never retried. */
 export const STALE_CLAIM_MS = 90_000;
-const providerTimeoutMs = 40_000;
 /** Same 20 ms frame and level as the browser's voice check (about −40 dBFS). */
 const voicedRms = 0.01 * 32768;
 
@@ -100,18 +85,10 @@ export async function withdrawAudioConsent(db: Db, pilot: OwnerPilot, now = Date
 
 export type ClipCheck = { ms: number; voicedMs: number };
 
-/**
- * Validates the clip without keeping it: strict base64, the exact header this app's browser writes, 2–15 s, and at
- * least one second of frames loud enough to be speech. Null for anything else.
- */
-export function checkClip(base64: string): ClipCheck | null {
-  if (base64.length > MAX_CLIP_BASE64 || base64.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null;
-  let binary: string;
-  try { binary = atob(base64); } catch { return null; }
-  // A plain loop: cheaper than a mapped copy on the Worker's CPU budget.
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  if (bytes.length <= headerBytes || bytes.length > maxClipBytes) return null;
+/** Validate the exact PCM WAV layout before reading samples, and reject silent evidence. */
+export function checkClip(bytes: Uint8Array): ClipCheck | null {
+  const headerBytes = WAV_HEADER_BYTES;
+  if (bytes.length <= headerBytes || bytes.length > MAX_WAV_BYTES) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
   const data = bytes.length - headerBytes;
@@ -121,26 +98,32 @@ export function checkClip(base64: string): ClipCheck | null {
     || view.getUint16(34, true) !== 16 || tag(36) !== 'data' || view.getUint32(40, true) !== data || data % 2) return null;
   const samples = data / 2;
   const ms = Math.round(samples / CLIP_RATE * 1000);
-  if (ms < MIN_CLIP_MS || ms > AUDIO_CLIP_MAX_MS) return null;
+  if (ms < MIN_CLIP_MS || ms > speakingDeadlineMs) return null;
   const frame = CLIP_RATE / 50;
-  const pcm = new Int16Array(bytes.buffer, headerBytes, samples); // WAV and every Worker/browser are little-endian.
+  const pcm = new Int16Array(bytes.buffer, bytes.byteOffset + headerBytes, samples); // WAV and every Worker/browser are little-endian.
   let voiced = 0;
+  const stride = 8; // Energy check only. The full waveform is forwarded without this subsampling.
   for (let start = 0; start + frame <= samples; start += frame) {
     let sum = 0;
-    for (let index = start; index < start + frame; index++) sum += pcm[index] * pcm[index];
-    if (Math.sqrt(sum / frame) > voicedRms) voiced++;
+    for (let index = start + (start / frame) % stride; index < start + frame; index += stride) sum += pcm[index] * pcm[index];
+    if (sum > voicedRms * voicedRms * frame / stride) voiced++;
   }
-  bytes.fill(0);
   return { ms, voicedMs: voiced * 20 };
 }
 
 const abstain = ['no_learner_speech', 'insufficient_quality', 'overlap', 'other_language', 'unclear_speaker'] as const;
 const speakers = ['learner', 'learner_and_partner_echo', 'partner_only', 'unclear'] as const;
 
-/** The phrase timing must describe this clip: starts at 0, strictly increasing, inside its length. */
-export function segmentsFit(segments: readonly ClipSegment[], clipMs: number) {
-  return segments.length >= 1 && segments.length <= MAX_CLIP_SEGMENTS && segments[0].atMs === 0
-    && segments.every((segment, index) => segment.atMs < clipMs && (index === 0 || segment.atMs > segments[index - 1].atMs));
+/** Map each contiguous WAV span back to a non-overlapping interval in the original call. */
+export function segmentsFit(timing: ClipTiming, clipMs: number, maxCallMs: number) {
+  const { callMs, segments } = timing;
+  if (callMs < clipMs || callMs > maxCallMs || !segments.length || segments.length > MAX_CLIP_SEGMENTS || segments[0][0] !== 0) return false;
+  return segments.every(([at, callAt, sincePartner], index) => {
+    const next = segments[index + 1];
+    const end = next?.[0] ?? clipMs;
+    return at < end && (sincePartner === null || sincePartner <= callAt)
+      && callAt + (end - at) <= (next?.[1] ?? callMs) + 1; // Millisecond rounding only.
+  });
 }
 const areas = ['sounds', 'word_stress', 'melody', 'rhythm'] as const;
 export type AbstainReason = typeof abstain[number];
@@ -166,8 +149,8 @@ const verdict = z.strictObject({
 
 export type FeedbackNote = { area: typeof areas[number]; heard: string; tip: string };
 export type AudioFeedback =
-  | { status: 'done'; summary: string; notes: FeedbackNote[]; partnerEcho: boolean; clipMs: number }
-  | { status: 'abstained'; reason: AbstainReason; clipMs: number }
+  | { status: 'done'; summary: string; notes: FeedbackNote[]; partnerEcho: boolean; clipMs: number; coverage?: ClipCoverage }
+  | { status: 'abstained'; reason: AbstainReason; clipMs: number; coverage?: ClipCoverage }
   | { status: 'failed'; clipMs: number }
   | { status: 'pending'; clipMs: number };
 
@@ -175,7 +158,7 @@ function instructions(locale: string) {
   const language = locale === 'zh-CN' ? 'Standard Mandarin (zh-CN)' : 'German (de-DE)';
   return [
     `You give trial pronunciation and prosody feedback to an adult Vietnamese-speaking learner of ${language}.`,
-    'The audio is a short excerpt of the learner\'s own microphone from a role-play practice call with an AI partner that speaks with a synthetic voice. The page dropped audio while the partner was audible and until the microphone went quiet after it, and removed silent stretches, so joins may be abrupt. Residual echo of the partner can still remain, most likely at the start of a phrase that began soon after the partner stopped; the timing of each phrase is given with the audio.',
+    "The audio contains all candidate learner-microphone intervals retained from the call. The browser dropped intervals while the synthetic partner Bột was audible and around likely echo, and omitted long silence, so joins may be abrupt. Background sounds and residual echo can remain. Use the supplied map to recover the original timing of missing intervals; do not treat joins as real pauses or assume why a gap is missing. Judge local pronunciation, stress, melody and rhythm based on audible evidence across the whole recording, including later turns.",
     'Decide who is speaking from the voice itself, never from the words: the learner may repeat exactly what the partner said, and echo of the partner may sound like the learner\'s words. Set "speaker" to "learner" when all clear speech is one human learner; "learner_and_partner_echo" when the learner is clearly heard and some speech sounds like the partner or its echo; "partner_only" when the speech is the partner or its echo; "unclear" when you cannot tell. With "partner_only" or "unclear", abstain ("no_learner_speech" or "unclear_speaker"). With "learner_and_partner_echo", comment only on the speech you are confident is the learner\'s.',
     'Judge only what you can actually hear in this audio. Do not guess words you cannot hear and do not invent what the learner meant.',
     'A foreign accent that does not hinder understanding is not an error. Comment only on features that affect intelligibility or naturalness: individual sounds (for example vowel length, umlauts, ch, r), word stress, sentence melody, rhythm and pauses.',
@@ -186,24 +169,23 @@ function instructions(locale: string) {
   ].join('\n');
 }
 
-const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' s';
-
-/** The phrase timing as plain text for the model; numbers only. */
-export function timingText(segments: readonly ClipSegment[]) {
-  return ['Phrase timing measured in the learner\'s page (not audio):', ...segments.map((segment, index) =>
-    `Phrase ${index + 1} starts at ${seconds(segment.atMs)} in this audio and began `
-    + (segment.afterPartnerMs === null ? 'before the partner had spoken in this call.' : `${seconds(segment.afterPartnerMs)} after the partner last stopped speaking.`))].join('\n');
+export function timingText(timing: ClipTiming, retainedMs: number) {
+  return [
+    `Call window ${timing.callMs} ms; WAV ${retainedMs} ms; omitted ${timing.callMs - retainedMs} ms.`,
+    'One row per retained interval: WAV start ms, original call start ms, ms since partner last audible (- if none). An interval continues to the next WAV offset or the end of the WAV.',
+    ...timing.segments.map(([wavAt, callAt, afterPartner]) => `${wavAt},${callAt},${afterPartner ?? '-'}`),
+  ].join('\n');
 }
 
-/** The exact Responses request: native audio input, no stored state, structured output. Built per request, never kept. */
-export function audioFeedbackRequest(locale: string, base64: string, segments: readonly ClipSegment[]) {
+/** One native-audio input, structured output, no provider-side response state. */
+export function audioFeedbackRequest(locale: string, wav: Uint8Array, timing: ClipTiming, retainedMs: number) {
   return {
     model: AUDIO_FEEDBACK_MODEL, store: false, reasoning: { effort: 'low' }, max_output_tokens: 1500,
     input: [
       { role: 'developer', content: [{ type: 'input_text', text: instructions(locale) }] },
       { role: 'user', content: [
-        { type: 'input_audio', audio_url: 'data:audio/wav;base64,' + base64 },
-        { type: 'input_text', text: timingText(segments) + '\nGive feedback on this excerpt as instructed.' },
+        { type: 'input_audio', audio_url: 'data:audio/wav;base64,' + wavBase64(wav) },
+        { type: 'input_text', text: timingText(timing, retainedMs) + '\nGive feedback as instructed.' },
       ] },
     ],
     text: { format: { type: 'json_schema', name: 'speaking_audio_feedback', strict: true, schema } },
@@ -236,13 +218,14 @@ export function readProviderAnswer(body: unknown): ProviderResult & { usage: Usa
 }
 
 /** One synchronous request. The body (with the clip) exists only inside this call; errors carry no content. */
-export async function callAudioFeedback(apiKey: string, locale: string, base64: string, segments: readonly ClipSegment[], fetcher: typeof fetch = fetch)
+export async function callAudioFeedback(apiKey: string, locale: string, wav: Uint8Array, timing: ClipTiming, retainedMs: number, requestSignal: AbortSignal)
   : Promise<ProviderResult & { usage: Usage; status: number }> {
   try {
-    const response = await fetcher(AUDIO_FEEDBACK_ENDPOINT, {
-      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(providerTimeoutMs),
+    const signal = AbortSignal.any([requestSignal,AbortSignal.timeout(AUDIO_RESPONSE_TIMEOUT_MS)]);
+    const response = await fetch(AUDIO_FEEDBACK_ENDPOINT, {
+      method: 'POST', redirect: 'manual', signal,
       headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify(audioFeedbackRequest(locale, base64, segments)),
+      body: JSON.stringify(audioFeedbackRequest(locale, wav, timing, retainedMs)),
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
@@ -261,9 +244,11 @@ export function feedbackView(row: StoredFeedback): AudioFeedback {
   if (row.status === 'pending' || row.status === 'failed') return { status: row.status, clipMs };
   try {
     const value = JSON.parse(row.outcome ?? '');
-    if (row.status === 'abstained' && abstain.includes(value?.reason)) return { status: 'abstained', reason: value.reason, clipMs };
+    const coverage = Number.isInteger(value?.callMs) && value.callMs >= clipMs && value.callMs <= speakingDeadlineMs
+      ? { coverage:{callMs:value.callMs,retainedMs:clipMs} } : {};
+    if (row.status === 'abstained' && abstain.includes(value?.reason)) return { status: 'abstained', reason: value.reason, clipMs, ...coverage };
     if (row.status === 'done' && typeof value?.summary === 'string' && Array.isArray(value.notes))
-      return { status: 'done', summary: value.summary, notes: value.notes, partnerEcho: value.partnerEcho === true, clipMs };
+      return { status: 'done', summary: value.summary, notes: value.notes, partnerEcho: value.partnerEcho === true, clipMs, ...coverage };
   } catch { /* fall through */ }
   return { status: 'failed', clipMs };
 }
@@ -299,10 +284,10 @@ export async function finishAudioFeedback(db: Db, pilot: OwnerPilot, callId: str
   return finishSpeakingAudio(db,pilot.profile,callId,result,await audioConsentGuard(pilot),now);
 }
 
-export async function finishSpeakingAudio(db:Db,learner:string,callId:string,result:ProviderResult & {usage:Usage},guard:SqlGuard,now=Date.now()) {
+export async function finishSpeakingAudio(db:Db,learner:string,callId:string,result:ProviderResult & {usage:Usage},guard:SqlGuard,now=Date.now(),callMs?:number) {
   const status = result.kind === 'ok' ? 'done' : result.kind === 'abstain' ? 'abstained' : 'failed';
-  const outcome = result.kind === 'ok' ? JSON.stringify({ summary: result.summary, notes: result.notes, partnerEcho: result.partnerEcho })
-    : result.kind === 'abstain' ? JSON.stringify({ reason: result.reason }) : null;
+  const outcome = result.kind === 'ok' ? JSON.stringify({ summary: result.summary, notes: result.notes, partnerEcho: result.partnerEcho, callMs })
+    : result.kind === 'abstain' ? JSON.stringify({ reason: result.reason, callMs }) : null;
   const update = `UPDATE speaking_audio_feedback SET status=?,outcome=?,input_tokens=?,output_tokens=?,finished_at=?
     WHERE call_id=? AND learner_id=? AND status='pending'`;
   const tokens = [result.usage.input ?? null, result.usage.output ?? null];

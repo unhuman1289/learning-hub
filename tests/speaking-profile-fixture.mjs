@@ -1,3 +1,4 @@
+import { audioPacket } from '../lib/speaking/audio-packet.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -129,8 +130,9 @@ async function setup(t,{legacy=false,passphrase=false,mailboxSettings=true}={}) 
       const headers=new Headers({cookie:[...cookies].map(([key,value])=>key+'='+encodeURIComponent(value)).join('; '),
         origin,'content-type':'application/json',...(token && {'cf-access-jwt-assertion':token})});
       runtime.headers=headers;
+      if (payload instanceof Blob) headers.set('content-type',payload.type);
       const response=await route[method](new Request(origin+path,{method,headers,
-        ...(payload && {body:JSON.stringify(payload)})}),{params:Promise.resolve({id})});
+        ...(payload && {body:payload instanceof Blob ? payload : JSON.stringify(payload)})}),{params:Promise.resolve({id})});
       for (const header of response.headers.getSetCookie()) {
         const [pair]=header.split(';'), at=pair.indexOf('=');
         cookies.set(pair.slice(0,at),decodeURIComponent(pair.slice(at+1)));
@@ -164,7 +166,8 @@ async function setup(t,{legacy=false,passphrase=false,mailboxSettings=true}={}) 
       status:id=>send(callRoute,'/api/speaking/calls/'+id,'GET',undefined,id),
       start:async(subjectId=german,requestId=crypto.randomUUID(),assignmentId=null,scope)=>send(calls,'/api/speaking/calls','POST',{subjectId,requestId,
         assignmentId,consentVersion:2,ownerConsent:{microphone:true,retention:'openai-standard-30d'},offer,scope:scope ?? await startScope(subjectId)}),
-      clip:(id,body)=>send(audio,'/api/speaking/calls/'+id+'/audio-feedback','POST',body,id),
+      clip:(id,body)=>send(audio,'/api/speaking/calls/'+id+'/audio-feedback','POST',body instanceof Blob ? body
+        : audioPacket(body.requestId,{callMs:6000,segments:[[0,1000,600]]},Buffer.from(body.audio,'base64')),id),
       readClip:id=>send(audio,'/api/speaking/calls/'+id+'/audio-feedback','GET',undefined,id),
     };
   }

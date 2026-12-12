@@ -13,6 +13,7 @@ import {sha256Hex} from '../lib/hash.ts';
 import {AUDIO_FEEDBACK_NOTICE,AUDIO_FEEDBACK_VERSION,audioFeedbackHash} from '../lib/speaking/audio-feedback-notice.ts';
 import {OWNER_CONSENT_NOTICE,ownerConsentHash} from '../lib/speaking/owner-consent-notice.ts';
 import {AUDIO_FEEDBACK_MODEL,audioConsentCurrent,checkClip,grantAudioConsent,readProviderAnswer,STALE_CLAIM_MS,withdrawAudioConsent} from '../lib/speaking/audio-feedback.ts';
+import {audioPacket,AUDIO_PACKET_TYPE,MAX_CLIP_SEGMENTS,MAX_FEEDBACK_BODY,MAX_WAV_BYTES,readAudioPacket,wavBase64} from '../lib/speaking/audio-packet.ts';
 import {ClipRecorder,wavBytes} from '../lib/speaking/audio-clip.ts';
 
 const runtime = globalThis.audioFeedbackFixture = {env:{},headers:new Headers()};
@@ -84,15 +85,16 @@ async function browser(db,profile,{permit=true}={}) {
   const cookie=()=>[...jar].map(([k,v])=>k+'='+encodeURIComponent(v)).join('; ');
   const send=async(route,method,path,body,headers={})=>{
     runtime.headers=new Headers({cookie:cookie()});
-    const request=new Request(origin+path,{method,headers:{cookie:cookie(),origin,'content-type':'application/json',...headers},...(body ? {body:JSON.stringify(body)} : {})});
+    const request=new Request(origin+path,{method,headers:{cookie:cookie(),origin,'content-type':body instanceof Blob ? body.type : 'application/json',...headers},
+      ...(body ? {body:body instanceof Blob ? body : JSON.stringify(body)} : {})});
     return route[method](request,{params:Promise.resolve({id:path.split('/')[4]})});
   };
   return {
     cookie,
     permitHash:()=>ownerPermitHash(db,cookie(),secret,pilot,profile),
     // The page always sends the phrase timing; tests that are not about it get one phrase begun 1.5 s after Bột.
-    feedback:(id,body,headers)=>send(feedbackRoute,'POST','/api/speaking/calls/'+id+'/audio-feedback',
-      body && !('segments' in body) ? {...body,segments:[{atMs:0,afterPartnerMs:1500}]} : body,headers),
+    feedback:(id,body,headers)=>send(feedbackRoute,'POST','/api/speaking/calls/'+id+'/audio-feedback',body instanceof Blob ? body :
+      packet(body),headers),
     read:id=>send(feedbackRoute,'GET','/api/speaking/calls/'+id+'/audio-feedback'),
     owner:body=>send(ownerRoute,body ? 'POST' : 'GET','/api/speaking/owner',body),
   };
@@ -111,7 +113,7 @@ function insertCall(db,{learner=owner,status='closed',startedAt=Date.now()-60_00
   const grant=db.sqlite.prepare(`SELECT revision FROM speaking_profile_consents
     WHERE learner_id=? AND action='grant' ORDER BY revision DESC LIMIT 1`).get(learner);
   const permit=db.sqlite.prepare('SELECT permit_hash,expires_at FROM speaking_owner_permits WHERE learner_id=?').get(learner);
-  if (grant && permit) db.sqlite.prepare(`UPDATE speaking_calls SET owner_permit_hash=?,profile_revision=?,profile_audio=1,
+  if (grant && permit) db.sqlite.prepare(`UPDATE speaking_calls SET owner_permit_hash=?,profile_revision=?,profile_audio=2,
     profile_proof='permit',profile_session_until=? WHERE id=?`).run(permit.permit_hash,grant.revision,permit.expires_at,id);
   return id;
 }
@@ -128,6 +130,10 @@ function clip(seconds,level=0.3) {
   const samples=new Int16Array(Math.round(seconds*16000));
   for (let i=0;i<samples.length;i++) samples[i]=Math.round(level*32767*Math.sin(2*Math.PI*180*i/16000)*(0.6+0.4*Math.sin(2*Math.PI*3*i/16000)));
   return Buffer.from(wavBytes(samples)).toString('base64');
+}
+
+function packet({requestId,audio,...timing}) {
+  return audioPacket(requestId,{callMs:8000,segments:[[0,2000,1500]],...timing},Buffer.from(audio,'base64'));
 }
 
 function openai(t,respond) {
@@ -161,65 +167,75 @@ test('the audio notice is its own consent: different text, version and hash from
   assert.ok(OWNER_CONSENT_NOTICE.some(line=>line.includes('không gửi thêm âm thanh')));
 });
 
-test('the clip keeps only unskipped speech, never a skipped (Bột) block, stops at 15 s and clears itself',()=>{
-  const rate=48000, block=n=>new Float32Array(4096).map((_,i)=>n*Math.sin(2*Math.PI*200*i/rate));
+test('a late learner turn is retained beyond 15 s with ordinary pauses and original timing',async()=>{
   const recorder=new ClipRecorder();
-  for (let i=0;i<40;i++) recorder.push(block(0.9),rate,true); // Bột speaking: loud, skipped
+  const rate=48000, size=4096, duration=size*1000/rate;
+  const tone=hz=>Float32Array.from({length:size},(_,i)=>0.2*Math.sin(2*Math.PI*hz*i/rate));
+  const early=tone(180), late=tone(260), bot=tone(1000), quiet=new Float32Array(size);
+  const total=Math.floor(300000/duration);
+  for (let i=0;i<total;i++) {
+    const ms=(i+1)*duration;
+    const assistant=ms>=80_000 && ms<100_000;
+    const echo=ms>=100_000 && ms<103_000;
+    const frame=assistant || echo ? bot : ms>=275_000 ? late : ms<78_000 && i%18<12 ? early : quiet;
+    recorder.push(frame,rate,assistant,ms<80_000 ? null : Math.max(0,ms-100_000),ms);
+  }
+  const blob=recorder.take(crypto.randomUUID(),300000);
+  const {metadata,wav}=await readAudioPacket(new Request('https://fixture.test',{method:'POST',body:blob}));
+  const clip=checkClip(wav);
+  assert.ok(clip.ms>95_000,'keeps speech after the former cap and normal pauses');
+  assert.ok(clip.voicedMs<clip.ms && clip.voicedMs>70_000);
+  assert.equal(metadata.callMs,300000);
+  assert.equal(metadata.segments[0][0],0);
+  assert.ok(metadata.segments.at(-1)[1]>=274_000);
+  assert.ok(metadata.segments.at(-1)[2]>=174_000);
+  assert.equal(recorder.take(crypto.randomUUID(),300000),null);
   assert.equal(recorder.durationMs,0);
-  for (let i=0;i<10;i++) recorder.push(block(0),rate,false); // silence without speech before it
-  assert.equal(recorder.durationMs,0);
-  for (let i=0;i<20;i++) recorder.push(block(0.2),rate,false);
-  for (let i=0;i<20;i++) recorder.push(block(0),rate,false); // only ~400 ms of the pause is kept
-  const speech=recorder.voicedMs;
-  assert.ok(speech>1650 && speech<1750,String(speech));
-  assert.ok(recorder.durationMs-speech<=430,String(recorder.durationMs-speech));
-  assert.equal(recorder.usable,false,'under two seconds of speech is not offered');
-  // The block just before Bột starts is provisional and dropped with the skipped one.
-  const kept=recorder.durationMs;
-  recorder.push(block(0.2),rate,false);
-  recorder.push(block(0.2),rate,false);
-  const provisional=recorder.durationMs;
-  assert.ok(provisional-kept>80 && provisional-kept<90,'only the older of the two is final');
-  recorder.push(block(0.9),rate,true);
-  assert.equal(recorder.durationMs,provisional);
-  // After Bột, sound that runs on without a quiet block (a delayed echo) never starts a phrase.
-  for (let i=0;i<30;i++) recorder.push(block(0.2),rate,false,300+i*85);
-  assert.equal(recorder.durationMs,provisional,'continuous with Bột: not kept');
-  recorder.push(block(0),rate,false,2900);
-  recorder.push(block(0.2),rate,false,3000);
-  recorder.push(block(0.2),rate,false,3085);
-  assert.ok(recorder.durationMs>provisional,'after the mic went quiet, the next phrase is kept');
-  for (let i=0;i<400;i++) recorder.push(block(0.2),rate,false,3200);
-  const full=recorder.durationMs;
-  assert.ok(full>14900 && full<=15000,String(full));
-  const taken=recorder.take();
-  assert.equal(checkClip(taken.audio).ms,full);
-  assert.ok(checkClip(taken.audio).voicedMs>=14000);
-  // Phrases: two pushed without timing, then the one begun 3 s after Bột (the echo-like run started none).
-  assert.deepEqual(taken.segments.map(segment=>segment.afterPartnerMs),[null,null,3000]);
-  assert.equal(taken.segments[0].atMs,0);
-  assert.equal(recorder.take(),null,'taken once, then gone');
-  assert.equal(recorder.durationMs,0);
-  const dropped=new ClipRecorder();
-  for (let i=0;i<100;i++) dropped.push(block(0.2),rate,false);
-  dropped.clear();
-  assert.equal(dropped.usable,false);
-  assert.equal(dropped.take(),null);
 });
 
-test('the server accepts only the exact short mono 16 kHz PCM16 WAV the page writes',()=>{
-  assert.equal(checkClip(clip(3)).ms,3000);
-  assert.equal(checkClip(clip(1.5)),null,'too short');
-  assert.equal(checkClip(clip(15.5)),null,'too long');
-  assert.equal(checkClip(clip(3)+'\n'),null,'not strict base64');
-  assert.equal(checkClip('not base64!'),null);
-  const bytes=Buffer.from(clip(3),'base64');
-  const variant=(at,value,size=2)=>{const copy=Buffer.from(bytes);if (size===2) copy.writeUInt16LE(value,at); else copy.writeUInt32LE(value,at);return copy.toString('base64');};
+test('the mobile body uses one binary WAV for five minutes and respects the derived limits',async()=>{
+  const wav=wavBytes(new Int16Array(300*16000));
+  const blob=audioPacket(crypto.randomUUID(),{callMs:300000,segments:[[0,0,null]]},wav);
+  assert.equal(blob.type,AUDIO_PACKET_TYPE);
+  assert.equal(wav.length,9_600_044);
+  assert.ok(blob.size<9_601_000 && blob.size<MAX_FEEDBACK_BODY);
+  assert.equal(checkClip((await readAudioPacket(new Request('https://fixture.test',{method:'POST',body:blob}))).wav).ms,300_000);
+  assert.equal(MAX_WAV_BYTES,wav.length);
+  assert.equal(checkClip(wavBytes(new Int16Array(300*16000+1))),null);
+  assert.throws(()=>audioPacket(crypto.randomUUID(),{callMs:300000,segments:[]},new Uint8Array(MAX_WAV_BYTES+1)));
+  const header=new DataView(new ArrayBuffer(8));
+  header.setUint32(0,1);
+  header.setUint32(4,MAX_WAV_BYTES+1);
+  const request=new Request('https://fixture.test',{method:'POST',body:new Blob([header.buffer],{type:AUDIO_PACKET_TYPE})});
+  await assert.rejects(readAudioPacket(request),{status:413});
+  const truncated=new Request('https://fixture.test',{method:'POST',body:blob.slice(0,blob.size-1,AUDIO_PACKET_TYPE)});
+  await assert.rejects(readAudioPacket(truncated),{status:400});
+  const short=audioPacket(crypto.randomUUID(),{callMs:2600,segments:[[0,100,null]]},wavBytes(new Int16Array(32000)));
+  const bytes=new Uint8Array(await short.arrayBuffer());
+  const fragments=new ReadableStream({start(controller){
+    for (let at=0;at<bytes.length;at+=113) controller.enqueue(bytes.subarray(at,at+113));
+    controller.close();
+  }});
+  const chunked=new Request('https://fixture.test',{method:'POST',headers:{'content-type':AUDIO_PACKET_TYPE},body:fragments,duplex:'half'});
+  const decoded=await readAudioPacket(chunked);
+  assert.equal(decoded.metadata.callMs,2600);
+  assert.equal(decoded.wav.length,64044);
+  Object.defineProperty(decoded.wav,'toBase64',{value:undefined});
+  assert.equal(wavBase64(decoded.wav),Buffer.from(decoded.wav).toString('base64'),'runtime fallback preserves bytes across chunks');
+
+});
+
+test('the server accepts only the exact mono 16 kHz PCM16 WAV the page writes',()=>{
+  const wav=(seconds,level)=>Buffer.from(clip(seconds,level),'base64');
+  assert.equal(checkClip(wav(3)).ms,3000);
+  assert.equal(checkClip(wav(1.5)),null,'too short');
+  assert.equal(checkClip(wav(15.5)).ms,15500);
+  const variant=(at,value,size=2)=>{const copy=wav(3);if (size===2) copy.writeUInt16LE(value,at); else copy.writeUInt32LE(value,at);return copy;};
   assert.equal(checkClip(variant(22,2)),null,'stereo');
   assert.equal(checkClip(variant(24,48000,4)),null,'other rate');
   assert.equal(checkClip(variant(20,3)),null,'float');
   assert.equal(checkClip(variant(40,10,4)),null,'data size mismatch');
-  assert.equal(checkClip(clip(3,0)).voicedMs,0,'silence is measured as silence');
+  assert.equal(checkClip(wav(3,0)).voicedMs,0,'silence is measured as silence');
 });
 
 test('the provider answer is read strictly: abstentions carry no notes, anything malformed is a failure',()=>{
@@ -313,10 +329,10 @@ test('the route admits only a closed call opened by this person under current un
   assert.equal((await me.feedback(insertCall(db),body)).status,404,'a rotated key or other project is never used');
   assert.equal((await me.feedback(id,{...body,audio:clip(1)})).status,400);
   assert.equal((await me.feedback(id,{...body,extra:true})).status,400);
-  // The phrase timing must describe this clip: starts at 0, increasing, inside it, at most 32 phrases, numbers only.
-  for (const segments of [[],[{atMs:100,afterPartnerMs:null}],[{atMs:0,afterPartnerMs:null},{atMs:0,afterPartnerMs:5}],
-    [{atMs:0,afterPartnerMs:null},{atMs:3000,afterPartnerMs:5}],[{atMs:0,afterPartnerMs:-1}],[{atMs:0,afterPartnerMs:'0.5 s'}],
-    [{atMs:0,afterPartnerMs:null,text:'Bột said'}],Array.from({length:33},(_,i)=>({atMs:i*80,afterPartnerMs:null}))])
+  // The manifest describes both clocks, with bounds, no overlaps, and no free text.
+  for (const segments of [[],[[100,0,null]],[[0,0,null],[0,20,5]],[[0,0,null],[3000,3500,5]],
+    [[0,0,-1]],[[0,0,'0.5 s']],[[0,0,null,'Bột said']],[[0,0,null],[2400,2000,5]],
+    Array.from({length:MAX_CLIP_SEGMENTS+1},(_,i)=>[i,i,null])])
     assert.equal((await me.feedback(id,{...body,segments})).status,400,JSON.stringify(segments).slice(0,80));
   assert.equal(seen.length,0);
   assert.equal(rows(db).length,0,'refusals use nothing');
@@ -330,15 +346,15 @@ test('one confirmed request per call: native audio to the documented model, deri
   const me=await browser(db,owner);
   await activate(me);
   const id=await keyCall(db,insertCall(db,{history:true}));
-  const audio=clip(4);
+  const audio=clip(240);
   const before=db.sqlite.prepare('SELECT count(*) AS n FROM speaking_history').get().n;
-  const reply=await me.feedback(id,{requestId:crypto.randomUUID(),audio});
+  const reply=await me.feedback(id,{requestId:crypto.randomUUID(),audio,callMs:300000,segments:[[0,2000,1500],[120000,178000,20000]]});
   assert.equal(reply.status,200);
   assert.equal(reply.headers.get('cache-control'),'private, no-store');
   const {feedback}=await reply.json();
   assert.equal(feedback.status,'done');
   assert.equal(feedback.notes.length,3,'at most three notes');
-  assert.equal(feedback.clipMs,4000);
+  assert.equal(feedback.clipMs,240000);
   assert.equal('score' in feedback || 'level' in feedback,false);
   // The request: Responses, the one documented audio model, inline WAV, nothing stored at the provider, strict output.
   assert.equal(seen.length,1);
@@ -355,7 +371,8 @@ test('one confirmed request per call: native audio to the documented model, deri
   assert.match(sent.input[0].content[0].text,/When in doubt, abstain/);
   assert.equal(sent.text.format.schema.required.includes('speaker'),true);
   assert.equal(sent.input[1].content.length,2,'one audio part and one text part: no other audio');
-  assert.match(sent.input[1].content[1].text,/Phrase 1 starts at 0\.0 s in this audio and began 1\.5 s after the partner last stopped speaking\./);
+  assert.match(sent.input[1].content[1].text,/0,2000,1500\n120000,178000,20000/);
+  assert.deepEqual(feedback.coverage,{callMs:300000,retainedMs:240000});
   // Kept: derived text and counts only.
   const [row]=rows(db);
   assert.equal(row.status,'done');
@@ -384,11 +401,11 @@ test('silence, overlap, provider errors and malformed answers give no feedback a
   await activate(me);
   const silent=await keyCall(db,insertCall(db));
   const quiet=await me.feedback(silent,{requestId:crypto.randomUUID(),audio:clip(3,0)});
-  assert.deepEqual((await quiet.json()).feedback,{status:'abstained',reason:'no_learner_speech',clipMs:3000});
+  assert.deepEqual((await quiet.json()).feedback,{status:'abstained',reason:'no_learner_speech',clipMs:3000,coverage:{callMs:8000,retainedMs:3000}});
   assert.equal(seen.length,0,'silence never reaches the provider');
   const overlap=await keyCall(db,insertCall(db));
   assert.deepEqual((await (await me.feedback(overlap,{requestId:crypto.randomUUID(),audio:clip(3)})).json()).feedback,
-    {status:'abstained',reason:'overlap',clipMs:3000});
+    {status:'abstained',reason:'overlap',clipMs:3000,coverage:{callMs:8000,retainedMs:3000}});
   for (const failing of [()=>new Response('upstream',{status:500}),()=>answer({status:'ok',summary:'x',notes:[]},{status:'incomplete'}),
     ()=>Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'not json'}]}]}),
     ()=>{throw new TypeError('network');}]) {
@@ -427,17 +444,15 @@ test('phrase timing reaches the model as numbers; "partner only" and "unclear" a
   const seen=openai(t,()=>answer({speaker:speakers[seen.length-1],status:'ok',summary:'Dễ hiểu.',notes:[note]}));
   const me=await browser(db,owner);
   await activate(me);
-  const segments=[{atMs:0,afterPartnerMs:null},{atMs:1400,afterPartnerMs:620}];
+  const segments=[[0,500,null],[1400,5500,620]];
   const results=[];
   for (let i=0;i<3;i++) {
     const id=await keyCall(db,insertCall(db,{history:true}));
     results.push((await (await me.feedback(id,{requestId:crypto.randomUUID(),audio:clip(3),segments})).json()).feedback);
   }
-  assert.equal(seen[0].body.input[1].content[1].text.split('\n').slice(0,3).join('\n'),['Phrase timing measured in the learner\'s page (not audio):',
-    'Phrase 1 starts at 0.0 s in this audio and began before the partner had spoken in this call.',
-    'Phrase 2 starts at 1.4 s in this audio and began 0.6 s after the partner last stopped speaking.'].join('\n'));
-  assert.deepEqual(results[0],{status:'abstained',reason:'no_learner_speech',clipMs:3000});
-  assert.deepEqual(results[1],{status:'abstained',reason:'unclear_speaker',clipMs:3000});
-  assert.deepEqual(results[2],{status:'done',summary:'Dễ hiểu.',notes:[note],partnerEcho:true,clipMs:3000});
+  assert.match(seen[0].body.input[1].content[1].text,/0,500,-\n1400,5500,620/);
+  assert.deepEqual(results[0],{status:'abstained',reason:'no_learner_speech',clipMs:3000,coverage:{callMs:8000,retainedMs:3000}});
+  assert.deepEqual(results[1],{status:'abstained',reason:'unclear_speaker',clipMs:3000,coverage:{callMs:8000,retainedMs:3000}});
+  assert.deepEqual(results[2],{status:'done',summary:'Dễ hiểu.',notes:[note],partnerEcho:true,clipMs:3000,coverage:{callMs:8000,retainedMs:3000}});
   assert.equal(rows(db).filter(row=>row.status==='abstained').every(row=>!JSON.parse(row.outcome).notes),true,'no notes kept with an abstention');
 });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {readAudioPacket} from '../lib/speaking/audio-packet.ts';
 import {ClipRecorder} from '../lib/speaking/audio-clip.ts';
 import {classifyFrames,tonality} from './e2e/clip-frames.mjs';
 
@@ -33,7 +34,7 @@ test('Bột is found alone, partly silent, and mixed with the learner',()=>{
 });
 
 /** Feeds a ClipRecorder like the e2e fake microphone: 4096-sample 48 kHz blocks; Bột for blocks [from,to). */
-function record({gate}) {
+async function record({gate}) {
   const clip=new ClipRecorder();
   let phase=0;
   for (let index=0;index<200;index++) {
@@ -42,14 +43,14 @@ function record({gate}) {
     const block=new Float32Array(4096);
     for (let i=0;i<4096;i++,phase++) block[i]=bot ? 0.3*Math.sin(2*Math.PI*1000*phase/48000)
       : speaking ? 0.2*Math.sin(2*Math.PI*200*phase/48000) : 0;
-    clip.push(block,48000,gate && bot);
+    clip.push(block,48000,gate && bot,null,(index+1)*4096/48);
   }
-  const wav=Buffer.from(clip.take().audio,'base64');
+  const wav=(await decoded(clip.take(crypto.randomUUID(),200*4096/48))).wav;
   return classifyFrames(new Int16Array(wav.buffer.slice(wav.byteOffset+44,wav.byteOffset+wav.length)));
 }
 
-test('negative control: the same check finds Bột in a clip recorded without the gate, none with it',()=>{
-  const gated=record({gate:true}), open=record({gate:false});
+test('negative control: the same check finds Bột in a clip recorded without the gate, none with it',async()=>{
+  const gated=await record({gate:true}), open=await record({gate:false});
   assert.equal(gated.bot,0,'gated '+gated.firstBot.join(','));
   assert.ok(gated.learner>200,'learner frames '+gated.learner);
   assert.ok(open.bot>100,'ungated Bột frames '+open.bot);
@@ -60,7 +61,7 @@ test('negative control: the same check finds Bột in a clip recorded without th
  * blocks [10,40); its delayed echo keeps reaching the mic for `echo` more blocks with no gap; then `pause` quiet blocks;
  * then the learner says the very same "words" (the same 1 kHz tone) for 40 blocks.
  */
-function boundary({echo,pause,learnerBlocks=40}) {
+async function boundary({echo,pause,learnerBlocks=40}) {
   const clip=new ClipRecorder();
   let phase=0;
   for (let index=0;index<40+echo+pause+learnerBlocks;index++) {
@@ -69,23 +70,27 @@ function boundary({echo,pause,learnerBlocks=40}) {
     const learner=index>=40+echo+pause;
     const block=new Float32Array(4096);
     for (let i=0;i<4096;i++,phase++) block[i]=audible || delayed || learner ? 0.3*Math.sin(2*Math.PI*1000*phase/48000) : 0;
-    clip.push(block,48000,audible,index>=10 ? Math.max(0,(index-39)*85) : null);
+    clip.push(block,48000,audible,index>=10 ? Math.max(0,(index-39)*4096/48) : null,(index+1)*4096/48);
   }
-  const taken=clip.take();
+  const taken=clip.take(crypto.randomUUID(),(40+echo+pause+learnerBlocks)*4096/48);
   if (!taken) return null;
-  const wav=Buffer.from(taken.audio,'base64');
-  return {...classifyFrames(new Int16Array(wav.buffer.slice(wav.byteOffset+44,wav.byteOffset+wav.length))),segments:taken.segments};
+  const {wav,metadata}=await decoded(taken);
+  return {...classifyFrames(new Int16Array(wav.buffer.slice(wav.byteOffset+44,wav.byteOffset+wav.length))),segments:metadata.segments};
 }
 
-test('a delayed echo that runs on from Bột is never kept, while the learner saying the same words after a pause is',()=>{
+test('a delayed echo that runs on from Bột is never kept, while the learner saying the same words after a pause is',async()=>{
   for (const echo of [3,5,8,12,24]) for (const pause of [1,2,6]) {
-    const result=boundary({echo,pause});
+    const result=await boundary({echo,pause});
     assert.ok(result,`echo=${echo} pause=${pause}: the learner's phrase is offered`);
     // Every kept 1 kHz frame is the learner's: 40 blocks ≈ 3.4 s ≈ 170 frames, and nothing of the echo before it.
     assert.ok(result.bot>=160 && result.bot<=172,`echo=${echo} pause=${pause}: ${result.bot} frames`);
     assert.equal(result.segments.length,1,`echo=${echo} pause=${pause}: one phrase`);
-    assert.equal(result.segments[0].afterPartnerMs,(echo+pause+1)*85,'timing of the learner phrase after Bột');
+    assert.equal(result.segments[0][2],Math.round((echo+pause)*4096/48),'timing of the learner phrase after Bột');
   }
   // Echo only, learner silent: nothing to offer.
-  assert.equal(boundary({echo:24,pause:20,learnerBlocks:0}),null);
+  assert.equal(await boundary({echo:24,pause:20,learnerBlocks:0}),null);
 });
+
+function decoded(blob) {
+  return readAudioPacket(new Request('https://fixture.test',{method:'POST',body:blob}));
+}

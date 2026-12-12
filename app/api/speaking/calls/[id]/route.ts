@@ -8,7 +8,8 @@ import { speakingAction, speakingCallId } from '../../../../../lib/speaking/cont
 import { canReconnectSpeaking,callReadAllowed,callScopeAllowed,callRequestPermit,readCall } from '../../../../../lib/speaking/store';
 import { completeFromSpeakingResult, readKeptEvidence, readSpeakingResult, saveSpeakingResult } from '../../../../../lib/speaking/results';
 import { parseSpeakingRequest, speakRoom } from '../../../../../lib/speaking/http';
-import { profileSpeakingConfig } from '../../../../../lib/speaking/profile-access';
+import { fullSpeakingAudioEnabled } from '../../../../../lib/speaking/profile-access';
+import { FULL_AUDIO_GRANT } from '../../../../../lib/speaking/audio-packet';
 import { FEEDBACK_WINDOW_MS } from '../../../../../lib/speaking/audio-feedback';
 import { type SpeakingEvidence } from '../../../../../lib/speaking/evidence';
 
@@ -33,14 +34,14 @@ async function ownedCall({db,user,id}:Awaited<ReturnType<typeof callOwner>>) {
 
 async function audioUploadAllowed(db:ReturnType<typeof storage>,call:NonNullable<Awaited<ReturnType<typeof readCall>>>,permit:string|null) {
   const now=Date.now();
-  return call.profile_audio===1 && !!profileSpeakingConfig(env)?.audio &&
+  return call.profile_audio===FULL_AUDIO_GRANT && fullSpeakingAudioEnabled(env,call.learner_id) &&
     now<=call.deadline_at+FEEDBACK_WINDOW_MS && await callScopeAllowed(db,env,call,permit,now);
 }
 
 async function roomState(response:Response,db:ReturnType<typeof storage>,call:NonNullable<Awaited<ReturnType<typeof readCall>>>,permit:string|null) {
   if (!response.ok) return response;
   const state=await response.json() as {phase:string};
-  return Response.json({...state,audioUploadAllowed:state.phase==='closed' && await audioUploadAllowed(db,call,permit)},
+  return Response.json({...state,fullAudioUploadAllowed:state.phase==='closed' && await audioUploadAllowed(db,call,permit)},
     {headers:privateHeaders});
 }
 
@@ -69,7 +70,7 @@ export async function GET(request:Request,context:Context) {
     }
     if (!await callReadAllowed(db,env,call,request)) throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
     const saved=await readSpeakingResult(db,user.id,id);
-    if (saved) return Response.json({id,phase:'closed',result:saved,audioUploadAllowed:await audioUploadAllowed(db,call,permit)},{headers:privateHeaders});
+    if (saved) return Response.json({id,phase:'closed',result:saved,fullAudioUploadAllowed:await audioUploadAllowed(db,call,permit)},{headers:privateHeaders});
     // Another browser of the same person, or a renewed permit: the state from D1, without touching the live room.
     if (call.owner_permit_hash && !await callScopeAllowed(db,env,call,permit,Date.now()))
       return Response.json({id,phase:call.status,evaluable:call.status==='closed' && !!readKeptEvidence(call.evidence)},{headers:privateHeaders});

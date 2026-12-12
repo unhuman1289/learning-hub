@@ -4,7 +4,7 @@ import { sha256Hex } from '../hash.ts';
 import { OWNER_RETENTION, ownerPermitHash, ownerPermitSourceSql, type OwnerBindings } from './owner.ts';
 import { presentedDigest } from './owner-device.ts';
 import { getSpeakingSelection, speakingSelectionSql } from './self-declaration-context.ts';
-import { profileNoticeHash } from './profile-notice.ts';
+import { profileNoticeHash, shortAudioNoticeHash } from './profile-notice.ts';
 
 export type ProfileBindings = OwnerBindings & HouseholdBindings & {
   SPEAKING_AUDIO_FEEDBACK?:string;
@@ -12,6 +12,10 @@ export type ProfileBindings = OwnerBindings & HouseholdBindings & {
 };
 type Db = {prepare(sql:string):{bind(...params:unknown[]):{first<T>():Promise<T|null>}}};
 export type SqlGuard = {sql:string;params:unknown[]};
+
+export function fullSpeakingAudioEnabled(env:ProfileBindings,learner:string) {
+  return env.SPEAKING_AUDIO_FEEDBACK==='true' && !!learner && env.SPEAKING_OWNER_PROFILE_ID===learner;
+}
 
 export function profileSpeakingConfigured(env:ProfileBindings) {
   return env.SPEAKING_OWNER_PILOT==='true' && !!householdMode(env);
@@ -24,7 +28,7 @@ export function profileSpeakingConfig(env:ProfileBindings) {
     env.SPEAKING_OWNER_RETENTION!==OWNER_RETENTION || !/^proj_[A-Za-z0-9]{8,64}$/.test(project) ||
     !env.PROFILE_COOKIE_SECRET || env.PROFILE_COOKIE_SECRET.length<32 || !Number.isSafeInteger(count) || count<1) return null;
   const cap=Math.min(3,count);
-  return {project,quota:{owner:cap,total:cap},audio:env.SPEAKING_AUDIO_FEEDBACK==='true'};
+  return {project,quota:{owner:cap,total:cap}};
 }
 
 type ProofKind='access'|'device'|'permit';
@@ -138,14 +142,15 @@ export function profileActorGuard(learner:string,identity:ProfileIdentity,now:nu
   return {sql:`(${linked.sql} AND ${proof.sql} AND ?>?)`,params:[...linked.params,...proof.params,identity.until,now]};
 }
 
-export async function profileGrantGuard(learner:string,project:string,revision:number) : Promise<SqlGuard> {
+export async function profileGrantGuard(learner:string,project:string,revision:number, allowShortAudioNotice=false) : Promise<SqlGuard> {
+  const hashes = allowShortAudioNotice ? [await profileNoticeHash(), await shortAudioNoticeHash()] : [await profileNoticeHash()];
   return {sql:`EXISTS(SELECT 1 FROM speaking_profile_consents c JOIN speaking_profile_verifications v
     ON v.learner_id=c.learner_id AND v.account_id=c.account_id AND v.generation=c.generation
     JOIN speaking_adult_accounts p ON p.id=v.learner_id
     JOIN speaking_verified_accounts a ON a.id=v.account_id
-    WHERE c.learner_id=? AND c.revision=? AND c.project_id=? AND c.notice_hash=? AND c.action='grant'
+    WHERE c.learner_id=? AND c.revision=? AND c.project_id=? AND c.notice_hash IN (${hashes.map(()=>'?').join(',')}) AND c.action='grant'
       AND v.verified_at IS NOT NULL AND c.revision=(SELECT max(x.revision) FROM speaking_profile_consents x WHERE x.learner_id=c.learner_id))`,
-    params:[learner,revision,project,await profileNoticeHash()]};
+    params:[learner,revision,project,...hashes]};
 }
 
 export async function profileConsentRevision(db:Db,learner:string) {

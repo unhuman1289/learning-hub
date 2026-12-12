@@ -8,11 +8,12 @@ import { journeyCallDeferred } from '../lesson-v2/journey.ts';
 import { readSpeakingAssignment } from '../lesson-v2/language-assignments.ts';
 import { localeForSpeaking, OWNER_SETUP_CODE, practiceTopic, speakingBlockMessage, speakingConsentVersion, type SpeakingBlock, type SpeakingDay, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
+import { FULL_AUDIO_GRANT } from './audio-packet.ts';
 import { speakingDeadlineMs } from './control.ts';
 import { OWNER_STEP_UP_CODE, ownerEligible, ownerPilot, ownerPermitHash, ownerPermitActive, ownerPermitSourceSql } from './owner.ts';
 import { consentGuard, ownerConsentCurrent } from './owner-consent.ts';
 import { ownerDeviceUntil, ownerEnrollment } from './owner-device.ts';
-import { currentProfileGrant, profileGrantGuard, profileCandidate, profileIdentity, profileSpeakingConfig, profileActorGuard, profileProofGuard, legacyPersonalProof, profileStartScope,
+import { currentProfileGrant, fullSpeakingAudioEnabled, profileGrantGuard, profileCandidate, profileIdentity, profileSpeakingConfig, profileActorGuard, profileProofGuard, legacyPersonalProof, profileStartScope,
   type ProfileBindings, type ProfileIdentity } from './profile-access.ts';
 
 export type SpeakingBindings = ProfileBindings & {
@@ -58,7 +59,7 @@ export async function ownerCallState(db:EvidenceDb,env:SpeakingBindings,learner:
   const identity=await profileIdentity(db,env,learner,request);
   if (!identity && !access && !await profileCandidate(db,env,learner,request)) return null;
   const ready=!!identity && identity.verifiedAt!==null && !!access?.revision;
-  return {steppedUp:ready,signedIn:ready,ready,audioFeedback:ready && config.audio,
+  return {steppedUp:ready,signedIn:ready,ready,audioFeedback:false,fullAudioFeedback:ready && fullSpeakingAudioEnabled(env,learner),
     ...(identity && access?.revision && ready && {startScope:await profileStartScope(env,learner,identity,subject,access.revision)})};
 }
 
@@ -83,13 +84,13 @@ export async function callScopeAllowed(db:EvidenceDb,env:SpeakingBindings,call:S
 }
 
 export async function profileCallGuard(call:StoredCall,now:number,audio:boolean,uploadWindow?:number) {
-  const grant=await profileGrantGuard(call.learner_id,call.owner_project_id!,call.profile_revision!);
+  const grant=await profileGrantGuard(call.learner_id,call.owner_project_id!,call.profile_revision!,!audio && call.profile_audio!==FULL_AUDIO_GRANT);
   const proof=call.profile_proof && call.owner_permit_hash
     ? profileProofGuard(call.learner_id,{kind:call.profile_proof,session:call.owner_permit_hash},now)
     : {sql:'0',params:[]};
   return {sql:`(${grant.sql} AND ${proof.sql} AND EXISTS(SELECT 1 FROM speaking_calls c WHERE c.id=? AND c.learner_id=? AND c.profile_revision=?
     AND c.profile_session_revoked_at IS NULL AND c.profile_session_until>? AND c.abandoned_at IS NULL
-    ${audio ? "AND c.profile_audio=1 AND c.status='closed'" : ''}
+    ${audio ? `AND c.profile_audio=${FULL_AUDIO_GRANT} AND c.status='closed'` : ''}
     ${uploadWindow===undefined ? '' : 'AND c.deadline_at+?>=?'})
     AND EXISTS(${eligibleNotebookSql()}))`,
     params:[...grant.params,...proof.params,call.id,call.learner_id,call.profile_revision,now,...(uploadWindow===undefined ? [] : [uploadWindow,now]),call.subject_id,call.learner_id]};
@@ -260,7 +261,7 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
       AND (SELECT count(*) FROM speaking_calls WHERE learning_day=? AND learner_id=?)<?
     RETURNING *`)
     .bind(id,learner,input.subjectId,input.assignmentId,input.requestId,requestHash,JSON.stringify(scenario),input.consentVersion,
-      day,now,now+speakingDeadlineMs,permit,config.project,keyHash,revision,revision ? identity!.until : null,revision && config.audio ? 1 : null,revision ? identity!.kind : null,input.subjectId,learner,notebook.targetLanguage,
+      day,now,now+speakingDeadlineMs,permit,config.project,keyHash,revision,revision ? identity!.until : null,revision && fullSpeakingAudioEnabled(env,learner) ? FULL_AUDIO_GRANT : null,revision ? identity!.kind : null,input.subjectId,learner,notebook.targetLanguage,
       input.assignmentId,input.assignmentId,learner,input.subjectId,day,JSON.stringify(scenario),
       ...authorization.params,...consent.params,day,quota.total,day,learner,quota.owner).first<StoredCall>();
   if (row) return {call:row,created:true};

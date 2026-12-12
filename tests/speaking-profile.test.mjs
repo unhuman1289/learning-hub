@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { profileNoticeHash } from '../lib/speaking/profile-notice.ts';
+import { profileNoticeHash, shortAudioNoticeHash } from '../lib/speaking/profile-notice.ts';
 import { saveSpeakingResult } from '../lib/speaking/results.ts';
+import { audioPacket } from '../lib/speaking/audio-packet.ts';
 import { wavBytes } from '../lib/speaking/audio-clip.ts';
 import { callScopeAllowed, readCall } from '../lib/speaking/store.ts';
 import { runtime, setup, enable, learner, linked, german, chinese, french, email, germanAssignment, chineseAssignment, providerResponse, note, overlap } from './speaking-profile-fixture.mjs';
@@ -69,6 +70,56 @@ test('migration preserves verified legacy link without OTP or upgraded consent',
   assert.equal((await a.state()).verified,false);
   assert.equal(db.sqlite.prepare('SELECT enrolled_at FROM speaking_owner_enrollments').get().enrolled_at,null);
   assert.equal((await a.act(state,'consent',{hash:await profileNoticeHash()})).status,409);
+});
+
+test('the 15-second grant cannot start or upload full audio; one new consent reuses the verified profile',async t=>{
+  const {db,browser,mail,requests}=await setup(t,{legacy:true});
+  const a=await browser();
+  await enable(a,await a.state());
+  const started=await a.start();
+  assert.equal(started.status,200);
+  const {id}=await started.json();
+  const original=await readCall(db,linked,id);
+  const hash=await shortAudioNoticeHash();
+  assert.notEqual(hash,await profileNoticeHash());
+  db.sqlite.prepare('UPDATE speaking_profile_consents SET notice_hash=? WHERE learner_id=? AND revision=?')
+    .run(hash,linked,original.profile_revision);
+  db.sqlite.prepare('UPDATE speaking_calls SET profile_audio=1 WHERE id=?').run(id);
+  const old=await readCall(db,linked,id);
+  assert.equal(await callScopeAllowed(db,runtime.env,old,old.owner_permit_hash,Date.now()),true,
+    'an existing old Live call can finish');
+  const stop=await a.end(id);
+  assert.equal(stop.status,200);
+  assert.equal((await stop.json()).fullAudioUploadAllowed,false);
+  db.sqlite.prepare("UPDATE speaking_calls SET status='closed' WHERE id=?").run(id);
+  const large=audioPacket(crypto.randomUUID(),{callMs:300000,segments:[[0,1000,null]]},wavBytes(new Int16Array(32*16000).fill(4000)));
+  const state=await a.state();
+  assert.equal(state.verified,true);
+  assert.equal(state.granted,false);
+  assert.equal((await a.act(state,'consent',{hash})).status,409);
+  assert.notEqual((await a.start()).status,200);
+  assert.equal((await a.clip(id,large)).status,404);
+  await enable(a,await a.state());
+  assert.equal((await a.clip(id,large)).status,404,'a fresh agreement cannot upgrade an old call');
+  const next=await a.start();
+  assert.equal(next.status,200);
+  assert.equal((await readCall(db,linked,(await next.json()).id)).profile_audio,2);
+  assert.equal(mail.length,0);
+  assert.equal(requests.length,0);
+});
+
+test('a different individually verified profile can use Live without receiving the full-audio grant',async t=>{
+  const {db,browser,caseLearner,mail}=await setup(t);
+  runtime.env.SPEAKING_OWNER_PROFILE_ID=linked;
+  const a=await browser();
+  const state=await a.state();
+  assert.equal((await a.act(state,'send')).status,200);
+  const code=/Mã mở bài Nói: (\d{6})/.exec(mail[0].text)[1];
+  assert.equal((await a.act(state,'verify',{code})).status,200);
+  await enable(a,await a.state());
+  const response=await a.start();
+  assert.equal(response.status,200);
+  assert.equal((await readCall(db,caseLearner,(await response.json()).id)).profile_audio,null);
 });
 
 test('same-session closed clip is claimed once, never saved, and a late result cannot survive withdrawal',{timeout:5000},async t=>{
@@ -191,7 +242,7 @@ test('a remembered passphrase browser upgrades its old verified entitlement with
   const {id}=await started.json();
   const call=await readCall(db,linked,id);
   assert.ok(call.profile_revision);
-  assert.equal(call.profile_audio,1);
+  assert.equal(call.profile_audio,2);
   assert.equal(call.profile_proof,'device');
   db.sqlite.prepare("UPDATE speaking_calls SET status='closed' WHERE id=?").run(id);
   notebook(chinese,'zh-CN');
@@ -230,12 +281,12 @@ test('close and status from a revoked call do not tell the client to upload the 
   assert.equal(active.status,200,await active.clone().text());
   const {id}=await active.json();
   db.sqlite.prepare("UPDATE speaking_calls SET status='closed' WHERE id=?").run(id);
-  assert.equal((await (await a.end(id)).json()).audioUploadAllowed,true);
-  assert.equal((await (await b.end(id)).json()).audioUploadAllowed,false);
+  assert.equal((await (await a.end(id)).json()).fullAudioUploadAllowed,true);
+  assert.equal((await (await b.end(id)).json()).fullAudioUploadAllowed,false);
   const stopped=await b.act(await b.state(),'withdraw');
   assert.equal(stopped.status,200,await stopped.text());
-  assert.equal((await (await a.end(id)).json()).audioUploadAllowed,false);
-  assert.equal((await (await a.status(id)).json()).audioUploadAllowed ?? false,false);
+  assert.equal((await (await a.end(id)).json()).fullAudioUploadAllowed,false);
+  assert.equal((await (await a.status(id)).json()).fullAudioUploadAllowed ?? false,false);
 });
 
 
@@ -276,7 +327,7 @@ test('refreshing an Access assertion keeps the selection proof, but an expired a
   const {id}=await started.json();
   db.sqlite.prepare("UPDATE speaking_calls SET status='closed' WHERE id=?").run(id);
   await a.refreshAccess();
-  assert.equal((await (await a.status(id)).json()).audioUploadAllowed,true);
+  assert.equal((await (await a.status(id)).json()).fullAudioUploadAllowed,true);
   await a.refreshAccess(Math.floor(Date.now()/1000)-10);
   const clip={requestId:crypto.randomUUID(),audio:Buffer.from(wavBytes(new Int16Array(32_000).fill(4000))).toString('base64'),
     segments:[{atMs:0,afterPartnerMs:600}]};
@@ -293,8 +344,8 @@ for (const stage of ['before claim','after claim']) test(
     assert.equal(started.status,200);
     const {id}=await started.json();
     db.sqlite.prepare("UPDATE speaking_calls SET status='closed' WHERE id=?").run(id);
-    const clip={requestId:crypto.randomUUID(),audio:Buffer.from(wavBytes(new Int16Array(32_000).fill(4000))).toString('base64'),
-      segments:[{atMs:0,afterPartnerMs:600}]};
+    const clip=audioPacket(crypto.randomUUID(),{callMs:300000,segments:[[0,600,null],[120000,170000,5000]]},
+      wavBytes(new Int16Array(240*16000).fill(4000)));
     let reached,resume;
     const waiting=new Promise(resolve=>{reached=resolve;});
     const paused=new Promise(resolve=>{resume=resolve;});
