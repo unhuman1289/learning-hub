@@ -11,6 +11,7 @@ const abstained:Record<string,string>={
   insufficient_quality:"Đoạn ghi chưa đủ rõ (ồn, nhỏ hoặc quá ngắn), nên chưa nhận xét.",
   overlap:"Đoạn ghi có nhiều giọng chồng nhau, nên chưa nhận xét.",
   other_language:"Đoạn ghi chủ yếu không phải ngôn ngữ của bài, nên chưa nhận xét.",
+  unclear_speaker:"Không chắc phần nào là giọng bạn (có thể lẫn tiếng Bột), nên chưa nhận xét.",
 };
 
 /**
@@ -28,10 +29,11 @@ export function SpeakingAudioFeedback({clipMs,state,onSend,onDiscard}:{
     <h3 id="speaking-audio-feedback-heading">Nhận xét phát âm (thử nghiệm)</h3>
     {state ? <FeedbackResult state={state} />
       : confirming ? <div className="grid gap-2">
-        <p>Gửi đoạn ghi khoảng {seconds} giây giọng của bạn (chỉ lúc Bột im lặng) tới OpenAI, riêng và sau cuộc gọi, để nhận xét âm, trọng âm, ngữ điệu và nhịp nói.</p>
+        <p>Gửi đoạn ghi khoảng {seconds} giây từ mic của bạn (chỉ lúc Bột im lặng) cùng thời điểm của từng câu tới OpenAI, riêng và sau cuộc gọi, để nhận xét âm, trọng âm, ngữ điệu và nhịp nói.</p>
         <ul className="lh-speaking-notice">
           <li>OpenAI giữ nhật ký giám sát lạm dụng tối đa 30 ngày theo mặc định (không phải chế độ không lưu dữ liệu).</li>
           <li>Đoạn ghi không được lưu lại; chỉ nhận xét ngắn nhận được mới được lưu.</li>
+          <li>Đoạn ghi vẫn có thể lẫn tiếng vọng của Bột hoặc tiếng người khác trong phòng. Nếu máy không chắc phần nào là giọng bạn, sẽ không có nhận xét.</li>
           <li>Nhận xét thử nghiệm, không phải điểm thi; kết quả bài ở trên không đổi. Mỗi cuộc gọi gửi một lần.</li>
         </ul>
         <div className="flex flex-wrap items-center gap-2">
@@ -61,6 +63,7 @@ function FeedbackResult({state}:{state:AudioFeedbackState}) {
     {!!feedback.notes.length && <ul>{feedback.notes.map((note,index)=><li key={index}>
       <b>{areas[note.area] ?? "Ghi chú"}: </b>{note.heard} <span>Thử: {note.tip}</span>
     </li>)}</ul>}
+    {feedback.partnerEcho && <p className="lh-speaking-source">Đoạn ghi có lẫn tiếng giống Bột; nhận xét chỉ dựa trên phần máy cho là giọng bạn.</p>}
     <p className="lh-speaking-source">Nhận xét thử nghiệm từ một đoạn ngắn do máy nghe; không phải điểm thi và không đổi kết quả bài.</p>
   </div>;
 }

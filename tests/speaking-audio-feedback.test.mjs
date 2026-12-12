@@ -88,7 +88,9 @@ async function browser(db,profile,{permit=true}={}) {
   return {
     cookie,
     permitHash:()=>ownerPermitHash(db,cookie(),secret,pilot,profile),
-    feedback:(id,body,headers)=>send(feedbackRoute,'POST','/api/speaking/calls/'+id+'/audio-feedback',body,headers),
+    // The page always sends the phrase timing; tests that are not about it get one phrase begun 1.5 s after Bột.
+    feedback:(id,body,headers)=>send(feedbackRoute,'POST','/api/speaking/calls/'+id+'/audio-feedback',
+      body && !('segments' in body) ? {...body,segments:[{atMs:0,afterPartnerMs:1500}]} : body,headers),
     read:id=>send(feedbackRoute,'GET','/api/speaking/calls/'+id+'/audio-feedback'),
     owner:body=>send(ownerRoute,body ? 'POST' : 'GET','/api/speaking/owner',body),
   };
@@ -129,7 +131,7 @@ function openai(t,respond) {
   return seen;
 }
 const answer=(value,extra={})=>Response.json({status:'completed',usage:{input_tokens:900,output_tokens:120},
-  output:[{type:'reasoning'},{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}],...extra});
+  output:[{type:'reasoning'},{type:'message',content:[{type:'output_text',text:JSON.stringify({speaker:'learner',...value})}]}],...extra});
 function quietLogs(t) {
   const lines=[];
   for (const level of ['log','warn','error','info','debug']) t.mock.method(console,level,(...args)=>lines.push(args.map(String).join(' ')));
@@ -139,9 +141,10 @@ const rows=db=>db.sqlite.prepare('SELECT * FROM speaking_audio_feedback').all();
 
 test('the audio notice is its own consent: different text, version and hash from Speaking, and it states every disclosure',async()=>{
   assert.notEqual(await audioFeedbackHash(),await ownerConsentHash());
-  assert.equal(AUDIO_FEEDBACK_VERSION,'speaking-audio-feedback-v1');
+  assert.equal(AUDIO_FEEDBACK_VERSION,'speaking-audio-feedback-v2');
   const text=AUDIO_FEEDBACK_NOTICE.join(' ');
   for (const phrase of ['tối đa 15 giây','chỉ lấy lúc Bột im lặng','gửi riêng tới OpenAI, sau cuộc gọi','30 ngày','không phải chế độ không lưu dữ liệu',
+    'không bảo đảm tách hết tiếng vọng của Bột','nơi yên tĩnh, riêng tư','thời điểm bắt đầu của từng câu (chỉ là con số)',
     'không lưu đoạn ghi âm','không phải điểm thi','Mỗi cuộc gọi gửi tối đa một lần','sau 10 phút'])
     assert.ok(text.includes(phrase),phrase);
   // The Speaking notice keeps saying no extra audio is sent; that is exactly why it is not reused here.
@@ -169,21 +172,29 @@ test('the clip keeps only unskipped speech, never a skipped (Bột) block, stops
   assert.ok(provisional-kept>80 && provisional-kept<90,'only the older of the two is final');
   recorder.push(block(0.9),rate,true);
   assert.equal(recorder.durationMs,provisional);
-  recorder.push(block(0.2),rate,false);
-  assert.equal(recorder.durationMs,provisional,'the newest block is provisional again');
-  for (let i=0;i<400;i++) recorder.push(block(0.2),rate,false);
+  // After Bột, sound that runs on without a quiet block (a delayed echo) never starts a phrase.
+  for (let i=0;i<30;i++) recorder.push(block(0.2),rate,false,300+i*85);
+  assert.equal(recorder.durationMs,provisional,'continuous with Bột: not kept');
+  recorder.push(block(0),rate,false,2900);
+  recorder.push(block(0.2),rate,false,3000);
+  recorder.push(block(0.2),rate,false,3085);
+  assert.ok(recorder.durationMs>provisional,'after the mic went quiet, the next phrase is kept');
+  for (let i=0;i<400;i++) recorder.push(block(0.2),rate,false,3200);
   const full=recorder.durationMs;
   assert.ok(full>14900 && full<=15000,String(full));
-  const wav=recorder.takeWavBase64();
-  assert.equal(checkClip(wav).ms,full);
-  assert.ok(checkClip(wav).voicedMs>=14000);
-  assert.equal(recorder.takeWavBase64(),null,'taken once, then gone');
+  const taken=recorder.take();
+  assert.equal(checkClip(taken.audio).ms,full);
+  assert.ok(checkClip(taken.audio).voicedMs>=14000);
+  // Phrases: two pushed without timing, then the one begun 3 s after Bột (the echo-like run started none).
+  assert.deepEqual(taken.segments.map(segment=>segment.afterPartnerMs),[null,null,3000]);
+  assert.equal(taken.segments[0].atMs,0);
+  assert.equal(recorder.take(),null,'taken once, then gone');
   assert.equal(recorder.durationMs,0);
   const dropped=new ClipRecorder();
   for (let i=0;i<100;i++) dropped.push(block(0.2),rate,false);
   dropped.clear();
   assert.equal(dropped.usable,false);
-  assert.equal(dropped.takeWavBase64(),null);
+  assert.equal(dropped.take(),null);
 });
 
 test('the server accepts only the exact short mono 16 kHz PCM16 WAV the page writes',()=>{
@@ -202,7 +213,7 @@ test('the server accepts only the exact short mono 16 kHz PCM16 WAV the page wri
 });
 
 test('the provider answer is read strictly: abstentions carry no notes, anything malformed is a failure',()=>{
-  const read=value=>readProviderAnswer({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}]});
+  const read=(value,speaker='learner')=>readProviderAnswer({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({speaker,...value})}]}]});
   const ok=read({status:'ok',summary:'Rõ ràng.',notes:[{area:'sounds',heard:'„schön“ nghe như „schon“.',tip:'Kéo môi tròn khi nói ö.'}]});
   assert.equal(ok.kind,'ok');
   assert.deepEqual(read({status:'overlap',summary:'x',notes:[{area:'sounds',heard:'a',tip:'b'}]}),{kind:'abstain',reason:'overlap',usage:{input:undefined,output:undefined}});
@@ -210,6 +221,15 @@ test('the provider answer is read strictly: abstentions carry no notes, anything
   assert.equal(read({status:'ok',summary:'x',notes:[],score:7}).kind,'failed','no extra fields such as a score');
   assert.equal(read({status:'ok',summary:'x'.repeat(401),notes:[]}).kind,'failed');
   assert.equal(readProviderAnswer({status:'incomplete',output:[]}).kind,'failed');
+  // Who spoke: feedback is kept only when the model says it heard the learner, whatever else it wrote.
+  const good={status:'ok',summary:'Rõ.',notes:[{area:'rhythm',heard:'„am Wochenende“ ngắt hơi giữa cụm.',tip:'Nói liền cả cụm.'}]};
+  assert.deepEqual(read(good,'partner_only'),{kind:'abstain',reason:'no_learner_speech',usage:{input:undefined,output:undefined}});
+  assert.deepEqual(read(good,'unclear'),{kind:'abstain',reason:'unclear_speaker',usage:{input:undefined,output:undefined}});
+  assert.equal(read(good,'learner_and_partner_echo').partnerEcho,true);
+  assert.equal(read(good).partnerEcho,false);
+  assert.equal(read({status:'unclear_speaker',summary:'',notes:[]}).reason,'unclear_speaker');
+  assert.equal(readProviderAnswer({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(good)}]}]}).kind,
+    'failed','an answer without "speaker" is not a result');
   assert.equal(readProviderAnswer(null).kind,'failed');
 });
 
@@ -285,6 +305,11 @@ test('the route admits only the owner\'s own closed call with both consents and 
   assert.equal((await me.feedback(insertCall(db),body)).status,503,'a rotated key or other project is never used');
   assert.equal((await me.feedback(id,{...body,audio:clip(1)})).status,400);
   assert.equal((await me.feedback(id,{...body,extra:true})).status,400);
+  // The phrase timing must describe this clip: starts at 0, increasing, inside it, at most 32 phrases, numbers only.
+  for (const segments of [[],[{atMs:100,afterPartnerMs:null}],[{atMs:0,afterPartnerMs:null},{atMs:0,afterPartnerMs:5}],
+    [{atMs:0,afterPartnerMs:null},{atMs:3000,afterPartnerMs:5}],[{atMs:0,afterPartnerMs:-1}],[{atMs:0,afterPartnerMs:'0.5 s'}],
+    [{atMs:0,afterPartnerMs:null,text:'Bột said'}],Array.from({length:33},(_,i)=>({atMs:i*80,afterPartnerMs:null}))])
+    assert.equal((await me.feedback(id,{...body,segments})).status,400,JSON.stringify(segments).slice(0,80));
   assert.equal(seen.length,0);
   assert.equal(rows(db).length,0,'refusals use nothing');
 });
@@ -318,6 +343,11 @@ test('one confirmed request per call: native audio to the documented model, deri
   assert.equal(sent.text.format.strict,true);
   assert.match(sent.input[0].content[0].text,/German \(de-DE\)/);
   assert.match(sent.input[0].content[0].text,/Do not give a score/);
+  assert.match(sent.input[0].content[0].text,/never from the words/);
+  assert.match(sent.input[0].content[0].text,/When in doubt, abstain/);
+  assert.equal(sent.text.format.schema.required.includes('speaker'),true);
+  assert.equal(sent.input[1].content.length,2,'one audio part and one text part: no other audio');
+  assert.match(sent.input[1].content[1].text,/Phrase 1 starts at 0\.0 s in this audio and began 1\.5 s after the partner last stopped speaking\./);
   // Kept: derived text and counts only.
   const [row]=rows(db);
   assert.equal(row.status,'done');
@@ -379,4 +409,27 @@ test('feedback that arrives after consent was withdrawn is not kept, and an unfi
   db.sqlite.prepare("INSERT INTO speaking_audio_feedback(call_id,learner_id,request_id,status,clip_ms,created_at) VALUES(?,?,?,'pending',3000,?)")
     .run(stale,owner,crypto.randomUUID(),Date.now()-STALE_CLAIM_MS-1);
   assert.deepEqual((await (await me.read(stale)).json()).feedback,{status:'failed',clipMs:3000});
+});
+
+test('phrase timing reaches the model as numbers; "partner only" and "unclear" are kept as abstentions, an echo is flagged',async t=>{
+  const db=await setup(t);
+  quietLogs(t);
+  const speakers=['partner_only','unclear','learner_and_partner_echo'];
+  const note={area:'melody',heard:'„Wie bitte?“ lên giọng ở cuối.',tip:'Giữ lên giọng ở câu hỏi có/không.'};
+  const seen=openai(t,()=>answer({speaker:speakers[seen.length-1],status:'ok',summary:'Dễ hiểu.',notes:[note]}));
+  const me=await browser(db,owner);
+  await grantAudio(db,me);
+  const segments=[{atMs:0,afterPartnerMs:null},{atMs:1400,afterPartnerMs:620}];
+  const results=[];
+  for (let i=0;i<3;i++) {
+    const id=await keyCall(db,insertCall(db));
+    results.push((await (await me.feedback(id,{requestId:crypto.randomUUID(),audio:clip(3),segments})).json()).feedback);
+  }
+  assert.equal(seen[0].body.input[1].content[1].text.split('\n').slice(0,3).join('\n'),['Phrase timing measured in the learner\'s page (not audio):',
+    'Phrase 1 starts at 0.0 s in this audio and began before the partner had spoken in this call.',
+    'Phrase 2 starts at 1.4 s in this audio and began 0.6 s after the partner last stopped speaking.'].join('\n'));
+  assert.deepEqual(results[0],{status:'abstained',reason:'no_learner_speech',clipMs:3000});
+  assert.deepEqual(results[1],{status:'abstained',reason:'unclear_speaker',clipMs:3000});
+  assert.deepEqual(results[2],{status:'done',summary:'Dễ hiểu.',notes:[note],partnerEcho:true,clipMs:3000});
+  assert.equal(rows(db).filter(row=>row.status==='abstained').every(row=>!JSON.parse(row.outcome).notes),true,'no notes kept with an abstention');
 });

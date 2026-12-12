@@ -22,14 +22,25 @@ export function tonality(samples,from,length,hz) {
   return energy>0 ? power(samples,from,length,hz)/(energy*length/2) : 0;
 }
 
-/** Counts the 20 ms frames of a 16 kHz clip that carry Bột (1 kHz) and those that carry only the learner (200 Hz). */
+/**
+ * Counts the 20 ms frames of a 16 kHz clip that carry the 1 kHz tone and those that carry only the learner (200 Hz).
+ * The 1 kHz frames are split by level: `botLoud` at Bột's 0.3 (or louder), `botQuiet` at the learner's 0.2 when the
+ * e2e learner says Bột's very same "words"; a frame only partly filled reads as quieter, never as louder.
+ */
 export function classifyFrames(samples) {
-  let bot=0,learner=0;
+  let bot=0,botLoud=0,botQuiet=0,learner=0;
   const firstBot=[];
   for (let at=0;at+320<=samples.length;at+=320) {
     const high=tonality(samples,at,320,1000), low=tonality(samples,at,320,200);
-    if (high>0.25 && high>low) {bot++;if (firstBot.length<3) firstBot.push(at);}
+    if (high>0.25 && high>low) {
+      bot++;
+      let energy=0;
+      for (let i=at;i<at+320;i++) energy+=samples[i]*samples[i];
+      // RMS of a full-scale sine is amplitude/√2: 0.3 → ~6950, 0.2 → ~4630 in PCM16.
+      if (Math.sqrt(energy/320)>5800) {botLoud++;if (firstBot.length<3) firstBot.push(at);}
+      else botQuiet++;
+    }
     else if (low>0.25 && low>high*10) learner++;
   }
-  return {bot,learner,firstBot};
+  return {bot,botLoud,botQuiet,learner,firstBot};
 }

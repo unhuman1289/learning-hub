@@ -11,7 +11,7 @@ import { drainLocalSpeakingRequest } from '../../../../../../lib/speaking/http';
 import { ownerEligible, ownerPilot } from '../../../../../../lib/speaking/owner';
 import { callReadAllowed, readCall, scopedCallCredential, speakingQuota } from '../../../../../../lib/speaking/store';
 import { audioConsentCurrent, audioFeedbackOn, callAudioFeedback, checkClip, claimAudioFeedback, FEEDBACK_WINDOW_MS, finishAudioFeedback,
-  MAX_CLIP_BASE64, MAX_FEEDBACK_BODY, MIN_VOICED_MS, readAudioFeedback } from '../../../../../../lib/speaking/audio-feedback';
+  MAX_CLIP_BASE64, MAX_CLIP_SEGMENTS, MAX_FEEDBACK_BODY, MIN_VOICED_MS, readAudioFeedback, segmentsFit } from '../../../../../../lib/speaking/audio-feedback';
 
 export const dynamic='force-dynamic';
 type Context={params:Promise<{id:string}>};
@@ -19,7 +19,8 @@ const notFound=()=>new ApiError(404,'Không tìm thấy.');
 const consentCode='audio_feedback_consent';
 const isLocal=(request:Request)=>env.APP_ENV==='local' && env.ENVIRONMENT==='local'
   && ['localhost','127.0.0.1'].includes(new URL(request.url).hostname);
-const body=z.strictObject({requestId:z.uuid(),audio:z.string().min(1).max(MAX_CLIP_BASE64)});
+const body=z.strictObject({requestId:z.uuid(),audio:z.string().min(1).max(MAX_CLIP_BASE64),
+  segments:z.array(z.strictObject({atMs:z.int().min(0),afterPartnerMs:z.int().min(0).max(3_600_000).nullable()})).min(1).max(MAX_CLIP_SEGMENTS)});
 
 /**
  * Everything except the clip: the pilot profile with the kill switch naming it, its own closed owner call within the
@@ -75,7 +76,7 @@ export async function POST(request:Request,context:Context) {
     let parsed;
     try { parsed=body.safeParse(JSON.parse(text)); } catch { parsed=null; }
     const clip=parsed?.success ? checkClip(parsed.data.audio) : null;
-    if (!parsed?.success || !clip) throw new ApiError(400,'Đoạn ghi chưa hợp lệ.');
+    if (!parsed?.success || !clip || !segmentsFit(parsed.data.segments,clip.ms)) throw new ApiError(400,'Đoạn ghi chưa hợp lệ.');
     // Mostly silence: no provider request and no feedback, but the call's one request is used.
     if (clip.voicedMs<MIN_VOICED_MS) {
       if (await claimAudioFeedback(db,pilot,call.id,parsed.data.requestId,clip.ms,now))
@@ -87,7 +88,7 @@ export async function POST(request:Request,context:Context) {
       if (raced) return Response.json({feedback:raced},{headers:privateHeaders});
       throw new ApiError(403,'Nhận xét phát âm đang tắt trong Cài đặt Bài Nói.',consentCode);
     }
-    const result=await callAudioFeedback(apiKey,scenario.data.locale,parsed.data.audio);
+    const result=await callAudioFeedback(apiKey,scenario.data.locale,parsed.data.audio,parsed.data.segments);
     await finishAudioFeedback(db,pilot,call.id,result);
     // Counts and outcome only: never the clip, a body, the feedback text or the key.
     console.info(JSON.stringify({component:'speaking-audio-feedback',outcome:result.kind,http:result.status,clipMs:clip.ms,

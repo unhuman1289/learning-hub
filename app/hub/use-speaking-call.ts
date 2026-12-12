@@ -232,7 +232,8 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
 
   /**
    * Only with the separate audio consent current at Start. Feeds the in-memory clip from the same microphone source;
-   * a block is skipped unless the watch loop confirmed within 250 ms that Bột is silent and the mic is live.
+   * a block is skipped unless the watch loop confirmed within 250 ms that Bột is silent and the mic is live. Each block
+   * also carries how long ago Bột was last audible, recorded with every kept phrase as evidence for the feedback.
    */
   function tapClip(context:AudioContext,source:MediaStreamAudioSourceNode) {
     if (!clip.current || typeof context.createScriptProcessor!=="function") return;
@@ -241,9 +242,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       const sink=context.createGain();
       sink.gain.value=0;
       node.onaudioprocess=event=>{
-        const gate=clipGate.current;
+        const gate=clipGate.current, now=performance.now();
         clip.current?.push(event.inputBuffer.getChannelData(0),context.sampleRate,
-          gate.skip || performance.now()-gate.at>250 || document.hidden);
+          gate.skip || now-gate.at>250 || document.hidden,
+          Number.isFinite(botHeardAt.current) ? now-botHeardAt.current : null);
       };
       source.connect(node);
       node.connect(sink);
@@ -393,6 +395,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       if (!reconnect && brief.owner?.audioFeedback) {
         clip.current?.clear();
         clip.current=new ClipRecorder();
+        botHeardAt.current=-Infinity;
       }
     } catch (cause) {
       if (operation.current!==turn) return;
@@ -712,13 +715,13 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     const ready=clipReady;
     const recorder=clip.current;
     if (!ready || !recorder || audioFeedback?.state==="sending" || active.current?.id!==ready.callId) return;
-    const data=recorder.takeWavBase64();
+    const data=recorder.take();
     dropClip();
     if (!data) {setAudioFeedback({state:"error",message:"Đoạn ghi không còn đủ rõ để gửi."});return;}
     setAudioFeedback({state:"sending"});
     try {
       const saved=await apiJson<{feedback:AudioFeedback}>(callUrl+"/"+ready.callId+"/audio-feedback",{method:"POST",
-        json:{requestId:crypto.randomUUID(),audio:data}});
+        json:{requestId:crypto.randomUUID(),audio:data.audio,segments:data.segments}});
       if (active.current?.id===ready.callId) setAudioFeedback({state:"done",feedback:saved.feedback});
     } catch (cause) {
       if (active.current?.id===ready.callId) setAudioFeedback({state:"error",message:(cause as Error).message});

@@ -44,7 +44,7 @@ function record({gate}) {
       : speaking ? 0.2*Math.sin(2*Math.PI*200*phase/48000) : 0;
     clip.push(block,48000,gate && bot);
   }
-  const wav=Buffer.from(clip.takeWavBase64(),'base64');
+  const wav=Buffer.from(clip.take().audio,'base64');
   return classifyFrames(new Int16Array(wav.buffer.slice(wav.byteOffset+44,wav.byteOffset+wav.length)));
 }
 
@@ -53,4 +53,39 @@ test('negative control: the same check finds Bột in a clip recorded without th
   assert.equal(gated.bot,0,'gated '+gated.firstBot.join(','));
   assert.ok(gated.learner>200,'learner frames '+gated.learner);
   assert.ok(open.bot>100,'ungated Bột frames '+open.bot);
+});
+
+/**
+ * The echo boundary through the real ClipRecorder, 48 kHz blocks of ~85 ms. Bột (1 kHz) is audible to the page for
+ * blocks [10,40); its delayed echo keeps reaching the mic for `echo` more blocks with no gap; then `pause` quiet blocks;
+ * then the learner says the very same "words" (the same 1 kHz tone) for 40 blocks.
+ */
+function boundary({echo,pause,learnerBlocks=40}) {
+  const clip=new ClipRecorder();
+  let phase=0;
+  for (let index=0;index<40+echo+pause+learnerBlocks;index++) {
+    const audible=index>=10 && index<40;
+    const delayed=index>=40 && index<40+echo;
+    const learner=index>=40+echo+pause;
+    const block=new Float32Array(4096);
+    for (let i=0;i<4096;i++,phase++) block[i]=audible || delayed || learner ? 0.3*Math.sin(2*Math.PI*1000*phase/48000) : 0;
+    clip.push(block,48000,audible,index>=10 ? Math.max(0,(index-39)*85) : null);
+  }
+  const taken=clip.take();
+  if (!taken) return null;
+  const wav=Buffer.from(taken.audio,'base64');
+  return {...classifyFrames(new Int16Array(wav.buffer.slice(wav.byteOffset+44,wav.byteOffset+wav.length))),segments:taken.segments};
+}
+
+test('a delayed echo that runs on from Bột is never kept, while the learner saying the same words after a pause is',()=>{
+  for (const echo of [3,5,8,12,24]) for (const pause of [1,2,6]) {
+    const result=boundary({echo,pause});
+    assert.ok(result,`echo=${echo} pause=${pause}: the learner's phrase is offered`);
+    // Every kept 1 kHz frame is the learner's: 40 blocks ≈ 3.4 s ≈ 170 frames, and nothing of the echo before it.
+    assert.ok(result.bot>=160 && result.bot<=172,`echo=${echo} pause=${pause}: ${result.bot} frames`);
+    assert.equal(result.segments.length,1,`echo=${echo} pause=${pause}: one phrase`);
+    assert.equal(result.segments[0].afterPartnerMs,(echo+pause+1)*85,'timing of the learner phrase after Bột');
+  }
+  // Echo only, learner silent: nothing to offer.
+  assert.equal(boundary({echo:24,pause:20,learnerBlocks:0}),null);
 });
