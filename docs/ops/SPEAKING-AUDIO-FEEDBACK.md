@@ -56,19 +56,39 @@ Chi phí cho mỗi lần gửi (đoạn 15 giây): khoảng 300 token âm thanh,
 
 ## Phát hành (cần owner duyệt; không tự deploy)
 
-1. Kiểm tra lại `git rev-parse HEAD` đúng commit ứng viên đã được review. Tạo tag từ checkout phát hành.
-2. Sao lưu D1 production theo quy trình phát hành.
-3. Áp migration `0064_speaking_audio_feedback.sql` một cách tường minh (`wrangler d1 migrations apply … --env production --remote`) **trước** khi deploy, rồi kiểm tra danh sách migration. Migration này chỉ thêm hai bảng mới và không sửa dữ liệu cũ.
-4. Deploy từ checkout đã tag. Khi công tắc chưa đặt, đường Bài Nói hiện tại không đổi: `ownerCallState` không đọc bảng mới, Cài đặt không hiện mục này, route trả 404.
-5. Bật: `wrangler secret put SPEAKING_AUDIO_FEEDBACK --env production` với giá trị **đúng bằng** `SPEAKING_OWNER_PROFILE_ID`. Không cần secret mới: route dùng binding `OPENAI_API_KEY` sẵn có trong runtime.
-6. Kiểm tra sau khi bật (không thay Vũ thử):
+Đang chạy production: `prod-20261212-1` = `43d69dc`, cũng là `origin/main` (kiểm tra ngày 12/12/2026). Ứng viên là các commit nằm ngay trên `43d69dc`, nên đưa vào `main` bằng fast-forward, không kéo theo thay đổi nào khác. `scripts/release.mjs` yêu cầu HEAD có đúng một tag `prod-YYYYMMDD-N` và nằm trong `origin/main`. Vì vậy cần đẩy lên `main` trước (do owner hoặc coordinator làm).
+
+**Kiểm tra trước, không in giá trị bí mật nào:**
+
+1. Trong checkout phát hành, `git rev-parse HEAD` phải đúng commit ứng viên đã review. Lệnh `git diff --name-only 43d69dc HEAD -- drizzle` chỉ được in ra `drizzle/0064_speaking_audio_feedback.sql`.
+2. `node scripts/release.mjs prepare production` (chạy test, typecheck, lint, build và `d1 migrations list --remote`, chỉ đọc). Danh sách migration **chưa áp** phải có đúng một dòng là `0064_speaking_audio_feedback.sql`. Nếu thấy thêm migration khác thì dừng: lệnh apply sẽ áp tất cả migration đang chờ.
+3. 0064 chỉ tạo hai bảng mới và một index. Không có `ALTER`, `DROP`, `UPDATE`, `DELETE` hay trigger nào. Mã cũ không đọc hai bảng này.
+
+**Các bước:**
+
+1. Sao lưu D1 production theo quy trình phát hành.
+2. Áp migration: `npx wrangler d1 migrations apply DB --config wrangler.jsonc --env production --remote`, sau đó `… migrations list` phải không còn migration nào chờ. Lệnh deploy không tự áp migration.
+3. Deploy từ checkout đã tag: `LEARNING_HUB_RELEASE=1 npm run deploy:production`. Khi chưa đặt công tắc, mọi thứ chạy như bản hiện tại:
+   - `ownerCallState` không đọc hai bảng mới;
+   - Cài đặt không hiện mục mới;
+   - route trả 404.
+4. Bật công tắc. Owner tự chạy trong terminal của mình: `npx wrangler secret put SPEAKING_AUDIO_FEEDBACK --env production`. Ở dấu nhắc ẩn, dán **cùng** ID hồ sơ đang dùng cho `SPEAKING_OWNER_PROFILE_ID`, lấy từ chỗ owner đang giữ giá trị đó. Không đưa giá trị vào tham số dòng lệnh, `echo`, log hay tin nhắn. Secret không đọc ngược ra được, nên không ai cần xem giá trị.
+   - Nếu dán sai: tính năng vẫn tắt, mọi route trả 404. Như vậy là an toàn khi lỗi.
+   - `wrangler secret put` tạo ngay một phiên bản Worker mới với mã đang chạy. Nếu lỡ đặt trước bước deploy thì mã cũ bỏ qua công tắc này.
+   - Không cần secret mới nào khác: route dùng binding `OPENAI_API_KEY` sẵn có trong runtime.
+5. Kiểm tra sau khi bật, không thay Vũ thử và không có lệnh gọi trả phí:
    - `/api/health` và AI Queue bình thường.
    - Hồ sơ khác không thấy gì mới.
-   - Hồ sơ Vũ thấy mục mới trong Cài đặt Bài Nói (đang tắt).
+   - Giá trị khớp mà không cần xem nó: hồ sơ Vũ (đang có permit, Bài Nói bật) thấy mục "Nhận xét phát âm (thử nghiệm)" trong Cài đặt Bài Nói, ở trạng thái tắt. Nói cách khác, `GET /api/speaking/owner` trả `audioFeedback` khác `null`. Nếu không thấy mục này nghĩa là giá trị chưa khớp: đặt lại theo bước 4.
    - Sau khi Vũ tự bật và tự gửi: đúng một dòng `speaking_audio_feedback` cho cuộc gọi đó, `status` thuộc `done|abstained|failed`, `outcome` không chứa âm thanh. Log có một dòng `speaking-audio-feedback` với `http` và số token. `speaking_history` của cuộc gọi đó không đổi.
    - Nếu `http` là 400 hoặc 404 từ nhà cung cấp: mô hình hoặc định dạng chưa được nhận với project này. Tắt công tắc và báo lại; không thử lại thay Vũ.
 
-**Hoàn tác:** xoá secret `SPEAKING_AUDIO_FEEDBACK`, hoặc đặt giá trị khác ID hồ sơ. Có hiệu lực từ request kế tiếp, không cần deploy. Hai bảng của 0064 có thể giữ nguyên. Muốn quay về mã trước đó thì deploy lại tag cũ; 0064 tương thích ngược vì mã cũ không đọc hai bảng này. Dừng khẩn cấp toàn bộ Bài Nói vẫn theo [SPEAKING-OWNER-PILOT.md](SPEAKING-OWNER-PILOT.md).
+**Hoàn tác:**
+
+1. Tắt tính năng: `npx wrangler secret delete SPEAKING_AUDIO_FEEDBACK --env production`. Có hiệu lực từ request kế tiếp, không cần deploy. Route trả 404, Cài đặt không hiện mục này, cuộc gọi mới không giữ đoạn ghi nào.
+2. Nếu cần quay về mã cũ: deploy lại `prod-20261212-1` từ checkout phát hành. Làm bước 1 trước.
+3. Giữ nguyên hai bảng của 0064, không cần migration ngược và không cần khôi phục D1. Mã cũ không đọc hai bảng này, còn trong đó chỉ có dòng đồng ý và nhận xét ngắn.
+4. Dừng khẩn cấp toàn bộ Bài Nói vẫn theo [SPEAKING-OWNER-PILOT.md](SPEAKING-OWNER-PILOT.md).
 
 ## Kiểm thử (chỉ dữ liệu và kết nối giả)
 
@@ -86,7 +106,26 @@ Unit test chạy qua route thật với D1 SQLite và fetch giả, kiểm tra:
 - nội dung request gửi nhà cung cấp;
 - không có âm thanh, key hay nội dung nhận xét trong D1 hay log.
 
-E2E chạy Worker local với phòng Live tổng hợp, mic và peer giả, request nhận xét được trả lời ngay trong trình duyệt. Kịch bản: bật trong Cài đặt → gọi → xác nhận → kiểm tra WAV (mono 16 kHz, 2–15 giây) **không có khung 1 kHz** của "Bột". Bỏ cổng chặn Bột trong hook thì có hơn 160 khung bị lọt và test fail. Test cũng kiểm tra trường hợp không xác nhận thì không gửi gì.
+E2E chạy Worker local với phòng Live tổng hợp, mic và peer giả, request nhận xét được trả lời ngay trong trình duyệt. Kịch bản: bật trong Cài đặt → gọi → xác nhận → kiểm tra WAV (mono 16 kHz, 2–15 giây) **không có khung 1 kHz** của "Bột". Một khung chỉ bị tính là Bột khi hơn một phần tư năng lượng của nó là âm 1 kHz đều (`tests/e2e/clip-frames.mjs`). Nhờ vậy vài mẫu tiếng người học bị cắt ở mép khối không bị tính nhầm là Bột. Bỏ cổng chặn Bột trong hook thì khoảng 160 khung bị lọt và test fail (đã thử ngày 12/12/2026 trên cả ba thiết bị: 158, 162 và 162 khung). `tests/speaking-clip-frames.test.mjs` kiểm tra phép đo này, kể cả đối chứng âm tính qua `ClipRecorder` thật. Test cũng kiểm tra trường hợp không xác nhận thì không gửi gì.
+
+**Giới hạn đã biết: tiếng vọng trễ của Bột.** Cổng chặn dựa trên mức âm Bột đang phát (analyser trong trang), cộng thêm 300 ms đuôi. Nó không nhận ra *ai* đang nói. Tiếng của Bột lọt vào mic muộn hơn khoảng đó sẽ bị giữ như tiếng người học, ví dụ khi:
+- loa Bluetooth có độ trễ lớn;
+- phòng vang;
+- Bột ngừng giữa lượt quá 300 ms.
+
+Khối ScriptProcessor 85 ms làm biên an toàn thực tế còn ngắn hơn trên máy thật. Thử ngày 12/12/2026 qua hook thật, mic giả, Chrome desktop:
+
+| Tiếng vọng kéo dài sau khi Bột ngừng | Khung Bột trong đoạn ghi |
+|---|---|
+| ≤ 250 ms | 0 |
+| 400 ms | 5 |
+| 700 ms | 17 |
+
+Tiếng người học sau 500 ms ngắt vẫn được giữ (199–232 khung). Khử vọng của trình duyệt (`getUserMedia` mặc định) có thể giảm hiện tượng này nhưng không chứng minh được ai đang nói.
+
+Nếu người học im lặng cả cuộc gọi, phần vọng lọt vào phải đạt tổng ít nhất 2 giây thì mới có đoạn ghi để gửi. Khi đó máy chủ không phân biệt được: việc từ chối trả lời chỉ dựa vào phán đoán của mô hình, không được bảo đảm.
+
+Nếu cần bảo đảm đúng giọng người học, cách an toàn tối thiểu là một mẫu riêng do người học chủ động ghi sau cuộc gọi, khi Bột đã ngắt và không có gì đang phát. Cách này cần đổi mã và cần owner duyệt.
 
 **Chưa kiểm chứng:**
 - nhà cung cấp có thực sự nhận request không;
