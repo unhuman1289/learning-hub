@@ -1,4 +1,5 @@
 import {expect,test} from '@playwright/test';
+import {classifyFrames} from './clip-frames.mjs';
 import {fakePeer,mailbox,ownerBook,resetMail,switchOn} from './speaking-owner-fixture.mjs';
 
 // Trial pronunciation feedback on the real local Worker and D1 with the switch naming demo-adult. Live provider:
@@ -36,14 +37,6 @@ async function fakeClipSource(page) {
 /** Waits for the n-th fake peer to get its answer, then reports it connected. */
 async function answered(page,count) {
   await expect.poll(()=>page.evaluate(count=>window.__peers.length===count && window.__peers.at(-1).answered===true,count),{timeout:20_000}).toBe(true);
-}
-
-/** Goertzel power of one frequency in a frame of 16 kHz samples. */
-function power(samples,from,length,hz) {
-  const k=2*Math.cos(2*Math.PI*hz/16000);
-  let a=0,b=0;
-  for (let i=from;i<from+length;i++) {const c=samples[i]+k*a-b;b=a;a=c;}
-  return a*a+b*b-k*a*b;
 }
 
 test('owner opts in separately, confirms after the call, and only a learner-only bounded WAV is sent once',async({page})=>{
@@ -129,14 +122,10 @@ test('owner opts in separately, confirms after the call, and only a learner-only
   const samples=new Int16Array(bytes.buffer.slice(bytes.byteOffset+44,bytes.byteOffset+bytes.length));
   expect(samples.length/16000).toBeGreaterThanOrEqual(2);
   expect(samples.length/16000).toBeLessThanOrEqual(15);
-  // Falsified: with the Bột gate removed from the hook, 160+ frames of this clip are 1 kHz and this fails.
-  let learner=0;
-  for (let at=0;at+320<=samples.length;at+=320) {
-    const high=power(samples,at,320,1000), low=power(samples,at,320,200);
-    expect(high<=low || high<1e6,'a Bột frame at '+at).toBe(true);
-    if (low>high*10) learner++;
-  }
-  expect(learner).toBeGreaterThan(50);
+  // Falsified: with the Bột gate removed from the hook, ~160 frames of this clip are 1 kHz and this fails.
+  const frames=classifyFrames(samples);
+  expect(frames.bot,'Bột frames at '+frames.firstBot.join(',')).toBe(0);
+  expect(frames.learner).toBeGreaterThan(50);
   // Sent once: the clip is gone from the page; nothing more can be sent for this call.
   await expect(part.getByRole('button',{name:'Nhận xét phát âm (thử nghiệm)'})).toHaveCount(0);
   await expect(page.getByText(/Trang đang giữ tạm/)).toHaveCount(0);
