@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { tsImport } from 'tsx/esm/api';
 import { memoryDb } from './d1-adapter.mjs';
 import { insertLessonV2, itemView, readLessonV2 } from '../lib/lesson-v2/store.ts';
-import { parseDraft, reveal, saveDraft, snooze } from '../lib/lesson-v2/actions.ts';
+import { completeLesson, parseDraft, reveal, saveDraft, snooze } from '../lib/lesson-v2/actions.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import { parseSubmission, reconcileLessonSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { todayFor, todayForNotebook } from '../lib/today.ts';
@@ -40,6 +40,34 @@ test('drafts save with revisions; stale saves get 409; unknown items and oversiz
   assert.throws(() => parseDraft({ revision: 2, answers: { i1: { answer: 'x'.repeat(8001) } } }), (e) => e.status === 400);
   assert.throws(() => parseDraft({ revision: 2, answers: { i1: { answer: 'x', attachmentIds: ['../etc'] } } }), (e) => e.status === 400);
   db.sqlite.close();
+});
+
+test('a draft write loses to completion even at the current revision, then can save after reopening', async t => {
+  const { db, id } = await seeded();
+  t.after(() => db.sqlite.close());
+  const before = await saveDraft(db, 'ech', id, { revision: 0, answers: { i2: { answer: 'Gespeichert' } } });
+  const { updated } = await readLessonV2(db, 'ech', id);
+  let completed;
+  const racingDb = {
+    prepare(query) {
+      const statement = db.prepare(query);
+      if (!query.startsWith('UPDATE learning_lessons SET draft =')) return statement;
+      return { bind: (...args) => ({ async run() {
+        completed = await completeLesson(db, 'ech', id, true, updated, new Date('2026-10-12T10:00:00Z'));
+        return statement.bind(...args).run();
+      } }) };
+    },
+  };
+  const late = { revision: before.revision, answers: { i2: { answer: 'Noch nicht gespeichert' } } };
+  await assert.rejects(saveDraft(racingDb, 'ech', id, late), error => error.status === 409 && error.code === 'lesson_completed');
+  const closed = await readLessonV2(db, 'ech', id);
+  assert.equal(closed.updated, completed.updated);
+  assert.equal(closed.completedAt, completed.completedAt);
+  assert.equal(closed.draftRevision, before.revision);
+  assert.equal(closed.draft.i2.answer, 'Gespeichert');
+  await completeLesson(db, 'ech', id, false, closed.updated, new Date('2026-10-12T10:01:00Z'));
+  assert.deepEqual(await saveDraft(db, 'ech', id, late), { revision: before.revision + 1 });
+  assert.deepEqual((await readLessonV2(db, 'ech', id)).draft, late.answers);
 });
 
 test('reveal records support before returning content and never lowers it', async () => {

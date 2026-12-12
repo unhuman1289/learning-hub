@@ -385,6 +385,52 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     if (draftIdentity.current === identity) draftIdentity.current = null;
     cache.current.set(cacheKey, undefined);
   }, [cacheKey]);
+  const acceptCompletion = useCallback((remote: Lesson, previous: Lesson, requested = false) => {
+    const changed = remote.completedAt !== previous.completedAt;
+    const remoteDraftChanged = remote.draftRevision !== revision.current || !sameAnswers(remote.draft, JSON.parse(saved.current));
+    setLesson(current => current && {
+      ...current, updated: remote.updated, completedAt: remote.completedAt, draft: remote.draft, draftRevision: remote.draftRevision,
+    });
+    if (remoteDraftChanged) {
+      const hasLocalWork = pendingSubmission.current || rejectedInput.current || !sameAnswers(latest.current, JSON.parse(saved.current));
+      if (hasLocalWork && !sameAnswers(latest.current, remote.draft)) {
+        ready.current = false;
+        setConflict({ reason: "revision_conflict", remote, canResolve: !remote.completedAt && !pendingSubmission.current });
+        setError(conflictMessage.revision_conflict);
+      } else if (!pendingSubmission.current && !rejectedInput.current) {
+        revision.current = remote.draftRevision;
+        saved.current = JSON.stringify(remote.draft);
+        latest.current = remote.draft;
+        if (!learner) clearDraft(draftIdentity.current);
+        setAnswers(remote.draft);
+        setConflict(null);
+        setState("");
+        ready.current = true;
+      }
+    } else if (changed) {
+      if (!remote.completedAt && pendingSubmission.current) setConflict(null);
+      else setConflict(current => current && { ...current, canResolve: !remote.completedAt });
+      if (!remote.completedAt && !pendingSubmission.current && !conflict) ready.current = true;
+    }
+    if (remote.completedAt) ready.current = false;
+    if (changed) {
+      setConfirmFinish(false);
+      setJustCompleted(requested && !!remote.completedAt);
+      setCompletionNotice(requested ? (remote.completedAt ? "Đã đánh dấu xong bài." : "Đã mở lại bài.")
+        : (remote.completedAt ? "Bài đã được đánh dấu xong ở nơi khác." : "Bài đã được mở lại ở nơi khác."));
+      publishCompletion(learner ?? ownerId, remote, requested);
+      void onCompleted?.().catch(() => {});
+    }
+    if (changed || remoteDraftChanged) void refreshFeedback();
+    return remoteDraftChanged;
+  }, [learner, ownerId, clearDraft, conflict, refreshFeedback, onCompleted]);
+
+  const readCompletion = useCallback(async () => {
+    const { lesson: remote } = await json<{ lesson: Lesson }>(url + suffix);
+    if (remote.id !== id) throw Error("Chưa xác nhận được bài đang mở.");
+    return remote;
+  }, [url, suffix, id]);
+
   const completed = !!lesson?.completedAt;
   const save = useCallback(async (): Promise<boolean> => {
     const version = generation.current;
@@ -426,20 +472,23 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
         if (generation.current !== version) return false;
         if (e instanceof RequestError && [0, 409, 503].includes(e.status)) {
           try {
-            const { lesson: remote } = await json<{ lesson: Lesson }>(url);
+            const remote = await readCompletion();
             if (generation.current !== version) return false;
-            setLesson(current => current && current.completedAt !== remote.completedAt ? { ...current, completedAt: remote.completedAt } : current);
+            const completionChanged = lesson && remote.completedAt !== lesson.completedAt;
             if (sameAnswers(remote.draft, snapshot)) {
-              if (remote.completedAt) ready.current = false;
-              return acknowledge(remote.draftRevision, remote.draft);
+              acknowledge(remote.draftRevision, remote.draft);
+              if (completionChanged) acceptCompletion(remote, lesson);
+              return true;
             }
-            if (remote.draftRevision !== baseRevision || remote.completedAt || e.status === 409) {
+            const draftChanged = remote.draftRevision !== baseRevision || !sameAnswers(remote.draft, JSON.parse(saved.current));
+            if (completionChanged) acceptCompletion(remote, lesson);
+            else if (draftChanged || (e.status === 409 && !remote.completedAt && e.code !== "lesson_completed")) {
               ready.current = false;
               setConflict({ reason: "revision_conflict", remote, canResolve: !remote.completedAt });
             }
           } catch {
             if (generation.current !== version) return false;
-            if (e.status === 409) ready.current = false;
+            if (e.status === 409 && e.code !== "lesson_completed") ready.current = false;
           }
         }
         setError(e.message);
@@ -452,7 +501,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       });
     saveInFlight.current = promise;
     return promise;
-  }, [readonly, completed, url, cacheKey, clearDraft, storeDraft, retireRejected]);
+  }, [readonly, completed, lesson, url, cacheKey, clearDraft, storeDraft, retireRejected, acceptCompletion, readCompletion]);
   useEffect(() => {
     if (!lesson || readonly || busy || pending || conflict || JSON.stringify(answers) === saved.current) return;
     const timer = setTimeout(() => {
@@ -774,68 +823,34 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     window.addEventListener("online", reconnect);
     return () => window.removeEventListener("online", reconnect);
   }, [verification]);
-  const acceptCompletion = useCallback((remote: Lesson, previous: Lesson, requested = false) => {
-    const changed = remote.completedAt !== previous.completedAt;
-    const remoteDraftChanged = remote.draftRevision !== revision.current || !sameAnswers(remote.draft, JSON.parse(saved.current));
-    setLesson(current => current && {
-      ...current, updated: remote.updated, completedAt: remote.completedAt, draft: remote.draft, draftRevision: remote.draftRevision,
-    });
-    if (remoteDraftChanged) {
-      const hasLocalWork = pendingSubmission.current || rejectedInput.current || !sameAnswers(latest.current, JSON.parse(saved.current));
-      if (hasLocalWork && !sameAnswers(latest.current, remote.draft)) {
-        ready.current = false;
-        setConflict({ reason: "revision_conflict", remote, canResolve: !remote.completedAt && !pendingSubmission.current });
-        setError(conflictMessage.revision_conflict);
-      } else if (!pendingSubmission.current && !rejectedInput.current) {
-        revision.current = remote.draftRevision;
-        saved.current = JSON.stringify(remote.draft);
-        latest.current = remote.draft;
-        if (!learner) clearDraft(draftIdentity.current);
-        setAnswers(remote.draft);
-        setConflict(null);
-        setState("");
-        ready.current = true;
-      }
-    } else if (changed) {
-      if (!remote.completedAt && pendingSubmission.current) setConflict(null);
-      else setConflict(current => current && { ...current, canResolve: !remote.completedAt });
-      if (!remote.completedAt && !pendingSubmission.current && !conflict) ready.current = true;
-    }
-    if (changed) {
-      setConfirmFinish(false);
-      setJustCompleted(requested && !!remote.completedAt);
-      setCompletionNotice(requested ? (remote.completedAt ? "Đã đánh dấu xong bài." : "Đã mở lại bài.")
-        : (remote.completedAt ? "Bài đã được đánh dấu xong ở nơi khác." : "Bài đã được mở lại ở nơi khác."));
-      publishCompletion(learner ?? ownerId, remote, requested);
-      void onCompleted?.().catch(() => {});
-    }
-    if (changed || remoteDraftChanged) void refreshFeedback();
-    return remoteDraftChanged;
-  }, [learner, ownerId, clearDraft, conflict, refreshFeedback, onCompleted]);
-
-  const readCompletion = useCallback(async () => {
-    const { lesson: remote } = await json<{ lesson: Lesson }>(url + suffix);
-    if (remote.id !== id) throw Error("Chưa xác nhận được bài đang mở.");
-    return remote;
-  }, [url, suffix, id]);
-
   useEffect(() => {
     if (!lesson || verification) return;
     let live = true;
     let reading = false;
     const refresh = async () => {
-      if (reading || document.hidden || busy || saveInFlight.current || completionInFlight.current || verifiedKey.current !== cacheKey) return;
+      if (reading || document.hidden || busy || verifiedKey.current !== cacheKey) return;
       const version = generation.current;
       const epoch = completionEpoch.current;
+      const current = () => live && completionEpoch.current === epoch && generation.current === version &&
+        !document.hidden && !completionInFlight.current && !submissionInFlight.current;
       reading = true;
       try {
-        const remote = await readCompletion();
-        if (live && completionEpoch.current === epoch && generation.current === version && !saveInFlight.current && !submissionInFlight.current &&
-            remote.completedAt !== lesson.completedAt) {
+        while (current()) {
+          if (saveInFlight.current) {
+            await saveInFlight.current;
+            continue;
+          }
+          const draftRevision = revision.current;
+          const remote = await readCompletion();
+          if (!current()) return;
+          // A save may have started while this read was in flight. Re-read after it settles.
+          if (saveInFlight.current || revision.current !== draftRevision) continue;
+          if (remote.completedAt === lesson.completedAt) return;
           const previouslyUncertain = completionUncertain.current;
           completionUncertain.current = false;
           if (previouslyUncertain) setError("");
           acceptCompletion(remote, lesson, previouslyUncertain);
+          return;
         }
       } catch { /* Keep the last confirmed state. The action rechecks before writing. */ }
       finally { reading = false; }

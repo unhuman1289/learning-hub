@@ -204,9 +204,9 @@
   .speaking-frame[data-reading] .speaking-controls { grid-area: controls; }
   .speaking-frame .speaking-controls { width: min(100%, 28rem); align-self: center; justify-self: center; }
 }
-/* Keep captions mounted and following while hints take the available space in a short landscape layout. */
+/* Below the combined caption cap, hint minimum and gap, give the panel to hints. */
 @media (min-width: 30rem) and (orientation: landscape) {
-  @container (max-height: 12em) {
+  @container (height < calc(7rem + min(7rem, 120px) + 6px)) {
     .speaking-reading:has(.speaking-hints) .speaking-captions {
       position: absolute;
       inset: 0 0 auto;

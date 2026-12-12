@@ -19,8 +19,8 @@ const bad = (message: string) => new ApiError(400, message);
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 async function lessonRow(db: Db, learnerId: string, lessonId: string) {
-  const row = await db.prepare(`SELECT id, draft, draft_revision, support, listen_log FROM learning_lessons WHERE id = ? AND user_id = ? AND package_version IN ('2','3')`)
-    .bind(lessonId, learnerId).first<{ id: string; draft: string; draft_revision: number; support: string; listen_log: string }>();
+  const row = await db.prepare(`SELECT id, draft, draft_revision, support, listen_log, completed_at FROM learning_lessons WHERE id = ? AND user_id = ? AND package_version IN ('2','3')`)
+    .bind(lessonId, learnerId).first<{ id: string; draft: string; draft_revision: number; support: string; listen_log: string; completed_at: string | null }>();
   if (!row) throw new ApiError(404, 'Không tìm thấy bài.');
   return row;
 }
@@ -46,16 +46,20 @@ export function parseDraft(body: unknown): { revision: number; answers: DraftAns
   return { revision: body.revision as number, answers };
 }
 
-/** Replaces the whole draft when the editor saw the current revision; otherwise 409 (another device saved first). */
+/** Replaces the whole draft only while the lesson is open at the editor's revision. */
 export async function saveDraft(db: Db, learnerId: string, lessonId: string, input: { revision: number; answers: DraftAnswers }, now = new Date()) {
   await lessonRow(db, learnerId, lessonId);
   const known = await itemIds(db, lessonId);
   const unknown = Object.keys(input.answers).find((itemId) => !known.has(itemId));
   if (unknown) throw bad(`Bài không có câu ${unknown}.`);
   const result = await db.prepare(`UPDATE learning_lessons SET draft = ?, draft_revision = draft_revision + 1, updated = ?
-      WHERE id = ? AND user_id = ? AND package_version IN ('2','3') AND draft_revision = ?`)
+      WHERE id = ? AND user_id = ? AND package_version IN ('2','3') AND draft_revision = ? AND completed_at IS NULL`)
     .bind(JSON.stringify(input.answers), now.toISOString(), lessonId, learnerId, input.revision).run();
-  if (!result.meta.changes) throw new ApiError(409, 'Nháp đã được lưu từ thiết bị khác. Tải lại để xem bản mới nhất; câu đang viết vẫn còn trên trang.', 'revision_conflict');
+  if (!result.meta.changes) {
+    const current = await lessonRow(db, learnerId, lessonId);
+    if (current.completed_at) throw new ApiError(409, 'Bài đã hoàn thành. Mở lại bài để tiếp tục lưu nháp.', 'lesson_completed');
+    throw new ApiError(409, 'Nháp đã được lưu từ thiết bị khác. Tải lại để xem bản mới nhất; câu đang viết vẫn còn trên trang.', 'revision_conflict');
+  }
   return { revision: input.revision + 1 };
 }
 
