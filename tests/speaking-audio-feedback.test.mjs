@@ -141,7 +141,7 @@ function openai(t,respond) {
   t.mock.method(globalThis,'fetch',async(input,init)=>{
     const url=String(input instanceof Request ? input.url : input);
     if (url!=='https://api.openai.com/v1/responses') throw new Error('unexpected network call to '+url);
-    seen.push({headers:init.headers,body:JSON.parse(init.body)});
+    seen.push({headers:init.headers,body:await new Response(init.body).json()});
     return respond(seen.at(-1));
   });
   return seen;
@@ -178,7 +178,8 @@ test('a late learner turn is retained beyond 15 s with ordinary pauses and origi
     const assistant=ms>=80_000 && ms<100_000;
     const echo=ms>=100_000 && ms<103_000;
     const frame=assistant || echo ? bot : ms>=275_000 ? late : ms<78_000 && i%18<12 ? early : quiet;
-    recorder.push(frame,rate,assistant,ms<80_000 ? null : Math.max(0,ms-100_000),ms);
+    if (assistant) recorder.skipBlock('echo');
+    else recorder.push(frame,rate,ms<80_000 ? null : Math.max(0,ms-100_000),ms);
   }
   const blob=recorder.take(crypto.randomUUID(),300000);
   const {metadata,wav}=await readAudioPacket(new Request('https://fixture.test',{method:'POST',body:blob}));

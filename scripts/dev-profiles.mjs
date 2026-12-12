@@ -234,7 +234,7 @@ if (testSpeaking && process.env.E2E_SPEAKING_OWNER === '1') args.push(
   '--var','SPEAKING_OWNER_PER_DAY:3',
   '--var','RESEND_API_KEY:synthetic-mail-fixture','--var','EMAIL_FROM:Learning Hub <no-reply@example.test>',
   // Trial pronunciation feedback (docs/ops/SPEAKING-AUDIO-FEEDBACK.md): only its own spec switches it on.
-  ...(process.env.E2E_SPEAKING_AUDIO_FEEDBACK === '1' ? ['--var','SPEAKING_AUDIO_FEEDBACK:demo-adult'] : []),
+  ...(process.env.E2E_SPEAKING_AUDIO_FEEDBACK === '1' ? ['--var','SPEAKING_AUDIO_FEEDBACK:true'] : []),
 );
 else if (testSpeaking) args.push(
   '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture',

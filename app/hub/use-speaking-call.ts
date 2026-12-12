@@ -91,7 +91,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
   // A bounded clip of the learner microphone, held only in page memory.
   const clip=useRef<ClipRecorder|null>(null);
   const clipTap=useRef<{node:ScriptProcessorNode;sink:GainNode}|null>(null);
-  const clipGate=useRef({skip:true,at:-Infinity});
+  const clipWatchAt=useRef(-Infinity);
   const botHeardAt=useRef(-Infinity);
   const clipTimer=useRef(0);
   const clipReady=useRef<string|null>(null);
@@ -152,7 +152,8 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     const tap=clipTap.current;
     clipTap.current=null;
     if (tap) {tap.node.onaudioprocess=null;tap.node.disconnect();tap.sink.disconnect();}
-    clipGate.current={skip:true,at:-Infinity};
+    clip.current?.skipBlock("local");
+    clipWatchAt.current=-Infinity;
     collectAudio.current=false;
     clearTimeout(linkTimers.current.connect);
     clearTimeout(linkTimers.current.grace);
@@ -297,12 +298,19 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       node.onaudioprocess=event=>{
         const recorder=clip.current, origin=clipOrigin.current;
         if (!recorder || origin===null) return;
-        const gate=clipGate.current, now=performance.now();
-        if (!collectAudio.current || peer.current?.connectionState!=="connected" || gate.skip || now-gate.at>250 || document.hidden) {
-          recorder.skipBlock();
+        const now=performance.now(), own=mic.current?.getAudioTracks()[0];
+        const watching=clipWatchAt.current;
+        if (now-botHeardAt.current<botTailMs || context.state!=="running" ||
+            (watching!==-Infinity && now-watching>250)) {
+          recorder.skipBlock("echo");
           return;
         }
-        recorder.push(event.inputBuffer.getChannelData(0),context.sampleRate,false,
+        if (!collectAudio.current || peer.current?.connectionState!=="connected" ||
+            !own?.enabled || own.muted || own.readyState==="ended" || document.hidden || watching===-Infinity) {
+          recorder.skipBlock("local");
+          return;
+        }
+        recorder.push(event.inputBuffer.getChannelData(0),context.sampleRate,
           Number.isFinite(botHeardAt.current) ? now-botHeardAt.current : null,now-origin);
       };
       source.connect(node);
@@ -364,8 +372,11 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
         const micOff=context.state!=="running" || !own || !own.enabled || own.muted || own.readyState==="ended" || document.hidden;
         meter.current?.sample(performance.now(),isSpeaking,micOff);
         const now=performance.now();
-        if (isSpeaking) botHeardAt.current=now;
-        clipGate.current={skip:micOff || now-botHeardAt.current<botTailMs,at:now};
+        if (isSpeaking) {
+          botHeardAt.current=now;
+          clip.current?.skipBlock("echo");
+        }
+        clipWatchAt.current=now;
         const playhead=audio.current?.currentTime ?? 0;
         if (mediaOrigin.current!==null) {
           const at=Math.floor(performance.now()-mediaOrigin.current);
@@ -539,6 +550,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
           promote();
         } else if (state==="disconnected") {
           // Keep mic and provider generation; only a lasting outage needs an explicit reconnect.
+          clip.current?.skipBlock("local");
           setUnstable(true);
           clearTimeout(linkTimers.current.grace);
           linkTimers.current.grace=window.setTimeout(()=>{
@@ -760,23 +772,27 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     return "none" as const;
   },[]);
 
+  const readFeedback=!audioFeedback || (audioFeedback.state==="done" && audioFeedback.feedback.status==="pending");
+  const resultId=phase==="result" ? result?.id : undefined;
   useEffect(()=>{
-    const waiting=audioFeedback?.state==="done" && audioFeedback.feedback.status==="pending";
-    if (phase!=="result" || !result || (audioFeedback && !waiting)) return;
+    if (!resultId || !readFeedback) return;
     const controller=new AbortController();
-    let remaining=20;
+    let failures=0;
     let timer:number;
     const read=()=>{
-      void apiJson<{feedback:AudioFeedback|null}>(callUrl+"/"+result.id+"/audio-feedback",{signal:controller.signal})
+      void apiJson<{feedback:AudioFeedback|null}>(callUrl+"/"+resultId+"/audio-feedback",{signal:controller.signal})
         .then(({feedback})=>{
-          if (controller.signal.aborted || !feedback) return;
-          if (feedback.status==="pending" && --remaining>0) timer=window.setTimeout(read,2500);
-          else setAudioFeedback({state:"done",feedback:feedback.status==="pending" ? {status:"failed",clipMs:feedback.clipMs} : feedback});
-        }).catch(()=>undefined);
+          if (controller.signal.aborted) return;
+          failures=0;
+          setAudioFeedback(feedback ? {state:"done",feedback} : null);
+          if (feedback?.status==="pending") timer=window.setTimeout(read,2500);
+        }).catch(()=>{
+          if (!controller.signal.aborted && ++failures<=3) timer=window.setTimeout(read,2500);
+        });
     };
     read();
     return ()=>{clearTimeout(timer);controller.abort();};
-  },[audioFeedback,phase,result]);
+  },[readFeedback,resultId]);
 
   /** After a saved result, back to the start screen for a new call: nothing of the old call stays, the mic stays off. */
   function startOver() {
@@ -798,6 +814,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
 
   function toggleMute() {
     const next=!muted;
+    if (next) clip.current?.skipBlock("local");
     mic.current?.getAudioTracks().forEach(track=>{track.enabled=!next;});
     setMuted(next);
   }

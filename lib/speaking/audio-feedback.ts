@@ -177,19 +177,45 @@ export function timingText(timing: ClipTiming, retainedMs: number) {
   ].join('\n');
 }
 
-/** One native-audio input, structured output, no provider-side response state. */
-export function audioFeedbackRequest(locale: string, wav: Uint8Array, timing: ClipTiming, retainedMs: number) {
-  return {
+/** Stream the same JSON contract with a single audio input and no full-sized base64 or JSON string. */
+function audioFeedbackBody(locale: string, wav: Uint8Array, timing: ClipTiming, retainedMs: number, signal: AbortSignal) {
+  const dataUrl = 'data:audio/wav;base64,';
+  const json = JSON.stringify({
     model: AUDIO_FEEDBACK_MODEL, store: false, reasoning: { effort: 'low' }, max_output_tokens: 1500,
     input: [
       { role: 'developer', content: [{ type: 'input_text', text: instructions(locale) }] },
       { role: 'user', content: [
-        { type: 'input_audio', audio_url: 'data:audio/wav;base64,' + wavBase64(wav) },
+        { type: 'input_audio', audio_url: dataUrl },
         { type: 'input_text', text: timingText(timing, retainedMs) + '\nGive feedback as instructed.' },
       ] },
     ],
     text: { format: { type: 'json_schema', name: 'speaking_audio_feedback', strict: true, schema } },
-  };
+  });
+  const audioAt = json.indexOf(dataUrl) + dataUrl.length;
+  const encoder = new TextEncoder();
+  const prefix = encoder.encode(json.slice(0, audioAt));
+  const suffix = encoder.encode(json.slice(audioAt));
+  const chunkSize = 24_576; // A multiple of three so only the last chunk needs base64 padding.
+  let offset = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(prefix); },
+    pull(controller) {
+      signal.throwIfAborted();
+      if (offset >= wav.length) {
+        controller.enqueue(suffix);
+        controller.close();
+        return;
+      }
+      const end = Math.min(offset + chunkSize, wav.length);
+      controller.enqueue(encoder.encode(wavBase64(wav.subarray(offset, end))));
+      offset = end;
+    },
+  });
+  if (typeof FixedLengthStream === 'undefined') return stream;
+  // Workerd sets Content-Length from the stream so the provider sees the same framing as before.
+  const fixed = new FixedLengthStream(prefix.length + 4 * Math.ceil(wav.length / 3) + suffix.length);
+  void stream.pipeTo(fixed.writable, { signal }).catch(() => undefined);
+  return fixed.readable;
 }
 
 type ProviderResult = { kind: 'ok'; summary: string; notes: FeedbackNote[]; partnerEcho: boolean } | { kind: 'abstain'; reason: AbstainReason } | { kind: 'failed' };
@@ -222,11 +248,13 @@ export async function callAudioFeedback(apiKey: string, locale: string, wav: Uin
   : Promise<ProviderResult & { usage: Usage; status: number }> {
   try {
     const signal = AbortSignal.any([requestSignal,AbortSignal.timeout(AUDIO_RESPONSE_TIMEOUT_MS)]);
-    const response = await fetch(AUDIO_FEEDBACK_ENDPOINT, {
+    const request = {
       method: 'POST', redirect: 'manual', signal,
       headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify(audioFeedbackRequest(locale, wav, timing, retainedMs)),
-    });
+      body: audioFeedbackBody(locale, wav, timing, retainedMs, signal),
+      duplex: 'half',
+    } as const;
+    const response = await fetch(AUDIO_FEEDBACK_ENDPOINT, request);
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       return { kind: 'failed', usage: {}, status: response.status };

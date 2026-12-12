@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readAudioPacket} from '../lib/speaking/audio-packet.ts';
 import {ClipRecorder} from '../lib/speaking/audio-clip.ts';
+import {checkClip,segmentsFit} from '../lib/speaking/audio-feedback.ts';
 import {classifyFrames,tonality} from './e2e/clip-frames.mjs';
 
 // The e2e spec's frame check (tests/e2e/clip-frames.mjs) must ignore the learner's tone cut short at a block edge
@@ -43,7 +44,8 @@ async function record({gate}) {
     const block=new Float32Array(4096);
     for (let i=0;i<4096;i++,phase++) block[i]=bot ? 0.3*Math.sin(2*Math.PI*1000*phase/48000)
       : speaking ? 0.2*Math.sin(2*Math.PI*200*phase/48000) : 0;
-    clip.push(block,48000,gate && bot,null,(index+1)*4096/48);
+    if (gate && bot) clip.skipBlock('echo');
+    else clip.push(block,48000,null,(index+1)*4096/48);
   }
   const wav=(await decoded(clip.take(crypto.randomUUID(),200*4096/48))).wav;
   return classifyFrames(new Int16Array(wav.buffer.slice(wav.byteOffset+44,wav.byteOffset+wav.length)));
@@ -61,7 +63,7 @@ test('negative control: the same check finds Bột in a clip recorded without th
  * blocks [10,40); its delayed echo keeps reaching the mic for `echo` more blocks with no gap; then `pause` quiet blocks;
  * then the learner says the very same "words" (the same 1 kHz tone) for 40 blocks.
  */
-async function boundary({echo,pause,learnerBlocks=40}) {
+async function boundary({echo,pause,learnerBlocks=40,localGap=false}) {
   const clip=new ClipRecorder();
   let phase=0;
   for (let index=0;index<40+echo+pause+learnerBlocks;index++) {
@@ -70,7 +72,9 @@ async function boundary({echo,pause,learnerBlocks=40}) {
     const learner=index>=40+echo+pause;
     const block=new Float32Array(4096);
     for (let i=0;i<4096;i++,phase++) block[i]=audible || delayed || learner ? 0.3*Math.sin(2*Math.PI*1000*phase/48000) : 0;
-    clip.push(block,48000,audible,index>=10 ? Math.max(0,(index-39)*4096/48) : null,(index+1)*4096/48);
+    if (audible) clip.skipBlock('echo');
+    else if (localGap && index===40) clip.skipBlock('local');
+    else clip.push(block,48000,index>=10 ? Math.max(0,(index-39)*4096/48) : null,(index+1)*4096/48);
   }
   const taken=clip.take(crypto.randomUUID(),(40+echo+pause+learnerBlocks)*4096/48);
   if (!taken) return null;
@@ -89,6 +93,34 @@ test('a delayed echo that runs on from Bột is never kept, while the learner sa
   }
   // Echo only, learner silent: nothing to offer.
   assert.equal(await boundary({echo:24,pause:20,learnerBlocks:0}),null);
+  assert.equal(await boundary({echo:40,pause:0,learnerBlocks:0,localGap:true}),null);
+});
+
+test('all five learner turns survive local gaps with speech starting 40 ms after reopening the mic',async()=>{
+  const recorder=new ClipRecorder();
+  const rate=48000, size=4096, turnBlocks=62, muteBlocks=40;
+  const blockMs=size/rate*1000;
+  let at=0;
+  for (let turn=0;turn<5;turn++) {
+    if (turn) for (let gap=0;gap<muteBlocks;gap++) {
+      recorder.skipBlock('local');
+      at+=blockMs;
+    }
+    for (let block=0;block<turnBlocks;block++) {
+      const input=Float32Array.from({length:size},(_,i)=>{
+        const time=(block*size+i)/rate*1000;
+        return time<40 || (time-40)%225>=165 ? 0 : 0.2*Math.sin(2*Math.PI*200*i/rate);
+      });
+      at+=blockMs;
+      recorder.push(input,rate,null,at);
+    }
+  }
+  const {metadata,wav}=await decoded(recorder.take(crypto.randomUUID(),at));
+  const {ms}=checkClip(wav);
+  assert.ok(segmentsFit(metadata,ms,300_000));
+  assert.ok(ms>=25_000);
+  assert.deepEqual(metadata.segments.map(([,callAt,partner])=>[callAt,partner]),
+    Array.from({length:5},(_,turn)=>[Math.round(turn*(turnBlocks+muteBlocks)*blockMs),null]));
 });
 
 function decoded(blob) {

@@ -21,10 +21,9 @@ export class ClipRecorder {
   private mark: { length: number; voiced: number; segments: number; end: number } | null = null;
 
   /** callAtMs is the end of the mic block on the page's original call clock. */
-  push(input: Float32Array, sampleRate: number, skip: boolean, afterPartnerMs: number | null, callAtMs: number) {
+  push(input: Float32Array, sampleRate: number, afterPartnerMs: number | null, callAtMs: number) {
     const pcm = this.pcm;
     if (!pcm || !Number.isFinite(callAtMs) || !(sampleRate >= CLIP_RATE && sampleRate <= 192_000)) return;
-    if (skip) { this.skipBlock(); return; }
     this.mark = null;
     const ratio = sampleRate / CLIP_RATE;
     const blockSamples = Math.floor(input.length / ratio);
@@ -62,10 +61,12 @@ export class ClipRecorder {
     }
   }
 
-  skipBlock() {
+  skipBlock(reason: 'local' | 'echo') {
     this.rollback();
     this.pause = Infinity;
-    this.bridge = true;
+    // A local gap starts a new span, but only possible echo requires a quiet block before speech.
+    // Muting or reconnecting must not clear an echo boundary already established by playback.
+    if (reason === 'echo') this.bridge = true;
   }
 
   private rollback() {

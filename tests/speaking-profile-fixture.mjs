@@ -102,7 +102,7 @@ async function setup(t,{legacy=false,passphrase=false,mailboxSettings=true}={}) 
       return Response.json({id:'fake'});
     }
     if (endpoint==='https://api.openai.com/v1/responses') {
-      requests.push(JSON.parse(init.body));
+      requests.push(await new Response(init.body).json());
       return provider.reply();
     }
     assert.fail('Unexpected outbound request: '+endpoint);
