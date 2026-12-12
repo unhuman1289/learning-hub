@@ -98,31 +98,71 @@ export function parseSettingsPatch(body: unknown): SettingsPatch {
   return patch;
 }
 
-export async function updateSettings(db: Db, learnerId: string, patch: SettingsPatch, now = new Date()) {
-  const current = await readSettings(db, learnerId);
-  const next = { ...current, ...patch };
-  // Edited preferences keep the hints the learner has already seen.
-  if (patch.preferences) for (const key of Object.values(SEEN_HINTS)) if (key in current.preferences) next.preferences = { ...next.preferences, [key]: current.preferences[key] };
-  await db
-    .prepare(
-      `INSERT INTO learner_settings (user_id, daily_target_minutes, updated, display_name, explain_language, preferences, ai_budget, personal_prompt, avatar)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(user_id) DO UPDATE SET daily_target_minutes = excluded.daily_target_minutes, updated = excluded.updated,
-      display_name = excluded.display_name, explain_language = excluded.explain_language, preferences = excluded.preferences, ai_budget = excluded.ai_budget,
-      personal_prompt = excluded.personal_prompt, avatar = excluded.avatar`,
-    )
-    .bind(
-      learnerId,
-      next.dailyTargetMinutes,
-      now.toISOString(),
-      next.displayName,
-      next.explainLanguage,
-      JSON.stringify(next.preferences),
-      next.aiBudget ? JSON.stringify(next.aiBudget) : null,
-      next.personalPrompt,
-      next.avatar,
-    )
+type ProfileExpected = Pick<SettingsPatch, 'displayName' | 'explainLanguage' | 'personalPrompt'> & {
+  replaceAudioWithText?: boolean;
+};
+
+/** A profile form can fence its edits against the values it originally displayed. */
+export function parseSettingsRequest(body: unknown) {
+  if (!isRecord(body) || !Object.hasOwn(body, 'expected')) return { patch: parseSettingsPatch(body) };
+  const { expected, ...changes } = body;
+  const patch = parseSettingsPatch(changes);
+  if (!isRecord(expected)) throw bad('Phiên bản cài đặt không hợp lệ.');
+  const { replaceAudioWithText, ...scalars } = expected;
+  if (Object.keys(scalars).some(key => !['displayName', 'explainLanguage', 'personalPrompt'].includes(key) || !Object.hasOwn(patch, key))
+      || (Object.hasOwn(expected, 'replaceAudioWithText') &&
+        (typeof replaceAudioWithText !== 'boolean' || !Object.hasOwn(patch.preferences ?? {}, 'replaceAudioWithText')))) {
+    throw bad('Phiên bản cài đặt không hợp lệ.');
+  }
+  return { patch, expected: {
+    ...(Object.keys(scalars).length ? parseSettingsPatch(scalars) : {}),
+    ...(typeof replaceAudioWithText === 'boolean' ? { replaceAudioWithText } : {}),
+  } satisfies ProfileExpected };
+}
+
+export async function updateSettings(db: Db, learnerId: string, patch: SettingsPatch, now = new Date(), expected?: ProfileExpected) {
+  const preferences = patch.preferences && { ...patch.preferences };
+  if (preferences) for (const key of Object.values(SEEN_HINTS)) delete preferences[key];
+  const fields = [
+    ['daily_target_minutes', patch.dailyTargetMinutes],
+    ['display_name', patch.displayName],
+    ['explain_language', patch.explainLanguage],
+    ['preferences', preferences && JSON.stringify(preferences)],
+    ['ai_budget', patch.aiBudget == null ? patch.aiBudget : JSON.stringify(patch.aiBudget)],
+    ['personal_prompt', patch.personalPrompt],
+    ['avatar', patch.avatar],
+  ] as const;
+  const changed = fields.filter(([column, value]) => value !== undefined &&
+    (column !== 'preferences' || Object.keys(preferences ?? {}).length));
+  if (!changed.length) return readSettings(db, learnerId);
+
+  // Replace only the named top-level keys, preserving JSON nulls, booleans and nested values.
+  const mergePreferences = `(SELECT json_group_object(key, json(CASE type
+    WHEN 'true' THEN 'true' WHEN 'false' THEN 'false'
+    WHEN 'array' THEN value WHEN 'object' THEN value ELSE json_quote(value) END))
+    FROM (
+      SELECT key, value, type FROM json_each(learner_settings.preferences)
+        WHERE key NOT IN (SELECT key FROM json_each(excluded.preferences))
+      UNION ALL SELECT key, value, type FROM json_each(excluded.preferences)
+    ))`;
+  const columns = changed.map(([column]) => column);
+  const updated = columns.map(column =>
+    `${column} = ${column === 'preferences' ? mergePreferences : 'excluded.' + column}`);
+  const insertsTarget = columns.includes('daily_target_minutes');
+  const guards = [
+    ['display_name IS ?', expected?.displayName],
+    ['explain_language IS ?', expected?.explainLanguage],
+    ["COALESCE(personal_prompt, '') IS ?", expected?.personalPrompt],
+    ["(json_type(preferences, '$.replaceAudioWithText') IS 'true') IS ?", expected?.replaceAudioWithText === undefined
+      ? undefined : Number(expected.replaceAudioWithText)],
+  ].filter(([, value]) => value !== undefined);
+  const where = guards.length ? ' WHERE ' + guards.map(([condition]) => condition).join(' AND ') : '';
+  const result = await db.prepare(`INSERT INTO learner_settings (user_id, updated, ${insertsTarget ? '' : 'daily_target_minutes, '}${columns.join(', ')})
+    VALUES (?, ?, ${insertsTarget ? '' : '?, '}${columns.map(() => '?').join(', ')})
+    ON CONFLICT(user_id) DO UPDATE SET updated = excluded.updated, ${updated.join(', ')}${where}`)
+    .bind(learnerId, now.toISOString(), ...(insertsTarget ? [] : [DEFAULT_TARGET_MINUTES]), ...changed.map(([, value]) => value), ...guards.map(([, value]) => value))
     .run();
+  if (guards.length && !result.meta.changes) throw new ApiError(409, 'Hồ sơ đã đổi ở nơi khác. Mở lại cài đặt trước khi lưu.');
   return readSettings(db, learnerId);
 }
 

@@ -34,7 +34,6 @@
 .speaking-screen button:disabled { opacity: .6; cursor: default; }
 .speaking-frame {
   isolation: isolate;
-  --dock-height: 74px;
   --call-start: max(10px,var(--call-safe-left));
   --call-end: max(10px,var(--call-safe-right));
   --call-bottom: max(10px,var(--call-safe-bottom));
@@ -104,18 +103,18 @@
 .speaking-controls {
   position: relative;
   z-index: 1;
-  min-height: var(--dock-height);
+  min-height: 74px;
   flex: none;
   display: grid;
   grid-template-columns: repeat(4, minmax(0,1fr));
-  align-items: center;
+  align-items: stretch;
   gap: 2px;
   padding: 3px 4px;
   border: 1px solid var(--call-line);
   border-radius: 22px;
   background: #45372f;
 }
-.speaking-controls button { display: grid; place-items: center; align-content: center; gap: 3px; min-height: 62px; min-width: 44px; border-radius: 17px; font-size: .74rem; font-weight: 600; }
+.speaking-controls button { display: grid; place-items: center; align-content: center; gap: 3px; min-height: 62px; min-width: 44px; border-radius: 17px; font-size: .74rem; font-weight: 600; overflow-wrap: anywhere; }
 .speaking-controls button > span {
   display: grid; place-items: center;
   width: 33px; height: 33px;
@@ -133,6 +132,8 @@
   min-height: 0;
   gap: 6px;
   max-height: 55%;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 .speaking-captions, .speaking-hints {
   display: flex;
@@ -160,10 +161,11 @@
 .speaking-reading .speaking-sample-toggle { border-radius: 0; }
 .speaking-sample-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
 .speaking-sample { color: var(--call-honey); padding-bottom: .35rem; }
-.speaking-captions { flex-shrink: 0; height: 6rem; }
-.speaking-hints { flex: 1 1 auto; }
+.speaking-captions { flex: 0 0 auto; max-height: 7rem; }
+.speaking-hints { flex: 1 0 auto; min-height: min(7rem, 120px); max-height: 13.5rem; }
 .speaking-reading:has(.speaking-hints) { height: 13.5rem; }
 .speaking-reading:has(.speaking-captions):has(.speaking-hints) { height: 18.5rem; }
+.speaking-reading:has(.speaking-captions):has(.speaking-hints) .speaking-hints { flex-basis: 0; }
 .speaking-captions ol { max-height: 4.4em; padding-inline: .75rem; margin-bottom: .4rem; }
 .speaking-captions strong { margin-right: .35rem; color: var(--call-honey); }
 .speaking-captions p { padding: 0 .75rem .5rem; }
@@ -176,38 +178,58 @@
   .speaking-state, .speaking-time, .speaking-overlay button { background: #2a201d; backdrop-filter: none; }
 }
 @media (max-height: 38rem) and (orientation: portrait) {
-  .speaking-reading { max-height: min(58%, calc(100% - 12.5rem)); }
-  .speaking-captions { height: 5.85rem; }
-  .speaking-captions ol { max-height: 3em; }
+  .speaking-reading { max-height: 49%; }
+  .speaking-captions ol { max-height: min(4.4em, 12vh); }
 }
 @media (min-width: 30rem) and (orientation: landscape) {
   .speaking-frame { width: min(100%, 29rem); height: min(100%, 34rem); }
-  .speaking-frame[data-reading] { width: min(100%, 49rem); display: grid; grid-template-columns: minmax(0,1.4fr) minmax(0,1fr); grid-template-rows: minmax(0,1fr) auto; }
-  .speaking-frame[data-reading] .speaking-reading { height: 100%; max-height: none; justify-content: center; }
-  .speaking-frame[data-reading] .speaking-controls, .speaking-frame[data-reading] .speaking-error { grid-column: 1 / -1; }
-  .speaking-frame[data-reading]:has(.speaking-error) { grid-template-rows: minmax(0,1fr) auto auto; }
+  .speaking-frame[data-reading] {
+    width: min(100%, 49rem);
+    display: grid;
+    grid-template-columns: minmax(0,1.4fr) minmax(0,1fr);
+    grid-template-rows: minmax(0,1fr) auto auto;
+    grid-template-areas: "portrait reading" "error error" "controls controls";
+    row-gap: 0;
+  }
+  .speaking-frame[data-reading] .speaking-stage { grid-area: portrait; margin-bottom: 7px; }
+  .speaking-frame[data-reading] .speaking-reading {
+    grid-area: reading;
+    position: relative;
+    container-type: size;
+    height: auto;
+    max-height: none;
+    margin-bottom: 7px;
+  }
+  .speaking-frame[data-reading] .speaking-error { grid-area: error; margin-bottom: 7px; }
+  .speaking-frame[data-reading] .speaking-controls { grid-area: controls; }
   .speaking-frame .speaking-controls { width: min(100%, 28rem); align-self: center; justify-self: center; }
-  .speaking-captions { height: 9.5rem; }
-  .speaking-hints { flex: 0 1 auto; }
-  .speaking-captions ol { max-height: 7em; }
+}
+/* Keep captions mounted and following while hints take the available space in a short landscape layout. */
+@media (min-width: 30rem) and (orientation: landscape) {
+  @container (max-height: 12em) {
+    .speaking-reading:has(.speaking-hints) .speaking-captions {
+      position: absolute;
+      inset: 0 0 auto;
+      visibility: hidden;
+    }
+    .speaking-reading:has(.speaking-captions):has(.speaking-hints) .speaking-hints { min-height: 0; max-height: none; }
+  }
 }
 @media (max-height: 25rem) {
-  .speaking-frame { --dock-height: 56px; }
   .speaking-screen { padding-block: max(5px,var(--call-safe-top)) max(5px,var(--call-safe-bottom)); }
+  .speaking-controls { min-height: 56px; }
   .speaking-controls button { min-height: 48px; gap: 0; }
   .speaking-controls button > span { height: 26px; width: 26px; }
-  .speaking-captions { height: 5.6rem; }
-  .speaking-captions ol { max-height: 2.8em; }
 }
 
-/* The dock samples the artwork underneath it. Solid surfaces above remain the default on older browsers. */
+/* The glass samples the artwork underneath it. Solid surfaces above remain the default on older browsers. */
 .speaking-frame::before {
   content: "";
   position: absolute;
   z-index: -1;
   inset: auto 0 7px;
   width: min(calc(100% - 14px), 28rem); margin-inline: auto;
-  height: var(--dock-height);
+  height: 9rem;
   border-radius: 17px;
   background: linear-gradient(#30231ea3, #24191375), var(--speaking-portrait,none) center 93% / cover;
 }
@@ -235,21 +257,18 @@
     background: linear-gradient(#241911c9,#241911c9), var(--speaking-portrait,none) center bottom / cover;
   }
   .speaking-stage { border-radius: 0; }
-  .speaking-frame:not([data-reading]) .speaking-stage { position: absolute; inset: 0; }
-  .speaking-frame:not([data-reading]) .speaking-controls { margin-top: auto; }
-  .speaking-frame:not([data-reading]) .speaking-error { margin-top: auto; position: relative; background: var(--call-panel); }
-  .speaking-frame:not([data-reading]) .speaking-error + .speaking-controls { margin-top: 0; }
-  .speaking-frame:not([data-reading]) .speaking-overlay { bottom: calc(var(--call-bottom) + var(--dock-height) + .65rem); }
+  .speaking-frame:not([data-reading]) .speaking-error { background: var(--call-panel); }
+  .speaking-stage { margin-inline: calc(0px - var(--call-start)) calc(0px - var(--call-end)); }
   .speaking-screen-heading { top: max(.8rem,var(--call-safe-top)); left: max(.9rem,var(--call-safe-left)); }
   .speaking-time { top: max(.8rem,var(--call-safe-top)); right: max(.8rem,var(--call-safe-right)); }
   .speaking-controls { width: min(100%, 28rem); align-self: center; }
 }
 @media (max-width: 46rem) and (orientation: portrait) {
-  .speaking-frame[data-reading] .speaking-stage { margin-inline: calc(0px - var(--call-start)) calc(0px - var(--call-end)); }
   .speaking-overlay { left: max(.8rem,var(--call-safe-left)); right: max(.8rem,var(--call-safe-right)); }
 }
 @media (max-height: 30rem) and (orientation: landscape) {
   .speaking-frame[data-reading] { width: 100%; padding-top: max(5px,var(--call-safe-top)); }
+  .speaking-frame[data-reading] .speaking-stage { margin-inline: 0; }
   .speaking-frame[data-reading] .speaking-screen-heading, .speaking-frame[data-reading] .speaking-time { top: .5rem; }
 }
 @media (prefers-reduced-transparency: reduce) {

@@ -1,5 +1,6 @@
 "use client";
 
+import { relayCompletion } from "./hub/lesson/completion-events";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { changeOfflineProfile } from "./hub/offline-client";
 import { SketchIcon } from "./hub/sketch-icons";
@@ -39,6 +40,11 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
   const daily = useDaily(requested.view === "admin");
   // Whose shelf the desk shows: the signed-in account, or (guardian/admin) another learner, read-only.
   const [viewingId, setViewingId] = useState<string | null>(null);
+  useEffect(() => {
+    const relay = (event: StorageEvent) => relayCompletion(event, viewingId ?? userId);
+    window.addEventListener("storage", relay);
+    return () => window.removeEventListener("storage", relay);
+  }, [viewingId, userId]);
   const room = requested.view === "desk" || requested.view === "shelf";
   const shelf = useShelf(viewingId, room, routeReady && (room || requested.view === "notebook"), userId);
   // An old notebook address shows the same notebook's book; the address bar follows without adding history.
@@ -80,6 +86,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
   }, []);
   const deskStudy = room;
   const clock = useStudyClock(
+    userId,
     viewingId === null && route.view === "lesson" && lessonClock?.id === route.id
       ? lessonClock.subjectId
       : route.view === "notebook" ? route.track : route.view === "book" && viewingId === null ? route.id : null,

@@ -5,7 +5,7 @@ import { berlinDay } from '../../../lib/daily-policy';
 import { storage } from '../../../db/storage';
 import { resolveLearner } from '../../../lib/access';
 import {
-  addSecondsSql, isStudyKey, isSubjectKey, setTargetSql, validReportSeconds, validTargetMinutes,
+  addStudyBatchSecondsSql, insertStudyBatchSql, isStudyKey, isSubjectKey, setTargetSql, validReportSeconds, validStudyBatchId, validTargetMinutes,
 } from '../../../lib/study-sql';
 
 // Study time for today (Europe/Berlin). Only the learner adds seconds; guardians and admins may read it,
@@ -26,20 +26,25 @@ export async function GET(req: Request) {
   }
 }
 
-/** Adds seconds measured while a notebook was open: {track, seconds}. */
+/** Adds seconds measured while a notebook was open: {batchId, learnerId, track, seconds}. */
 export async function POST(req: Request) {
   const user = await getHubUser();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401 });
   if (!sameOrigin(req)) return Response.json({ error: 'Origin rejected' }, { status: 403 });
   try {
-    const body = await req.json().catch(() => null) as { track?: unknown; seconds?: unknown } | null;
-    if (!body || !isStudyKey(body.track) || !validReportSeconds(body.seconds)) return Response.json({ error: 'Thời gian học không hợp lệ.' }, { status: 400 });
+    const body = await req.json().catch(() => null) as { batchId?: unknown; learnerId?: unknown; track?: unknown; seconds?: unknown } | null;
+    if (!body || body.learnerId !== user.id || !validStudyBatchId(body.batchId) || !isStudyKey(body.track) || !validReportSeconds(body.seconds)) return Response.json({ error: 'Thời gian học không hợp lệ.' }, { status: 400 });
     // A notebook id only counts for its owner.
     if (isSubjectKey(body.track) && !(await storage().prepare('SELECT 1 AS ok FROM subjects WHERE id = ? AND learner_id = ?').bind(body.track, user.id).first())) {
       return Response.json({ error: 'Thời gian học không hợp lệ.' }, { status: 400 });
     }
-    await storage().prepare(addSecondsSql).bind(user.id, berlinDay(), body.track, body.seconds, new Date().toISOString()).run();
-    return Response.json(await readStudyDay(storage(), user.id));
+    const db = storage();
+    const now = new Date();
+    await db.batch([
+      db.prepare(insertStudyBatchSql).bind(user.id, body.batchId),
+      db.prepare(addStudyBatchSecondsSql).bind(user.id, berlinDay(now), body.track, body.seconds, now.toISOString()),
+    ]);
+    return Response.json(await readStudyDay(db, user.id), { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
     return apiFailure(error, 'Chưa lưu được thời gian học.');
   }

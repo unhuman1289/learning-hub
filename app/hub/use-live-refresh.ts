@@ -11,7 +11,7 @@ export function useLiveRefresh(read:()=>Promise<unknown>, enabled=true, interval
   const timer=interval===null?undefined:window.setInterval(()=>void refresh(),interval);
   const visible=()=>void refresh();
   document.addEventListener("visibilitychange",visible);window.addEventListener("focus",visible);
-  if(interval===null)window.addEventListener("lh:lesson-changed",visible);
+  window.addEventListener("lh:lesson-changed",visible);
   return()=>{window.removeEventListener("lh:lesson-changed",visible);disposed=true;window.clearInterval(timer);document.removeEventListener("visibilitychange",visible);window.removeEventListener("focus",visible);};
  },[enabled,interval]);
 }

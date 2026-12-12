@@ -33,9 +33,21 @@ export function validTargetMinutes(value: unknown): value is number {
   return Number.isInteger(value) && (value as number) >= MIN_TARGET_MINUTES && (value as number) <= MAX_TARGET_MINUTES;
 }
 
+const studyTotals = 'INSERT INTO study_time (user_id, day, track, seconds, updated)';
+const addToTotal = `ON CONFLICT(user_id, day, track) DO UPDATE SET
+  seconds = MIN(${MAX_DAY_SECONDS}, study_time.seconds + excluded.seconds), updated = excluded.updated`;
+
 /** Adds measured seconds to one account/day/notebook, never beyond a full day. */
-export const addSecondsSql = `INSERT INTO study_time (user_id, day, track, seconds, updated) VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(user_id, day, track) DO UPDATE SET seconds = MIN(${MAX_DAY_SECONDS}, study_time.seconds + excluded.seconds), updated = excluded.updated`;
+export const addSecondsSql = `${studyTotals} VALUES (?, ?, ?, ?, ?) ${addToTotal}`;
+
+export const insertStudyBatchSql = 'INSERT INTO study_batches (user_id, batch_id) VALUES (?, ?) ON CONFLICT DO NOTHING';
+/** Run immediately after insertStudyBatchSql in the same D1 batch transaction. */
+export const addStudyBatchSecondsSql = `${studyTotals}
+  SELECT ?, ?, ?, ?, ? WHERE changes() = 1 ${addToTotal}`;
+
+export function validStudyBatchId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+}
 
 export const setTargetSql = `INSERT INTO learner_settings (user_id, daily_target_minutes, updated) VALUES (?, ?, ?)
 ON CONFLICT(user_id) DO UPDATE SET daily_target_minutes = excluded.daily_target_minutes, updated = excluded.updated`;

@@ -178,6 +178,7 @@ export function LessonReader({
       {feedbackError} <button onClick={() => void session.refreshFeedback()} className={pencilLink}>{words.action.retry}</button>
     </p>}
     {recovery}
+    {session.completionNotice && <p role="status" className="mb-1 bg-paper px-3 py-2 text-ink-paper">{session.completionNotice}</p>}
     {comparison && workError && <p role="alert" className="mb-1 bg-paper px-3 py-2 text-brick">{workError}</p>}
     {comparison && <details className="mb-2 bg-paper p-3">
       <summary className="font-hand text-xl">So sánh hai bản bài làm</summary>

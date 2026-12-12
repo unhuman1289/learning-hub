@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 /** A legacy track name or a notebook id (`sub_…`), as accepted by /api/study. */
 type TrackId = string;
+type StudyBatch = { batchId: string; seconds: number };
 
 type StudyDay = { day: string; targetMinutes: number; seconds: Partial<Record<TrackId, number>> };
 
@@ -21,7 +22,7 @@ const MAX_REPORT = 120;
  * day. Seconds not yet confirmed by the server are shown too and retried on the next report.
  */
 export function useStudyClock(
-  track: TrackId | null, loadStudy = true, deskStudy?: StudyDay, refreshDesk?: () => Promise<void>, lessonStudy?: StudyDay,
+  learnerId: string, track: TrackId | null, loadStudy = true, deskStudy?: StudyDay, refreshDesk?: () => Promise<void>, lessonStudy?: StudyDay,
 ) {
   const [server, setServer] = useState<StudyDay | null>(null);
   const [pending, setPending] = useState<Partial<Record<TrackId, number>>>({});
@@ -31,6 +32,7 @@ export function useStudyClock(
   const lastActivity = useRef(0);
   const lastTick = useRef(0);
   const flushing = useRef(false);
+  const batches = useRef(new Map<TrackId, StudyBatch>());
 
   const load = useCallback(async () => {
     try {
@@ -55,26 +57,28 @@ export function useStudyClock(
     setPending(next);
   }, []);
 
-  const flush = useCallback(async (keepalive = false) => {
+  const flush = useCallback(async () => {
     if (flushing.current) return;
     flushing.current = true;
     try {
       for (const [id, total] of Object.entries(pendingRef.current) as [TrackId, number][]) {
         let left = Math.floor(total);
         while (left >= 1) {
-          const seconds = Math.min(left, MAX_REPORT);
+          const batch = batches.current.get(id) ?? { batchId: crypto.randomUUID(), seconds: Math.min(left, MAX_REPORT) };
+          batches.current.set(id, batch);
           const response = await fetch("/api/study", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ track: id, seconds }),
-            keepalive,
+            body: JSON.stringify({ learnerId, track: id, ...batch }),
+            keepalive: true,
           });
           const body = await response.json().catch(() => null) as (StudyDay & { error?: string }) | null;
           if (!response.ok || !body) throw Error(body?.error || "Chưa lưu được thời gian học.");
           // Confirmed: move these seconds from "pending" into the server total.
-          addPending(id, -seconds);
+          batches.current.delete(id);
+          addPending(id, -batch.seconds);
           setServer(body);
-          left -= seconds;
+          left -= batch.seconds;
         }
       }
       setError("");
@@ -83,7 +87,19 @@ export function useStudyClock(
     } finally {
       flushing.current = false;
     }
-  }, [addPending]);
+  }, [addPending, learnerId]);
+
+  useEffect(() => {
+    const report = () => void flush();
+    const flusher = window.setInterval(report, FLUSH_MS);
+    window.addEventListener("online", report);
+    window.addEventListener("pagehide", report);
+    return () => {
+      window.clearInterval(flusher);
+      window.removeEventListener("online", report);
+      window.removeEventListener("pagehide", report);
+    };
+  }, [flush]);
 
   useEffect(() => {
     const touch = () => {
@@ -113,21 +129,17 @@ export function useStudyClock(
       if (active && elapsed > 0) addPending(track, elapsed);
     };
     const ticker = window.setInterval(tick, TICK_MS);
-    const flusher = window.setInterval(() => void flush(), FLUSH_MS);
     const onHide = () => {
       tick();
-      if (document.visibilityState === "hidden") void flush(true);
+      if (document.visibilityState === "hidden") void flush();
     };
     document.addEventListener("visibilitychange", onHide);
-    window.addEventListener("pagehide", onHide);
     void Promise.resolve().then(() => setCounting(document.visibilityState === "visible"));
     return () => {
       tick();
-      void flush(true);
+      void flush();
       window.clearInterval(ticker);
-      window.clearInterval(flusher);
       document.removeEventListener("visibilitychange", onHide);
-      window.removeEventListener("pagehide", onHide);
     };
   }, [track, addPending, flush]);
 

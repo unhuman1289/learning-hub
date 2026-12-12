@@ -3,7 +3,7 @@ import { getHubUser } from '../../../../../lib/auth/session';
 import { storage } from '../../../../../db/storage';
 import { apiFailure } from '../../../../../lib/api-error';
 import { canAccessLearner, denied } from '../../../../../lib/access';
-import { parseSettingsPatch, readSettings, updateSettings } from '../../../../../lib/learners/settings';
+import { parseSettingsRequest, readSettings, updateSettings } from '../../../../../lib/learners/settings';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -45,7 +45,8 @@ export async function PATCH(req: Request, context: Context) {
       if (env.ENVIRONMENT === 'local') await req.arrayBuffer();
       return denied(user, learnerId);
     }
-    return Response.json({ settings: await updateSettings(db, learnerId, parseSettingsPatch(await req.json())) }, { headers });
+    const { patch, expected } = parseSettingsRequest(await req.json());
+    return Response.json({ settings: await updateSettings(db, learnerId, patch, new Date(), expected) }, { headers });
   } catch (error) {
     return apiFailure(error, 'Chưa lưu được cài đặt.', headers);
   }

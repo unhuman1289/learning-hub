@@ -10,7 +10,8 @@ import { itemPolicy } from '../lib/subjects/item-kinds.ts';
 import { DEFAULT_LIMITS } from '../lib/subjects/sql.ts';
 import { parseSubmission, readLessonSubmissions, readSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { recordListeningPlay, recordSupport, reveal, revealListening } from '../lib/lesson-v2/actions.ts';
-import { setListeningVoice, updateSettings } from '../lib/learners/settings.ts';
+import { markHintSeen, parseSettingsRequest, readSettings, setListeningVoice, updateSettings } from '../lib/learners/settings.ts';
+import { setTargetSql } from '../lib/study-sql.ts';
 import { memoryDb } from './d1-adapter.mjs';
 
 const german = { type: 'dictation', text: 'Wir gehen nach Hause.', ignore: ['case', 'punctuation'] };
@@ -317,4 +318,29 @@ test('recomputation saves secure listening from real graded submissions on separ
   await recordListeningPlay(db, learnerId, id, 'i2');
   await submit(db, learnerId, id, new Date('2026-10-24T22:00:00Z'), 'i2', 1);
   assert.deepEqual(state(), { level: 'secure', days: ['2026-10-24', '2026-10-25'] });
+});
+
+test('profile PATCH keeps other settings and preference keys written after the form loaded', async t => {
+  const { db, learnerId, now } = await listeningLesson(t);
+  await updateSettings(db, learnerId, { displayName: 'Demo', preferences: { listeningVoice: 'f', note: null, options: { value: [1, false] } } }, now);
+  const loaded = await readSettings(db, learnerId);
+  assert.equal(loaded.preferences.listeningVoice, 'f');
+  await Promise.all([
+    setListeningVoice(db, learnerId, 'm', now),
+    markHintSeen(db, learnerId, 'pageEdge', now),
+    db.prepare(setTargetSql).bind(learnerId, 85, now.toISOString()).run(),
+    updateSettings(db, learnerId, { personalPrompt: 'Demo', preferences: { replaceAudioWithText: true } }, now),
+  ]);
+  const { patch, expected } = parseSettingsRequest({
+    displayName: 'Từ cài đặt', expected: { displayName: loaded.displayName },
+  });
+  await updateSettings(db, learnerId, patch, now, expected);
+  await assert.rejects(updateSettings(db, learnerId, { displayName: 'Từ tab cũ' }, now, expected), { status: 409 });
+  const saved = await readSettings(db, learnerId);
+  assert.equal(saved.displayName, 'Từ cài đặt');
+  assert.equal(saved.personalPrompt, 'Demo');
+  assert.equal(saved.dailyTargetMinutes, 85);
+  assert.deepEqual(saved.preferences, {
+    listeningVoice: 'm', pageEdgeHintSeen: true, replaceAudioWithText: true, note: null, options: { value: [1, false] },
+  });
 });

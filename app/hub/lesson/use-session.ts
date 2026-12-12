@@ -15,6 +15,7 @@ import {
 } from "../lesson-v2/offline-draft";
 import { parseLocalDraft, parseLocalSubmission, pendingRequestHash, sameAnswers, type PendingSubmission } from "./local-work";
 import { takePrefetched } from "./prefetch";
+import { lessonCompletionEvent, publishCompletion } from "./completion-events";
 
 export function waitingForFeedback(submission?: SubmissionView) {
   return !!submission && submission.attempts.some(attempt =>
@@ -138,6 +139,10 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
   const retryAt = useRef(0);
   const reconnectRequested = useRef(false);
   const resumeAfterVerification = useRef(false);
+  const completionInFlight = useRef(false);
+  const completionEpoch = useRef(0);
+  const completionUncertain = useRef(false);
+  const [completionNotice, setCompletionNotice] = useState("");
   const [offline, setOffline] = useState(false);
   useEffect(() => {
     const update = () => setOffline(!navigator.onLine);
@@ -769,41 +774,160 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     window.addEventListener("online", reconnect);
     return () => window.removeEventListener("online", reconnect);
   }, [verification]);
+  const acceptCompletion = useCallback((remote: Lesson, previous: Lesson, requested = false) => {
+    const changed = remote.completedAt !== previous.completedAt;
+    const remoteDraftChanged = remote.draftRevision !== revision.current || !sameAnswers(remote.draft, JSON.parse(saved.current));
+    setLesson(current => current && {
+      ...current, updated: remote.updated, completedAt: remote.completedAt, draft: remote.draft, draftRevision: remote.draftRevision,
+    });
+    if (remoteDraftChanged) {
+      const hasLocalWork = pendingSubmission.current || rejectedInput.current || !sameAnswers(latest.current, JSON.parse(saved.current));
+      if (hasLocalWork && !sameAnswers(latest.current, remote.draft)) {
+        ready.current = false;
+        setConflict({ reason: "revision_conflict", remote, canResolve: !remote.completedAt && !pendingSubmission.current });
+        setError(conflictMessage.revision_conflict);
+      } else if (!pendingSubmission.current && !rejectedInput.current) {
+        revision.current = remote.draftRevision;
+        saved.current = JSON.stringify(remote.draft);
+        latest.current = remote.draft;
+        if (!learner) clearDraft(draftIdentity.current);
+        setAnswers(remote.draft);
+        setConflict(null);
+        setState("");
+        ready.current = true;
+      }
+    } else if (changed) {
+      if (!remote.completedAt && pendingSubmission.current) setConflict(null);
+      else setConflict(current => current && { ...current, canResolve: !remote.completedAt });
+      if (!remote.completedAt && !pendingSubmission.current && !conflict) ready.current = true;
+    }
+    if (changed) {
+      setConfirmFinish(false);
+      setJustCompleted(requested && !!remote.completedAt);
+      setCompletionNotice(requested ? (remote.completedAt ? "Đã đánh dấu xong bài." : "Đã mở lại bài.")
+        : (remote.completedAt ? "Bài đã được đánh dấu xong ở nơi khác." : "Bài đã được mở lại ở nơi khác."));
+      publishCompletion(learner ?? ownerId, remote, requested);
+      void onCompleted?.().catch(() => {});
+    }
+    if (changed || remoteDraftChanged) void refreshFeedback();
+    return remoteDraftChanged;
+  }, [learner, ownerId, clearDraft, conflict, refreshFeedback, onCompleted]);
+
+  const readCompletion = useCallback(async () => {
+    const { lesson: remote } = await json<{ lesson: Lesson }>(url + suffix);
+    if (remote.id !== id) throw Error("Chưa xác nhận được bài đang mở.");
+    return remote;
+  }, [url, suffix, id]);
+
+  useEffect(() => {
+    if (!lesson || verification) return;
+    let live = true;
+    let reading = false;
+    const refresh = async () => {
+      if (reading || document.hidden || busy || saveInFlight.current || completionInFlight.current || verifiedKey.current !== cacheKey) return;
+      const version = generation.current;
+      const epoch = completionEpoch.current;
+      reading = true;
+      try {
+        const remote = await readCompletion();
+        if (live && completionEpoch.current === epoch && generation.current === version && !saveInFlight.current && !submissionInFlight.current &&
+            remote.completedAt !== lesson.completedAt) {
+          const previouslyUncertain = completionUncertain.current;
+          completionUncertain.current = false;
+          if (previouslyUncertain) setError("");
+          acceptCompletion(remote, lesson, previouslyUncertain);
+        }
+      } catch { /* Keep the last confirmed state. The action rechecks before writing. */ }
+      finally { reading = false; }
+    };
+    const sync = (event: Event) => {
+      const detail = (event as CustomEvent<{ id: string; learnerId: string }>).detail;
+      if (detail?.id === id && detail.learnerId === (learner ?? ownerId)) void refresh();
+    };
+    const visible = () => void refresh();
+    window.addEventListener(lessonCompletionEvent, sync);
+    window.addEventListener("focus", visible);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      live = false;
+      window.removeEventListener(lessonCompletionEvent, sync);
+      window.removeEventListener("focus", visible);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [acceptCompletion, busy, cacheKey, id, learner, lesson, ownerId, readCompletion, verification]);
+
   async function complete(confirmed = false) {
-    if (!lesson || busy || readonly || verification || verifiedKey.current !== cacheKey || (pending && !lesson.completedAt)) return;
+    if (!lesson || busy || readonly || verification || completionInFlight.current ||
+      verifiedKey.current !== cacheKey || (pending && !lesson.completedAt)) return;
     const version = generation.current;
-    if (!lesson.completedAt && unanswered > 0 && !confirmed) {
+    const desired = !lesson.completedAt;
+    if (desired && unanswered > 0 && !confirmed && !completionUncertain.current) {
       setConfirmFinish(true);
       return;
     }
     setConfirmFinish(false);
     setBusy(true);
     setError("");
+    setCompletionNotice("");
+    completionInFlight.current = true;
+    completionEpoch.current++;
+    let writing = false;
     try {
-      if (!lesson.completedAt && !(await save())) return;
-      const fresh = await json<{ lesson: Lesson }>(url);
-      if (generation.current !== version || !!fresh.lesson.completedAt !== !!lesson.completedAt) return;
-      const result = await json<{ updated: string; completed: boolean; completedAt: string | null }>(url + "/completion", {
+      if (saveInFlight.current) await saveInFlight.current;
+      if (generation.current !== version) return;
+      let fresh = await readCompletion();
+      if (generation.current !== version) return;
+      const previouslyUncertain = completionUncertain.current;
+      completionUncertain.current = false;
+      const remoteDraftChanged = acceptCompletion(fresh, lesson, previouslyUncertain && !!fresh.completedAt === desired);
+      if (previouslyUncertain) {
+        if (fresh.completedAt === lesson.completedAt) setCompletionNotice("Đã kiểm tra trạng thái bài. Bạn có thể thử lại.");
+        return;
+      }
+      if (fresh.completedAt !== lesson.completedAt) return !!fresh.completedAt;
+      if (desired && remoteDraftChanged) {
+        if (ready.current) setCompletionNotice("Bản đã lưu vừa thay đổi. Hãy xem lại trước khi đánh dấu xong.");
+        return;
+      }
+      if (desired && !sameAnswers(latest.current, fresh.draft)) {
+        if (!(await save()) || generation.current !== version) return;
+        fresh = await readCompletion();
+        if (generation.current !== version) return;
+        const draftChangedAfterSave = acceptCompletion(fresh, lesson);
+        if (fresh.completedAt !== lesson.completedAt || draftChangedAfterSave) return;
+      }
+      writing = true;
+      const result = await json<{ updated: string; completedAt: string | null }>(url + "/completion", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ completed: !fresh.lesson.completedAt, expectedUpdated: fresh.lesson.updated }),
+        body: JSON.stringify({ completed: desired, expectedUpdated: fresh.updated }),
       });
       if (generation.current !== version) return;
-      setLesson({ ...fresh.lesson, updated: result.updated, completedAt: result.completedAt });
-      if (!result.completed && pending) {
-        setConflict(null);
-        setError("");
-      } else if (!result.completed && conflict) {
-        setConflict({ ...conflict, canResolve: true });
+      if (typeof result.updated !== "string" || (result.completedAt !== null && typeof result.completedAt !== "string")) {
+        throw Error("Chưa xác nhận được trạng thái bài.");
       }
-      setJustCompleted(result.completed);
-      window.dispatchEvent(new CustomEvent("lh:lesson-changed", { detail: { subjectId: lesson.subjectId } }));
-      await onCompleted?.();
-      return result.completed;
+      acceptCompletion({ ...fresh, updated: result.updated, completedAt: result.completedAt }, lesson, !!result.completedAt === desired);
+      return !!result.completedAt;
     } catch (e) {
+      if (generation.current !== version) return;
+      if (writing) {
+        completionUncertain.current = true;
+        try {
+          const remote = await readCompletion();
+          if (generation.current !== version) return;
+          completionUncertain.current = false;
+          acceptCompletion(remote, lesson, !!remote.completedAt === desired);
+          if (remote.completedAt !== lesson.completedAt) return !!remote.completedAt;
+        } catch {
+          if (generation.current !== version) return;
+          setError("Chưa xác nhận được trạng thái bài. Bấm lại để kiểm tra.");
+          return;
+        }
+      }
       setError((e as Error).message);
     } finally {
-      setBusy(false);
+      completionInFlight.current = false;
+      if (generation.current === version) setBusy(false);
     }
   }
   const [justCompleted, setJustCompleted] = useState(false);
@@ -820,7 +944,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
 
   return {
     lesson, pageEdgeHint, pageEdgeHintSeen, answers, history, readonly, busy, pending, offline, error, feedbackError, state, verification, hadPrefetch: !!prefetched,
-    waitingForGrade, unanswered, confirmFinish,
+    waitingForGrade, unanswered, confirmFinish, completionNotice,
     justCompleted, setJustCompleted, setConfirmFinish, change, reveal, submit, complete, refreshFeedback,
     conflict, resolveConflict, localWork, retryReader, workChoices, chooseWork,
   };

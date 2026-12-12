@@ -1,0 +1,258 @@
+import { readFile } from 'node:fs/promises';
+import { build } from 'esbuild';
+import { expect, test } from '@playwright/test';
+
+const origin = 'https://learn-p1.test';
+const lessonId = 'les_00000000000000000001';
+const lessonUrl = '/api/lessons/' + lessonId;
+let script, css, portrait;
+
+test.beforeAll(async () => {
+  const result = await build({
+    entryPoints: ['tests/e2e/fixtures/learn-p1.tsx'], bundle: true, write: false,
+    jsx: 'automatic', loader: { '.css': 'empty' }, platform: 'browser', define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  script = result.outputFiles[0].text;
+  css = await readFile('app/hub/speaking-practice.css', 'utf8');
+  portrait = await readFile('public/speaking/months/m12.webp');
+});
+
+async function mount(context, handle = route => route.abort()) {
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === '/app.js') return route.fulfill({ contentType: 'text/javascript', body: script });
+    if (url.pathname === '/speaking/months/m12.webp') return route.fulfill({ contentType: 'image/webp', body: portrait });
+    if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <style>*{box-sizing:border-box}body{margin:0}p,h2,h3,ol,ul{margin:0}ol,ul{padding:0;list-style:none}button{font:inherit;color:inherit;background:none;border:0}
+      :root{--font-sans:system-ui} ${css}</style><div id="root"></div><script src="/app.js"></script>` });
+    return handle(route, url);
+  });
+}
+
+async function targets(locator) {
+  return locator.evaluateAll(elements => elements.map(el => {
+    const { left, right, top, bottom, width, height } = el.getBoundingClientRect();
+    // Check inside the painted corners, including the pill-shaped reconnect button.
+    const inset = el.closest('.speaking-overlay') ? 12 : 6;
+    const points = [[(left + right) / 2, (top + bottom) / 2],
+      [left + inset, top + inset], [right - inset, top + inset],
+      [left + inset, bottom - inset], [right - inset, bottom - inset]];
+    return {
+      name: el.getAttribute('aria-label') || el.textContent.trim(), width, height,
+      hits: points.map(([x, y]) => el.contains(document.elementFromPoint(x, y))),
+    };
+  }));
+}
+
+test('caption and hint targets stay separate from End under text scaling and safe-area insets', async ({ context, page, browserName }, info) => {
+  await mount(context);
+  for (const [width, height] of [[320, 568], [568, 320], [390, 844], [844, 390], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(origin);
+    const dialog = page.getByRole('dialog');
+    const end = dialog.getByRole('button', { name: 'Kết thúc', exact: true });
+    const hints = dialog.getByRole('button', { name: 'Gợi ý', exact: true });
+    const captions = dialog.getByRole('button', { name: 'Phụ đề', exact: true });
+    const close = dialog.getByRole('button', { name: 'Đóng gợi ý' });
+    for (const factor of [100, 150, 200]) {
+      await page.evaluate(percent => { document.documentElement.style.fontSize = percent + '%'; }, factor);
+      for (const safeArea of [false, true]) {
+        await dialog.evaluate((el, useInsets) => {
+          for (const [side, px] of [['top', 20], ['left', 18], ['right', 18], ['bottom', 24]]) {
+            el.style.setProperty('--call-safe-' + side, useInsets ? px + 'px' : '0px');
+          }
+        }, safeArea);
+        const initialEnd = await end.boundingBox();
+        await captions.tap();
+        await hints.tap();
+        const currentEnd = await end.boundingBox();
+        for (const dimension of ['x', 'y', 'height', 'width']) {
+          expect(Math.abs(currentEnd[dimension] - initialEnd[dimension])).toBeLessThan(0.5);
+        }
+        await expect(close, `${width}×${height} ${factor}% with insets=${safeArea}`).toBeInViewport({ ratio: 0.98 });
+        const controls = dialog.locator('.speaking-controls button, .speaking-dismiss');
+        for (const result of await targets(controls)) {
+          const scenario = `${width}×${height} ${factor}% insets=${safeArea} ${result.name}`;
+          expect(result.width, scenario).toBeGreaterThanOrEqual(44);
+          expect(result.height, scenario).toBeGreaterThanOrEqual(44);
+          expect(result.hits, scenario).toEqual([true, true, true, true, true]);
+        }
+        if (width === 320 && factor === 200 && safeArea) await page.screenshot({ path: info.outputPath('320-large-both.png') });
+        await close.tap();
+        await expect(dialog.getByRole('list', { name: 'Phụ đề đang chạy' })).toBeVisible();
+        await expect(hints).toBeFocused();
+        await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
+        await expect(end).toBeFocused();
+        await captions.tap();
+      }
+    }
+    await page.locator('#network').dispatchEvent('change');
+    const reconnect = dialog.getByRole('button', { name: 'Nối lại' });
+    await expect(reconnect).toBeVisible();
+    for (const result of await targets(dialog.locator('.speaking-hangup, .speaking-overlay button'))) {
+      expect(result.hits, `${width}×${height} network ${result.name}`).toEqual([true, true, true, true, true]);
+    }
+    await reconnect.tap();
+    await end.tap();
+    await expect(page.getByText('Đã kết thúc')).toBeVisible();
+  }
+});
+
+const openLesson = { id: lessonId, subjectId: 'demo-book', completedAt: null, updated: 'r0',
+  items: [], stages: [], draft: { i1: { answer: 'Bản đầu' } }, draftRevision: 0 };
+
+test('two lesson tabs reconcile both directions and recover a lost write acknowledgement', async ({ context, page }) => {
+  let lesson = { ...openLesson };
+  let writes = 0;
+  await mount(context, (route, url) => {
+    if (url.pathname === lessonUrl) return route.fulfill({ json: { lesson, submissions: [], study: {} } });
+    if (url.pathname === lessonUrl + '/feedback') return route.fulfill({ json: { lesson, submissions: [] } });
+    if (url.pathname === lessonUrl + '/completion') {
+      const { completed, expectedUpdated } = route.request().postDataJSON();
+      expect(expectedUpdated).toBe(lesson.updated);
+      lesson = { ...lesson, completedAt: completed ? '2026-12-12T10:00:00Z' : null, updated: 'r' + ++writes };
+      return completed ? route.abort() : route.fulfill({ json: lesson });
+    }
+    return route.abort();
+  });
+  await page.goto(origin + '/?view=lesson');
+  const second = await context.newPage();
+  await second.goto(origin + '/?view=lesson');
+  await expect(second.getByRole('button', { name: 'Xong bài' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Xong bài' }).click();
+  await expect(page.locator('#notice')).toHaveText('Đã đánh dấu xong bài.');
+  await second.bringToFront();
+  await expect(second.getByRole('button', { name: 'Mở lại bài' })).toBeEnabled();
+  await second.getByRole('button', { name: 'Mở lại bài' }).click();
+  await expect(second.locator('#notice')).toHaveText('Đã mở lại bài.');
+  await page.bringToFront();
+  await expect(page.locator('#notice')).toHaveText('Bài đã được mở lại ở nơi khác.');
+  expect(writes).toBe(2);
+});
+
+test('server completion or reopen during preflight preserves a different unsaved draft', async ({ context, page }) => {
+  let lesson = { ...openLesson };
+  let completionWrites = 0;
+  await mount(context, (route, url) => {
+    if (url.pathname === lessonUrl) return route.fulfill({ json: { lesson, submissions: [], study: {} } });
+    if (url.pathname === lessonUrl + '/draft') return route.abort();
+    if (url.pathname === lessonUrl + '/feedback') return route.fulfill({ json: { lesson, submissions: [] } });
+    if (url.pathname === lessonUrl + '/completion') completionWrites++;
+    return route.abort();
+  });
+  await page.goto(origin + '/?view=lesson');
+  const draft = page.getByRole('textbox', { name: 'Nháp' });
+  await expect(draft).toHaveValue('Bản đầu');
+  await draft.fill('Nháp cục bộ');
+  lesson = { ...lesson, completedAt: '2026-12-12T10:00:00Z', updated: 'r2', draftRevision: 2, draft: { i1: { answer: 'Nháp từ xa' } } };
+  await page.getByRole('button', { name: 'Xong bài' }).click();
+  await expect(page.locator('#notice')).toHaveText('Bài đã được đánh dấu xong ở nơi khác.');
+  await expect(draft).toHaveValue('Nháp cục bộ');
+  lesson = { ...lesson, completedAt: null, updated: 'r3' };
+  await page.getByRole('button', { name: 'Mở lại bài' }).click();
+  await expect(page.locator('#notice')).toHaveText('Bài đã được mở lại ở nơi khác.');
+  await expect(page.locator('#remote')).toHaveText('Nháp từ xa');
+  await expect(draft).toHaveValue('Nháp cục bộ');
+  expect(completionWrites).toBe(0);
+});
+
+test('old profile cannot write completion after an asynchronous preflight', async ({ context, page }) => {
+  let release, reading;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { reading = resolve; });
+  let writes = 0;
+  await mount(context, async (route, url) => {
+    if (url.pathname === lessonUrl) {
+      if (!url.searchParams.has('view')) { reading(); await blocked; }
+      return route.fulfill({ json: { lesson: openLesson, submissions: [], study: {} } });
+    }
+    if (url.pathname === lessonUrl + '/completion') writes++;
+    return route.abort();
+  });
+  await page.goto(origin + '/?view=lesson');
+  await page.getByRole('button', { name: 'Xong bài' }).click();
+  await started;
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('lh:profile-change', { detail: 'another-profile' })));
+  release();
+  await expect(page.locator('#completion')).toBeEmpty();
+  expect(writes).toBe(0);
+});
+
+test('study clock retries the exact hidden-page batch and reports new time separately', async ({ context, page }) => {
+  const reports = [];
+  const stored = new Map();
+  await mount(context, route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      reports.push(body);
+      stored.set(body.batchId, body.seconds);
+      if (reports.length === 1) return route.abort();
+    }
+    return route.fulfill({ json: { day: '2026-12-12', targetMinutes: 45, seconds: { AI: [...stored.values()].reduce((a, b) => a + b, 0) } } });
+  });
+  await page.clock.install();
+  await page.goto(origin + '/?view=study');
+  await expect(page.getByRole('button', { name: 'Rời sổ' })).toBeVisible();
+  await page.clock.runFor(10_000);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  await expect.poll(() => reports.length).toBe(1);
+  await page.clock.runFor(10_000);
+  await page.getByRole('button', { name: 'Rời sổ' }).click();
+  await expect.poll(() => reports.length).toBe(3);
+  expect(reports[1]).toEqual(reports[0]);
+  expect(reports[2].batchId).not.toBe(reports[0].batchId);
+  expect(reports[2].seconds).toBeGreaterThan(0);
+  expect(reports[2].learnerId).toBe('demo');
+});
+
+test('profile form sends only the edited text-support key', async ({ context, page }) => {
+  let patch;
+  let reads = 0;
+  const profile = { displayName: 'Demo', explainLanguage: 'vi', personalPrompt: '', preferences: { listeningVoice: 'f' } };
+  await mount(context, route => {
+    if (route.request().method() === 'GET') {
+      reads++;
+      return route.fulfill({ json: { settings: profile } });
+    }
+    patch = route.request().postDataJSON();
+    return route.fulfill({ json: { settings: { ...profile, preferences: { listeningVoice: 'm', replaceAudioWithText: true } } } });
+  });
+  await page.goto(origin + '/?view=settings');
+  await page.getByRole('checkbox', { name: 'Thay âm thanh bằng chữ' }).check();
+  await page.getByRole('button', { name: 'Lưu' }).click();
+  await expect(page.getByRole('status')).toHaveText('Đã lưu.');
+  expect(patch).toEqual({ preferences: { replaceAudioWithText: true }, expected: { replaceAudioWithText: false } });
+  expect(reads).toBe(1);
+});
+
+test('after a lost write and failed read, the next click only verifies completion', async ({ context, page }) => {
+  let lesson = { ...openLesson };
+  let writes = 0;
+  let failRead = false;
+  await mount(context, (route, url) => {
+    if (url.pathname === lessonUrl) {
+      if (failRead) {
+        failRead = false;
+        return route.abort();
+      }
+      return route.fulfill({ json: { lesson, submissions: [], study: {} } });
+    }
+    if (url.pathname === lessonUrl + '/feedback') return route.fulfill({ json: { lesson, submissions: [] } });
+    if (url.pathname === lessonUrl + '/completion') {
+      writes++;
+      failRead = true;
+      lesson = { ...lesson, completedAt: '2026-12-12T10:00:00Z', updated: 'r1' };
+    }
+    return route.abort();
+  });
+  await page.goto(origin + '/?view=lesson');
+  const finish = page.getByRole('button', { name: 'Xong bài' });
+  await finish.click();
+  await expect(page.locator('#error')).toHaveText('Chưa xác nhận được trạng thái bài. Bấm lại để kiểm tra.');
+  await finish.click();
+  await expect(page.locator('#completion')).toHaveText('Xong');
+  await expect(page.locator('#notice')).toHaveText('Đã đánh dấu xong bài.');
+  expect(writes).toBe(1);
+});
