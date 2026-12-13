@@ -151,16 +151,22 @@ export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, opt
   const week = berlinKnowledgeWeek(scheduledAt);
   const lease = crypto.randomUUID();
   const claimedAt = now();
-  const claim = await db.prepare(`INSERT INTO knowledge_weekly_runs(week,scheduled_at,status,attempts,lease,created_at,started_at)
-    VALUES(?,?,'running',1,?,?,?)
-    ON CONFLICT(week) DO UPDATE SET status='running',attempts=knowledge_weekly_runs.attempts+1,
-      lease=excluded.lease,started_at=excluded.started_at,error=NULL
-    WHERE knowledge_weekly_runs.attempts<? AND (knowledge_weekly_runs.status IN ('partial','failed')
-      OR (knowledge_weekly_runs.status='running' AND knowledge_weekly_runs.started_at<=?))
-    RETURNING lease`)
-    .bind(week, scheduledAt.toISOString(), lease, claimedAt.toISOString(), claimedAt.toISOString(),
-      weeklyAttemptLimit, new Date(claimedAt.getTime()-leaseMs).toISOString())
-    .first<{lease:string}>();
+  let claim;
+  try {
+    claim = await db.prepare(`INSERT INTO knowledge_weekly_runs(week,scheduled_at,status,attempts,lease,created_at,started_at)
+      VALUES(?,?,'running',1,?,?,?)
+      ON CONFLICT(week) DO UPDATE SET status='running',attempts=knowledge_weekly_runs.attempts+1,
+        lease=excluded.lease,started_at=excluded.started_at,error=NULL
+      WHERE knowledge_weekly_runs.attempts<? AND (knowledge_weekly_runs.status IN ('partial','failed')
+        OR (knowledge_weekly_runs.status='running' AND knowledge_weekly_runs.started_at<=?))
+      RETURNING lease`)
+      .bind(week, scheduledAt.toISOString(), lease, claimedAt.toISOString(), claimedAt.toISOString(),
+        weeklyAttemptLimit, new Date(claimedAt.getTime()-leaseMs).toISOString())
+      .first<{lease:string}>();
+  } catch {
+    // D1 may have written the lease before its response failed. Let the next tick check it.
+    return {week, status:'claim_unconfirmed' as const};
+  }
   if (claim?.lease !== lease) {
     const row = await db.prepare('SELECT status FROM knowledge_weekly_runs WHERE week=?').bind(week).first<{status:string}>();
     return {week, status:'skipped' as const, current:row?.status ?? null};
@@ -244,7 +250,7 @@ export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, opt
     for (const {row} of items) if (row.topic && !row.custom) topicCounts.set(row.topic, (topicCounts.get(row.topic) ?? 0)+1);
     const unfinished = familyReceipts.some(entry => entry.state === 'failed');
     const receipt = {
-      contract:'knowledge-weekly/2', week, checkedAt:checkedAt.toISOString(),
+      contract:'knowledge-weekly/2', week, scheduledAt:scheduledAt.toISOString(), checkedAt:checkedAt.toISOString(),
       measures:{
         scannedNotebooks:items.length,
         scannedProfiles:new Set(items.map(({row}) => row.learner_id)).size,

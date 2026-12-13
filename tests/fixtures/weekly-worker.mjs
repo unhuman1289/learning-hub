@@ -6,7 +6,7 @@ import { build } from 'vite';
 /** Bundle the real Worker entry; the given weekly modules (and any `modules`,
  * keyed by the Worker's import specifier) are used as-is and every other
  * dependency is an inert stub, so only those steps run. */
-export async function loadWorker(weekly, weeklySchedule, modules = {}) {
+export async function loadWorker(weekly, weeklySchedule, modules = {}, workerConsole = console) {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const [bundle] = await build({
     root, configFile: false, envFile: false, logLevel: 'silent', server: { fs: { allow: [root] } },
@@ -19,7 +19,7 @@ export async function loadWorker(weekly, weeklySchedule, modules = {}) {
   const inert = new Proxy({}, { get: (_target, key) => key === '__esModule' ? false : () => Promise.resolve(undefined) });
   const workerModule = { exports: {} };
   runInNewContext(bundle.output.find(output => output.type === 'chunk').code, {
-    module: workerModule, exports: workerModule.exports, console,
+    module: workerModule, exports: workerModule.exports, console: workerConsole,
     require: id => id === '../lib/knowledge/weekly' ? weekly : id === '../lib/knowledge/weekly-schedule.mjs' ? weeklySchedule : modules[id] ?? inert,
     fetch: () => assert.fail('Unexpected network request'),
   });

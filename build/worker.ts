@@ -133,11 +133,22 @@ export default {
             .catch(()=>console.error('Owner first Speak not saved.')));
         if (isBerlinCalibrationTime(scheduledAt))
           ctx.waitUntil(enqueueCalibration(db, env, 'weekly:' + berlinDay(scheduledAt), scheduledAt));
-        // Sunday internal Knowledge maintenance: catalog editions only, no outbound calls.
-        if (isBerlinKnowledgeWeeklyTime(scheduledAt))
+      }
+      // Sunday internal Knowledge maintenance: catalog editions only, no outbound calls.
+      if (isBerlinKnowledgeWeeklyTime(scheduledAt, controller.cron === assessmentMaintenanceCron)) {
+        const event = { event: 'knowledge_weekly', scheduledAt: scheduledAt.toISOString() };
+        if (db) {
           ctx.waitUntil(runWeeklyKnowledgeMaintenance(db, scheduledAt)
-            .then(result => { if (result.status === 'failed') console.error('Weekly knowledge maintenance failed.'); })
-            .catch(() => console.error('Weekly knowledge maintenance failed.')));
+            .then(result => {
+              const { status } = result;
+              if (status === 'skipped' && result.current === 'verified') return;
+              if (status === 'failed' || status === 'claim_unconfirmed') console.error({ ...event, status });
+              else console.info({ ...event, status });
+            })
+            .catch(() => console.error({ ...event, status: 'unexpected_error' })));
+        } else {
+          console.error({ ...event, status: 'missing_d1' });
+        }
       }
       return;
     }
