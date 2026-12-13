@@ -19,7 +19,7 @@ export async function loadWorker(weekly, weeklySchedule, modules = {}, workerCon
   const inert = new Proxy({}, { get: (_target, key) => key === '__esModule' ? false : () => Promise.resolve(undefined) });
   const workerModule = { exports: {} };
   runInNewContext(bundle.output.find(output => output.type === 'chunk').code, {
-    module: workerModule, exports: workerModule.exports, console: workerConsole,
+    module: workerModule, exports: workerModule.exports, console: workerConsole, Date,
     require: id => id === '../lib/knowledge/weekly' ? weekly : id === '../lib/knowledge/weekly-schedule.mjs' ? weeklySchedule : modules[id] ?? inert,
     fetch: () => assert.fail('Unexpected network request'),
   });

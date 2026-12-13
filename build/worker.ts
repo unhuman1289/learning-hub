@@ -135,7 +135,10 @@ export default {
           ctx.waitUntil(enqueueCalibration(db, env, 'weekly:' + berlinDay(scheduledAt), scheduledAt));
       }
       // Sunday internal Knowledge maintenance: catalog editions only, no outbound calls.
-      if (isBerlinKnowledgeWeeklyTime(scheduledAt, controller.cron === assessmentMaintenanceCron)) {
+      const catchUpDeliveredAt = env.ENVIRONMENT === 'production' && controller.cron === assessmentMaintenanceCron
+        ? new Date()
+        : undefined;
+      if (isBerlinKnowledgeWeeklyTime(scheduledAt, catchUpDeliveredAt)) {
         const event = { event: 'knowledge_weekly', scheduledAt: scheduledAt.toISOString() };
         if (db) {
           ctx.waitUntil(runWeeklyKnowledgeMaintenance(db, scheduledAt)
