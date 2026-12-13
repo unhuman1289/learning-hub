@@ -4,9 +4,8 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { changeOfflineProfile } from "../app/hub/offline-client";
 import { SketchIcon } from "../app/hub/sketch-icons";
 import { PaperDialog } from "../app/hub/paper-dialog";
-import { LazyProfileSettings } from "../app/hub/profile-settings-loader";
-import { SpeakingSettings } from "../app/hub/speaking-settings";
-import { OPEN_SPEAKING_SETTINGS } from "../lib/speaking/contracts";
+import { LazyProfileSettings, LazySpeakingSettings } from "../app/hub/profile-settings-loader";
+import { OPEN_SPEAKING_SETTINGS } from "../lib/speaking/events";
 
 type Profile = { id: string; displayName: string; avatar: string };
 
@@ -335,7 +334,7 @@ export function ProfileControls({ name, manage, initialAvatar, settingsLearner }
       )}
       {settings && settingsLearner && <PaperDialog title="Hồ sơ" labelId={editorId + "-settings"} onClose={closeSettings}>
         <div className="text-ink"><LazyProfileSettings learner={settingsLearner} title="Cài đặt cá nhân" /></div>
-        {!manage && <SpeakingSettings key={settingsLearner} ownProfile={settingsLearner} ownName={name} focus={speakingFocus} />}
+        {!manage && <LazySpeakingSettings key={settingsLearner} ownProfile={settingsLearner} ownName={name} focus={speakingFocus} />}
       </PaperDialog>}
       <span className="hidden max-w-40 truncate text-sm opacity-80 md:inline">
         {name}

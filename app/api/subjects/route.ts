@@ -2,7 +2,7 @@ import {env} from 'cloudflare:workers';
 import { getHubUser } from '../../../lib/auth/session';
 import { storage } from '../../../db/storage';
 import { apiFailure } from '../../../lib/api-error';
-import { resolveLearner } from '../../../lib/access';
+import { requireExpectedViewer, resolveLearner } from '../../../lib/access';
 import { parseSubjectInput } from '../../../lib/subjects/policy';
 import { listSubjects, openNotebook } from '../../../lib/subjects/service';
 
@@ -27,6 +27,8 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const user = await getHubUser();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers });
+  const mismatch = requireExpectedViewer(req, user);
+  if (mismatch) return mismatch;
   if (req.headers.get('origin') !== new URL(req.url).origin) return Response.json({ error: 'Origin rejected' }, { status: 403, headers });
   try {
     const db = storage();
@@ -38,7 +40,7 @@ export async function POST(req: Request) {
     if (input.limits.itemKinds && user.role !== 'admin')
       return Response.json({ error: 'Chỉ quản trị viên có thể đổi dạng câu.' }, { status: 403, headers });
     const subject = await openNotebook(db, env, learnerId, user.id, input, new Date(), { classifyOnOpen: true });
-    return Response.json({ subject }, { status: 201, headers });
+    return Response.json({ subject }, { status: 201, headers: { ...headers, "X-LH-Profile": user.id } });
   } catch (error) {
     return apiFailure(error, 'Chưa mở được sổ mới.', headers);
   }

@@ -1,3 +1,4 @@
+import { deskReady, lessonWork, openBook } from './room.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
 import { ASSISTED_LESSONS, DICTATION_RETRY_LESSON, LISTENING_LESSON, TRANSCRIPT, VOICE_HASHES, WAV_BYTES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
 import { expect, test } from '@playwright/test';
@@ -10,14 +11,12 @@ const voiceSrc = { f: '/api/audio/' + VOICE_HASHES.f, m: '/api/audio/' + VOICE_H
 test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, context, browserName }, info) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Người học thử/ }).tap();
-  const desk = page.getByRole('region', { name: 'Bài tiếp theo' });
-  const lesson = desk.getByRole('link', { name: /Mở bài|Học tiếp/ }).first();
-  await expect(lesson).toBeVisible();
+  await deskReady(page);
 
   const deskSnapshot = routeMetrics(page);
   await page.goto('/');
-  await expect(lesson).toBeVisible();
-  // Use the same cutoff as U5: stop collecting when the desk's next lesson is visible.
+  await deskReady(page);
+  await expect(page.getByRole('main').getByRole('link')).toHaveCount(0);
   const { gzip, chunks } = await deskSnapshot();
   console.log(JSON.stringify({ project: info.project.name, desk: { gzip, chunks } }));
   expect(gzip).toBeGreaterThan(0);
@@ -41,7 +40,8 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   expect(clips[0].equals(clips[1])).toBe(false);
   const savedPlays = async () => (await (await context.request.get(lessonUrl)).json()).lesson.listen_log.i1;
 
-  await lesson.tap();
+  await openBook(page, 'Đọc về hệ thống');
+  await lessonWork(page).locator('a[href="/?bai2='+LISTENING_LESSON+'"]').tap();
   await expect(page.getByRole('button', { name: 'Bắt đầu bài' })).toBeVisible();
   expect(heardRequests).toHaveLength(0);
   await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
@@ -191,7 +191,7 @@ for (const { id, hash, rate } of WAV_LESSONS) {
   test(`plays and seeks in a large WAV with authored rate ${rate}`, async ({ page, context }) => {
     await page.goto('/');
     await page.getByRole('button', { name: /Người học thử/ }).tap();
-    await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+    await deskReady(page);
     const settingsUrl = '/api/learners/me/settings';
     const { settings } = await (await context.request.get(settingsUrl)).json();
     const reset = await context.request.patch(settingsUrl, {
@@ -263,7 +263,7 @@ for (const { id, hash, rate } of WAV_LESSONS) {
 test('dictation gives a hint in the summary and shows the fix only after a retry', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Người học thử/ }).tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
   await page.goto('/?bai2=' + DICTATION_RETRY_LESSON);
   await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
   const article = page.locator('article.lesson-item:visible');
@@ -302,7 +302,7 @@ test('dictation gives a hint in the summary and shows the fix only after a retry
 test('a learner can save their own voice and settings without age classification', async ({ page, context }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
   const request = context.request;
   const headers = { origin: new URL(page.url()).origin };
   const settings = '/api/learners/me/settings';
@@ -326,7 +326,7 @@ for (const { id, mode, level } of ASSISTED_LESSONS) {
   test(`saves ${level} listening support before ${mode} submission`, async ({ page, context }) => {
     await page.goto('/');
     await page.getByRole('button', { name: /Người học thử/ }).tap();
-    await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+    await deskReady(page);
     await page.goto('/?bai2=' + id);
     await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
     const article = page.locator('article.lesson-item:visible');

@@ -1,3 +1,4 @@
+import { deskReady } from './room.mjs';
 import {expect,test} from '@playwright/test';
 
 const assigned='la_99999999999999999999';
@@ -21,7 +22,7 @@ test('withdrawing call readiness after opening an assigned brief stops before mi
   });
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).tap();
-  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
   await page.goto('/?noi='+assigned);
   await page.getByRole('checkbox').check();
   const start=page.getByRole('button',{name:'Bắt đầu gọi'});
@@ -147,7 +148,7 @@ for (const locale of ['de-DE','zh-CN']) {
     });
     await page.goto('/');
     await page.getByRole('button',{name:mandarin ? 'Ếch thử' : 'Người học thử'}).tap();
-    await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+    await deskReady(page);
     const savedResponse=await page.request.get(briefing);
     expect(savedResponse.status()).toBe(200);
     const saved=await savedResponse.json();

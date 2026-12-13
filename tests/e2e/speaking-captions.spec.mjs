@@ -1,3 +1,4 @@
+import { deskReady } from './room.mjs';
 import {writeFile} from 'node:fs/promises';
 import {chromium,expect,test} from '@playwright/test';
 
@@ -60,7 +61,7 @@ test.beforeEach(async({page})=>mockCall(page));
 test('live captions follow the newest line inside the caption box and respect reading back',async ({page,browserName},testInfo)=>{
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).tap();
-  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
   await page.goto('/?noi='+assigned);
   await page.getByRole('checkbox').check();
   await page.getByRole('button',{name:'Bắt đầu gọi'}).click();
@@ -218,7 +219,7 @@ test('a legacy Mandarin brief without authored fragments keeps its own goal and 
   });
   await page.goto('/');
   await page.getByRole('button',{name:'Ếch thử'}).tap();
-  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
   await page.goto('/?noi='+id);
   await page.getByRole('checkbox').check();
   await page.getByRole('button',{name:'Bắt đầu gọi'}).click();
@@ -245,7 +246,7 @@ test('native 200% desktop zoom reflows both panels and leaves the dock reachable
     await mockCall(page);
     await page.goto('/');
     await page.getByRole('button',{name:'Người học thử'}).click();
-    await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+    await deskReady(page);
     await page.goto('/?noi='+assigned);
     await page.getByRole('checkbox').check();
     const original=await page.evaluate(()=>innerWidth);

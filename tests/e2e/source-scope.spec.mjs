@@ -1,3 +1,4 @@
+import { deskReady } from './room.mjs';
 import {test,expect} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 
@@ -11,7 +12,7 @@ async function signIn(page) {
   });
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).tap();
-  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
 }
 
 test('new notebook suggests the scope, holds without sources and keeps the editable choice',async ({page,request})=>{

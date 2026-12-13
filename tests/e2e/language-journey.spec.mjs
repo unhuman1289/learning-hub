@@ -1,3 +1,4 @@
+import { deskReady, openBook } from './room.mjs';
 import { test,expect } from '@playwright/test';
 import { journeyBook,journeyId,readId,scenario,writeId } from '../fixtures/language-journey.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
@@ -9,7 +10,7 @@ async function signIn(page,name='Người học thử') {
   await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
   await page.goto('/');
   await page.getByRole('button',{name}).tap();
-  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
 }
 
 test('opens a single scenario from the desk, saves work and resumes the next step',async ({page,context,browser,browserName},info)=>{
@@ -28,13 +29,11 @@ test('opens a single scenario from the desk, saves work and resumes the next ste
     if (req.method()==='GET' && /\/api\/subjects\//.test(req.url())) bookGets.push(req.url());
   });
   await signIn(page);
-  const card = page.getByRole('region',{name:'Bài tiếp theo'}).getByRole('listitem').filter({hasText:'Tiếng Đức mỗi ngày'});
-  await expect(card).toContainText(scenario.title);
-  await expect(card.getByRole('link',{name:'Học tiếp'})).toHaveCount(1);
-  await card.getByRole('link',{name:'Xem sổ Tiếng Đức mỗi ngày'}).tap();
+  await openBook(page, 'Tiếng Đức mỗi ngày');
   await expect(page.getByText('Tuần này · 0/1 bài đã xong')).toBeVisible();
   await expect(page.getByText('Hôm nay đã có bài.',{exact:true})).toBeVisible();
   const work = page.getByRole('region',{name:'Bài cần học'});
+  await expect(work).toContainText(scenario.title);
   await expect(work.getByRole('link',{name:'Học tiếp'})).toHaveCount(1);
   await expect(page.getByRole('list',{name:'Bốn kỹ năng'})).toHaveCount(0);
   await expect(page.locator('.lh-folio > details').first()).toHaveAttribute('open','');
@@ -115,7 +114,7 @@ test('archive shows one parent and an old optional call can be deferred and rest
   const historical='jour_68686868686868686868';
   const speaking='la_68686868686868686862';
   await signIn(page);
-  await page.getByRole('link',{name:'Xem sổ Tiếng Đức mỗi ngày'}).tap();
+  await openBook(page, 'Tiếng Đức mỗi ngày');
   const archive=page.locator('.lh-folio > details').last();
   await archive.locator('summary').first().tap();
   await archive.getByText('Tháng 3/2026 · 1 bài').tap();

@@ -1,3 +1,4 @@
+import { deskReady, lessonWork, openShelf } from './room.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -28,6 +29,7 @@ async function turnUntil(page, target, direction = /^(Bắt đầu bài|Trang sa
 }
 
 async function openSpine(page, title) {
+  await openShelf(page);
   const spine = page.getByRole('link', { name: 'Mở sổ ' + title, exact: true });
   await spine.tap();
   if (await spine.isVisible() && await spine.getAttribute('data-out') === 'true') await spine.tap();
@@ -55,7 +57,6 @@ test('PHONE-CHECK', async ({ browser, browserName, baseURL }, info) => {
   context.setDefaultTimeout(12_000);
   let page = await context.newPage();
   let restoreNetwork = await shapeNetwork(page, browserName);
-  const desk = () => page.getByRole('region', { name: 'Bài tiếp theo' });
   const spine = () => page.getByRole('link', { name: 'Mở sổ ' + subject, exact: true });
   const answer = item => visiblePage(page).locator('#answer-' + item);
   let lessonUrl, newId, notebookId;
@@ -101,7 +102,7 @@ test('PHONE-CHECK', async ({ browser, browserName, baseURL }, info) => {
       } else {
         await page.getByRole('button', { name: /Ếch thử/ }).tap();
       }
-      await expect(desk()).toBeVisible();
+      await deskReady(page);
       const storageState = await context.storageState();
       await context.close();
       context = await browser.newContext({ ...info.project.use, baseURL, storageState });
@@ -109,10 +110,11 @@ test('PHONE-CHECK', async ({ browser, browserName, baseURL }, info) => {
       page = await context.newPage();
       restoreNetwork = await shapeNetwork(page, browserName);
       await page.goto('/');
-      await expect(desk()).toBeVisible();
+      await deskReady(page);
     });
 
     await step(2, async () => {
+      await openShelf(page);
       await spine().scrollIntoViewIfNeeded();
       const pixels = await spine().boundingBox();
       const deskOverflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
@@ -147,9 +149,9 @@ test('PHONE-CHECK', async ({ browser, browserName, baseURL }, info) => {
       const times = measurements[3] = [];
       for (let n = 0; n < 3; n++) {
         await page.goto('/');
-        const card = desk().getByRole('listitem').filter({ has: page.getByText(new RegExp('^' + subject + '(?: · [0-9]+ phút)?$')) }).first();
-        const open = card.getByRole('link', { name: /^(Học tiếp|Mở bài)$/ });
-        const name = await open.textContent();
+        await openSpine(page, subject);
+        const open = lessonWork(page).locator('a[href^="/?bai2="]').first();
+        const name = await open.locator('.lh-task-status').count() ? await open.locator('.lh-task-status').textContent() : await open.textContent();
         if (credentialsFile) expect(name.trim()).toBe('Học tiếp');
         const first = visiblePage(page).locator('[data-question-number]').first();
         if (name.trim() === 'Mở bài') {

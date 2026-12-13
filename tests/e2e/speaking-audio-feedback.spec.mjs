@@ -1,3 +1,4 @@
+import { deskReady } from './room.mjs';
 import {expect,test} from '@playwright/test';
 import {AUDIO_PACKET_TYPE} from '../../lib/speaking/audio-packet.ts';
 import {classifyFrames} from './clip-frames.mjs';
@@ -91,7 +92,7 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
   await page.goto('/');
   await resetMail(page.request);
   await page.getByRole('button',{name:'Người học thử'}).click();
-  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
   await page.goto('/?sach='+ownerBook);
   await page.getByRole('list',{name:'Bài học hiện có'}).getByRole('link',{name:/Trò chuyện: cuối tuần/}).click();
   await page.getByRole('button',{name:'Mở Cài đặt Bài Nói'}).click();

@@ -15,19 +15,19 @@ import { useFolioPanels } from "./notebook/use-folio-panels";
 import { apiJson } from "./api";
 import { SketchIcon } from "./sketch-icons";
 import type { NotebookOverview } from "../../lib/learner-model/overview";
+import { prefetchLesson } from "./lesson/prefetch";
 import type { NotebookReport } from "../../lib/notebook-report";
 
 const Settings = lazy(() => import("./notebook/subject-settings").then(module => ({ default: module.SubjectSettings })));
 
-export function SubjectView(props: { id: string; ownerId: string; drafts: Record<string, string>; page?: BookPage; shelf: ShelfApi; canEdit: boolean; canDelete?: boolean; canManage: boolean; returnTo?: Route; go: (route: Route) => void }) {
-  return <SubjectBook key={JSON.stringify([props.ownerId, props.shelf.learner, props.id])} {...props} />;
+export function SubjectView(props: { id: string; ownerId: string; drafts: Record<string, string>; page?: BookPage; shelf: ShelfApi; canManage: boolean; returnTo?: Route; go: (route: Route) => void }) {
+  const { ownerId, id, page, shelf: { learner } } = props;
+  return <SubjectBook key={JSON.stringify([ownerId, learner, id, learner ? page ?? "hom-nay" : null])} {...props} />;
 }
 
-function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, canDelete = false, canManage, go, returnTo }: Parameters<typeof SubjectView>[0]) {
-  const { data, error, refresh, plan, acceptPlan, acceptSubject, slow } = useBook(id, shelf.learner);
-  const cachedSubject = error && shelf.offline ? shelf.subjects?.find(item => item.id === id) : undefined;
-  const subject = data?.subject ?? cachedSubject;
-  const editable = !shelf.learner || canEdit;
+function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, go, returnTo }: Parameters<typeof SubjectView>[0]) {
+  const { data, error, refresh, plan, acceptPlan, acceptSubject, slow } = useBook(id, shelf.learner, ownerId);
+  const subject = data?.subject;
   const panels = useFolioPanels(JSON.stringify([ownerId, shelf.learner, id]), id);
   const historyOpen = panels.isOpen("history", page === "muc-luc");
   const workOpen = panels.isOpen("work", true);
@@ -36,19 +36,25 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
     closeSettings();
     requestAnimationFrame(() => document.getElementById("folio-path-link")?.focus({preventScroll:true}));
   };
+  const nextLesson = data && !error && !shelf.learner && page === "hom-nay"
+    ? rankedActions(data.today, ownerId, null, drafts)[0]?.item.lessonId : undefined;
+  useEffect(() => {
+    if (nextLesson) prefetchLesson(ownerId, null, nextLesson);
+  }, [nextLesson, ownerId]);
   if (!subject) return error
     ? <p role="alert" className="mx-auto max-w-4xl">Chưa mở được sổ. <button className={pencilLink} onClick={() => void refresh()}>Thử lại</button></p>
     : <p role="status" className="mx-auto max-w-4xl text-muted">{shelf.error || "Đang mở sổ…"}</p>;
+  // The confirmed book authorizes self, guardian and admin, who share the notebook permissions.
   const { book, requests } = data ?? {
     book: { lessons: [], nextOffset: null, adaptive: false, day: "", nightly: null, initial: null, setup: false, setupState: null, week: null },
     requests: [],
   };
-  const items = data?.today ?? shelf.today?.items.filter(item => item.subjectId === id && !!item.lessonId) ?? [];
+  const items = data?.today ?? [];
   const languagePlan = plan && "skills" in plan ? plan : null;
   const actions = rankedActions(items.filter(item=>!languagePlan?.unavailableIds.includes(item.id)), ownerId, shelf.learner, drafts);
   const practice = () => document.getElementById("notebook-today")?.scrollIntoView({ block: "start" });
   const language = !data?.goalWriter && subject.learningPurpose === "language";
-  const canRequest = !!data && !shelf.offline && !shelf.learner && subject.status === "active" && !book.setup;
+  const canRequest = !!data && !shelf.learner && subject.status === "active" && !book.setup;
   const waitingForJourney = items.some(item=>item.journey?.status != null);
   const showPath = page === "tien-do";
   return <Book id={id} title={subject.title} page={page} go={go} returnTo={returnTo} paged compactNotebook>
@@ -61,7 +67,6 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
         {!!book.week?.assigned && <p className="lh-book-glance">Tuần này · {book.week.completed}/{book.week.assigned} bài đã xong</p>}
         {data && <RouteLink route={{view:"book",id,page:"tien-do"}} go={go}
           id="folio-path-link" className="lh-text-button" aria-haspopup="dialog">Đường học</RouteLink>}
-        {(error || shelf.offline) && <p role="status" className="text-sm">Chưa cập nhật được sổ. <button className={pencilLink} onClick={() => void refresh()}>Thử lại</button></p>}
       </div>
       <div className="lh-folio">
         <details className="lh-folio-parent" open={workOpen}>
@@ -69,7 +74,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
             Bài học<SketchIcon name="chevron" size={17} /></summary>
           {workOpen && <>
             <NotebookToday subject={subject} book={book} actions={actions} language={language} showingReview={page === "tien-do"}
-              learner={shelf.learner} go={go} refresh={refresh} onSnoozed={shelf.hideLesson} languagePlan={languagePlan} offline={!data || shelf.offline} />
+              learner={shelf.learner} go={go} refresh={refresh} languagePlan={languagePlan} offline={!data} />
             {canRequest && <div className="lh-folio-requests" aria-label="Xin bài và tự chọn">
               <NotebookRequests subject={subject} book={book} plan={plan} slow={slow} canRequestDaily={!!data?.canRequestDaily}
                 dailyRequestBlocked={waitingForJourney || !!data?.dailyRequestBlocked} goalWriter={data?.goalWriter} onPlan={acceptPlan} requests={requests} go={go} refresh={refresh} />
@@ -85,10 +90,10 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canEdit, ca
         </details>
       </div>
     </article>
-    {data && showPath && <FolioPath subjectId={id} learner={shelf.learner} canEdit={editable}
+    {data && showPath && <FolioPath subjectId={id} learner={shelf.learner} canEdit
       onClose={closePath} onChange={refresh} onPractice={() => { closeSettings(); requestAnimationFrame(practice); }} />}
     {page === "cai-dat" && <Suspense fallback={<p role="status">Đang mở cài đặt…</p>}>
-      <Settings subject={subject} shelf={shelf} canEdit={editable} canDelete={canDelete}
+      <Settings subject={subject} shelf={shelf} canEdit canDelete
         canManage={canManage} onSaved={acceptSubject} onRefresh={refresh} onClose={() => { void refresh(); closeSettings(); }} onDeleted={() => go({ view: "desk" })} />
     </Suspense>}
   </Book>;

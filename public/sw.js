@@ -1,65 +1,34 @@
-/* Only public static assets and the current profile's desk snapshot are stored. */
+/* Only public static assets are stored. Protected responses go to the server. */
 const BUILD = '__BUILD_ID__';
-const STATIC = `lh-static-${BUILD}`;
-const DATA = 'lh-today-v1';
-const META = 'lh-profile-v1';
-const profileKey = '/__offline/profile';
-const epochKey = '/__offline/epoch';
-let serial = Promise.resolve();
-const locked = fn => { const next = serial.then(fn, fn); serial = next.catch(() => {}); return next; };
-const profile = async () => (await (await caches.open(META)).match(profileKey))?.text() ?? '';
-const epoch = async () => (await (await caches.open(META)).match(epochKey))?.text() ?? '';
-const key = id => `/__offline/today:${encodeURIComponent(id)}`;
-self.addEventListener('install', event => event.waitUntil(caches.open(STATIC).then(cache => cache.addAll(['/offline.html', '/offline.js', '/favicon.svg', '/manifest.webmanifest']))));
+const STATIC = 'lh-static-public-' + BUILD;
+const PRIVATE_CACHES = ['lh-today-v1', 'lh-room-v2', 'lh-profile-v1'];
+const legacyWorkerCache = name => PRIVATE_CACHES.includes(name) ||
+  (name.startsWith('lh-static-') && !name.startsWith('lh-static-public-'));
+self.addEventListener('install', event => event.waitUntil((async () => {
+  await (await caches.open(STATIC)).addAll(['/offline.html', '/offline.js', '/favicon.svg', '/manifest.webmanifest']);
+  // Replace workers that could still return protected data from the old cache.
+  if ((await caches.keys()).some(legacyWorkerCache)) await self.skipWaiting();
+})()));
 self.addEventListener('activate', event => event.waitUntil((async () => {
-  for (const name of await caches.keys()) if (name.startsWith('lh-static-') && name !== STATIC) await caches.delete(name);
+  for (const name of await caches.keys()) {
+    if ((name.startsWith('lh-static-') && name !== STATIC) || PRIVATE_CACHES.includes(name)) await caches.delete(name);
+  }
   await self.clients.claim();
 })()));
 self.addEventListener('message', event => {
   if (event.data?.type === 'activate') { self.skipWaiting(); return; }
-  if (event.data?.type === 'profile') event.waitUntil(locked(async () => {
-    const id = typeof event.data.id === 'string' ? event.data.id : '';
-    const data = await caches.open(DATA);
-    for (const request of await data.keys()) if (!id || new URL(request.url).pathname !== key(id)) await data.delete(request);
-    const meta = await caches.open(META);
-    await meta.put(profileKey, new Response(id));
-    await meta.put(epochKey, new Response(crypto.randomUUID()));
-    event.ports[0]?.postMessage({ ok: true });
-  }));
-  if (event.data?.type === 'clear') event.waitUntil(locked(async () => {
-    await caches.delete(DATA);
-    await caches.delete(STATIC);
-    event.ports[0]?.postMessage({ ok: true });
-  }));
-  if (event.data?.type === 'today') event.waitUntil(locked(async () => {
-    const id = await profile();
-    const response = id && id === event.data.id && await (await caches.open(DATA)).match(key(id));
-    event.ports[0]?.postMessage({ verified: !!id && id === event.data.id, body: response ? await response.json() : null });
-  }));
+  if (event.data?.type === 'room-denied' && typeof event.data.id === 'string') {
+    event.waitUntil((async () => {
+      for (const client of await self.clients.matchAll({ type: 'window' })) {
+        if (client.id !== event.source?.id) client.postMessage({ type: 'room-invalidated', id: event.data.id });
+      }
+    })());
+  }
 });
 self.addEventListener('fetch', event => {
   const request = event.request, url = new URL(request.url);
   if (url.origin !== self.location.origin || request.method !== 'GET') return;
   if (/^\/(?:household|api\/household|api\/automation|mcp)(?:\/|$)/.test(url.pathname)) return;
-  if (url.pathname === '/api/today' && !url.searchParams.has('learner')) {
-    event.respondWith((async () => {
-      const id = request.headers.get('X-LH-Profile') || '';
-      const [before, generation] = await locked(async () => [await profile(), await epoch()]);
-      try {
-        const response = await fetch(request);
-        if (response.ok && id && response.headers.get('X-LH-Profile') === id && before === id) await locked(async () => {
-          if (await profile() === id && await epoch() === generation) await (await caches.open(DATA)).put(key(id), response.clone());
-        });
-        return response;
-      } catch (error) {
-        const cached = await locked(async () => id && before === id && await profile() === id && await epoch() === generation && (await caches.open(DATA)).match(key(id)));
-        if (!cached) throw error;
-        const headers = new Headers(cached.headers); headers.set('X-LH-Offline', '1');
-        return new Response(cached.body, { status: cached.status, headers });
-      }
-    })());
-    return;
-  }
   if (url.pathname.startsWith('/api/')) return;
   if (request.mode === 'navigate') {
     const network = fetch(request);

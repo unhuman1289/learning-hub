@@ -108,11 +108,17 @@ test('caption and hint targets stay separate from End under text scaling and saf
 const openLesson = { id: lessonId, subjectId: 'demo-book', completedAt: null, updated: 'r0',
   items: [], stages: [], draft: { i1: { answer: 'Bản đầu' } }, draftRevision: 0 };
 
+function serveLesson(route, url, lesson) {
+  if (url.searchParams.get('view') !== 'reader') return route.fulfill({ json: { lesson } });
+  expect(route.request().headers()['x-lh-profile']).toBe('demo');
+  return route.fulfill({ headers: { 'X-LH-Profile': 'demo' }, json: { lesson, submissions: [], study: {} } });
+}
+
 test('two lesson tabs reconcile both directions and recover a lost write acknowledgement', async ({ context, page }) => {
   let lesson = { ...openLesson };
   let writes = 0;
   await mount(context, (route, url) => {
-    if (url.pathname === lessonUrl) return route.fulfill({ json: { lesson, submissions: [], study: {} } });
+    if (url.pathname === lessonUrl) return serveLesson(route, url, lesson);
     if (url.pathname === lessonUrl + '/feedback') return route.fulfill({ json: { lesson, submissions: [] } });
     if (url.pathname === lessonUrl + '/completion') {
       const { completed, expectedUpdated } = route.request().postDataJSON();
@@ -141,7 +147,7 @@ test('server completion or reopen during preflight preserves a different unsaved
   let lesson = { ...openLesson };
   let completionWrites = 0;
   await mount(context, (route, url) => {
-    if (url.pathname === lessonUrl) return route.fulfill({ json: { lesson, submissions: [], study: {} } });
+    if (url.pathname === lessonUrl) return serveLesson(route, url, lesson);
     if (url.pathname === lessonUrl + '/draft') return route.abort();
     if (url.pathname === lessonUrl + '/feedback') return route.fulfill({ json: { lesson, submissions: [] } });
     if (url.pathname === lessonUrl + '/completion') completionWrites++;
@@ -170,7 +176,7 @@ for (const savesFirst of [true, false]) {
     const started = Promise.withResolvers();
     const release = Promise.withResolvers();
     await mount(context, async (route, url) => {
-      if (url.pathname === lessonUrl) return route.fulfill({ json: { lesson, submissions: [], study: {} } });
+      if (url.pathname === lessonUrl) return serveLesson(route, url, lesson);
       if (url.pathname === lessonUrl + '/feedback') return route.fulfill({ json: { lesson, submissions: [] } });
       if (url.pathname === lessonUrl + '/completion') {
         const { completed, expectedUpdated } = route.request().postDataJSON();
@@ -243,7 +249,7 @@ test('old profile cannot write completion after an asynchronous preflight', asyn
   await mount(context, async (route, url) => {
     if (url.pathname === lessonUrl) {
       if (!url.searchParams.has('view')) { reading(); await blocked; }
-      return route.fulfill({ json: { lesson: openLesson, submissions: [], study: {} } });
+      return serveLesson(route, url, openLesson);
     }
     if (url.pathname === lessonUrl + '/completion') writes++;
     return route.abort();
@@ -314,7 +320,7 @@ test('after a lost write and failed read, the next click only verifies completio
         failRead = false;
         return route.abort();
       }
-      return route.fulfill({ json: { lesson, submissions: [], study: {} } });
+      return serveLesson(route, url, lesson);
     }
     if (url.pathname === lessonUrl + '/feedback') return route.fulfill({ json: { lesson, submissions: [] } });
     if (url.pathname === lessonUrl + '/completion') {

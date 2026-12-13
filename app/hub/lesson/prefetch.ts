@@ -26,6 +26,8 @@ if (typeof window !== "undefined") {
     } else if (hiddenAt && Date.now() - hiddenAt >= MAX_AGE) clear();
   });
   window.addEventListener("lh:profile-change", clear);
+  window.addEventListener("lh:room-denied", clear);
+  window.addEventListener("offline", clear);
 }
 
 export function takePrefetched(owner: string, learner: string | null, id: string): unknown {
@@ -53,8 +55,8 @@ export function prefetchLesson(owner: string, learner: string | null, id: string
     window.__lhLessonReader = module.LessonReader;
     performance.mark("f3:chunk-import-ready");
   }, () => {});
-  void fetch(`/api/lessons/${encodeURIComponent(id)}?${query}`, { cache: "no-store", signal: controller.signal })
-    .then(async response => response.ok ? response.json() : undefined)
+  void fetch(`/api/lessons/${encodeURIComponent(id)}?${query}`, { cache: "no-store", signal: controller.signal, headers: { "X-LH-Profile": owner } })
+    .then(async response => response.ok && response.headers.get("X-LH-Profile") === owner ? response.json() : undefined)
     .then(value => { if (value && !controller.signal.aborted && !document.hidden) {
       entry = { owner, learner, id, at: Date.now(), value };
       document.documentElement.dataset.prefetchedLesson = id;

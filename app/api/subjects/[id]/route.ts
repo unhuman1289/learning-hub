@@ -18,7 +18,7 @@ import {readSubjectSkills,readSubjectEffort} from '../../../../lib/learner-model
 import { getHubUser } from '../../../../lib/auth/session';
 import { storage } from '../../../../db/storage';
 import { apiFailure } from '../../../../lib/api-error';
-import { resolveLearner } from '../../../../lib/access';
+import { requireExpectedViewer, resolveLearner } from '../../../../lib/access';
 import { parseSubjectPatch } from '../../../../lib/subjects/policy';
 import { usesAdaptivePlan } from '../../../../lib/subjects/sql';
 import { getSubject, subjectWithRoadmap, toView, updateSubject } from '../../../../lib/subjects/service';
@@ -43,6 +43,8 @@ export async function GET(req: Request, context: Context) {
     const learnerId = await resolveLearner(db, user, req, view === 'book' ? 'read_work' : 'read_progress');
     if (learnerId instanceof Response) return learnerId;
     if (view === 'book') {
+      const mismatch = requireExpectedViewer(req, user);
+      if (mismatch) return mismatch;
       const row = await getSubject(db, learnerId, id);
       const subject = toView(row);
       const now = new Date();
@@ -77,7 +79,7 @@ export async function GET(req: Request, context: Context) {
         ...(goalWriter ? {assignmentPlan,goalWriter} : {}),
         canRequestDaily: scope?.eligible===1, dailyRequestBlocked: scope?.eligible===0,
         archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },
-        { headers: { ...headers, "Server-Timing": timing.header() } });
+        { headers: { ...headers, "Server-Timing": timing.header(), "X-LH-Profile": user.id } });
     }
     const {subject,steps}=await subjectWithRoadmap(db,learnerId,id);
     const progress=await readRoadmapProgress(db,learnerId,id,steps);
@@ -111,6 +113,8 @@ export async function GET(req: Request, context: Context) {
 export async function PATCH(req: Request, context: Context) {
   const user = await getHubUser();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers });
+  const mismatch = requireExpectedViewer(req, user);
+  if (mismatch) return mismatch;
   if (req.headers.get('origin') !== new URL(req.url).origin) return Response.json({ error: 'Origin rejected' }, { status: 403, headers });
   try {
     const { id } = await context.params;
@@ -128,7 +132,7 @@ export async function PATCH(req: Request, context: Context) {
       if (JSON.stringify(patch.limits.itemKinds) !== JSON.stringify(previous) && user.role !== 'admin')
         return Response.json({ error: 'Chỉ quản trị viên có thể đổi dạng câu.' }, { status: 403, headers });
     }
-    return Response.json({ subject: await updateSubject(db, learnerId, id, patch) }, { headers });
+    return Response.json({ subject: await updateSubject(db, learnerId, id, patch) }, { headers: { ...headers, "X-LH-Profile": user.id } });
   } catch (error) {
     return apiFailure(error, 'Chưa lưu được thay đổi của sổ.', headers);
   }

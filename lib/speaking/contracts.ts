@@ -11,7 +11,7 @@ export type SpeakingDay = {used:number;limit:number;/** Next Berlin midnight (ep
 export type SpeakingBlock = {reason:'off'|'pending'|'quota'|'completed'|'deferred'|'setup'} & Partial<SpeakingDay>;
 export const OWNER_SETUP_CODE = 'owner_setup';
 /** Where the pre-call page sends a person whose setup is missing: Hồ sơ → Cài đặt cá nhân → Bài Nói. */
-export const OPEN_SPEAKING_SETTINGS = 'lh:open-speaking-settings';
+export { OPEN_SPEAKING_SETTINGS } from './events.ts';
 /** Fired by the Settings section after a change, so an open lesson page checks again. */
 export const SPEAKING_SETUP_CHANGED = 'lh:speaking-setup-changed';
 

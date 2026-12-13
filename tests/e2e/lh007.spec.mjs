@@ -1,3 +1,4 @@
+import { deskReady, openBook, openShelf, lessonWork } from './room.mjs';
 import {expect,test} from '@playwright/test';
 import {pathToFileURL} from 'node:url';
 
@@ -11,7 +12,7 @@ const taskBook='sub_88888888888888888888';
 const assignment='la_99999999999999999999';
 const reader='les_88888888888888888888';
 
-test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên WebKit hẹp và desktop',async ({page},testInfo)=>{
+async function openDemoRoom(page, testInfo) {
   await page.route(/https?:\/\//,route=>{
     const url=new URL(route.request().url());
     return url.hostname==='127.0.0.1' ? route.continue() : route.abort();
@@ -52,7 +53,7 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
     };
   });
   const saveShot=async name=>page.screenshot({path:testInfo.outputPath(name+'.png'),animations:'disabled'});
-  const desk=page.getByRole('region',{name:'Bài tiếp theo'});
+  const main=page.getByRole('main');
   const navigation=page.getByRole('navigation',{name:'Điều hướng chính'});
   const dock=page.locator('.lh-glass-dock');
   const fit=async()=>expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
@@ -65,23 +66,27 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   };
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).click();
-  await expect(desk.getByRole('link',{name:'Xem sổ Deutsch'})).toBeVisible();
-  await expect(desk.locator('li').filter({has:page.locator('a[href="/?sach='+chinese+'"]')})).toContainText('Chưa có bài');
-  await expect(desk.locator('li').filter({has:page.locator('a[href="/?sach='+paused+'"]')})).toContainText('Tạm dừng');
-  await expect(desk.locator('li').filter({has:page.locator('a[href="/?sach='+knowledge+'"]')})).toContainText('1/1 bài');
+  await deskReady(page);
+  return { main, navigation, dock, fit, saveShot, uncovered };
+}
+
+test('Bàn học có ba biểu đồ và Tủ sách mở đúng sổ trên WebKit hẹp và desktop', async ({page}, testInfo) => {
+  const { main, navigation, dock, fit, saveShot } = await openDemoRoom(page, testInfo);
+  await expect(main.getByRole('heading',{name:'Bàn học',exact:true})).toBeVisible();
+  await expect(main.locator('.lh-desk-tile')).toHaveCount(3);
+  await expect(main).not.toContainText('Học tiếp');
+  for (const title of ['Tiến độ học','Nhịp học tuần này','Cần ôn thêm'])
+    await expect(main.getByRole('heading',{name:title,exact:true})).toBeVisible();
+  await expect(main.getByRole('link')).toHaveCount(0);
+  await expect(main.getByRole('button',{name:'Sổ mới',exact:true})).toHaveCount(0);
   await fit();
   await expect(dock).toBeVisible();
-  await expect(page.getByRole('main').getByRole('heading',{name:'Bàn học',exact:true})).toHaveClass('sr-only');
-  for (const label of ['Bài đã học','Cài đặt']) await expect(page.getByRole('main').getByRole('button',{name:label,exact:true})).toHaveCount(0);
-  for (const copy of ['Tiến độ theo sổ','Theo từng sổ','Đọc · Viết · Nghe · Nói','Một chỗ xem bài chờ và tiến độ của từng sổ.']) {
-    await expect(page.getByText(copy,{exact:true})).toHaveCount(0);
-  }
-  await expect(desk.locator('.lh-oak-rail')).toBeVisible();
+  await expect(dock).toHaveCSS('position','fixed');
   await expect(dock.getByRole('link')).toHaveCount(2);
+  await expect(dock.getByRole('link',{name:'Bàn học'})).toHaveAttribute('aria-current','page');
+  for (const button of await dock.getByRole('link').all()) expect((await button.boundingBox()).height).toBeGreaterThanOrEqual(44);
   await page.locator('.lh-scene').scrollIntoViewIfNeeded();
   await expect(page.locator('.lh-scene svg > *').first()).toBeAttached();
-  await expect(desk.getByRole('link',{name:/Gọi Bột|Luyện nói với Bột/})).toHaveCount(0);
-  await expect(desk.getByRole('link',{name:'Mở bài Nói'})).toBeVisible();
   const scene=page.locator('.lh-scene');
   const pet=scene.locator('.tutor-pet-window');
   await expect(pet.locator('img')).toBeVisible();
@@ -97,7 +102,10 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   await saveShot('01-ban-hoc');
   await page.evaluate(()=>window.scrollTo(0,0));
   await navigation.getByRole('link',{name:'Tủ sách'}).click();
-  await expect(page.getByRole('main').getByRole('heading',{name:'Tủ sách',exact:true})).toHaveClass('sr-only');
+  await expect(main.getByRole('heading',{name:'Tủ sách',exact:true})).toBeVisible();
+  await expect(dock.getByRole('link',{name:'Tủ sách'})).toHaveAttribute('aria-current','page');
+  await expect(main.getByRole('listitem').filter({has:page.getByRole('link',{name:'Mở sổ AI & Lập trình'})})).toContainText('Tạm dừng');
+  await expect(main.locator('a[href="/?sach='+chinese+'"]')).toBeVisible();
   await expect(page.getByRole('link',{name:'Mở sổ Deutsch'})).toBeVisible();
   await fit();
   await saveShot('02-tu-sach');
@@ -126,9 +134,15 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   await expect(page).toHaveURL(/[?]trang=tu-sach/);
   await expect(shelfBook).toBeFocused();
   await navigation.getByRole('link',{name:'Bàn học'}).click();
+  await deskReady(page);
+  await expect(main.getByRole('link')).toHaveCount(0);
+});
 
+test('sổ cũ, đồng ý mic và reader giữ đúng nguồn trên WebKit hẹp và desktop', async ({page}, testInfo) => {
+  const { main, dock, fit, saveShot, uncovered } = await openDemoRoom(page, testInfo);
   for (const [subject,title,language] of [[german,'Deutsch','Tiếng Đức'],[chinese,'汉语','Tiếng Trung']]) {
-    const row=desk.getByRole('link',{name:'Xem sổ '+title});
+    await openShelf(page);
+    const row=main.getByRole('link',{name:'Mở sổ '+title,exact:true});
     await row.click();
     await expect(page).toHaveURL(new RegExp('sach='+subject));
     await expect(page.getByRole('list',{name:'Bốn kỹ năng'})).toHaveCount(0);
@@ -197,19 +211,19 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
     await page.locator('.lh-folio-archive summary').first().click();
     await expect(page.getByText(/^Nghe · /).first()).toBeVisible();
     await page.locator('.lh-editorial-back').click();
+    await openShelf(page);
     await expect(row).toBeVisible();
   }
 
-  const assigned=desk.locator('a[href="/?noi='+assignment+'"]');
-  await expect(assigned).toContainText('Mở bài Nói');
+  await openShelf(page);
+  await main.locator('a[href="/?sach='+taskBook+'"]').click();
+  const assigned=lessonWork(page).locator('a[href="/?noi='+assignment+'"]');
+  await expect(assigned).toBeVisible();
   await assigned.click();
   await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toBeDisabled();
-  await page.getByRole('link',{name:'Về Bàn học'}).click();
+  await page.getByRole('link',{name:'Về sổ'}).click();
   await expect(assigned).toBeFocused();
-  const taskBookLink=desk.locator('a[href="/?sach='+taskBook+'"]');
-  await taskBookLink.click();
-  const reading=page.locator('a[href="/?bai2='+reader+'"]');
-  await expect(page.locator('a[href="/?noi='+assignment+'"]')).toBeVisible();
+  const reading=lessonWork(page).locator('a[href="/?bai2='+reader+'"]');
   await expect(page.getByText('Tuần này · 0/2 bài đã xong',{exact:true})).toBeVisible();
   await saveShot('02f-bai-doc-noi-doc-lap');
   await reading.click();
@@ -245,6 +259,22 @@ test('bàn học, sổ cũ, đồng ý mic và reader giữ đúng nguồn trên
   await expect(reading).toBeFocused();
 });
 
+
+test('quay lại Tủ sách trả tiêu điểm về nút thao tác', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button',{name:'Người học thử'}).click();
+  await openShelf(page);
+  const main=page.getByRole('main');
+  for (const [label, address] of [['Mục lục', 'muc-luc'], ['Tiến độ', 'tien-do']]) {
+    const menu=main.getByLabel('Thao tác với sổ Deutsch');
+    expect((await menu.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    await menu.press('Enter');
+    await menu.locator('..').getByRole('link',{name:label,exact:true}).press('Enter');
+    await expect(page).toHaveURL(new RegExp('trang='+address));
+    await page.goBack();
+    await expect(menu).toBeFocused();
+  }
+});
 
 test('API Worker giữ quyền và lưu kết quả tự chọn cho hai sổ cũ',async ({request,baseURL})=>{
   const headers={Origin:baseURL};
@@ -338,7 +368,7 @@ test('Xin bài uses the skill plan only in the classified language notebook',asy
   const path='/api/subjects/'+german+'/skill-plan';
   expect((await context.request.get(path)).status()).toBe(401);
   await page.getByRole('button',{name:'Người học thử'}).click();
-  await page.getByRole('link',{name:'Xem sổ Deutsch'}).click();
+  await openBook(page, 'Deutsch');
   const cta=page.getByRole('button',{name:'Xin bài',exact:true});
   await expect(cta).toBeVisible();
   expect((await context.request.post(path,{headers:{origin:'https://synthetic.example.test'}})).status()).toBe(403);

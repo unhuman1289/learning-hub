@@ -1,3 +1,4 @@
+import { deskReady, openReader } from './room.mjs';
 import { expect, test } from '@playwright/test';
 
 const lessonId = 'les_00000000000000000005';
@@ -26,7 +27,7 @@ test('Quản trị tắt gia sư, trẻ em hỏi qua SSE và người giám hộ
   expect((await ask('Em nên bắt đầu từ đâu?')).status()).toBe(401);
   expect((await address({ self: 'em' })).status()).toBe(401);
   await childProfile.tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
   expect((await page.request.get('/api/admin/ai-controls')).status()).toBe(403);
   expect((await page.request.put('/api/admin/ai-controls', {headers, data:{subjectId:'sub_11111111111111111111',ttsEnabled:true}})).status()).toBe(403);
   expect((await toggle(false)).status()).toBe(403);
@@ -95,10 +96,9 @@ test('Quản trị tắt gia sư, trẻ em hỏi qua SSE và người giám hộ
   expect(turn).toMatchObject({ status: 'answered', question: 'Em nên bắt đầu từ đâu? [email redacted]' });
 
   await page.goto('/');
-  await page.getByLabel('Xem bàn của').selectOption(child);
-  await expect(page.locator('h1')).toHaveText(/Bàn của Ếch/);
-  await page.getByRole('region', { name: 'Bài tiếp theo' }).getByRole('listitem').filter({ hasText: 'Toán 7' })
-    .getByRole('link', { name: /Mở bài|Học tiếp/ }).first().tap();
+  await page.getByLabel('Chọn sổ của người học').selectOption(child);
+  await deskReady(page);
+  await openReader(page, 'Toán 7');
   const heading = page.getByRole('heading', { name: 'Tổng kết bài' });
   const flow = page.locator('.lesson-flow');
   for (let index = 0; index < 20 && !await heading.isVisible(); index++) {

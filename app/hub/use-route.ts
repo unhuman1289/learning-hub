@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { observeInp, startRumNavigation } from "./rum.ts";
 import { findStaticTrack, isTrack, type TrackId } from "./model.ts";
@@ -90,14 +90,16 @@ function transitionKind(from: Route, to: Route): "open" | "close" | "turn" | "fa
   return "fade";
 }
 
-type ViewTransitionDocument = Document & { startViewTransition?: (update: () => void) => { finished: Promise<void> } };
+type RouteTransition = { finished: Promise<void>; skipTransition: () => void };
+type ViewTransitionDocument = Document & { startViewTransition?: (update: () => void) => RouteTransition };
 type StudyOrigin = { route:Route; scroll:number; href:string|null };
 const isStudy = (route:Route) => route.view==="lesson" || route.view==="speaking" || route.view==="practice-speaking";
 
 const deskRoute: Route = { view: "desk" };
+const isRoom = (route: Route) => route.view === "desk" || route.view === "shelf" || route.view === "notebook";
 
 /** Address-bar routing inside the signed-in page, so lessons can be resumed and shared. */
-export function useRoute() {
+export function useRoute(viewingLearner: boolean) {
   useEffect(() => observeInp(), []);
   const [matched, setRoute] = useState<Route | null>(null);
   const [studyOrigin,setStudyOrigin] = useState<Route>();
@@ -107,7 +109,9 @@ export function useRoute() {
   const origin = useRef<StudyOrigin | null>(null);
   const bookOrigin = useRef<StudyOrigin | null>(null);
   const restore = useRef<StudyOrigin | null>(null);
-  useEffect(() => {
+  const transition = useRef<RouteTransition | null>(null);
+  const navigation = useRef(0);
+  useLayoutEffect(() => {
     current.current = route;
   }, [route]);
 
@@ -137,11 +141,18 @@ export function useRoute() {
       setRoute(next);
     };
     sync();
-    window.addEventListener("popstate", sync);
-    return () => window.removeEventListener("popstate", sync);
+    const backOrForward = (event: PopStateEvent) => {
+      navigation.current++;
+      transition.current?.skipTransition();
+      flushSync(() => sync(event));
+    };
+    window.addEventListener("popstate", backOrForward);
+    return () => window.removeEventListener("popstate", backOrForward);
   }, []);
 
   const go = useCallback((next: Route) => {
+    const revision = ++navigation.current;
+    transition.current?.skipTransition();
     if (next.view === "lesson") performance.mark("f3:go");
     markNavigation(next);
     const href = routeHref(next);
@@ -173,6 +184,7 @@ export function useRoute() {
       window.history.pushState(state, "", href);
     }
     const update = () => {
+      if (revision !== navigation.current) return;
       flushSync(() => {
         setStudyOrigin(isStudy(next) ? origin.current?.route : undefined);
         setBookReturnTo(bookOrigin.current?.route);
@@ -181,15 +193,27 @@ export function useRoute() {
       if (!restore.current) window.scrollTo({ top: 0 });
     };
     const doc = document as ViewTransitionDocument;
-    if ((next.view === "lesson" && document.documentElement.dataset.prefetchedLesson === next.id) || !doc.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    // View transitions retain pixels from the previous screen while the next context is checked.
+    const revalidates = isRoom(current.current) || isRoom(next) ||
+      viewingLearner && (current.current.view === "book" || next.view === "book");
+    if (revalidates || (next.view === "lesson" && document.documentElement.dataset.prefetchedLesson === next.id) || !doc.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       update();
       return;
     }
     const root = document.documentElement;
     root.dataset.vt = transitionKind(current.current, next);
-    void doc.startViewTransition(update).finished.catch(() => {}).finally(() => {
+    const running = doc.startViewTransition(update);
+    transition.current = running;
+    void running.finished.catch(() => {}).finally(() => {
+      if (transition.current !== running) return;
+      transition.current = null;
       delete root.dataset.vt;
     });
+  }, [viewingLearner]);
+
+  const replace = useCallback((next: Route) => {
+    window.history.replaceState(window.history.state, "", routeHref(next));
+    setRoute(next);
   }, []);
 
   useEffect(()=>{
@@ -199,14 +223,16 @@ export function useRoute() {
     let restored=false;
     const apply = () => {
       if (restored) return;
-      const link = saved.href && document.querySelector<HTMLElement>("main a[href="+CSS.escape(saved.href)+"]");
-      if (saved.href && (!link || link.getClientRects().length === 0)) return;
+      const link = saved.href ? document.querySelector<HTMLAnchorElement>("main a[href="+CSS.escape(saved.href)+"]") : null;
+      const closedMenu = link?.closest("details.lh-shelf-more:not([open])");
+      const target = closedMenu ? closedMenu.querySelector("summary") : link;
+      if (saved.href && !target?.getClientRects().length) return;
       restored=true;
       observer.disconnect();
       const active = document.activeElement;
-      if (active && active!==link && document.querySelector("main")?.contains(active)) return;
+      if (active && active!==target && document.querySelector("main")?.contains(active)) return;
       window.scrollTo({top:saved.scroll});
-      if (link) link.focus({preventScroll:true});
+      if (target) target.focus({preventScroll:true});
     };
     const observer = new MutationObserver(apply);
     observer.observe(document.querySelector("main") ?? document.body,{childList:true,subtree:true,attributes:true,attributeFilter:["open"]});
@@ -218,7 +244,7 @@ export function useRoute() {
     return ()=>{ cancelAnimationFrame(frame); clearTimeout(timer); observer.disconnect(); };
   },[route]);
 
-  return { route, go, ready: matched !== null, studyOrigin, bookReturnTo };
+  return { route, go, replace, ready: matched !== null, studyOrigin, bookReturnTo };
 }
 
 function markNavigation(route: Route) {

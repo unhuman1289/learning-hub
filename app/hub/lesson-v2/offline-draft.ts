@@ -1,5 +1,5 @@
 const prefix = "lh:lesson-draft:";
-export const offlineLessonViewKey = "lh:verified-lesson-view";
+export const lessonReconnectScopeKey = "lh:lesson-reconnect-scope";
 
 export const lessonDraftKey = (owner: string, lesson: string) => "v2:" + owner + ":" + lesson;
 

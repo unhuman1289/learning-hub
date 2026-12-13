@@ -38,6 +38,13 @@ export function decideAccess(viewer: Viewer, learnerId: string, action: AccessAc
   return allowed[rel].has(action);
 }
 
+/** A stale tab may assert its expected viewer, but only the session determines identity. */
+export function requireExpectedViewer(request: Request, viewer: Viewer) {
+  const expected = request.headers.get('X-LH-Profile');
+  if (expected !== null && expected !== viewer.id)
+    return Response.json({ error: 'Hồ sơ đang dùng đã thay đổi.' }, { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
+}
+
 type Db = { prepare(sql: string): { bind(...values: unknown[]): { first<T = Record<string, unknown>>(): Promise<T | null> } } };
 
 export async function learnerFacts(db: Db, viewer: Viewer, learnerId: string): Promise<LearnerFacts> {

@@ -1,3 +1,4 @@
+import { deskReady, nextReader, openBook } from './room.mjs';
 import { test, expect } from '@playwright/test';
 import { openLessonSummary } from './lesson-summary.mjs';
 import { answer, draft, envelope, hash, input, lessonId, newerKey, received } from './fixtures/a1-work.mjs';
@@ -11,7 +12,7 @@ test.use({ reducedMotion: 'reduce', serviceWorkers: 'block' });
 async function fixture(page) {
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
   const base = await (await page.request.get(fixtureReader)).json();
   const owner = await page.evaluate(() => localStorage.getItem('lh-offline-profile'));
   expect(owner).toBe('demo-ech');
@@ -64,7 +65,7 @@ async function fixture(page) {
     if (method === 'GET' && endpoint === '') {
       if (model.readerDown) return route.abort();
       if (url.searchParams.get('view') === 'reader') {
-        return route.fulfill({ json: { ...base, lesson, submissions, pageEdgeHint: false } });
+        return route.fulfill({ headers: { 'X-LH-Profile': route.request().headers()['x-lh-profile'] }, json: { ...base, lesson, submissions, pageEdgeHint: false } });
       }
       return route.fulfill({ json: { lesson: { ...lesson, lastSubmission: submissions[0] ?? null } } });
     }
@@ -359,7 +360,7 @@ test.describe('A1 service worker navigation fallback', () => {
     });
     await page.goto('/');
     await page.getByRole('button', { name: /Ếch thử/ }).tap();
-    await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+    await deskReady(page);
     const id = 'les_00000000000000000001';
     const lessonApi = '/api/lessons/' + id;
     const lessonPath = '/?bai2=' + id;
@@ -367,7 +368,7 @@ test.describe('A1 service worker navigation fallback', () => {
     expect(response.ok()).toBe(true);
     const { lesson } = await response.json();
     const item = lesson.items.find(item => item.input === 'short');
-    const text = `Bản có thể sao chép khi mất mạng ${mode} ${info.repeatEachIndex + 1}`;
+    const text = `Bài làm thử ${mode} ${info.repeatEachIndex + 1}`;
     const saved = { ...input(text,crypto.randomUUID()), draftRevision: lesson.draftRevision,
       answers: { [item.id]: { answer: text } } };
     const storage = 'lh:lesson-draft:v2:demo-ech:' + id + ':submission';
@@ -378,7 +379,7 @@ test.describe('A1 service worker navigation fallback', () => {
       }
     });
     await page.goto(lessonPath);
-    await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem('lh:verified-lesson-view'))?.id)).toBe(id);
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('lh:lesson-reconnect-scope'))).toBe('v2:demo-ech:' + id);
     await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
     await records(page, { [storage]: envelope(saved) });
     const anotherTab = await context.newPage();
@@ -386,15 +387,16 @@ test.describe('A1 service worker navigation fallback', () => {
     await expect.poll(() => anotherTab.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
     await context.setOffline(true);
     await page.reload();
-    await expect(page.getByRole('heading', { name: 'Lượt nộp còn trên máy này' })).toBeVisible();
-    await expect(page.getByText(saved.answers[item.id].answer, { exact: true })).toBeVisible();
+    await expect(page.getByRole('status')).toContainText('Đang mất mạng.');
+    await expect(page.getByText(saved.answers[item.id].answer, { exact: true })).toHaveCount(0);
+    expect(await page.evaluate(key => !!localStorage.getItem(key), storage)).toBe(true);
     const cachedPaths = await page.evaluate(async () => (await Promise.all(
       (await caches.keys()).map(async key => (await (await caches.open(key)).keys()).map(request => new URL(request.url).pathname)),
     )).flat());
     expect(cachedPaths).not.toContain(lessonApi);
     expect(cachedPaths.some(path => path.startsWith(lessonApi + '/'))).toBe(false);
     await anotherTab.goto(lessonPath);
-    await expect(anotherTab.getByRole('heading', { name: 'Bàn học' })).toBeVisible();
+    await expect(anotherTab.getByRole('status')).toContainText('Đang mất mạng.');
     await expect(anotherTab.getByText(saved.answers[item.id].answer, { exact: true })).toHaveCount(0);
     expect(writes).toEqual([]);
     await page.bringToFront();
@@ -415,7 +417,8 @@ test.describe('A1 service worker navigation fallback', () => {
     const submission = (await (await page.request.get(submissionPath)).json()).submission;
     expect(submission.id).toBeTruthy();
     await page.reload();
-    await expect.poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem('lh:verified-lesson-view'))?.id)).toBe(id);
+    await expect(page.locator('.lesson-flow')).toBeVisible();
+    await expect(page.getByText('Đang cập nhật…', { exact: true })).toHaveCount(0);
     expect((await (await page.request.get(submissionPath)).json()).submission.id).toBe(submission.id);
     expect(writes).toEqual([saved]);
     console.log(`A1 ${info.project.name}: ${mode}, already-online no-op, persisted one submission`);
@@ -461,7 +464,8 @@ test('A1 a guardian view skips even locally seeded work for the same lesson', as
   await page.goto('/');
   await page.getByRole('button', { name: /Quản trị thử/ }).tap();
   await page.getByLabel('Chọn sổ của người học').selectOption('demo-ech');
-  const link = page.getByRole('region', { name: 'Bài tiếp theo' }).getByRole('link', { name: /Mở bài|Học tiếp/ }).first();
+  await openBook(page, 'Deutsch');
+  const link = nextReader(page);
   const id = new URL(await link.getAttribute('href'), page.url()).searchParams.get('bai2');
   const privateAnswer = input('Nháp chỉ có trên máy người học');
   await records(page, {

@@ -10,7 +10,7 @@ import { startFeedbackPolling } from "./feedback-poll";
 import { rumAfterPaint } from "../rum";
 import type { SubmissionView } from "../lesson-v2/feedback";
 import {
-  editorKeys, lessonDraftKey, newEditorKey, offlineLessonViewKey, readEditorChoice, readOfflineRecord, readTabRejection,
+  editorKeys, lessonDraftKey, lessonReconnectScopeKey, newEditorKey, readEditorChoice, readOfflineRecord, readTabRejection,
   rememberEditorChoice, rememberTabRejection, type RecordIdentity, writeOfflineRecord,
 } from "../lesson-v2/offline-draft";
 import { parseLocalDraft, parseLocalSubmission, pendingRequestHash, sameAnswers, type PendingSubmission } from "./local-work";
@@ -52,13 +52,14 @@ class RequestError extends Error {
     super(message);
   }
 }
-async function json<T>(url: string, init?: RequestInit): Promise<T> {
+async function json<T>(url: string, init?: RequestInit, viewer?: string): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url, { cache: "no-store", ...init });
   } catch {
     throw new RequestError("Mất kết nối.", 0);
   }
+  if (response.ok && viewer && response.headers.get("X-LH-Profile") !== viewer) throw new RequestError("Hồ sơ đang dùng đã thay đổi.", 403);
   const value = (await response.json().catch(() => null)) as (T & { error?: string; code?: string }) | null;
   if (!response.ok || !value) {
     const retry = response.headers.get("Retry-After");
@@ -68,11 +69,11 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
   }
   return value;
 }
-function rememberLessonView(view: { ownerId: string; id: string } | null) {
+function clearReconnectScope() {
   try {
-    if (view) sessionStorage.setItem(offlineLessonViewKey, JSON.stringify(view));
-    else sessionStorage.removeItem(offlineLessonViewKey);
-  } catch { /* Offline navigation can still show the desk. */ }
+    sessionStorage.removeItem(lessonReconnectScopeKey);
+    sessionStorage.removeItem("lh:resume-lesson");
+  } catch { /* Retry remains available from the reader. */ }
 }
 
 function readEditorWork(key: string) {
@@ -193,14 +194,14 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     setPending(!!pendingSubmission.current);
     const recovery = local?.answers ?? queued?.answers;
     setLocalWork(recovery ?? null);
-    if (readonly) rememberLessonView(null);
+    if (readonly) clearReconnectScope();
     const invalidate = () => {
       if (generation.current !== version) return;
       generation.current++;
       controller.abort();
       ready.current = false;
       verifiedKey.current = null;
-      rememberLessonView(null);
+      clearReconnectScope();
       setLocalWork(null);
       setWorkChoices([]);
       setLesson(null);
@@ -219,7 +220,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     query.set("view", "reader");
     setVerification("loading");
     setError("");
-    json<ReaderPayload>(url + "?" + query, { signal: controller.signal })
+    json<ReaderPayload>(url + "?" + query, { signal: controller.signal, headers: { "X-LH-Profile": ownerId } }, ownerId)
       .then(({ lesson: result, submissions, study, pageEdgeHint }) => {
         if (generation.current !== version) return;
         setPageEdgeHint(!readonly && !!pageEdgeHint);
@@ -244,12 +245,11 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
         verifiedKey.current = choices.length ? null : cacheKey;
         setWorkChoices(choices);
         if (!readonly) {
-          rememberLessonView({ ownerId, id });
           try {
-            if (sessionStorage.getItem("lh:resume-lesson") === cacheKey) {
-              resumeAfterVerification.current = true;
-              sessionStorage.removeItem("lh:resume-lesson");
-            }
+            if (sessionStorage.getItem("lh:resume-lesson") === "1" &&
+                sessionStorage.getItem(lessonReconnectScopeKey) === cacheKey) resumeAfterVerification.current = true;
+            sessionStorage.removeItem("lh:resume-lesson");
+            sessionStorage.setItem(lessonReconnectScopeKey, cacheKey);
           } catch { /* The learner can retry from the reader. */ }
         }
         onLoaded?.(result.id, result.subjectId, study);
@@ -262,7 +262,8 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
         if (e instanceof RequestError && [401, 403, 404].includes(e.status)) {
           setLocalWork(null);
           setLesson(null);
-          rememberLessonView(null);
+          setPending(false);
+          clearReconnectScope();
         }
         setError(e.message);
         setVerification("failed");

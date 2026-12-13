@@ -19,9 +19,10 @@ globalThis.settingsFixtureHooks = {
   useRef: value=>state(()=>({current:value}))[0],
   useCallback: callback=>callback,
   useEffect:()=>{},
+  useLayoutEffect:()=>{},
   useId:()=> 'synthetic-id',
 };
-const stub = 'data:text/javascript,export const {useState,useRef,useCallback,useEffect,useId}=globalThis.settingsFixtureHooks';
+const stub = 'data:text/javascript,export const {useState,useRef,useCallback,useEffect,useLayoutEffect,useId}=globalThis.settingsFixtureHooks';
 const hooks = registerHooks({
   resolve(specifier,context,next) {
     if (specifier==='react' && /(?:settings\.tsx|subject-settings\.tsx|use-book\.ts|use-live-refresh\.ts|new-notebook\.tsx)$/.test(context.parentURL ?? ''))
@@ -58,10 +59,13 @@ function elements(node) {
 
 async function setup(t, acknowledgeLatest) {
   const hook = {values:[]}, form = {values:[]};
-  const renderBook = () => render(hook,()=>book.useBook('sub-fixture','demo-owner'));
+  const renderBook = () => render(hook,()=>book.useBook('sub-fixture',null,'demo-owner'));
   let server = {id:'sub-fixture',revision:1,goal:'Ban đầu',level:'',curriculum:'',instructions:'',
     framework:{key:'milestones'},limits:{},sourceScope:'notebook',sourceScopeExplicit:true};
-  t.mock.method(globalThis,'fetch',async()=>Response.json({subject:server,book:{setup:false},learningDay:'2026-03-29'}));
+  t.mock.method(globalThis,'fetch',async(_url, init)=>{
+    assert.equal(init.headers['X-LH-Profile'],'demo-owner');
+    return Response.json({subject:server,book:{setup:false},learningDay:'2026-03-29'}, {headers:{'X-LH-Profile':'demo-owner'}});
+  });
   await renderBook().refresh();
 
   let release;

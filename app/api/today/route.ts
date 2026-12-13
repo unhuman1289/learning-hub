@@ -4,10 +4,11 @@ import { usesAdaptivePlan } from "../../../lib/subjects/sql";
 import { listSubjects } from '../../../lib/subjects/service';
 import { measureStorage } from '../../../db/timing';
 import { getHubUser } from '../../../lib/auth/session';
-import { resolveLearner } from '../../../lib/access';
+import { denied, requireExpectedViewer, resolveLearner } from '../../../lib/access';
 import { apiFailure } from '../../../lib/api-error';
 import { todayFor } from '../../../lib/today';
 import { deviceHour } from '../../../lib/greeting';
+import { readDeskProgress } from '../../../lib/desk-progress';
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
 export async function GET(req: Request) {
@@ -16,10 +17,22 @@ export async function GET(req: Request) {
   const db = timing.db;
   const user = await getHubUser(db);
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers });
+  const mismatch = requireExpectedViewer(req, user);
+  if (mismatch) return mismatch;
   try {
     const learner = await resolveLearner(db, user, req, 'read_work');
     if (learner instanceof Response) return learner;
     const now = new Date();
+    if (url.searchParams.get('view') === 'room') {
+      const [progress, subjects] = await Promise.all([
+        readDeskProgress(db, learner, user.id, now),
+        listSubjects(db, learner, false),
+      ]);
+      const learners = await listViewableLearners(db, user);
+      if (!learners.some(item => item.id === learner)) return denied(user, learner);
+      return Response.json({ ...progress, subjects, learners },
+        { headers: { ...headers, "Server-Timing": timing.header(), "X-LH-Profile": user.id } });
+    }
     const [today, subjects, learners, { results: jobs = [] }] = await Promise.all([
       todayFor(db, learner, now, user.id, deviceHour(url.searchParams.get('hour')), env),
       listSubjects(db, learner),

@@ -1,3 +1,4 @@
+import { openShelf } from './room.mjs';
 import { mkdir } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 
@@ -27,7 +28,7 @@ async function capture(page, project, name) {
   await page.screenshot({ path: `${folder}/${project}-${name}.png` });
 }
 
-test('W5 giữ chữ Hán đứng và ô trả lời co giãn theo dòng kẻ', async ({ page, browserName, isMobile }, info) => {
+test('W5 giữ tên sổ chữ Hán và ô trả lời co giãn theo dòng kẻ', async ({ page, browserName, isMobile }, info) => {
   await page.route(url => url.pathname === '/api/today', async route => {
     const response = await route.fetch();
     if (!response.ok()) return route.fulfill({ response });
@@ -55,14 +56,14 @@ test('W5 giữ chữ Hán đứng và ô trả lời co giãn theo dòng kẻ', 
 
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).click();
-  const han = page.locator('.spine-face').getByText('汉语', { exact: true });
-  const latin = page.locator('.spine-face').getByText('Deutsch', { exact: true });
-  await expect(han).toBeVisible();
-  await expect(han).toHaveCSS('writing-mode', 'vertical-rl');
-  await expect(han).toHaveCSS('text-orientation', 'upright');
-  await expect(han).toHaveCSS('transform', 'none');
-  await expect(latin).toHaveCSS('text-orientation', 'mixed');
-  await expect(latin).toHaveCSS('transform', 'matrix(-1, 0, 0, -1, 0, 0)');
+  await openShelf(page);
+  const han = page.getByRole('link', { name: 'Mở sổ 汉语', exact: true }).getByText('汉语', { exact: true });
+  const latin = page.getByRole('link', { name: 'Mở sổ Deutsch', exact: true }).getByText('Deutsch', { exact: true });
+  for (const title of [han, latin]) {
+    await expect(title).toBeVisible();
+    await expect(title).toHaveCSS('writing-mode', 'horizontal-tb');
+    await expect(title).toHaveCSS('transform', 'none');
+  }
   await han.scrollIntoViewIfNeeded();
   await capture(page, info.project.name, 'ke-so');
 

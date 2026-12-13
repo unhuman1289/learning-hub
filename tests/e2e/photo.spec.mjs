@@ -1,10 +1,12 @@
+import { openBook, nextReader } from './room.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
 import { expect, test } from '@playwright/test';
 
 test('iPhone canvas photo uploads and appears attached', async ({ page, context }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
-  const link = page.getByRole('region', { name: 'Bài tiếp theo' }).getByRole('listitem').filter({ hasText: 'Deutsch' }).getByRole('link', { name: /Mở bài|Học tiếp/ }).first();
+  await openBook(page, 'Deutsch');
+  const link = nextReader(page);
   await expect(link).toBeVisible();
   const id = new URL(await link.getAttribute('href'), page.url()).searchParams.get('bai2');
   const url = '/api/lessons/' + id;

@@ -14,10 +14,10 @@ import type { StudyDay } from "../lib/study-sql";
 import { useStudyClock } from "./hub/use-study-clock";
 import { RouteLink } from "./hub/ui";
 import { useDaily } from "./hub/use-daily";
-import { routeHref, useRoute, type Route } from "./hub/use-route";
+import { useRoute, type Route } from "./hub/use-route";
 import { bookForLegacy } from "./hub/legacy-route";
 
-import { useShelf } from "./hub/use-shelf";
+import { useShelf, type ShelfSubject } from "./hub/use-shelf";
 import { isTrack, trackInfo } from "./hub/model";
 import { words } from "./hub/words";
 import "./hub/study-room.css";
@@ -35,9 +35,6 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
   const isAdmin = userRole === "admin";
   const ReadyLessonReader = typeof window !== "undefined" && window.__lhLessonReader ? window.__lhLessonReader : LessonReader;
   useEffect(() => { if (profileMode && !localStorage.getItem("lh-offline-profile")) void changeOfflineProfile(userId).catch(() => {}); }, [profileMode, userId]);
-  const { route: requested, go, ready: routeReady, studyOrigin, bookReturnTo } = useRoute();
-  // Only the admin page reads /api/daily, for the backup status.
-  const daily = useDaily(requested.view === "admin");
   // Whose shelf the desk shows: the signed-in account, or (guardian/admin) another learner, read-only.
   const [viewingId, setViewingId] = useState<string | null>(null);
   useEffect(() => {
@@ -45,16 +42,19 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
     window.addEventListener("storage", relay);
     return () => window.removeEventListener("storage", relay);
   }, [viewingId, userId]);
+  const { route: requested, go, replace, ready: routeReady, studyOrigin, bookReturnTo } = useRoute(viewingId !== null);
+  // Only the admin page reads /api/daily, for the backup status.
+  const daily = useDaily(requested.view === "admin");
   const room = requested.view === "desk" || requested.view === "shelf";
-  const shelf = useShelf(viewingId, room, routeReady && (room || requested.view === "notebook"), userId);
+  const shelf = useShelf(viewingId, requested, routeReady && (room || requested.view === "notebook"), userId);
   // An old notebook address shows the same notebook's book; the address bar follows without adding history.
   const route = bookForLegacy(requested, shelf.subjects) ?? requested;
   useEffect(() => {
-    if (route !== requested && route.view === "book") window.history.replaceState({}, "", routeHref(route));
-  }, [route, requested]);
-  const [newNotebook, setNewNotebook] = useState(false);
-  const canOpenNotebook = viewingId === null || shelf.learners.some(item => item.id === viewingId);
-  const canEditNotebook = viewingId === null ? !!shelf.self : canOpenNotebook;
+    if (route !== requested && route.view === "book") replace(route);
+  }, [replace, route, requested]);
+  const [createFrom, setCreateFrom] = useState<ShelfSubject[] | null>(null);
+  const newNotebook = !!createFrom && createFrom === shelf.subjects;
+  const canOpenNotebook = viewingId === null ? !!shelf.self : shelf.learners.some(item => item.id === viewingId);
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const drafts: Drafts = {
     values: draftValues,
@@ -112,7 +112,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
           <SketchIcon name="house" size={16} /><span>{words.place.brand}</span>
         </RouteLink>
         <div className="lh-mast-tools">
-          {route.view !== "admin" && <StudyMeter clock={clock} labelFor={labelFor} />}
+          {route.view !== "admin" && route.view !== "desk" && (!room || shelf.today) && <StudyMeter clock={clock} labelFor={labelFor} />}
           {isAdmin && <RouteLink route={{view:"admin"}} go={go} aria-label="Quản trị" title="Quản trị"
             aria-current={route.view === "admin" ? "page" : undefined} className="lh-text-button"><SketchIcon name="key" size={18} /></RouteLink>}
           {profileMode ? <ProfileControls name={name} manage={isAdmin} initialAvatar={profileAvatar} settingsLearner={userId} /> : <Suspense fallback={null}><AuthControls name={name} email={userEmail} /></Suspense>}
@@ -127,19 +127,20 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
             ownerId={userId}
             go={go}
             shelf={shelf}
-            drafts={draftValues}
             viewing={{ learners: shelf.learners, id: viewingId, set: setViewingId }}
             canOpenNotebook={canOpenNotebook}
-            onNewNotebook={() => setNewNotebook(true)}
+            onNewNotebook={() => setCreateFrom(shelf.subjects)}
           />
         )}
         <Suspense fallback={<p role="status">Đang mở sổ…</p>}>
           {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, viewingId, route.id, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} returnTo={route.journey ? {view:"journey",id:route.journey} : studyOrigin} onLoaded={onLessonLoaded} onClosed={onLessonClosed}/>}
           {route.view === "journey" && <JourneyPage key={JSON.stringify([viewingId,route.id])} id={route.id} learner={viewingId} go={go} />}
-          {route.view === "book" && <SubjectView ownerId={userId} drafts={draftValues} id={route.id} page={route.page} shelf={shelf} canEdit={canEditNotebook} canDelete={canOpenNotebook} canManage={isAdmin} go={go} returnTo={bookReturnTo} />}
+          {route.view === "book" && <SubjectView ownerId={userId} drafts={draftValues} id={route.id} page={route.page} shelf={shelf} canManage={isAdmin} go={go} returnTo={bookReturnTo} />}
           {route.view === "speaking" && <SpeakingBriefing key={JSON.stringify([viewingId,route.id])} id={route.id} learner={viewingId} go={go} returnTo={route.journey ? {view:"journey",id:route.journey} : studyOrigin} />}
           {route.view === "practice-speaking" && <SpeakingBriefing key={JSON.stringify([viewingId,"topic",route.id])} id={route.id} learner={viewingId} topic go={go} returnTo={studyOrigin} />}
-          {route.view === "notebook" && <NotebookView track={route.track} tab={route.tab} pageId={route.page} go={go} />}
+          {route.view === "notebook" && (route.page || shelf.subjects
+            ? <NotebookView track={route.track} tab={route.tab} pageId={route.page} go={go} />
+            : <p role="status">{shelf.error || "Đang mở sổ…"}</p>)}
         </Suspense>
         {route.view === "admin" && (isAdmin ? <Suspense fallback={<p role="status">Đang mở Quản trị…</p>}><AdminView daily={daily} profileMode={profileMode} /></Suspense> : <p className="mx-auto max-w-4xl text-muted">Trang này chỉ dành cho quản trị viên.</p>)}
       </main>
@@ -157,9 +158,9 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
         <NewNotebookDialog
           shelf={shelf}
           forName={viewingId ? shelf.learners.find((item) => item.id === viewingId)?.name ?? null : null}
-          onClose={() => setNewNotebook(false)}
+          onClose={() => setCreateFrom(null)}
           onCreated={(subject) => {
-            setNewNotebook(false);
+            setCreateFrom(null);
             if (viewingId) return;
             go({ view: "book", id: subject.id });
           }}

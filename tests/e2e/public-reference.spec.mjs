@@ -1,3 +1,4 @@
+import { deskReady } from './room.mjs';
 import { expect, test } from '@playwright/test';
 
 test('Tri thức shows the default public references to admins only, with no approval step', async ({ page, baseURL }) => {
@@ -8,7 +9,7 @@ test('Tri thức shows the default public references to admins only, with no app
 
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
   expect((await page.request.get('/api/admin/knowledge')).status()).toBe(403);
   await page.goto('/?trang=quan-tri');
   await expect(page.getByText('Trang này chỉ dành cho quản trị viên.')).toBeVisible();

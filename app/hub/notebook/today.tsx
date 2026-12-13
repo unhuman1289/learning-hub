@@ -15,12 +15,12 @@ import { languageSkillLabels } from "../language-labels";
 import type { readLanguageDayPlan } from "../../../lib/ai-jobs/request-language-plan";
 type LanguagePlan = Awaited<ReturnType<typeof readLanguageDayPlan>>;
 
-export function NotebookToday({ subject, book, actions, language, showingReview, learner, go, refresh, onSnoozed, languagePlan, offline = false }: {
+export function NotebookToday({ subject, book, actions, language, showingReview, learner, go, refresh, languagePlan, offline = false }: {
   actions: NextAction[]; language: boolean; showingReview: boolean;
   subject: ShelfSubject; book: BookLessons; learner: string | null;
   languagePlan: LanguagePlan;
   offline?: boolean;
-  go: (route: Route) => void; refresh: () => Promise<void>; onSnoozed: (id: string) => void;
+  go: (route: Route) => void; refresh: () => Promise<void>;
 }) {
   const [snoozeError, setSnoozeError] = useState("");
   const [snoozing, setSnoozing] = useState(false);
@@ -29,7 +29,6 @@ export function NotebookToday({ subject, book, actions, language, showingReview,
     setSnoozeError("");
     try {
       await apiJson("/api/lessons/" + id + "/snooze", { method:"POST" });
-      onSnoozed(id);
       await refresh();
     } catch (cause) {
       setSnoozeError((cause as Error).message);

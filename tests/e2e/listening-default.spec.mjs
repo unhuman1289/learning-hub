@@ -1,3 +1,4 @@
+import { deskReady } from './room.mjs';
 import { test, expect } from '@playwright/test';
 
 const id = 'sub_10000000000000000099';
@@ -21,7 +22,7 @@ test('German notebook settings carry no listening knob; opening them never write
   });
   await page.goto('/');
   await page.getByRole('button', { name: 'Người học thử' }).tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
 
   const book = await page.request.get('/api/subjects/' + id + '?view=book');
   expect(book.ok(), await book.text()).toBe(true);

@@ -1,3 +1,4 @@
+import { deskReady } from './room.mjs';
 import { createHash } from "node:crypto";
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -254,9 +255,7 @@ for (const mode of [
     const stats = () => page.evaluate(() => window.spriteStats);
     await page.goto('/');
     await page.getByRole('button', { name: 'Người học thử' }).tap();
-    await expect(
-      page.getByRole('region', { name: 'Bài tiếp theo' }),
-    ).toBeVisible();
+    await deskReady(page);
     expect(sceneLoads).toBe(0);
     async function startCall(month) {
       portraits.clear();

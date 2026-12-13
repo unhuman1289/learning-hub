@@ -1,21 +1,27 @@
 "use client";
-import {useLiveRefresh} from "./use-live-refresh";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { LearnerSummary } from "../../lib/learners/list";
-import type { TutorAddress } from "../../lib/tutor/address";
-import type { Greeting } from "../../lib/greeting";
-import type { TodayItem } from "../../lib/today";
-import type { AssignmentSummary } from "../../lib/lesson-v2/assignment-summary";
+import type { DeskProgress } from "../../lib/desk-progress";
 import type { StudyDay } from "../../lib/study-sql";
 import type { SubjectView } from "../../lib/subjects/service";
+import { denyRoomAccess, onRoomDenied, roomAccessDenied } from "./room-access";
+import type { Route } from "./use-route";
 
 export type ShelfSubject = SubjectView;
 export type NewSubject = {
   title?: string; template?: "skill" | "reading"; goal?: string; level?: string; curriculum?: string; legacyTrack?: string; sourceScope?: ShelfSubject['sourceScope'];
 };
 
-const query = (learner: string | null) => (learner ? `?learner=${encodeURIComponent(learner)}` : "");
+type RoomData = {
+  subjects: ShelfSubject[];
+  learners: LearnerSummary[];
+  tutor?: { enabled: boolean } | null;
+  desk?: DeskProgress;
+  study: StudyDay;
+};
+const scopeChanged = "Hồ sơ hoặc quyền xem đã thay đổi.";
 
 async function readJson<T>(response: Response, fallback: string): Promise<T> {
   const body = await response.json().catch(() => null) as (T & { error?: string }) | null;
@@ -23,113 +29,145 @@ async function readJson<T>(response: Response, fallback: string): Promise<T> {
   return body;
 }
 
-type TodayData = {
-  subjects: ShelfSubject[];
-  learners: LearnerSummary[];
-  greeting: Greeting;
-  tutor?: (TutorAddress & { enabled: boolean }) | null;
-  items: TodayItem[];
-  assignmentSummaries?: AssignmentSummary[];
-  study: StudyDay;
-  preparing: { subjectId: string; title: string; writing: boolean }[];
-  gradingActive?: boolean;
-};
-
-/** Keep a shelf snapshot scoped to its learner, including the desk payload when on the desk. */
-export function useShelf(learner: string | null, desk: boolean, ready: boolean, profileId: string) {
-  const [offline, setOffline] = useState(false);
-  const [learners, setLearners] = useState<LearnerSummary[]>([]);
-  const [snapshot, setSnapshot] = useState<{ learner: string | null; owner: string; subjects: ShelfSubject[]; today?: TodayData }>();
-  const [failure, setFailure] = useState<{ learner: string | null; owner: string; message: string }>();
+export function useShelf(learner: string | null, route: Route, ready: boolean, profileId: string) {
+  // A new navigation needs its own confirmation, even when returning to the same learner.
+  const scope = useMemo(() => ({ profileId, learner, route, ready }), [profileId, learner, route, ready]);
+  const active = useRef<typeof scope | null>(null);
+  const generation = useRef(0);
   const inFlight = useRef<AbortController>(undefined);
-  const current = snapshot?.owner === profileId && snapshot.learner === learner ? snapshot : undefined;
-  const error = failure?.owner === profileId && failure.learner === learner ? failure.message : "";
+  const [result, setResult] = useState<{ scope: typeof scope; data?: RoomData; error?: string }>();
+  const data = ready && result?.scope === scope ? result.data : undefined;
+  const error = ready && result?.scope === scope ? result.error ?? "" : "";
+  const query = learner ? `?learner=${encodeURIComponent(learner)}` : "";
+
+  const invalidate = useCallback((message?: string) => {
+    generation.current++;
+    inFlight.current?.abort();
+    inFlight.current = undefined;
+    setResult(message ? { scope, error: message } : undefined);
+  }, [scope]);
+
+  useLayoutEffect(() => {
+    active.current = scope;
+    const profileChange = (event: Event) => {
+      const id = (event as CustomEvent<unknown>).detail;
+      if (typeof id !== "string" || id === profileId) return;
+      active.current = null;
+      flushSync(() => invalidate(scopeChanged));
+    };
+    const storageChange = (event: StorageEvent) => {
+      if (event.key === "lh-offline-profile" && event.newValue !== profileId) {
+        active.current = null;
+        flushSync(() => invalidate(scopeChanged));
+      }
+    };
+    const disconnected = () => flushSync(() => invalidate("Cần kết nối để mở bàn học hoặc tủ sách."));
+    // Clear before the browser can freeze this document for back/forward navigation.
+    const suspend = () => flushSync(() => invalidate());
+    const stopListening = onRoomDenied(profileId, () => invalidate(scopeChanged));
+    window.addEventListener("lh:profile-change", profileChange);
+    window.addEventListener("storage", storageChange);
+    window.addEventListener("offline", disconnected);
+    window.addEventListener("pagehide", suspend);
+    return () => {
+      active.current = null;
+      inFlight.current?.abort();
+      window.removeEventListener("lh:profile-change", profileChange);
+      window.removeEventListener("storage", storageChange);
+      window.removeEventListener("offline", disconnected);
+      window.removeEventListener("pagehide", suspend);
+      stopListening();
+    };
+  }, [invalidate, profileId, scope]);
 
   const load = useCallback(async () => {
-    inFlight.current?.abort();
+    if (!ready || active.current !== scope) return;
+    invalidate();
     const request = new AbortController();
     inFlight.current = request;
     const { signal } = request;
-    const params = new URLSearchParams(learner ? { learner } : {});
-    const init = { cache: "no-store" as const, signal };
+    const stillCurrent = () => !signal.aborted && active.current === scope;
+    const params = new URLSearchParams(query);
+    params.set("view", "room");
+    const fallback = route.view === "desk" ? "Chưa tải được bàn học." : "Chưa tải được tủ sách.";
     try {
-      if (desk) {
-        params.set("hour", String(new Date().getHours()));
-        const response = await fetch(`/api/today?${params}`, { ...init, headers: { "X-LH-Profile": profileId } });
-        const data = await readJson<TodayData>(response, "Chưa tải được bàn học.");
-        if (signal.aborted) return;
-        setOffline(response.headers.get("X-LH-Offline") === "1");
-        setLearners(data.learners);
-        setSnapshot({ owner: profileId, learner, subjects: data.subjects, today: data });
-      } else {
-        const data = await readJson<{ subjects: ShelfSubject[] }>(await fetch(`/api/subjects${query(learner)}`, init), "Chưa tải được tủ sách.");
-        if (signal.aborted) return;
-        setSnapshot({ owner: profileId, learner, subjects: data.subjects });
+      const response = await fetch(`/api/today?${params}`, { cache: "no-store", signal, headers: { "X-LH-Profile": profileId } });
+      if (!stillCurrent()) return;
+      if (roomAccessDenied(response, profileId)) {
+        denyRoomAccess(profileId);
+        return;
       }
-      setFailure(undefined);
+      // An older worker can still control a tab while the static-only worker installs.
+      if (response.headers.has("X-LH-Offline")) throw Error(fallback);
+      const data = await readJson<RoomData>(response, fallback);
+      if (!stillCurrent()) return;
+      if (!Array.isArray(data.subjects) || !Array.isArray(data.learners) || !data.study ||
+          !data.learners.some(item => item.id === (learner ?? profileId))) throw Error(fallback);
+      setResult({ scope, data });
     } catch {
-      if (!signal.aborted) setFailure({ owner: profileId, learner, message: desk ? "Chưa tải được bàn học." : "Chưa tải được kệ sách." });
+      if (stillCurrent()) invalidate(fallback);
+    } finally {
+      if (inFlight.current === request) inFlight.current = undefined;
     }
-  }, [desk, learner, profileId]);
+  }, [invalidate, learner, profileId, query, ready, route.view, scope]);
 
   useEffect(() => {
     if (!ready) return;
     const initial = window.setTimeout(() => void load(), 0);
-    const reconnect = () => void load();
-    window.addEventListener("online", reconnect);
+    const revalidate = () => {
+      if (!document.hidden) flushSync(() => void load());
+    };
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) revalidate(); };
+    window.addEventListener("online", revalidate);
+    window.addEventListener("focus", revalidate);
+    window.addEventListener("pageshow", restore);
+    window.addEventListener("lh:lesson-changed", revalidate);
+    document.addEventListener("visibilitychange", revalidate);
     return () => {
       window.clearTimeout(initial);
-      inFlight.current?.abort();
-      window.removeEventListener("online", reconnect);
+      window.removeEventListener("online", revalidate);
+      window.removeEventListener("focus", revalidate);
+      window.removeEventListener("pageshow", restore);
+      window.removeEventListener("lh:lesson-changed", revalidate);
+      document.removeEventListener("visibilitychange", revalidate);
     };
   }, [load, ready]);
 
+  const poll = ready && !!(learner || data?.desk?.week?.waiting || data?.desk?.review?.waiting);
   useEffect(() => {
-    if (!ready || desk || learners.length) return;
-    const request = new AbortController();
-    fetch("/api/learners", { cache: "no-store", signal: request.signal })
-      .then((response) => readJson<{ learners: LearnerSummary[] }>(response, ""))
-      .then((body) => { if (!request.signal.aborted) setLearners(body.learners); })
-      .catch(() => {});
-    return () => request.abort();
-  }, [desk, learners.length, ready]);
+    if (!poll) return;
+    const timer = window.setInterval(() => { if (!document.hidden && !inFlight.current) void load(); }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [load, poll]);
 
-  useLiveRefresh(() => load(), ready, desk && current?.today &&
-    (current.today.preparing.length || current.today.gradingActive) ? 15_000 : null);
-
-  const create = useCallback(async (input: NewSubject) => {
-    const body = await readJson<{ subject: ShelfSubject }>(await fetch(`/api/subjects${query(learner)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+  const save = useCallback(async (path: string, method: "POST" | "PATCH", input: NewSubject | Record<string, unknown>, fallback: string) => {
+    const revision = generation.current;
+    const stillCurrent = () => active.current === scope && generation.current === revision;
+    if (!stillCurrent()) throw Error(scopeChanged);
+    const response = await fetch(`/api/subjects${path}${query}`, {
+      method,
+      headers: { "Content-Type": "application/json", "X-LH-Profile": profileId },
       body: JSON.stringify(input),
-    }), "Chưa mở được sổ mới.");
-    setSnapshot((current) => ({
-      owner: profileId, learner,
-      subjects: [...(current?.owner === profileId && current.learner === learner ? current.subjects : []), body.subject],
-      today: current?.owner === profileId && current.learner === learner ? current.today : undefined,
-    }));
-    if (desk && learner) await load();
-    return body.subject;
-  }, [desk, learner, load, profileId]);
+    });
+    if (!stillCurrent()) throw Error(scopeChanged);
+    if (roomAccessDenied(response, profileId)) {
+      denyRoomAccess(profileId);
+      throw Error(scopeChanged);
+    }
+    const { subject } = await readJson<{ subject: ShelfSubject }>(response, fallback);
+    if (!stillCurrent()) throw Error(scopeChanged);
+    if (ready) void load();
+    return subject;
+  }, [load, profileId, query, ready, scope]);
 
-  const update = useCallback(async (id: string, patch: Record<string, unknown>) => {
-    const body = await readJson<{ subject: ShelfSubject }>(await fetch(`/api/subjects/${id}${query(learner)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    }), "Chưa lưu được thay đổi.");
-    setSnapshot((current) => current?.owner === profileId && current.learner === learner
-      ? { ...current, subjects: current.subjects.map(item => item.id === id ? body.subject : item) }
-      : current);
-    return body.subject;
-  }, [learner, profileId]);
+  const create = useCallback((input: NewSubject) => save("", "POST", input, "Chưa mở được sổ mới."), [save]);
+  const update = useCallback((id: string, patch: Record<string, unknown>) =>
+    save(`/${id}`, "PATCH", patch, "Chưa lưu được thay đổi."), [save]);
 
-  const hideLesson = (id: string) => setSnapshot(current =>
-    current?.owner === profileId && current.learner === learner && current.today
-      ? { ...current, today: { ...current.today, items: current.today.items.filter(item => item.lessonId !== id) } }
-      : current);
-  const self = learners.find((item) => item.relation === "self") ?? null;
-  return { offline, learner, learners, self, subjects: current?.subjects ?? null, today: desk ? current?.today : undefined, error, load, create, update, hideLesson };
+  const learners = data?.learners ?? [];
+  const self = learners.find(item => item.relation === "self") ?? null;
+  return { learner, learners, self, subjects: data?.subjects ?? null,
+    today: route.view === "desk" || route.view === "shelf" ? data : undefined, error, load, create, update };
 }
 
 export type ShelfApi = ReturnType<typeof useShelf>;

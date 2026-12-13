@@ -1,3 +1,4 @@
+import { deskReady, openShelf } from './room.mjs';
 import { test,expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { domainGoal, languageGoal, openingResult } from '../fixtures/unified-assignment.mjs';
@@ -7,7 +8,7 @@ async function signIn(page,name='Người học thử') {
   await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
   await page.goto('/');
   await page.getByRole('button',{name}).tap();
-  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
 }
 
 for (const domain of [false,true]) test(`one notebook and saved reader for the ${domain?'German-medium domain':'language'} goal`,async ({page,browser,browserName,request:runnerRequest},info)=>{
@@ -82,9 +83,10 @@ for (const domain of [false,true]) test(`one notebook and saved reader for the $
   expect(state.outcome.goalAssignment.delivery.audioRefs).toEqual([]);
   expect(state.outcome.subjects[0].lessonIds).toEqual([id]);
   await page.goto('/');
-  const card = page.getByRole('region',{name:'Bài tiếp theo'}).getByRole('listitem').filter({hasText:title});
-  await expect(card).toHaveCount(1);
-  await card.getByRole('link',{name:'Xem sổ '+title}).tap();
+  await openShelf(page);
+  const notebook = page.getByRole('link',{name:'Mở sổ '+title,exact:true});
+  await expect(notebook).toHaveCount(1);
+  await notebook.tap();
   await expect(page.getByText('Tuần này · 0/1 bài đã xong',{exact:true})).toBeVisible();
   const work = page.getByRole('region',{name:'Bài cần học'});
   await expect(work.locator('a[href^="/?bai2="]')).toHaveCount(1);

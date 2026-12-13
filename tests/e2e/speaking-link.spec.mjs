@@ -1,3 +1,4 @@
+import { deskReady } from './room.mjs';
 import {expect,test} from '@playwright/test';
 
 // Synthetic WebRTC link states only: no microphone, provider or real call is used.
@@ -43,7 +44,7 @@ async function fakePeer(page) {
 async function openPractice(page) {
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).click();
-  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
   await page.goto('/?noi='+assigned);
   await page.getByRole('checkbox').check();
   const start=page.getByRole('button',{name:'Bắt đầu gọi'});

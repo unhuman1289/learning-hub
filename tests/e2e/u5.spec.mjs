@@ -1,3 +1,4 @@
+import { deskMinutes, deskReady, nextReader, openBook, openReader } from './room.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
@@ -6,7 +7,6 @@ import { shapeNetwork, timeFromTap } from './network.mjs';
 import { routeMetrics } from './route-metrics.mjs';
 import { hubLongFrame } from './turn-frame.mjs';
 
-const desk = page => page.getByRole('region', { name: 'Bài tiếp theo' });
 const flow = page => page.locator('.lesson-flow');
 const firstQuestion = page => flow(page).locator('[data-question-number]').first();
 // The right page edge turns forward; its name says where it goes.
@@ -19,8 +19,7 @@ function checkTime(info, metric, ms, localLimit) {
   expect(ms, metric).toBeLessThan(limit);
 }
 const turnSettled = page => expect(page.locator('html')).not.toHaveAttribute('data-lesson-turn');
-const openLesson = page => desk(page).getByRole('listitem').filter({ hasText: 'Deutsch' })
-  .getByRole('link', { name: /Mở bài|Học tiếp/ }).first();
+const openLesson = nextReader;
 
 async function noOverflow(page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
@@ -37,7 +36,7 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   page.setDefaultTimeout(10_000);
   const coldStart = performance.now();
   await select.tap();
-  await expect(openLesson(page)).toBeVisible();
+  await deskReady(page);
   const coldMs = performance.now() - coldStart;
   if (process.env.CI) {
     // The first profile transition warms the desk. Enforce the CI limit on the reload below.
@@ -47,19 +46,20 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   }
 
   await noOverflow(page);
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' }).locator('.notebook-primary')).toHaveCount(1);
+  await expect(page.getByRole('main').getByRole('link')).toHaveCount(0);
 
   // Let the initial desk finish its ambient request before measuring the reload.
   await page.waitForLoadState("networkidle");
   const warm = routeMetrics(page);
   await page.goto('/');
-  await expect(openLesson(page)).toBeVisible();
+  await deskReady(page);
   const warmMs = await page.evaluate(() => performance.now());
   checkTime(info, 'desk-warm', warmMs, 3000);
   const deskStats = await warm();
   console.log(JSON.stringify({ project: info.project.name, deskGzip: deskStats.gzip }));
   expect(deskStats.gzip, JSON.stringify(deskStats.chunks)).toBeLessThanOrEqual(180_000);
   expect(deskStats.api).toContain("/api/today");
+  expect(deskStats.api.some(path => path.startsWith("/api/lessons/"))).toBe(false);
   // The desk uses the same /api/today payload. Bột only downloads its existing sprite rows.
   const sprite = /^\/api\/tutor\/sprite\/(?:v2|m0[1-9]|m1[0-2])\/(?:wave|sit)\.webp$/;
   expect(deskStats.api.filter(path => path !== "/api/ambient" && !sprite.test(path)), JSON.stringify(deskStats.api)).toEqual(["/api/today"]);
@@ -69,6 +69,7 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   await expect(page.locator(".lhw-window [data-p=front]")).toHaveCount(1);
 
   // Give the demo lesson a saved draft so the desk continues directly at a question.
+  await openBook(page, "Deutsch");
   const link = openLesson(page);
   const href = await link.getAttribute('href');
   const origin = new URL(page.url()).origin;
@@ -84,20 +85,14 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   });
   expect(draft.ok()).toBe(true);
 
-  // Open the same lesson once before timing the transition from the desk.
+  // Open the same lesson once before timing the transition from the notebook.
   await link.tap();
   await expect(firstQuestion(page)).toBeVisible({ timeout: 30_000 });
   await page.goto('/');
+  await deskReady(page);
+  await openBook(page, 'Deutsch');
   await expect(link).toBeVisible();
-
-  // A warm desk still switches from Bột's greeting to its idle portrait.
-  // Let that desk request finish before attributing requests to the lesson.
-  await expect.poll(() => page.evaluate(() => {
-    const pet = document.querySelector('.lh-desk-companion [data-pet-state="idle"]');
-    const portrait = pet?.querySelector('img');
-    const fallback = pet?.querySelector('.tutor-pet-fallback');
-    return !!((portrait?.complete && portrait.naturalWidth) || (!portrait && fallback && !fallback.hidden));
-  })).toBe(true);
+  await page.waitForLoadState('networkidle');
   const lessonSnapshot = routeMetrics(page);
   const firstMs = await timeFromTap(link, firstQuestion(page));
   checkTime(info, 'first-question', firstMs, 2000);
@@ -165,13 +160,21 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   await page.waitForLoadState('networkidle', { timeout: 10_000 });
 
   const notebookSnapshot = routeMetrics(page);
+  const notebookPrefetch = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return /^\/api\/lessons\/[^/]+$/.test(url.pathname) && url.searchParams.get('view') === 'reader' && response.ok();
+  });
   await page.goto('/?sach=sub_dddddddddddddddddddd');
   await expect(page.locator('.lh-folio-parent > summary').filter({ hasText: 'Bài học' })).toBeVisible();
+  await notebookPrefetch;
   const notebookStats = await notebookSnapshot();
   expect(notebookStats.api).toContain("/api/subjects/sub_dddddddddddddddddddd");
-  // T5: Bột loads its own state once per open lesson (/api/lessons/{id}/tutor); the notebook budget covers the rest.
-  expect(notebookStats.api.filter(path => !/^\/api\/lessons\/[^/]+\/tutor$/.test(path)).length, 'GET on notebook entry').toBeLessThanOrEqual(2);
-  expect(notebookStats.api.filter(path => /\/tutor$/.test(path)).length, 'Bột state GET').toBeLessThanOrEqual(1);
+  // Opening the notebook may prefetch one reader. Keep the two-GET budget for its own data.
+  const readerGet = /^\/api\/lessons\/[^/]+$/;
+  const tutorGet = /^\/api\/lessons\/[^/]+\/tutor$/;
+  expect(notebookStats.api.filter(path => readerGet.test(path)), 'Reader prefetch GET').toHaveLength(1);
+  expect(notebookStats.api.filter(path => !readerGet.test(path) && !tutorGet.test(path)).length, 'GET on notebook entry').toBeLessThanOrEqual(2);
+  expect(notebookStats.api.filter(path => tutorGet.test(path)).length, 'Bột state GET').toBeLessThanOrEqual(1);
   await noOverflow(page);
   await page.getByText('Bài cũ', { exact: true }).tap();
   await expect(page.locator('.lh-folio-archive summary').first()).toContainText('Tháng');
@@ -221,12 +224,12 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
 test.describe('cửa sổ chờ dữ liệu', () => {
   // Playwright routing must see the delayed request directly.
   test.use({ serviceWorkers: 'block' });
-test('cửa sổ Lübeck chờ bàn học có bài trước khi tải cảnh', async ({ page }) => {
+test('cửa sổ Lübeck chờ bàn học có số liệu trước khi tải cảnh', async ({ page }) => {
   const manifest = JSON.parse(await readFile('dist/client/.vite/manifest.json', 'utf8'));
   const scene = '/' + manifest['app/hub/lubeck/scene.ts'].file;
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
-  await expect(openLesson(page)).toBeVisible();
+  await deskReady(page);
 
   let sceneRequested = false;
   const watchScene = request => {
@@ -247,11 +250,11 @@ test('cửa sổ Lübeck chờ bàn học có bài trước khi tải cảnh', a
     await expect.poll(() => todayRequested).toBe(true);
     await expect(page.locator('.lhw-window')).toHaveCount(1);
     await page.clock.runFor(4500);
-    await expect(openLesson(page)).toHaveCount(0);
+    await expect(deskMinutes(page)).toHaveCount(0);
     expect(sceneRequested).toBe(false);
 
     releaseToday();
-    await expect(openLesson(page)).toBeVisible();
+    await deskReady(page);
     await page.clock.runFor(4500);
     await expect.poll(() => sceneRequested).toBe(true);
     await expect(page.locator('.lhw-window [data-p=front]')).toHaveCount(1);
@@ -335,7 +338,7 @@ test('lật trang bằng mép giấy, vuốt và bàn phím', async ({ page, con
   await page.goto('/');
   // A profile the test above has not used, so this is still its first lesson.
   await page.getByRole('button', { name: /Người học thử/ }).tap();
-  await desk(page).getByRole('listitem').filter({ hasText: 'Đọc về hệ thống' }).getByRole('link', { name: /Mở bài|Học tiếp/ }).first().tap();
+  await openReader(page, 'Đọc về hệ thống');
   await expect(lessonHeading(page)).toBeVisible();
 
   // First lesson: the hint shows by the right edge; the first page has no left edge.
@@ -611,6 +614,7 @@ test.describe('F3 tải trước màn bài', () => {
     await page.goto('/');
     const prefetched = page.waitForResponse(r => /\/api\/lessons\/[^/?]+\?view=reader/.test(r.url()) && r.ok());
     await page.getByRole('button', { name: /Ếch thử/ }).tap();
+    await openBook(page, 'Deutsch');
     await expect(openLesson(page)).toBeVisible();
     await prefetched;
     await page.waitForLoadState('networkidle');
@@ -653,7 +657,9 @@ test.describe('F3 tải trước màn bài', () => {
     page.on('request', r => { if (/\/api\/lessons\/[^/?]+\?view=reader/.test(r.url())) requests.push(r.url()); });
     await page.goto('/');
     await page.getByRole('button', { name: /Ếch thử/ }).tap();
-    await expect(desk(page).getByRole('link', { name: /Mở bài|Học tiếp/ }).first()).toBeVisible();
+    await deskReady(page);
+    await openBook(page, 'Deutsch');
+    await expect(openLesson(page)).toBeVisible();
     await page.waitForTimeout(3000);
     expect(requests).toEqual([]);
   });
@@ -665,6 +671,7 @@ test.describe('F3 xác nhận và hồ sơ', () => {
     await page.goto('/');
     const prefetch = page.waitForResponse(r => /\/api\/lessons\/[^/?]+\?view=reader/.test(r.url()) && r.ok());
     await page.getByRole('button', { name: /Ếch thử/ }).tap();
+    await openBook(page, 'Deutsch');
     await prefetch;
     await page.waitForLoadState('networkidle');
     await page.route(u => /\/api\/lessons\/[^/]+$/.test(u.pathname) && u.searchParams.get('view') === 'reader', route => route.abort());
@@ -680,12 +687,16 @@ test.describe('F3 xác nhận và hồ sơ', () => {
     await page.goto('/');
     const prefetch = page.waitForResponse(r => /\/api\/lessons\/[^/?]+\?view=reader/.test(r.url()) && r.ok());
     await page.getByRole('button', { name: /Ếch thử/ }).tap();
+    await openBook(page, 'Deutsch');
     await prefetch;
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.prefetchedLesson)).toBeTruthy();
+    await page.locator('.lh-editorial-back').click();
     await page.getByRole('button', { name: /Đổi người/ }).tap();
     await page.getByRole('button', { name: /Người học thử/ }).tap();
     await expect.poll(() => page.evaluate(() => localStorage.getItem('lh-offline-profile'))).toBe('demo-adult');
-    await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+    await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('link', { name: 'Bàn học' }).click();
+    await deskReady(page);
+    await expect(page.locator('html')).not.toHaveAttribute('data-prefetched-lesson');
     const content = await page.content();
     expect(content).not.toContain('Đang cập nhật…');
     expect(await page.evaluate(() => performance.getEntriesByName('f3:data-take').length)).toBe(0);
@@ -696,6 +707,7 @@ test('F3 cập nhật kết quả đã chấm sau tải trước', async ({ page
   await page.goto('/');
   const prefetch = page.waitForResponse(r => /\/api\/lessons\/[^/?]+\?view=reader/.test(r.url()) && r.ok());
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
+  await openBook(page, 'Deutsch');
   await prefetch;
   await page.waitForLoadState('networkidle');
   const id = new URL(await openLesson(page).getAttribute('href'), page.url()).searchParams.get('bai2');

@@ -43,10 +43,12 @@ export function toView(row: SubjectRow & { skill_count?: number }): SubjectView 
 
 const withSkillCount = (sql: string) => sql.replace('SELECT *', 'SELECT subjects.*, (SELECT COUNT(*) FROM skills WHERE skills.subject_id = subjects.id AND skills.status <> \'retired\') AS skill_count');
 
-export async function listSubjects(db: Db, learnerId: string) {
+export async function listSubjects(db: Db, learnerId: string, persistScope = true) {
   const { results = [] } = await db.prepare(withSkillCount(listSubjectsSql)).bind(learnerId).all<SubjectRow & { skill_count: number }>();
   return Promise.all(results.map(async row => toView(row.source_scope_review_pending
-    ? {...row,source_scope:await normalizeNotebookSourceScope(db,learnerId,row)} : row)));
+    ? { ...row, source_scope: persistScope ? await normalizeNotebookSourceScope(db, learnerId, row) :
+      row.source_scope ?? (detectNotebookOnly([row.opening_brief, row.goal, row.instructions].filter(Boolean).join('\n')) ? 'notebook' : null) }
+    : row)));
 }
 
 export async function getSubject(db: Db, learnerId: string, id: string) {

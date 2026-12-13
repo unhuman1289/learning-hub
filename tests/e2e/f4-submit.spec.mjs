@@ -1,3 +1,4 @@
+import { deskReady } from './room.mjs';
 import { readFile } from 'node:fs/promises';
 import { runFake } from '../../scripts/fake-runner.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
@@ -7,7 +8,7 @@ test.use({ serviceWorkers: 'block', reducedMotion: 'reduce' });
 test('câu có đáp án và câu mở được chấm trong cùng lượt nộp', async ({ page, baseURL }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
   await page.goto('/?bai2=les_00000000000000000004');
   await page.getByRole('button', { name: 'Bắt đầu bài', exact: true }).tap();
   const active = page.locator('.lesson-flow-window-page[data-active]');
@@ -76,7 +77,7 @@ test('câu có đáp án và câu mở được chấm trong cùng lượt nộp
 test('thử lại lượt nộp từng câu cũ với đúng mã và phạm vi', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
   const id = 'les_00000000000000000001', url = '/api/lessons/' + id;
   const { lesson } = await (await page.request.get(url)).json();
   const item = lesson.items.find(item => item.input === 'choice');
@@ -110,7 +111,7 @@ test('thử lại lượt nộp từng câu cũ với đúng mã và phạm vi',
 test('mất phản hồi sau khi lưu: đọc lại trước khi thử, không tạo lượt trùng', async ({ page, context }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
   const id = 'les_00000000000000000001';
   const api = `/api/lessons/${id}`;
   const lesson = (await (await page.request.get(api)).json()).lesson;
@@ -150,7 +151,7 @@ test('mất phản hồi sau khi lưu: đọc lại trước khi thử, không t
 test('mất mạng trước POST: tự gửi một lần khi có mạng', async ({ page, context }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
   const id = 'les_00000000000000000001', api = `/api/lessons/${id}`;
   const lesson = (await (await page.request.get(api)).json()).lesson;
   // Keep the shared fixture free of an outstanding open-answer grading job.
@@ -177,7 +178,7 @@ test('mất mạng trước POST: tự gửi một lần khi có mạng', async 
 test('nháp đổi trên máy khác: giữ bài và không ghi đè khi nối mạng', async ({ page, context }) => {
   await page.goto('/');
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
   const id = 'les_00000000000000000001', api = `/api/lessons/${id}`;
   const lesson = (await (await page.request.get(api)).json()).lesson;
   const item = lesson.items.filter(i => i.input === 'short')[2];
@@ -207,7 +208,7 @@ test('nháp đổi trên máy khác: giữ bài và không ghi đè khi nối m�
 
 test('bài đã nhận, nháp đổi sau đó: không khôi phục lượt đã nhận thành nháp', async ({ page, context }) => {
   await page.goto('/'); await page.getByRole('button', { name: /Ếch thử/ }).tap();
-  await expect(page.getByRole('region', { name: 'Bài tiếp theo' })).toBeVisible();
+  await deskReady(page);
   const id='les_00000000000000000001', api=`/api/lessons/${id}`;
   const lesson=(await (await page.request.get(api)).json()).lesson;
   const item=lesson.items.filter(i=>i.input==='short').at(-1);
@@ -243,7 +244,7 @@ test('bài đã nhận, nháp đổi sau đó: không khôi phục lượt đã 
 test('Tổng kết giữ mốc nộp đầu và góp ý khi nộp sửa lại', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', {name:/Ếch thử/}).tap();
-  await expect(page.getByRole('region', {name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
   const id = 'les_00000000000000000003', api = '/api/lessons/' + id;
   const origin = new URL(page.url()).origin;
   const { lesson } = await (await page.request.get(api)).json();

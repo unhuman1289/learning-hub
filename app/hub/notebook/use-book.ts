@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { NotebookKnowledgeCoverage } from "../../../lib/knowledge/service";
 import type { TodayItem } from "../../../lib/today";
 import type { readDailyNotebookPlan } from "../../../lib/ai-jobs/request-daily-plan";
@@ -9,6 +10,7 @@ import type { NotebookLessonRow } from "../../../lib/lesson-v2/notebook-list";
 import type { SubjectView } from "../../../lib/subjects/service";
 import type { listRequests } from "../../../lib/requests/service";
 import { apiJson } from "../api";
+import { denyRoomAccess, onRoomDenied, roomAccessDenied } from "../room-access";
 import { useLiveRefresh } from "../use-live-refresh";
 
 export type BookLessons = {
@@ -32,7 +34,7 @@ export type Plan = NonNullable<BookLessons["nightly"] | BookData["languagePlan"]
 export type PlanStatus = { plan: Plan | null; learningDay: string; nextCutoff: string };
 const isPending = (status?: string) => status === "queued" || status === "leased" || status === "prepared";
 
-export function useBook(subjectId: string, learner: string | null) {
+export function useBook(subjectId: string, learner: string | null, ownerId: string) {
   // SubjectBook remounts this hook when the viewer, learner or notebook changes.
   const [data, setData] = useState<BookData | null>(null);
   const subjectRevision = useRef(-1);
@@ -50,13 +52,57 @@ export function useBook(subjectId: string, learner: string | null) {
   const inFlight = useRef<AbortController | null>(null);
   const subjectUrl = "/api/subjects/" + subjectId;
   const params = learner ? "&learner=" + encodeURIComponent(learner) : "";
-  const refresh = useCallback(async () => {
+  const clear = useCallback((failed = true) => {
     inFlight.current?.abort();
+    setData(null);
+    setSubmitted(null);
+    setError(failed);
+  }, []);
+  useLayoutEffect(() => {
+    const stopListening = onRoomDenied(ownerId, clear);
+    const profileChange = (event: Event) => {
+      if ((event as CustomEvent).detail !== ownerId) clear();
+    };
+    const storageChange = (event: StorageEvent) => {
+      if (event.key === "lh-offline-profile" && event.newValue !== ownerId) clear();
+    };
+    window.addEventListener("lh:profile-change", profileChange);
+    window.addEventListener("storage", storageChange);
+    const offline = () => flushSync(() => clear());
+    const suspend = () => flushSync(() => clear(false));
+    window.addEventListener("offline", offline);
+    if (learner) window.addEventListener("pagehide", suspend);
+    return () => {
+      inFlight.current?.abort();
+      stopListening();
+      window.removeEventListener("lh:profile-change", profileChange);
+      window.removeEventListener("storage", storageChange);
+      window.removeEventListener("offline", offline);
+      window.removeEventListener("pagehide", suspend);
+    };
+  }, [clear, learner, ownerId]);
+  const refresh = useCallback(async () => {
+    if (learner) clear(false);
+    else inFlight.current?.abort();
     const request = new AbortController();
     inFlight.current = request;
     try {
-      const next = await apiJson<BookData>(subjectUrl + "?view=book" + params, { signal: request.signal });
-      if (request.signal.aborted || next.subject.id !== subjectId || next.subject.revision < subjectRevision.current) return;
+      const response = await fetch(subjectUrl + "?view=book" + params, {
+        cache: "no-store", signal: request.signal, headers: { "X-LH-Profile": ownerId },
+      });
+      if (request.signal.aborted) return;
+      if (roomAccessDenied(response, ownerId)) {
+        denyRoomAccess(ownerId);
+        return;
+      }
+      if (!response.ok || response.headers.has("X-LH-Offline")) throw Error();
+      const next = await response.json() as BookData;
+      if (request.signal.aborted) return;
+      if (next.subject.id !== subjectId || !next.book) throw Error();
+      if (next.subject.revision < subjectRevision.current) {
+        if (learner) clear();
+        return;
+      }
       subjectRevision.current = next.subject.revision;
       setData(next);
       // Receipts fetched with the notebook supersede a prior POST or poll, including
@@ -65,9 +111,9 @@ export function useBook(subjectId: string, learner: string | null) {
         !next.assignmentPlan && !next.languagePlan && !next.book.nightly ? previous : null);
       setError(false);
     } catch {
-      if (!request.signal.aborted) setError(true);
+      if (!request.signal.aborted) clear();
     }
-  }, [params, subjectId, subjectUrl]);
+  }, [clear, learner, ownerId, params, subjectId, subjectUrl]);
   const acceptSubject = useCallback((saved: SubjectView) => {
     if (saved.id !== subjectId || saved.revision <= subjectRevision.current) return;
     subjectRevision.current = saved.revision;
@@ -90,6 +136,20 @@ export function useBook(subjectId: string, learner: string | null) {
   const pending = isPending(plan?.status);
   const polling = canPoll && pending;
   useEffect(() => {
+    if (learner) {
+      const revalidate = () => { if (!document.hidden) flushSync(() => void refresh()); };
+      const restore = (event: PageTransitionEvent) => { if (event.persisted) revalidate(); };
+      window.addEventListener("focus", revalidate);
+      window.addEventListener("online", revalidate);
+      window.addEventListener("pageshow", restore);
+      document.addEventListener("visibilitychange", revalidate);
+      return () => {
+        window.removeEventListener("focus", revalidate);
+        window.removeEventListener("online", revalidate);
+        window.removeEventListener("pageshow", restore);
+        document.removeEventListener("visibilitychange", revalidate);
+      };
+    }
     if (!learningDay || !nextCutoff) {
       const reconnect = () => { if (!document.hidden) void refresh(); };
       window.addEventListener("online",reconnect);
@@ -122,7 +182,7 @@ export function useBook(subjectId: string, learner: string | null) {
       window.removeEventListener("online",visible);
       document.removeEventListener("visibilitychange",visible);
     };
-  },[learningDay,nextCutoff,polling,refresh]);
+  },[learner,learningDay,nextCutoff,polling,refresh]);
 
   useEffect(() => {
     if (!polling) return;

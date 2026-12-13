@@ -1,3 +1,4 @@
+import { deskReady } from './room.mjs';
 import {expect,test} from '@playwright/test';
 import {OWNER_CONSENT_VERSION,ownerConsentHash} from '../../lib/speaking/owner-consent-notice.ts';
 import {assigned,chooseProfile,consent,fakePeer,mailbox,offer,openSpeakingSettings,ownerBook,resetMail,switchOn} from './speaking-owner-fixture.mjs';
@@ -27,7 +28,7 @@ test('the exercise links once to Settings; sign-in and consent live there; a rea
   await page.goto('/');
   await resetMail(page.request);
   await page.getByRole('button',{name:'Người học thử'}).click();
-  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
   await page.goto('/?sach='+ownerBook);
   await page.getByRole('list',{name:'Bài học hiện có'}).getByRole('link',{name:/^Mở bài Nói · Đổi giờ hẹn/}).click();
   // Not set up: one sentence and one link. No consent boxes, no Start, no microphone.
@@ -261,7 +262,7 @@ test('the owner opens the Speak exercise from the notebook lesson list and retur
   await fakePeer(page);
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).click();
-  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
   await page.goto('/?sach='+ownerBook);
   const lessons=page.getByRole('list',{name:'Bài học hiện có'});
   const exercise=lessons.getByRole('link',{name:/^Mở bài Nói · Đổi giờ hẹn/});

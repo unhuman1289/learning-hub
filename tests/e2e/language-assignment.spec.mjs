@@ -1,3 +1,4 @@
+import { deskReady, openBook, openShelf } from './room.mjs';
 import {expect,test} from '@playwright/test';
 import {createRequire} from 'node:module';
 
@@ -20,18 +21,17 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   page.on('request',request=>{if(/\/api\/(subjects\/|history)/.test(request.url())) reads.push(request.url());});
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).tap();
-  const desk=page.getByRole('region',{name:'Bài tiếp theo'});
-  const card=desk.getByRole('listitem').filter({hasText:'Sổ Đức thử'});
-  await expect(card.first()).toContainText('2 chưa làm');
-  await expect(card.first().getByRole('status')).toHaveText('Chờ soạn thêm');
-  await expect(card.first().locator('a[href^="/?bai2="], a[href^="/?noi="]')).toHaveCount(1);
+  await deskReady(page);
+  await expect(page.getByRole('main').getByRole('link')).toHaveCount(0);
   const response=await context.request.get('/api/today');
   expect(response.ok()).toBe(true);
   const summary=await response.json();
   expect(summary.items.filter(item=>item.subjectId===subject).map(item=>item.id).sort()).toEqual([speaking,reader]);
   expect(summary.items.find(item=>item.id===speaking)).toMatchObject({speakingSuspended:true});
 
-  await card.first().getByRole('link',{name:'Xem sổ Sổ Đức thử'}).click();
+  expect(summary.assignmentSummaries.find(row => row.subjectId === subject)).toMatchObject({ notStarted: 2 });
+  expect(summary.preparing).toContainEqual({ subjectId: subject, title: 'Sổ Đức thử', writing: false });
+  await openBook(page, 'Sổ Đức thử');
   await expect(page).toHaveURL(new RegExp('sach='+subject));
   const parents=page.locator('.lh-folio > details');
   await expect(parents.locator(':scope > summary')).toHaveText(['Bài học','Bài cũ']);
@@ -134,7 +134,7 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
     const child=await other.newPage();
     await child.goto('/');
     await child.getByRole('button',{name:'Ếch thử'}).tap();
-    await expect(child.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+    await deskReady(child);
     expect((await other.request.get('/api/speaking/'+speaking)).status()).toBe(404);
     expect((await other.request.get('/api/speaking/'+speaking+'?learner=demo-adult')).status()).toBe(404);
   } finally { await other.close(); }
@@ -148,7 +148,8 @@ for (const [initialDay,initialCutoff,followingDay,followingCutoff] of [
   const bookUrl='/api/subjects/'+subject+'?view=book';
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).tap();
-  const link=page.getByRole('link',{name:'Xem sổ Sổ Đức thử'});
+  await openShelf(page);
+  const link=page.getByRole('link',{name:'Mở sổ Sổ Đức thử'});
   await expect(link).toBeVisible();
   const response=await page.request.get(bookUrl);
   expect(response.ok()).toBe(true);
@@ -190,7 +191,7 @@ test('a legacy Deutsch notebook keeps its speaking locale and uses the ordinary 
   await page.route('/api/ambient',route=>route.fulfill({json:{}}));
   await page.goto('/');
   await page.getByRole('button',{name:'Ếch thử'}).tap();
-  await expect(page.getByRole('region',{name:'Bài tiếp theo'})).toBeVisible();
+  await deskReady(page);
   const id='sub_dddddddddddddddddddd';
   await page.goto('/?sach='+id);
   await expect(page.getByRole('heading',{name:'Deutsch',exact:true})).toBeVisible();
@@ -206,7 +207,8 @@ test('slow pending plans recheck on return or online and refresh the book once w
   await page.route('/api/ambient',route=>route.fulfill({json:{}}));
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).tap();
-  const link=page.getByRole('link',{name:'Xem sổ Sổ Đức thử'});
+  await openShelf(page);
+  const link=page.getByRole('link',{name:'Mở sổ Sổ Đức thử'});
   await expect(link).toBeVisible();
   const bookUrl='/api/subjects/'+subject+'?view=book';
   const live=await (await page.request.get(bookUrl)).json();
@@ -253,7 +255,8 @@ test('the folio fits six viewport sizes with a quiet, keyboard-accessible progre
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).tap();
-  const link=page.getByRole('link',{name:'Xem sổ Sổ Đức thử'});
+  await openShelf(page);
+  const link=page.getByRole('link',{name:'Mở sổ Sổ Đức thử'});
   await expect(link).toBeVisible();
   const today=await page.request.get('/api/today');
   const todayText=await today.text();
