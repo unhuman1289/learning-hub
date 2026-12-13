@@ -61,17 +61,17 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
   useLayoutEffect(() => {
     const stopListening = onRoomDenied(ownerId, clear);
     const profileChange = (event: Event) => {
-      if ((event as CustomEvent).detail !== ownerId) clear();
+      if ((event as CustomEvent).detail !== ownerId) flushSync(() => clear());
     };
     const storageChange = (event: StorageEvent) => {
-      if (event.key === "lh-offline-profile" && event.newValue !== ownerId) clear();
+      if (event.key === "lh-offline-profile" && event.newValue !== ownerId) flushSync(() => clear());
     };
     window.addEventListener("lh:profile-change", profileChange);
     window.addEventListener("storage", storageChange);
     const offline = () => flushSync(() => clear());
     const suspend = () => flushSync(() => clear(false));
     window.addEventListener("offline", offline);
-    if (learner) window.addEventListener("pagehide", suspend);
+    window.addEventListener("pagehide", suspend);
     return () => {
       inFlight.current?.abort();
       stopListening();
@@ -80,7 +80,7 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
       window.removeEventListener("offline", offline);
       window.removeEventListener("pagehide", suspend);
     };
-  }, [clear, learner, ownerId]);
+  }, [clear, ownerId]);
   const refresh = useCallback(async () => {
     if (learner) clear(false);
     else inFlight.current?.abort();
@@ -136,53 +136,37 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
   const pending = isPending(plan?.status);
   const polling = canPoll && pending;
   useEffect(() => {
-    if (learner) {
-      const revalidate = () => { if (!document.hidden) flushSync(() => void refresh()); };
-      const restore = (event: PageTransitionEvent) => { if (event.persisted) revalidate(); };
-      window.addEventListener("focus", revalidate);
-      window.addEventListener("online", revalidate);
-      window.addEventListener("pageshow", restore);
-      document.addEventListener("visibilitychange", revalidate);
-      return () => {
-        window.removeEventListener("focus", revalidate);
-        window.removeEventListener("online", revalidate);
-        window.removeEventListener("pageshow", restore);
-        document.removeEventListener("visibilitychange", revalidate);
-      };
-    }
-    if (!learningDay || !nextCutoff) {
-      const reconnect = () => { if (!document.hidden) void refresh(); };
-      window.addEventListener("online",reconnect);
-      return () => window.removeEventListener("online",reconnect);
-    }
+    const revalidate = () => {
+      if (!document.hidden) flushSync(() => {
+        clear(false);
+        void refresh();
+      });
+    };
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) revalidate(); };
+    window.addEventListener("focus", revalidate);
+    window.addEventListener("online", revalidate);
+    window.addEventListener("pageshow", restore);
+    document.addEventListener("visibilitychange", revalidate);
+    return () => {
+      window.removeEventListener("focus", revalidate);
+      window.removeEventListener("online", revalidate);
+      window.removeEventListener("pageshow", restore);
+      document.removeEventListener("visibilitychange", revalidate);
+    };
+  }, [clear, refresh]);
+  useEffect(() => {
+    if (learner || !learningDay || !nextCutoff) return;
     const cutoff = Date.parse(nextCutoff);
-    let checking = false;
     const check = () => {
       if (Date.now() < cutoff) return;
       setExpiredDay(learningDay);
       setSubmitted(null);
       setSlow(false);
-      if (!document.hidden && !checking) {
-        checking = true;
-        void refresh().finally(()=>{ checking = false; });
-      }
-    };
-    const visible = () => {
-      if (document.hidden) return;
-      if (Date.now() >= cutoff) check();
-      else if (!polling) void refresh();
+      if (!document.hidden) void refresh();
     };
     const timer = window.setTimeout(check, Math.max(0,cutoff-Date.now()));
-    window.addEventListener("focus",check);
-    window.addEventListener("online",visible);
-    document.addEventListener("visibilitychange",visible);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("focus",check);
-      window.removeEventListener("online",visible);
-      document.removeEventListener("visibilitychange",visible);
-    };
-  },[learner,learningDay,nextCutoff,polling,refresh]);
+    return () => window.clearTimeout(timer);
+  },[learner,learningDay,nextCutoff,refresh]);
 
   useEffect(() => {
     if (!polling) return;

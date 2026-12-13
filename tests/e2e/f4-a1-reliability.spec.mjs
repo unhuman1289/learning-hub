@@ -87,16 +87,18 @@ function lessonResponse(page, endpoint, method) {
 }
 
 for (const queued of [false, true]) {
-  test('A1 restores expired ' + (queued ? 'pending work' : 'draft work') + ' before reader verification', async ({ page }) => {
+  test('A1 preserves expired ' + (queued ? 'pending work' : 'draft work') + ' privately until reader verification', async ({ page }) => {
     const server = await fixture(page);
     const saved = input('Bài cũ còn trên máy');
-    await records(page, {
-      [server.storage + (queued ? ':submission' : '')]: envelope(queued ? saved : draft(saved.answers.i1.answer)),
-    });
+    const key = server.storage + (queued ? ':submission' : '');
+    const record = envelope(queued ? saved : draft(saved.answers.i1.answer));
+    await records(page, { [key]: record });
     server.readerDown = true;
     await page.goto(path);
-    await expect(page.getByText(saved.answers.i1.answer, { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Thử kết nối lại' })).toBeVisible();
+    await expect(page.getByText(saved.answers.i1.answer, { exact: true })).toHaveCount(0);
+    await expect(page.locator('.lesson-flow')).toHaveCount(0);
+    expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(record);
     expect(server.requests.every(request => request.method === 'GET')).toBe(true);
     server.readerDown = false;
     await page.evaluate(() => window.dispatchEvent(new Event('online')));

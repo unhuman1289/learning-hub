@@ -34,6 +34,8 @@ export function useShelf(learner: string | null, route: Route, ready: boolean, p
   const scope = useMemo(() => ({ profileId, learner, route, ready }), [profileId, learner, route, ready]);
   const active = useRef<typeof scope | null>(null);
   const generation = useRef(0);
+  const [creating, setCreating] = useState<typeof scope | null>(null);
+  const closeCreate = useCallback(() => setCreating(null), []);
   const inFlight = useRef<AbortController>(undefined);
   const [result, setResult] = useState<{ scope: typeof scope; data?: RoomData; error?: string }>();
   const data = ready && result?.scope === scope ? result.data : undefined;
@@ -41,7 +43,6 @@ export function useShelf(learner: string | null, route: Route, ready: boolean, p
   const query = learner ? `?learner=${encodeURIComponent(learner)}` : "";
 
   const invalidate = useCallback((message?: string) => {
-    generation.current++;
     inFlight.current?.abort();
     inFlight.current = undefined;
     setResult(message ? { scope, error: message } : undefined);
@@ -49,22 +50,28 @@ export function useShelf(learner: string | null, route: Route, ready: boolean, p
 
   useLayoutEffect(() => {
     active.current = scope;
+    // A routine refresh supersedes a GET, not a pending create or its form.
+    const revoke = () => {
+      generation.current++;
+      setCreating(null);
+      invalidate(scopeChanged);
+    };
     const profileChange = (event: Event) => {
       const id = (event as CustomEvent<unknown>).detail;
       if (typeof id !== "string" || id === profileId) return;
       active.current = null;
-      flushSync(() => invalidate(scopeChanged));
+      flushSync(revoke);
     };
     const storageChange = (event: StorageEvent) => {
       if (event.key === "lh-offline-profile" && event.newValue !== profileId) {
         active.current = null;
-        flushSync(() => invalidate(scopeChanged));
+        flushSync(revoke);
       }
     };
     const disconnected = () => flushSync(() => invalidate("Cần kết nối để mở bàn học hoặc tủ sách."));
     // Clear before the browser can freeze this document for back/forward navigation.
     const suspend = () => flushSync(() => invalidate());
-    const stopListening = onRoomDenied(profileId, () => invalidate(scopeChanged));
+    const stopListening = onRoomDenied(profileId, revoke);
     window.addEventListener("lh:profile-change", profileChange);
     window.addEventListener("storage", storageChange);
     window.addEventListener("offline", disconnected);
@@ -167,6 +174,7 @@ export function useShelf(learner: string | null, route: Route, ready: boolean, p
   const learners = data?.learners ?? [];
   const self = learners.find(item => item.relation === "self") ?? null;
   return { learner, learners, self, subjects: data?.subjects ?? null,
+    creating: creating === scope, openCreate: () => setCreating(scope), closeCreate,
     today: route.view === "desk" || route.view === "shelf" ? data : undefined, error, load, create, update };
 }
 

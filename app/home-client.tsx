@@ -17,7 +17,7 @@ import { useDaily } from "./hub/use-daily";
 import { useRoute, type Route } from "./hub/use-route";
 import { bookForLegacy } from "./hub/legacy-route";
 
-import { useShelf, type ShelfSubject } from "./hub/use-shelf";
+import { useShelf } from "./hub/use-shelf";
 import { isTrack, trackInfo } from "./hub/model";
 import { words } from "./hub/words";
 import "./hub/study-room.css";
@@ -52,8 +52,6 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
   useEffect(() => {
     if (route !== requested && route.view === "book") replace(route);
   }, [replace, route, requested]);
-  const [createFrom, setCreateFrom] = useState<ShelfSubject[] | null>(null);
-  const newNotebook = !!createFrom && createFrom === shelf.subjects;
   const canOpenNotebook = viewingId === null ? !!shelf.self : shelf.learners.some(item => item.id === viewingId);
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
   const drafts: Drafts = {
@@ -103,7 +101,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
     { route: { view: "shelf" }, label: "Tủ sách", icon: "learn", on: route.view === "shelf" || route.view === "book" },
   ];
 
-  const dockVisible = routeReady && (room || route.view === "admin") && !newNotebook;
+  const dockVisible = routeReady && (room || route.view === "admin") && !(shelf.creating && canOpenNotebook);
 
   return (
     <div className={cx("lh-study-room", room && "lh-oak-room", route.view === "book" && "lh-editorial-room")}>
@@ -112,7 +110,8 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
           <SketchIcon name="house" size={16} /><span>{words.place.brand}</span>
         </RouteLink>
         <div className="lh-mast-tools">
-          {route.view !== "admin" && route.view !== "desk" && (!room || shelf.today) && <StudyMeter clock={clock} labelFor={labelFor} />}
+          {route.view !== "admin" && route.view !== "desk" && (!room || shelf.today) &&
+            (route.view !== "lesson" || lessonClock?.id === route.id) && <StudyMeter clock={clock} labelFor={labelFor} />}
           {isAdmin && <RouteLink route={{view:"admin"}} go={go} aria-label="Quản trị" title="Quản trị"
             aria-current={route.view === "admin" ? "page" : undefined} className="lh-text-button"><SketchIcon name="key" size={18} /></RouteLink>}
           {profileMode ? <ProfileControls name={name} manage={isAdmin} initialAvatar={profileAvatar} settingsLearner={userId} /> : <Suspense fallback={null}><AuthControls name={name} email={userEmail} /></Suspense>}
@@ -129,7 +128,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
             shelf={shelf}
             viewing={{ learners: shelf.learners, id: viewingId, set: setViewingId }}
             canOpenNotebook={canOpenNotebook}
-            onNewNotebook={() => setCreateFrom(shelf.subjects)}
+            onNewNotebook={shelf.openCreate}
           />
         )}
         <Suspense fallback={<p role="status">Đang mở sổ…</p>}>
@@ -154,13 +153,13 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
         ))}
       </nav>}
 
-      {newNotebook && <Suspense fallback={<p role="status">Đang mở…</p>}>
+      {shelf.creating && <Suspense fallback={<p role="status">Đang mở…</p>}>
         <NewNotebookDialog
           shelf={shelf}
           forName={viewingId ? shelf.learners.find((item) => item.id === viewingId)?.name ?? null : null}
-          onClose={() => setCreateFrom(null)}
+          onClose={shelf.closeCreate}
           onCreated={(subject) => {
-            setCreateFrom(null);
+            shelf.closeCreate();
             if (viewingId) return;
             go({ view: "book", id: subject.id });
           }}

@@ -39,7 +39,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
   const nextLesson = data && !error && !shelf.learner && page === "hom-nay"
     ? rankedActions(data.today, ownerId, null, drafts)[0]?.item.lessonId : undefined;
   useEffect(() => {
-    if (nextLesson) prefetchLesson(ownerId, null, nextLesson);
+    if (nextLesson) return prefetchLesson(ownerId, null, nextLesson);
   }, [nextLesson, ownerId]);
   if (!subject) return error
     ? <p role="alert" className="mx-auto max-w-4xl">Chưa mở được sổ. <button className={pencilLink} onClick={() => void refresh()}>Thử lại</button></p>

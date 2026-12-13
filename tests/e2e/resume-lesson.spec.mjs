@@ -47,15 +47,19 @@ test('Bàn học không mở bài trực tiếp; Sổ học ưu tiên sửa bài
 });
 
 test('tải trước giữ đúng câu sau tải lại và khóa ghi đến khi xác nhận', async ({ page }) => {
-  const prefetched = page.waitForResponse(response => readerPath(new URL(response.url())) && response.ok());
+  const reads = [];
+  page.on('request', request => { if (readerPath(new URL(request.url()))) reads.push(request.url()); });
   await openDemoDesk(page);
   await openBook(page, 'Deutsch');
-  const payload = await (await prefetched).json();
+  const link = lessonWork(page).locator('a[href*="bai2="]').first();
+  const target = new URL(await link.getAttribute('href'), page.url()).searchParams.get('bai2');
+  const payload = await (await page.request.get('/api/lessons/' + target)).json();
   const itemIndex = payload.lesson.items.findLastIndex(item => item.input === 'short' || item.input === 'long');
   expect(itemIndex).toBeGreaterThan(0);
   const { id } = payload.lesson;
   const item = payload.lesson.items[itemIndex];
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.prefetchedLesson)).toBe(id);
+  expect(reads).toEqual([]);
   await page.goto('/?bai2=' + id);
   const review = await openLessonSummary(page);
   await review.getByRole('button', { name: new RegExp('^Câu ' + (itemIndex + 1) + ' ') }).tap({ timeout: 5000 });
@@ -66,11 +70,9 @@ test('tải trước giữ đúng câu sau tải lại và khóa ghi đến khi 
     const key = 'lh:lesson-position:' + JSON.stringify(['demo-ech', null, lesson]);
     return JSON.parse(localStorage.getItem(key) ?? 'null')?.position;
   }, id)).toBe('item:' + item.id);
-  const loadedAgain = page.waitForResponse(response => readerPath(new URL(response.url())) && response.ok());
   await page.goto('/');
   await openBook(page, 'Deutsch');
   await expect(lessonWork(page).locator(`a[href*="bai2=${id}"]`)).toBeVisible();
-  await loadedAgain;
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.prefetchedLesson)).toBe(id);
   const writes = [];
   page.on('request', request => {
@@ -82,8 +84,9 @@ test('tải trước giữ đúng câu sau tải lại và khóa ghi đến khi 
   await page.route(verify, async route => { await held; await route.continue(); });
   try {
     await lessonWork(page).locator(`a[href*="bai2=${id}"]`).tap();
-    await expect(field).toBeDisabled();
-    await expect(page.getByText('Đang cập nhật…')).toBeVisible();
+    await expect(page.getByText('Đang mở bài…')).toBeVisible();
+    await expect(field).toHaveCount(0);
+    await expect(page.locator('.lesson-flow')).toHaveCount(0);
     expect(writes).toEqual([]);
   } finally { release(); }
   await expect(field).toBeEnabled();

@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { denyRoomAccess, onRoomDenied } from "../room-access";
 import { feedbackForItems, gradingPending } from "../../../lib/feedback-history";
 import type { StudyDay } from "../../../lib/study-sql";
 import type { DraftAnswers } from "../../../lib/lesson-v2/actions";
@@ -14,7 +16,7 @@ import {
   rememberEditorChoice, rememberTabRejection, type RecordIdentity, writeOfflineRecord,
 } from "../lesson-v2/offline-draft";
 import { parseLocalDraft, parseLocalSubmission, pendingRequestHash, sameAnswers, type PendingSubmission } from "./local-work";
-import { takePrefetched } from "./prefetch";
+import { isReaderPrefetched } from "./prefetch";
 import { lessonCompletionEvent, publishCompletion } from "./completion-events";
 
 export function waitingForFeedback(submission?: SubmissionView) {
@@ -52,14 +54,18 @@ class RequestError extends Error {
     super(message);
   }
 }
-async function json<T>(url: string, init?: RequestInit, viewer?: string): Promise<T> {
+async function requestJson<T>(url: string, init: RequestInit, ownerId: string, requireProfile: boolean): Promise<T> {
   let response: Response;
   try {
     response = await fetch(url, { cache: "no-store", ...init });
   } catch {
     throw new RequestError("Mất kết nối.", 0);
   }
-  if (response.ok && viewer && response.headers.get("X-LH-Profile") !== viewer) throw new RequestError("Hồ sơ đang dùng đã thay đổi.", 403);
+  const profile = response.headers.get("X-LH-Profile");
+  if ([401, 403, 404].includes(response.status) || response.headers.has("X-LH-Offline") ||
+    (response.ok && (requireProfile || profile !== null) && profile !== ownerId)) {
+    throw new RequestError("Hồ sơ hoặc quyền xem đã thay đổi.", 403);
+  }
   const value = (await response.json().catch(() => null)) as (T & { error?: string; code?: string }) | null;
   if (!response.ok || !value) {
     const retry = response.headers.get("Retry-After");
@@ -107,14 +113,14 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
   onCompleted?: () => Promise<void>;
 }) {
   useEffect(() => () => onClosed?.(id), [id, onClosed]);
-  const [prefetched] = useState(() => takePrefetched(ownerId, learner, id) as ReaderPayload | undefined);
+  const [hadPrefetch] = useState(() => isReaderPrefetched(ownerId, learner, id));
   const [verification, setVerification] = useState<"loading" | "failed" | null>("loading");
-  const [lesson, setLesson] = useState<Lesson | null>(prefetched?.lesson ?? null);
-  const [answers, setAnswers] = useState<DraftAnswers>(prefetched?.lesson.draft ?? {}),
+  const [lesson, setLesson] = useState<Lesson | null>(null);
+  const [answers, setAnswers] = useState<DraftAnswers>({}),
     [error, setError] = useState(""),
     [state, setState] = useState(""),
     [busy, setBusy] = useState(false),
-    [history,setHistory]=useState<SubmissionView[]>(prefetched?.submissions ?? []),
+    [history,setHistory]=useState<SubmissionView[]>([]),
     [feedbackError,setFeedbackError]=useState(""),
     [pending, setPending] = useState(false);
   const revision = useRef(0),
@@ -124,7 +130,9 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     ready = useRef(false),
     generation = useRef(0);
   const [conflict, setConflict] = useState<Conflict | null>(null);
-  const [localWork, setLocalWork] = useState<DraftAnswers | null>(null);
+  const sessionRequest = useRef<AbortController | null>(null);
+  const [checking, setChecking] = useState(false);
+  const accessCheck = useRef<Promise<Lesson> | null>(null);
   const [readerRetry, setReaderRetry] = useState(0);
   const [workChoices, setWorkChoices] = useState<ReturnType<typeof readEditorWork>[]>([]);
   const writeKey = useRef<string | null>(null);
@@ -162,6 +170,28 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     cache.current = drafts;
   }, [drafts]);
   const retryReader = useCallback(() => setReaderRetry(value => value + 1), []);
+  const json = useCallback(async <T,>(path: string, init?: RequestInit, requireProfile = false): Promise<T> => {
+    const request = sessionRequest.current;
+    if (!request || request.signal.aborted) throw Error("Phiên đọc đã đóng.");
+    try {
+      // Reconnect and autosave can run without a button in the DOM.
+      while (init?.method && accessCheck.current) await accessCheck.current;
+      if (request.signal.aborted) throw Error("Phiên đọc đã đóng.");
+      return await requestJson<T>(path, { signal: request.signal, ...init }, ownerId, requireProfile);
+    } catch (cause) {
+      if (cause instanceof RequestError && cause.status === 403 && !request.signal.aborted && !init?.signal?.aborted) {
+        denyRoomAccess(ownerId);
+      }
+      throw cause;
+    }
+  }, [ownerId]);
+  const readCompletion = useCallback(async (signal?: AbortSignal) => {
+    const { lesson: remote } = await json<{ lesson: Lesson }>(url + suffix, {
+      headers: { "X-LH-Profile": ownerId }, ...(signal && { signal }),
+    });
+    if (remote.id !== id) throw Error("Chưa xác nhận được bài đang mở.");
+    return remote;
+  }, [id, json, ownerId, suffix, url]);
   function chooseWork(key = newEditorKey(cacheKey)) {
     if (verification || readonly || !workChoices.length) return;
     editorChoice.current = { lesson: cacheKey, key };
@@ -171,6 +201,9 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
   useEffect(() => {
     const version = ++generation.current;
     const controller = new AbortController();
+    sessionRequest.current = controller;
+    let confirmed = false;
+    let checkingRequest: AbortController | undefined;
     ready.current = false;
     verifiedKey.current = null;
     setConflict(null);
@@ -182,7 +215,8 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       available.length === 1 && available[0].key === cacheKey ? available[0] : undefined;
     const choices = selected || cache.current.values[cacheKey] ? [] : available;
     const pendingRecord = selected?.submissionIdentity;
-    const queued = selected?.queued;
+    // When storage is full this mounted, owner-keyed editor is the only copy.
+    const queued = selected?.queued ?? (!readonly && !submissionIdentity.current ? pendingSubmission.current : null);
     const local = readonly ? undefined : parseLocalDraft(cache.current.values[cacheKey]) ?? selected?.local;
     draftIdentity.current = selected?.draftIdentity ?? null;
     submissionIdentity.current = selected?.rejected ? null : pendingRecord ?? null;
@@ -193,36 +227,87 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     retryAt.current = pendingRecord?.retryAt ?? 0;
     setPending(!!pendingSubmission.current);
     const recovery = local?.answers ?? queued?.answers;
-    setLocalWork(recovery ?? null);
     if (readonly) clearReconnectScope();
-    const invalidate = () => {
+    const invalidate = (message: string) => {
       if (generation.current !== version) return;
       generation.current++;
       controller.abort();
+      checkingRequest?.abort();
+      accessCheck.current = null;
+      setChecking(false);
       ready.current = false;
       verifiedKey.current = null;
-      clearReconnectScope();
-      setLocalWork(null);
+      onClosed?.(id);
+      saveInFlight.current = null;
+      submissionInFlight.current = false;
+      completionInFlight.current = false;
+      reconnectRequested.current = false;
+      setBusy(false);
+      setConfirmFinish(false);
+      setConflict(null);
       setWorkChoices([]);
+      setAnswers({});
+      setHistory([]);
       setLesson(null);
-      setError("");
-      setVerification("loading");
+      setError(message);
+      setVerification(message ? "failed" : "loading");
     };
+    const revoke = () => {
+      clearReconnectScope();
+      resumeAfterVerification.current = false;
+      invalidate("Hồ sơ hoặc quyền xem đã thay đổi.");
+    };
+    const stopListening = onRoomDenied(ownerId, revoke);
     const profileChange = (event: Event) => {
-      if ((event as CustomEvent<string>).detail !== ownerId) invalidate();
+      if ((event as CustomEvent<string>).detail !== ownerId) flushSync(revoke);
     };
     const profileStorage = (event: StorageEvent) => {
-      if (event.key === "lh-offline-profile" && event.newValue !== ownerId) invalidate();
+      if (event.key === "lh-offline-profile" && event.newValue !== ownerId) flushSync(revoke);
+    };
+    const suspend = () => flushSync(() => invalidate(""));
+    const restore = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      suspend();
+      retryReader();
+    };
+    const revalidate = () => {
+      if (document.hidden || controller.signal.aborted) return;
+      if (!confirmed) {
+        suspend();
+        retryReader();
+        return;
+      }
+      checkingRequest?.abort();
+      checkingRequest = new AbortController();
+      const read = readCompletion(checkingRequest.signal);
+      accessCheck.current = read;
+      flushSync(() => setChecking(true));
+      void read.then(() => {
+        if (accessCheck.current !== read) return;
+        accessCheck.current = null;
+        setChecking(false);
+      }, () => {
+        if (accessCheck.current === read) flushSync(() => invalidate("Chưa xác nhận được bài đang mở."));
+      });
     };
     window.addEventListener("lh:profile-change", profileChange);
     window.addEventListener("storage", profileStorage);
+    window.addEventListener("pagehide", suspend);
+    window.addEventListener("pageshow", restore);
+    window.addEventListener("focus", revalidate);
+    document.addEventListener("visibilitychange", revalidate);
     const query = new URLSearchParams(suffix.slice(1));
     query.set("view", "reader");
     setVerification("loading");
     setError("");
-    json<ReaderPayload>(url + "?" + query, { signal: controller.signal, headers: { "X-LH-Profile": ownerId } }, ownerId)
+    json<ReaderPayload>(url + "?" + query, { headers: { "X-LH-Profile": ownerId } }, true)
       .then(({ lesson: result, submissions, study, pageEdgeHint }) => {
         if (generation.current !== version) return;
+        if (result.id !== id) {
+          denyRoomAccess(ownerId);
+          return;
+        }
+        confirmed = true;
         setPageEdgeHint(!readonly && !!pageEdgeHint);
         const remote = result.draft;
         const matching = recovery && sameAnswers(recovery, remote);
@@ -259,23 +344,24 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       })
       .catch((e) => {
         if (generation.current !== version) return;
-        if (e instanceof RequestError && [401, 403, 404].includes(e.status)) {
-          setLocalWork(null);
-          setLesson(null);
-          setPending(false);
-          clearReconnectScope();
-        }
         setError(e.message);
         setVerification("failed");
       });
     return () => {
       generation.current = version + 1;
       controller.abort();
+      checkingRequest?.abort();
+      accessCheck.current = null;
+      stopListening();
       ready.current = false;
       window.removeEventListener("lh:profile-change", profileChange);
       window.removeEventListener("storage", profileStorage);
+      window.removeEventListener("pagehide", suspend);
+      window.removeEventListener("pageshow", restore);
+      window.removeEventListener("focus", revalidate);
+      document.removeEventListener("visibilitychange", revalidate);
     };
-  }, [url, suffix, cacheKey, readonly, onLoaded, ownerId, id, readerRetry]);
+  }, [url, suffix, cacheKey, readonly, onLoaded, onClosed, ownerId, id, readerRetry, retryReader, json, readCompletion]);
   useEffect(() => {
     if (verification !== "failed") return;
     const reconnect = () => {
@@ -295,7 +381,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       // Add server-authored check questions without touching draft revision, answers or current page.
       setLesson(current=>current?{...current,items:value.lesson.items,stages:value.lesson.stages}:current);
     }catch(e){if(generation.current===version)setFeedbackError((e as Error).message);}
-  },[url,suffix,cacheKey]);
+  },[url,suffix,cacheKey,json]);
   const feedbackStarted = useRef<{ submissionId: string; at: number } | null>(null);
   useEffect(() => {
     const timing = feedbackStarted.current;
@@ -346,7 +432,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
         if (values.some(value => value.changed)) await refreshFeedback();
       },
     });
-  }, [verification, waitingForGrade, busy, watch, handoffOnly, waitingCreated, suffix, url, refreshFeedback]);
+  }, [verification, waitingForGrade, busy, watch, handoffOnly, waitingCreated, suffix, url, refreshFeedback, json]);
   const editorWriteKey = useCallback(() => {
     // A duplicated tab can inherit sessionStorage. Each live editor still writes to its own key.
     if (!writeKey.current?.startsWith(cacheKey + ":editor:")) writeKey.current = newEditorKey(cacheKey);
@@ -426,12 +512,6 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     return remoteDraftChanged;
   }, [learner, ownerId, clearDraft, conflict, refreshFeedback, onCompleted]);
 
-  const readCompletion = useCallback(async () => {
-    const { lesson: remote } = await json<{ lesson: Lesson }>(url + suffix);
-    if (remote.id !== id) throw Error("Chưa xác nhận được bài đang mở.");
-    return remote;
-  }, [url, suffix, id]);
-
   const completed = !!lesson?.completedAt;
   const save = useCallback(async (): Promise<boolean> => {
     const version = generation.current;
@@ -502,7 +582,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       });
     saveInFlight.current = promise;
     return promise;
-  }, [readonly, completed, lesson, url, cacheKey, clearDraft, storeDraft, retireRejected, acceptCompletion, readCompletion]);
+  }, [readonly, completed, lesson, url, cacheKey, clearDraft, storeDraft, retireRejected, acceptCompletion, readCompletion, json]);
   useEffect(() => {
     if (!lesson || readonly || busy || pending || conflict || JSON.stringify(answers) === saved.current) return;
     const timer = setTimeout(() => {
@@ -560,9 +640,9 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
         ? { ...item, revealed: { ...revealed, solutionSeen: support === "solution" } } : item) });
       if (submissions) setHistory(submissions);
     } catch (e) {
-      setError((e as Error).message);
+      if (generation.current === version) setError((e as Error).message);
     } finally {
-      setBusy(false);
+      if (generation.current === version) setBusy(false);
     }
   }
   function updatePendingRecord(input: PendingSubmission, state: { blocked?: string; retryAt?: number; rejected?: boolean }) {
@@ -828,7 +908,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     if (!lesson || verification) return;
     let live = true;
     let reading = false;
-    const refresh = async () => {
+    const refresh = async (onReturn = false) => {
       if (reading || document.hidden || busy || verifiedKey.current !== cacheKey) return;
       const version = generation.current;
       const epoch = completionEpoch.current;
@@ -836,13 +916,18 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
         !document.hidden && !completionInFlight.current && !submissionInFlight.current;
       reading = true;
       try {
+        // A focus check already reads the same lesson. Never reuse that read
+        // across an intervening save or a different draft revision.
+        let checked = onReturn ? accessCheck.current : null;
         while (current()) {
           if (saveInFlight.current) {
+            checked = null;
             await saveInFlight.current;
             continue;
           }
           const draftRevision = revision.current;
-          const remote = await readCompletion();
+          const remote = await (checked ?? readCompletion());
+          checked = null;
           if (!current()) return;
           // A save may have started while this read was in flight. Re-read after it settles.
           if (saveInFlight.current || revision.current !== draftRevision) continue;
@@ -860,7 +945,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       const detail = (event as CustomEvent<{ id: string; learnerId: string }>).detail;
       if (detail?.id === id && detail.learnerId === (learner ?? ownerId)) void refresh();
     };
-    const visible = () => void refresh();
+    const visible = () => void refresh(true);
     window.addEventListener(lessonCompletionEvent, sync);
     window.addEventListener("focus", visible);
     document.addEventListener("visibilitychange", visible);
@@ -942,8 +1027,10 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       }
       setError((e as Error).message);
     } finally {
-      completionInFlight.current = false;
-      if (generation.current === version) setBusy(false);
+      if (generation.current === version) {
+        completionInFlight.current = false;
+        setBusy(false);
+      }
     }
   }
   const [justCompleted, setJustCompleted] = useState(false);
@@ -959,9 +1046,9 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
   const unanswered = lesson?.items.filter(i => !i.revealed.solutionSeen && !history.some(s => s.attempts.some(a => a.item_id === i.id))).length ?? 0;
 
   return {
-    lesson, pageEdgeHint, pageEdgeHintSeen, answers, history, readonly, busy, pending, offline, error, feedbackError, state, verification, hadPrefetch: !!prefetched,
+    lesson, pageEdgeHint, pageEdgeHintSeen, answers, history, readonly, busy, pending, offline, error, feedbackError, state, verification, hadPrefetch, checking,
     waitingForGrade, unanswered, confirmFinish, completionNotice,
     justCompleted, setJustCompleted, setConfirmFinish, change, reveal, submit, complete, refreshFeedback,
-    conflict, resolveConflict, localWork, retryReader, workChoices, chooseWork,
+    conflict, resolveConflict, retryReader, workChoices, chooseWork,
   };
 }

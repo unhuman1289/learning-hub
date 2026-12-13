@@ -20,6 +20,7 @@ function checkTime(info, metric, ms, localLimit) {
 }
 const turnSettled = page => expect(page.locator('html')).not.toHaveAttribute('data-lesson-turn');
 const openLesson = nextReader;
+const readerCodeReady = page => expect(page.locator('html')).toHaveAttribute('data-prefetched-lesson', /^les_/);
 
 async function noOverflow(page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
@@ -98,8 +99,7 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   checkTime(info, 'first-question', firstMs, 2000);
   const lessonStats = await lessonSnapshot();
   expect(lessonStats.api).toContain(lessonURL);
-  // A prefetch that is still in flight when tapped may overlap the fresh read.
-  expect(lessonStats.api.filter(path => path === lessonURL).length).toBeLessThanOrEqual(2);
+  expect(lessonStats.api.filter(path => path === lessonURL)).toHaveLength(1);
   expect(lessonStats.api.filter(path => path === lessonURL + "/tutor").length).toBeLessThanOrEqual(1);
   expect(lessonStats.api.every(path => path === lessonURL || path === lessonURL + "/tutor"), JSON.stringify(lessonStats.api)).toBe(true);
   await noOverflow(page);
@@ -160,19 +160,15 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   await page.waitForLoadState('networkidle', { timeout: 10_000 });
 
   const notebookSnapshot = routeMetrics(page);
-  const notebookPrefetch = page.waitForResponse(response => {
-    const url = new URL(response.url());
-    return /^\/api\/lessons\/[^/]+$/.test(url.pathname) && url.searchParams.get('view') === 'reader' && response.ok();
-  });
   await page.goto('/?sach=sub_dddddddddddddddddddd');
   await expect(page.locator('.lh-folio-parent > summary').filter({ hasText: 'Bài học' })).toBeVisible();
-  await notebookPrefetch;
+  await readerCodeReady(page);
   const notebookStats = await notebookSnapshot();
   expect(notebookStats.api).toContain("/api/subjects/sub_dddddddddddddddddddd");
-  // Opening the notebook may prefetch one reader. Keep the two-GET budget for its own data.
+  // Warm the code only. No lesson or answer request before opening it.
   const readerGet = /^\/api\/lessons\/[^/]+$/;
   const tutorGet = /^\/api\/lessons\/[^/]+\/tutor$/;
-  expect(notebookStats.api.filter(path => readerGet.test(path)), 'Reader prefetch GET').toHaveLength(1);
+  expect(notebookStats.api.filter(path => readerGet.test(path)), 'Reader prefetch GET').toHaveLength(0);
   expect(notebookStats.api.filter(path => !readerGet.test(path) && !tutorGet.test(path)).length, 'GET on notebook entry').toBeLessThanOrEqual(2);
   expect(notebookStats.api.filter(path => tutorGet.test(path)).length, 'Bột state GET').toBeLessThanOrEqual(1);
   await noOverflow(page);
@@ -604,7 +600,7 @@ test('lật trang bằng mép giấy, vuốt và bàn phím', async ({ page, con
 
 test.describe('F3 tải trước màn bài', () => {
   test.use({ serviceWorkers: 'block' });
-  test('hiện câu trước khi xác nhận, rồi dùng bản nháp mới từ server', async ({ page, context }, info) => {
+  test('chờ xác nhận rồi hiện câu với bản nháp mới từ server', async ({ page, context }, info) => {
     await page.addInitScript(() => {
       window.__f3Loaf = [];
       if (PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
@@ -612,11 +608,10 @@ test.describe('F3 tải trước màn bài', () => {
       }
     });
     await page.goto('/');
-    const prefetched = page.waitForResponse(r => /\/api\/lessons\/[^/?]+\?view=reader/.test(r.url()) && r.ok());
     await page.getByRole('button', { name: /Ếch thử/ }).tap();
     await openBook(page, 'Deutsch');
     await expect(openLesson(page)).toBeVisible();
-    await prefetched;
+    await readerCodeReady(page);
     await page.waitForLoadState('networkidle');
     const href = await openLesson(page).getAttribute('href');
     const id = new URL(href, page.url()).searchParams.get('bai2');
@@ -631,15 +626,15 @@ test.describe('F3 tải trước màn bài', () => {
     const held = new Promise(resolve => { release = resolve; });
     await page.route(u => u.pathname === url && u.searchParams.get('view') === 'reader', async route => { await held; await route.continue(); });
     try {
-      const firstMs = await timeFromTap(openLesson(page), firstQuestion(page));
+      const first = timeFromTap(openLesson(page), firstQuestion(page));
+      await expect(page.getByText('Đang mở bài…')).toBeVisible();
+      await expect(flow(page)).toHaveCount(0);
+      release();
+      const firstMs = await first;
       console.log(JSON.stringify({ project: info.project.name, metric: 'prefetched-first-question', ms: firstMs }));
       expect(firstMs).toBeLessThan(info.project.name === "iphone-13" ? 300 : 500);
       console.log(JSON.stringify({ project: info.project.name, marks: await page.evaluate(() => performance.getEntriesByType('mark').filter(e => e.name.startsWith('f3:')).map(e => ({name:e.name, time:e.startTime}))), loaf: await page.evaluate(() => window.__f3Loaf) }));
-      await expect(page.getByText('Đang cập nhật…')).toBeVisible();
-      const inputs = flow(page).locator('input, textarea');
-      if (await inputs.count()) await expect(inputs.first()).toBeDisabled();
-      release();
-      await expect(page.getByText('Đang cập nhật…')).toHaveCount(0);
+      await expect(page.getByText('Đang mở bài…')).toHaveCount(0);
       const unlockMs = await page.evaluate(() => performance.now() - performance.getEntriesByName('phone-check-start').at(-1).startTime);
       console.log(JSON.stringify({ project: info.project.name, metric: 'prefetched-unlock', ms: unlockMs }));
       if (!(await flow(page).getByRole('textbox', { name: 'Bài làm của bạn' }).count())) {
@@ -667,29 +662,25 @@ test.describe('F3 tải trước màn bài', () => {
 
 test.describe('F3 xác nhận và hồ sơ', () => {
   test.use({ serviceWorkers: 'block' });
-  test('lỗi xác nhận giữ câu hỏi chỉ đọc', async ({ page }) => {
+  test('lỗi xác nhận ẩn toàn bộ bài cho tới khi kết nối lại', async ({ page }) => {
     await page.goto('/');
-    const prefetch = page.waitForResponse(r => /\/api\/lessons\/[^/?]+\?view=reader/.test(r.url()) && r.ok());
     await page.getByRole('button', { name: /Ếch thử/ }).tap();
     await openBook(page, 'Deutsch');
-    await prefetch;
+    await readerCodeReady(page);
     await page.waitForLoadState('networkidle');
-    await page.route(u => /\/api\/lessons\/[^/]+$/.test(u.pathname) && u.searchParams.get('view') === 'reader', route => route.abort());
+    await page.route(u => /\/api\/lessons\/[^/]+$/.test(u.pathname) && u.searchParams.get('view') === 'reader', route => route.abort(), { times: 1 });
     await openLesson(page).tap();
+    await expect(page.getByRole('alert')).toContainText('Mất kết nối.');
+    await expect(flow(page)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Thử kết nối lại' }).tap();
     await expect(firstQuestion(page)).toBeVisible();
-    await expect(page.getByRole('alert').filter({ hasText: 'bản đang xem chỉ để đọc' })).toBeVisible();
-    const inputs = flow(page).locator('input, textarea');
-    for (const input of await inputs.all()) await expect(input).toBeDisabled();
-    await expect(flow(page).getByRole('button', { name: /Kiểm tra|Nộp bài/ })).toHaveCount(0);
   });
 
   test('đổi hồ sơ bỏ dữ liệu tải trước của hồ sơ cũ', async ({ page }) => {
     await page.goto('/');
-    const prefetch = page.waitForResponse(r => /\/api\/lessons\/[^/?]+\?view=reader/.test(r.url()) && r.ok());
     await page.getByRole('button', { name: /Ếch thử/ }).tap();
     await openBook(page, 'Deutsch');
-    await prefetch;
-    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.prefetchedLesson)).toBeTruthy();
+    await readerCodeReady(page);
     await page.locator('.lh-editorial-back').click();
     await page.getByRole('button', { name: /Đổi người/ }).tap();
     await page.getByRole('button', { name: /Người học thử/ }).tap();
@@ -698,17 +689,16 @@ test.describe('F3 xác nhận và hồ sơ', () => {
     await deskReady(page);
     await expect(page.locator('html')).not.toHaveAttribute('data-prefetched-lesson');
     const content = await page.content();
-    expect(content).not.toContain('Đang cập nhật…');
-    expect(await page.evaluate(() => performance.getEntriesByName('f3:data-take').length)).toBe(0);
+    expect(content).not.toContain('Đang mở bài…');
+    expect(await page.evaluate(() => performance.getEntriesByType('resource').filter(r => r.name.includes('view=reader')).length)).toBe(0);
   });
 });
 
 test('F3 cập nhật kết quả đã chấm sau tải trước', async ({ page, context }) => {
   await page.goto('/');
-  const prefetch = page.waitForResponse(r => /\/api\/lessons\/[^/?]+\?view=reader/.test(r.url()) && r.ok());
   await page.getByRole('button', { name: /Ếch thử/ }).tap();
   await openBook(page, 'Deutsch');
-  await prefetch;
+  await readerCodeReady(page);
   await page.waitForLoadState('networkidle');
   const id = new URL(await openLesson(page).getAttribute('href'), page.url()).searchParams.get('bai2');
   const path = '/api/lessons/' + id;
@@ -722,7 +712,7 @@ test('F3 cập nhật kết quả đã chấm sau tải trước', async ({ page
   const submitted = (await result.json()).submission;
   expect(submitted.attempts[0].result).toBeTruthy();
   await openLesson(page).tap();
-  await expect(page.getByText('Đang cập nhật…')).toHaveCount(0);
+  await expect(flow(page)).toBeVisible();
   await expect.poll(async () => (await (await context.request.get(path + '/feedback')).json()).submissions.some(s => s.id === submitted.id)).toBe(true);
   const question = flow(page).locator(`[data-question-number="${lesson.items.indexOf(item) + 1}"]`);
   if (!(await question.isVisible())) { await nextEdge(page).tap(); await turnSettled(page); }

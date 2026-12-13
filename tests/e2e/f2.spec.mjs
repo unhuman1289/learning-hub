@@ -1,10 +1,127 @@
-import { deskMinutes, deskReady, openReader, openShelf } from './room.mjs';
+import { deskMinutes, deskReady, nextReader, openBook, openReader, openShelf } from './room.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
 import { test, expect } from '@playwright/test';
 import { shapeNetwork } from './network.mjs';
 
 test.describe('xác nhận lại quyền trước khi hiện dữ liệu', () => {
   test.use({ serviceWorkers: 'block' });
+
+  const focus = page => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const lesson = 'les_00000000000000000001';
+  const api = '/api/lessons/' + lesson;
+  const start = async page => {
+    await page.goto('/');
+    await page.getByRole('button', { name: /Ếch thử/ }).tap();
+    await deskReady(page);
+  };
+
+  test('Sổ mới giữ nội dung sau xác minh cùng hồ sơ, bỏ khi bị từ chối, nhận đúng một POST', async ({ page }) => {
+    await start(page);
+    await openShelf(page);
+    const create = page.getByRole('button', { name: 'Sổ mới', exact: true });
+    const title = page.getByLabel('Tên sổ');
+    const goal = page.getByLabel('Bạn muốn học gì?');
+    await create.tap();
+    await title.fill('Sổ riêng');
+    await goal.fill('Đọc hiểu');
+    const room = /\/api\/today\?.*view=room/;
+    const held = Promise.withResolvers();
+    await page.route(room, async route => { await held.promise; await route.continue(); }, { times: 1 });
+    await focus(page);
+    await expect(title).toHaveCount(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    held.resolve();
+    await expect(title).toHaveValue('Sổ riêng');
+    await expect(goal).toHaveValue('Đọc hiểu');
+    await page.route(room, route => route.fulfill({ status: 403 }), { times: 1 });
+    await focus(page);
+    await expect(page.getByText('Hồ sơ hoặc quyền xem đã thay đổi.')).toBeVisible();
+    await focus(page);
+    await expect(create).toBeVisible();
+    await expect(title).toHaveCount(0);
+    await create.tap();
+    await expect(title).toHaveValue('');
+    await expect(goal).toHaveValue('');
+
+    const name = 'Sổ thử ' + crypto.randomUUID().slice(0, 8);
+    await title.fill(name);
+    await goal.fill('Ôn tiếng Đức với câu ngắn.');
+    const accepted = Promise.withResolvers(), release = Promise.withResolvers();
+    let posts = 0;
+    await page.route('**/api/subjects', async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      posts++;
+      const response = await route.fetch();
+      accepted.resolve(response.status());
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await page.getByRole('button', { name: 'Mở sổ', exact: true }).tap();
+    expect(await accepted.promise).toBe(201);
+    const refreshed = page.waitForResponse(room);
+    await focus(page);
+    await refreshed;
+    await expect(title).toHaveValue(name);
+    await expect(page.getByRole('dialog').locator('[type=submit]')).toBeDisabled();
+    release.resolve();
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+    expect(posts).toBe(1);
+  });
+
+  test('đổi cookie ngay trước khi mở bài không hiện nháp máy trong khi chờ 403', async ({ page, baseURL }) => {
+    await start(page);
+    await openBook(page, 'Deutsch');
+    const id = new URL(await nextReader(page).getAttribute('href'), baseURL).searchParams.get('bai2');
+    await expect(page.locator('html')).toHaveAttribute('data-prefetched-lesson', id);
+    const key = 'lh:lesson-draft:v2:demo-ech:' + id;
+    const answer = 'Nháp riêng trên máy';
+    const record = JSON.stringify({ draft: JSON.stringify({ revision: 0, answers: { i2: { answer } } }) });
+    await page.evaluate(({ key, record }) => localStorage.setItem(key, record), { key, record });
+    const select = id => page.request.post('/api/profiles', { headers: { origin: baseURL }, data: { action: 'select', id } });
+    expect((await select('demo-adult')).ok()).toBe(true);
+    const denied = Promise.withResolvers(), release = Promise.withResolvers();
+    await page.route('**/api/lessons/' + id + '?view=reader', async route => {
+      const response = await route.fetch();
+      denied.resolve(response.status());
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await nextReader(page).press('Enter');
+    expect(await denied.promise).toBe(403);
+    await expect(page.getByText('Đang mở bài…')).toBeVisible();
+    await expect(page.locator('.lesson-flow')).toHaveCount(0);
+    await expect(page.getByText(answer)).toHaveCount(0);
+    release.resolve();
+    await expect(page.getByRole('alert')).toContainText('Hồ sơ hoặc quyền xem đã thay đổi.');
+    expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(record);
+    expect((await select('demo-ech')).ok()).toBe(true);
+    await page.route('**/api/lessons/*/draft', route => route.abort());
+    await page.getByRole('button', { name: 'Thử kết nối lại' }).tap();
+    await expect(page.locator('#answer-i2')).toHaveValue(answer);
+  });
+
+  test('reader ẩn bài khi trở về từ lịch sử và khóa lại sau 401, 403 hoặc 404 khi lấy focus', async ({ page }) => {
+    await start(page);
+    await page.goto('/?bai2=' + lesson);
+    const flow = page.locator('.lesson-flow');
+    await expect(flow).toBeVisible();
+    const transition = type => page.evaluate(type => window.dispatchEvent(new PageTransitionEvent(type, { persisted: true })), type);
+    await transition('pagehide');
+    await expect(flow).toHaveCount(0);
+    await transition('pageshow');
+    await expect(flow).toBeVisible();
+    for (const status of [401, 403, 404]) {
+      await page.route('**' + api, route => {
+        expect(route.request().headers()['x-lh-profile']).toBe('demo-ech');
+        return route.fulfill({ status });
+      }, { times: 1 });
+      await focus(page);
+      await expect(page.getByRole('alert')).toContainText('Hồ sơ hoặc quyền xem đã thay đổi.');
+      await expect(flow).toHaveCount(0);
+      await page.getByRole('button', { name: 'Thử kết nối lại' }).tap();
+      await expect(flow).toBeVisible();
+    }
+  });
 
   test('giữ giao diện trung tính cho đến khi yêu cầu mới được xác nhận', async ({ page }) => {
     test.setTimeout(45_000);
@@ -135,6 +252,65 @@ test.describe('xác nhận lại quyền trước khi hiện dữ liệu', () =>
     await neutral();
     await expect(page.getByText('Hồ sơ hoặc quyền xem đã thay đổi.', { exact: true })).toBeVisible();
   });
+});
+
+test('thông báo thu hồi từ tab khác chặn cả phản hồi 200 trễ và bài đã mở', async ({ page, context, baseURL }) => {
+  const lesson = 'les_00000000000000000001';
+  const key = 'lh:lesson-draft:v2:demo-ech:' + lesson + ':submission';
+  const answer = 'Lượt nộp riêng';
+  const record = JSON.stringify({ draft: JSON.stringify({
+    clientSubmissionId: crypto.randomUUID(), draftRevision: 0, stage: null, itemIds: null, answers: { i2: { answer } },
+  }) });
+  const select = id => page.request.post('/api/profiles', { headers: { origin: baseURL }, data: { action: 'select', id } });
+  const writes = [];
+  page.on('request', request => {
+    if (request.url().includes('/api/lessons/') && request.method() !== 'GET') writes.push(request.method());
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: /Ếch thử/ }).tap();
+  await deskReady(page);
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  await page.evaluate(({ key, record }) => localStorage.setItem(key, record), { key, record });
+  const second = await context.newPage();
+  await second.goto('/');
+  await deskReady(second);
+  await page.addInitScript(() => {
+    const send = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const response = await send(...args);
+      if (!window.heldReader && String(args[0]).includes('view=reader')) {
+        // Hold an already decoded body so aborting the network alone cannot protect the UI.
+        const body = await response.json();
+        window.heldReader = response.status;
+        await new Promise(resolve => { window.releaseReader = resolve; });
+        return Response.json(body, { headers: response.headers });
+      }
+      return response;
+    };
+  });
+  await page.goto('/?bai2=' + lesson);
+  await expect.poll(() => page.evaluate(() => window.heldReader)).toBe(200);
+  const deny = async () => {
+    expect((await select('demo-adult')).ok()).toBe(true);
+    const rejected = second.waitForResponse(r => r.url().includes('view=room') && r.status() === 403);
+    await second.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await rejected;
+    await expect(page.getByRole('alert')).toContainText('Hồ sơ hoặc quyền xem đã thay đổi.');
+  };
+  await deny();
+  await page.evaluate(() => {
+    window.releaseReader();
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await expect(page.locator('.lesson-flow')).toHaveCount(0);
+  await expect(page.getByText(answer)).toHaveCount(0);
+  expect((await select('demo-ech')).ok()).toBe(true);
+  await page.getByRole('button', { name: 'Thử kết nối lại' }).tap();
+  await expect(page.getByRole('button', { name: 'Thử nộp lại' })).toBeVisible();
+  await deny();
+  await expect(page.locator('.lesson-flow')).toHaveCount(0);
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(record);
+  expect(writes).toEqual([]);
 });
 
 test('bàn học offline và đổi hồ sơ trên hai tab', async ({ page, context }) => {

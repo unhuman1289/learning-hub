@@ -75,16 +75,12 @@ export function LessonReader({
   const [listeningPlays, setListeningPlays] = useState<Record<string, number>>({});
   const [savingPlays, setSavingPlays] = useState<string[]>([]);
   const [uploadingPhotos, setUploadingPhotos] = useState<string[]>([]);
-  const recovery = session.verification && <div className="mx-auto max-w-4xl px-3 py-2">
-    {error && <p role="alert" className="text-brick">{error}{lesson && session.verification==="failed" && " Chưa xác nhận được bài đã lưu, bản đang xem chỉ để đọc."}</p>}
-    {(session.localWork || pending) && <details open className="my-2 bg-paper p-3">
-      <summary className="font-hand text-xl">{pending ? "Lượt nộp còn trên máy này" : "Bài làm còn trên máy này"}</summary>
-      {session.localWork && <LocalAnswers answers={session.localWork} />}
-    </details>}
-    {session.verification === "failed" && <button className={pencilLink} onClick={session.retryReader}>Thử kết nối lại</button>}
+  if (session.verification === "failed") return <div className="mx-auto max-w-4xl px-3 py-2">
+    <p role="alert" className="text-brick">{error}</p>
+    <button className={pencilLink} onClick={session.retryReader}>Thử kết nối lại</button>
   </div>;
-  if (!lesson) return <>{!error && <p role="status" className="mx-auto max-w-4xl p-6">Đang mở bài…</p>}{recovery}</>;
-  if (!session.verification && session.workChoices.length) return <Book id={lesson.subjectId} title={lesson.subjectTitle || lesson.title} page="lesson" go={go} returnTo={returnTo} focusedLesson>
+  if (!lesson || session.verification || session.checking) return <p role="status" className="mx-auto max-w-4xl p-6">Đang mở bài…</p>;
+  if (session.workChoices.length) return <Book id={lesson.subjectId} title={lesson.subjectTitle || lesson.title} page="lesson" go={go} returnTo={returnTo} focusedLesson>
     <section className="bg-paper p-3">
       <h1 className="font-hand text-xl">Chọn bản bài làm</h1>
       {session.workChoices.map(({ key, local, queued }, index) => {
@@ -101,7 +97,7 @@ export function LessonReader({
 
   const formatText = isChemistryNotebook(lesson.subjectTitle ?? "") ? formatChemicalText : (text: string) => text;
   const subject = lesson.subjectTitle || lesson.title;
-  const frozen = readonly || !!lesson.completedAt || !!session.verification;
+  const frozen = readonly || !!lesson.completedAt;
   const answered = new Set(history.flatMap(submission => submission.attempts.map(attempt => attempt.item_id)));
   const hasAnswer = (item: Lesson["items"][number]) => {
     const answer = answers[item.id]?.answer ?? "";
@@ -131,7 +127,7 @@ export function LessonReader({
   const correctionIndex = correction ? lesson.items.findIndex(item =>
     ["incorrect", "partial"].includes(feedbackForItems(history, [item.id])[0]?.attempts[0]?.result ?? "")) : -1;
   const positions = lessonPositions(lesson.items);
-  const remember = session.verification ? undefined : (position: string) => saveLessonPosition(ownerId, learner, id, position, correction);
+  const remember = (position: string) => saveLessonPosition(ownerId, learner, id, position, correction);
   const summaryIndex = lesson.items.length + 1;
   const fromJourney = returnTo?.view==="journey";
   const initialItem = () => {
@@ -158,7 +154,7 @@ export function LessonReader({
     return !fromJourney && session.hadPrefetch && lesson.items.length ? 1 : 0;
   };
   const canFinish = !readonly && (lesson.completedAt || (history.length > 0 && !hasUnsubmittedWork && !session.waitingForGrade));
-  const reflection = !session.verification && !learner && lesson.completedAt
+  const reflection = !learner && lesson.completedAt
     ? history.find(entry => entry.attempts.length > 0 && entry.attempts.every(attempt => attempt.result))
     : undefined;
   const hasMaterials = lesson.sheet || lesson.sections.length || lesson.diagram || lesson.knowledge?.length || lesson.sources.length;
@@ -166,18 +162,16 @@ export function LessonReader({
     <summary className="min-h-11 cursor-pointer content-center font-hand text-xl text-accent-paper">Tài liệu bài học</summary>
     <LessonNotes lesson={lesson} formatText={formatText} />
   </details>;
-  const workError = !session.verification ? error : "";
-  const comparison = !session.verification && session.conflict?.canResolve ? session.conflict : null;
+  const workError = error;
+  const comparison = session.conflict?.canResolve ? session.conflict : null;
 
   performance.mark("f3:reader-render-ready");
   return <Book id={lesson.subjectId} title={subject} page="lesson" go={go} returnTo={returnTo} focusedLesson>
     {session.offline && <p role="status" className="mb-1 bg-[#f5ebd8] px-3 py-1 text-sm text-[#6e4a10]">Mất mạng</p>}
-    {session.verification === "loading" && <p role="status" className="mb-1 text-sm text-oak-ink">Đang cập nhật…</p>}
     {readonly && <p className="mb-1 font-hand text-lg text-oak-ink">Bạn đang xem bài của người học.</p>}
     {feedbackError && <p role="alert" className="mb-1 bg-paper px-3 py-2 text-ink-paper">
       {feedbackError} <button onClick={() => void session.refreshFeedback()} className={pencilLink}>{words.action.retry}</button>
     </p>}
-    {recovery}
     {session.completionNotice && <p role="status" className="mb-1 bg-paper px-3 py-2 text-ink-paper">{session.completionNotice}</p>}
     {comparison && workError && <p role="alert" className="mb-1 bg-paper px-3 py-2 text-brick">{workError}</p>}
     {comparison && <details className="mb-2 bg-paper p-3">
@@ -194,8 +188,8 @@ export function LessonReader({
       </div>
     </details>}
     {hasListening && <ListeningBrowserNotice />}
-    <LessonFlow key={session.verification ? "preview" : "verified"} initialItem={initialItem} positions={positions} onPosition={remember} groups={session.hadPrefetch && !grouped ? lesson.items.map((_, i) => [i + 1]) : lessonGroups(lesson.items)} count={lesson.items.length} subject={subject} materials={materials}
-      locked={busy || uploadingPhotos.length > 0 || !!session.verification || (session.hadPrefetch && !grouped)} status={state} hint={session.pageEdgeHint} onHintSeen={session.pageEdgeHintSeen}
+    <LessonFlow initialItem={initialItem} positions={positions} onPosition={remember} groups={session.hadPrefetch && !grouped ? lesson.items.map((_, i) => [i + 1]) : lessonGroups(lesson.items)} count={lesson.items.length} subject={subject} materials={materials}
+      locked={busy || uploadingPhotos.length > 0 || (session.hadPrefetch && !grouped)} status={state} hint={session.pageEdgeHint} onHintSeen={session.pageEdgeHintSeen}
       workError={comparison ? "" : workError}
       tutor={!frozen && lesson.items.length ? current => <Suspense fallback={null}><Tutor lessonId={id} items={lesson.items.map(item=>item.id)} number={current} /></Suspense> : undefined} page={(index, jump, active) => {
         if (index === 0) return <>
@@ -205,7 +199,6 @@ export function LessonReader({
           <p className={pencil}>{lesson.estMinutes ? `${lesson.estMinutes} phút · ` : ""}{lesson.why}</p>
           {lesson.template === "reading" || fromJourney || lesson.assignment ? <LessonNotes lesson={lesson} formatText={formatText} /> : materials}
         </>;
-        if (index === summaryIndex && session.verification) return <h1 className="font-print text-4xl">Tổng kết bài</h1>;
         if (index === summaryIndex) return <>
           <LessonSummary offlinePending={session.offline && pending} workError={comparison ? "" : workError} items={lesson.items} answers={answers} history={history} lessonId={id} subjectId={lesson.subjectId} learner={learner} waiting={session.waitingForGrade} pending={pending} readOnly={readonly} go={go} journeyRoute={returnTo?.view==="journey" ? returnTo : undefined}
             onQuestion={itemId => {
@@ -214,7 +207,7 @@ export function LessonReader({
             }}
             progressKey={history.map(entry => entry.id + ":" + entry.job_status + ":" + entry.attempts.map(a => a.assessment_state + ":" + a.result + ":" + a.feedback).join("~")).join(",") + "|" + lesson.items.filter(item => item.revealed.solutionSeen).map(item => item.id).join(",")}
             completed={!!lesson.completedAt} justCompleted={session.justCompleted}
-            submission={showSubmit && !session.conflict?.canResolve && session.conflict?.reason !== "lesson_completed" && <button type="button" className={buttonClass(confirmFinish || !!lesson.completedAt ? "secondary" : "primary")} disabled={busy || !!session.verification || (session.waitingForGrade && !pending) || savingPlays.length > 0}
+            submission={showSubmit && !session.conflict?.canResolve && session.conflict?.reason !== "lesson_completed" && <button type="button" className={buttonClass(confirmFinish || !!lesson.completedAt ? "secondary" : "primary")} disabled={busy || (session.waitingForGrade && !pending) || savingPlays.length > 0}
                 onClick={() => {
                   if (showRepair && !pending) { setRepairing(repairAttempt); jump(repairIndex + 1); }
                   else void session.submit(!!session.conflict);
@@ -263,7 +256,7 @@ export function LessonReader({
           {step && <p className={pencil}>{step.label}</p>}
           <LessonItem active={active} listening={listening} item={item} number={index} value={value} formatText={formatText}
           germanInput={/\b(?:deutsch|german)\b|tiếng đức/iu.test(subject)}
-          disabled={playSaving || busy || !!session.verification || pending} readOnly={frozen}
+          disabled={playSaving || busy || pending} readOnly={frozen}
           onChange={answer => { remember?.(positions[index]); session.change(item.id, answer); }} onReveal={level => void session.reveal(item.id, level)}
           onUploadState={uploading => setUploadingPhotos(photos => uploading ? [...photos, item.id] : photos.filter(id => id !== item.id))}
           feedbackResult={latest?.result} feedbackSupported={latest?.support === "solution"}

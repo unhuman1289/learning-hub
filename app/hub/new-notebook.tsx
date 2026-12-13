@@ -2,7 +2,7 @@
 
 import { detectNotebookOnly, type SourceScope } from '../../lib/subjects/source-scope';
 import { SourceScopeField } from './source-scope-field';
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { learningTracks } from "../../lib/daily-policy";
 import { coverTitle, trackInfo } from "./model";
 import { PaperDialog, fieldClass, labelClass } from "./paper-dialog";
@@ -30,6 +30,16 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
   const [busy, setBusy] = useState(false);
   const creating = useRef(false);
   const [error, setError] = useState("");
+  const [created, setCreated] = useState<ShelfSubject | null>(null);
+  useEffect(() => {
+    if (!created || !shelf.subjects) return;
+    const timer = window.setTimeout(() => onCreated(created), 0);
+    return () => window.clearTimeout(timer);
+  }, [created, shelf.subjects, onCreated]);
+
+  // Keep the fields and any POST receipt in this scoped component only. Nothing
+  // from the form is in the DOM while the shelf is awaiting confirmation.
+  if (!shelf.subjects || created) return null;
 
   function switchNotebookType() {
     const next = !usePrepared;
@@ -48,8 +58,7 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
       ? { legacyTrack: selectedTrack, sourceScope: choice }
       : { title: title.trim(), goal: goal.trim(), sourceScope: choice };
     try {
-      const created = await shelf.create(input);
-      onCreated(created);
+      setCreated(await shelf.create(input));
     } catch (cause) {
       setError((cause as Error).message);
       creating.current = false;
