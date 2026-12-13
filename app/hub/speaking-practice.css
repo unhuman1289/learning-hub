@@ -66,7 +66,7 @@
   position: absolute;
   top: 50%;
   left: 50%;
-  width: max(100cqw,100cqh);
+  width: min(100cqw, 145cqh);
   aspect-ratio: 1;
   transform: translate(-50%, -50%);
 }
@@ -85,10 +85,6 @@
 .speaking-screen-heading { inset: .7rem 4.5rem auto .9rem; text-shadow: 0 1px 5px #1e1411; }
 .speaking-screen-heading h2 { font-size: clamp(1.6rem, 5vw, 2rem); font-weight: 700; line-height: 1.15; letter-spacing: -.03em; }
 .speaking-screen-heading p { line-height: 1.35; margin-top: .2rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .78rem; }
-/* Keep the middle of a shallow portrait clear. The full topic is still in the accessible heading group. */
-@container (max-height: 11rem) {
-  .speaking-screen-heading p { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
-}
 .speaking-time, .speaking-state, .speaking-overlay button {
   display: inline-flex; align-items: center; gap: .45rem;
   border: 1px solid #c9a58891; border-radius: 999px;
@@ -204,15 +200,10 @@
   .speaking-frame[data-reading] .speaking-controls { grid-area: controls; }
   .speaking-frame .speaking-controls { width: min(100%, 28rem); align-self: center; justify-self: center; }
 }
-/* Below the combined caption cap, hint minimum and gap, give the panel to hints. */
 @media (min-width: 30rem) and (orientation: landscape) {
   @container (height < calc(7rem + min(7rem, 120px) + 6px)) {
-    .speaking-reading:has(.speaking-hints) .speaking-captions {
-      position: absolute;
-      inset: 0 0 auto;
-      visibility: hidden;
-    }
-    .speaking-reading:has(.speaking-captions):has(.speaking-hints) .speaking-hints { min-height: 0; max-height: none; }
+    .speaking-reading:has(.speaking-hints) .speaking-captions { flex: 0 1 43%; min-height: 44px; }
+    .speaking-reading:has(.speaking-captions):has(.speaking-hints) .speaking-hints { flex: 1 1 0; min-height: 5rem; }
   }
 }
 @media (max-height: 25rem) {
@@ -282,17 +273,113 @@
 .lh-speaking-start { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
 .lh-speaking-setup { display: grid; gap: .75rem; justify-items: start; line-height: 1.5; }
 
-/* After a call: two clearly sourced parts, the transcript-based check and the microphone measures. */
+/* Saved call observations. */
 .lh-speaking-result { display: grid; gap: 1.1rem; }
 .lh-speaking-result > h2 { font-size: clamp(23px, 5vw, 30px); letter-spacing: -.025em; outline-offset: 4px; }
 .lh-speaking-result-part { display: grid; gap: .45rem; padding-top: .9rem; border-top: 1px solid var(--lh-edge); }
 .lh-speaking-result-part h3 { font-size: 1rem; font-weight: 650; }
 .lh-speaking-result-part ul { display: grid; gap: .35rem; padding-inline-start: 1.1rem; list-style: disc; line-height: 1.5; }
-.lh-speaking-result-part dl { display: grid; gap: .45rem; margin: 0; }
-.lh-speaking-result-part dl > div { display: grid; grid-template-columns: minmax(7.5rem, 10rem) 1fr; gap: .15rem 1rem; }
-.lh-speaking-result-part dt { color: var(--lh-muted); font-size: .875rem; }
-.lh-speaking-result-part dd { margin: 0; font-variant-numeric: tabular-nums; line-height: 1.5; }
-@media (max-width: 30rem) { .lh-speaking-result-part dl > div { grid-template-columns: 1fr; } }
 .lh-speaking-source { color: var(--lh-muted); font-size: .8125rem; line-height: 1.45; }
 .lh-speaking-transcript summary { min-height: 2.75rem; align-content: center; cursor: pointer; }
 .lh-speaking-transcript ol { display: grid; gap: .3rem; margin-top: .4rem; font-size: .9rem; line-height: 1.5; overflow-wrap: anywhere; }
+
+.speaking-screen {
+  --call-paper: #30251e;
+  --call-honey: #714151;
+  --call-panel: #fbf6ed;
+  --call-line: #dbcfbc;
+  background: #e6dfd4;
+  color-scheme: light;
+}
+.speaking-screen::backdrop { background: #e6dfd4; }
+.speaking-screen :focus-visible { outline-color: #884862; }
+.speaking-frame {
+  background: linear-gradient(#f6efe3, #e7d8c6);
+  border-color: #dbcfbc;
+  padding: .65rem;
+  height: min(100%, 43rem);
+}
+.speaking-call-header {
+  grid-area: header;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex: none;
+  gap: .5rem;
+  padding: .1rem .25rem;
+}
+.speaking-screen-heading { position: static; min-width: 0; text-shadow: none; }
+.speaking-screen-heading h2 { font-family: Georgia, serif; }
+.speaking-screen-heading p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: #66594e;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.speaking-time { position: static; flex: none; color: #30251e; background: #f2e6d9; }
+.speaking-stage { border-radius: 14px; }
+.speaking-stage::after { background: linear-gradient(to top,#2418127d,transparent 25%); }
+.speaking-state, .speaking-overlay button { color: #fff3e4; }
+.speaking-frame::before { display: none; }
+.speaking-controls {
+  background: #fcf6ebea;
+  border-color: #fff9;
+  box-shadow: 0 4px 12px #4e322820;
+  border-radius: 999px;
+}
+.speaking-controls button { border-radius: 999px; }
+.speaking-controls button > span { border: 0; background: transparent; }
+.speaking-controls button[aria-pressed=true] { background: #e8d9dd; color: #633648; }
+.speaking-controls button[aria-pressed=true] > span { background: transparent; color: inherit; }
+.speaking-controls .speaking-hangup { color: #8f2f43; }
+.speaking-controls .speaking-hangup > span { background: transparent; }
+.speaking-goal { color: #554438; }
+.speaking-starters li { background: #f2e6d9; }
+.speaking-reading { flex-shrink: 0; }
+@media (max-height: 38rem) and (orientation: portrait) {
+  .speaking-stage { min-height: min(100px, 24dvh); }
+  .speaking-reading { flex-shrink: 1; }
+  .speaking-reading:has(.speaking-captions):has(.speaking-hints) { max-height: 38%; }
+  .speaking-reading:has(.speaking-hints) .speaking-captions { flex: 0 1 43%; min-height: 44px; }
+  .speaking-reading:has(.speaking-captions):has(.speaking-hints) .speaking-hints { flex: 1 1 0; min-height: 5rem; }
+}
+@media (hover: hover) {
+  .speaking-controls button:hover:enabled, .speaking-reading button:hover:enabled { background: #eadbd2; }
+}
+@media (min-width: 30rem) and (orientation: landscape) {
+  .speaking-frame[data-reading] { grid-template-rows: auto minmax(0,1fr) auto auto;
+    grid-template-areas: "header header" "portrait reading" "error error" "controls controls"; }
+}
+@media (max-width: 46rem) and (orientation: portrait), (max-height: 30rem) and (orientation: landscape) {
+  .speaking-screen { padding: max(8px,var(--call-safe-top)) max(8px,var(--call-safe-right)) max(8px,var(--call-safe-bottom)) max(8px,var(--call-safe-left)); }
+  .speaking-frame { padding: .55rem; border: 1px solid #dbcfbc; border-radius: 16px; }
+  .speaking-stage { margin-inline: 0; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .speaking-controls { background: #fcf6eb; }
+  .speaking-time { background: #f2e6d9; }
+}
+.lh-speaking-primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  width: 100%;
+  min-height: 48px;
+  padding: .55rem 1rem;
+  border-radius: 999px;
+  background: #714151;
+  color: #fff;
+  font-weight: 700;
+  text-align: center;
+  cursor: pointer;
+}
+.lh-speaking-primary:disabled { opacity: .56; cursor: default; }
+.lh-speaking-primary:focus-visible { outline: 3px solid #a85878; outline-offset: 3px; }
+.lh-speaking-start { display: grid; }
+.lh-speaking-start p { color: #66594e; }
+.lh-speaking-result > h2, .lh-speaking-result-part h3 { font-family: Georgia, serif; font-weight: 700; }
+.lh-speaking-result > h2 { font-size: clamp(1.7rem, 8.35vw, 2.3rem); }
+.lh-speaking-result-part h3 { font-size: 1.35rem; }

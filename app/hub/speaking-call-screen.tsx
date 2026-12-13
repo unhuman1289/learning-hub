@@ -76,15 +76,17 @@ export function SpeakingCallScreen({call,remoteLevel,brief}:{call:Call;remoteLev
   return <dialog ref={dialog} tabIndex={-1} className="speaking-screen" aria-labelledby="speaking-live-heading" onCancel={event=>event.preventDefault()}>
     <div className="speaking-frame" data-reading={captions || hints || undefined}
       style={portraitUrl ? {"--speaking-portrait":`url(${portraitUrl})`} as CSSProperties : undefined}>
+      <header className="speaking-call-header">
+        <div className="speaking-screen-heading">
+          <h2 id="speaking-live-heading">Bột</h2><p>{brief.language} · {brief.title}</p>
+        </div>
+        <time className="speaking-time" aria-label="Thời gian còn lại">{duration}</time>
+      </header>
       <div className="speaking-stage">
         {month && portraitUrl && <div className="speaking-monthly-art" aria-hidden="true">
           <div className="speaking-portrait" />
           {active && <MonthlyBotAvatar key={month} month={month} portraitUrl={portraitUrl} level={remoteLevel} />}
         </div>}
-        <div className="speaking-screen-heading">
-          <h2 id="speaking-live-heading">Bột</h2><p>{brief.language} · {brief.title}</p>
-        </div>
-        <time className="speaking-time" aria-label="Thời gian còn lại">{duration}</time>
         <div className="speaking-overlay">
           <p className="speaking-state" data-connected={active && !call.unstable || undefined} role="status">{callState(call)}</p>
           {active && call.allowAudio && <button type="button" aria-label="Bật âm thanh" onClick={call.startAudio}>

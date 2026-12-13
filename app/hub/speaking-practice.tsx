@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { SpeakingCallScreen, type CallBrief } from "./speaking-call-screen";
 import { SpeakingResultView } from "./speaking-result";
 import { SpeakingAudioFeedback } from "./speaking-audio-feedback";
+import { SketchIcon } from "./sketch-icons";
 import { buttonClass } from "./ui";
 import { apiJson } from "./api";
 import { useSpeakingCall } from "./use-speaking-call";
@@ -26,8 +27,7 @@ const openSettings=()=>window.dispatchEvent(new CustomEvent(OPEN_SPEAKING_SETTIN
 /**
  * The call part of a Speak exercise. Before a call: only Start, with today's count in small print (or the reason a
  * call cannot start). On the owner pilot, consent and the browser sign-in live in Settings; a missing setup shows one
- * link there instead of Start. After a call: the result, with the transcript-based check and the microphone-based
- * delivery measures shown apart.
+ * link there instead of Start. After a call: the saved observations from the call.
  */
 export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,completable=assessmentAvailable,brief,owner,latestCall}:{
   subjectId:string;assignmentId:string|null;assessmentAvailable:boolean;completable?:boolean;brief:CallBrief;
@@ -100,7 +100,7 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
   const blocked=checking || !previous || !!previousError || previous.pending || spent;
   const canStart=!blocked && (!!owner || consent);
   const completedNow=!!call.result?.completedAssignment;
-  return <section aria-label="Gọi Bột" className="mt-4 border-t border-rule pt-4">
+  return <section aria-label="Gọi Bột" className="lh-speaking-practice mt-4 border-t border-rule pt-4">
     <audio ref={audio} autoPlay playsInline aria-hidden="true" />
     {call.phase==="ready" && (setupNeeded ? <div className="lh-speaking-setup">
       <p>{speakingBlockMessage({reason:"setup"})}</p>
@@ -120,12 +120,12 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
         </div> : null}
       {spent && today && <p role="status" className="leading-6">{speakingBlockMessage({reason:"quota",...today})}</p>}
       {!previous?.pending && <div className="lh-speaking-start">
-        <button type="button" className={buttonClass("primary","lh-cta")} disabled={!canStart} aria-describedby="speaking-today"
+        <button type="button" className="lh-speaking-primary" disabled={!canStart} aria-describedby="speaking-today"
           onClick={()=>{
             if (!canStart || document.hidden) return;
             setPrevious(undefined);
             void call.connect();
-          }}>Bắt đầu gọi</button>
+          }}><SketchIcon name="mic" size={17}/>Bắt đầu gọi</button>
         <p id="speaking-today" className="text-sm text-muted" aria-live="polite">
           {!previous && !previousError ? "Đang kiểm tra lượt hôm nay…" : today && !spent ? `Còn ${today.limit-today.used}/${today.limit} lượt hôm nay · tối đa 5 phút` : ""}
         </p>
@@ -153,7 +153,7 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
     </form> : call.error ? <button type="button" className={buttonClass("secondary","lh-cta")} disabled={call.saving}
         onClick={()=>void call.save(null)}>Thử lại</button>
       : <p role="status">Đang chấm kết quả…</p>)}
-    {call.phase==="result" && call.result && <SpeakingResultView result={call.result} transcript={call.transcript}
+    {call.phase==="result" && call.result && <SpeakingResultView result={call.result} transcript={call.transcript} topic={brief.title}
       audio={<SpeakingAudioFeedback state={call.audioFeedback} />}
       actions={<>
       {assignmentId && completable && call.result.level!=="insufficient" && !completedNow &&

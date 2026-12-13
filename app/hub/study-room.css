@@ -311,14 +311,39 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 }
 .lh-skill-note { padding-top: 9px; color: var(--lh-muted); font-size: .79rem; }
 
-.lh-call-brief { width: min(100%, 41rem); margin: .25rem auto 0; }
-.lh-call-brief-title { margin-bottom: 1.15rem; }
-.lh-call-brief-title .lh-title { font-size: clamp(36px, 7vw, 55px); letter-spacing: -.035em; }
-.lh-call-brief-title p { margin-top: .2rem; color: var(--lh-muted); font-size: .84rem; }
-.lh-call-brief > h2 { font-size: clamp(23px, 5vw, 30px); margin-bottom: .35rem; letter-spacing: -.025em; }
-.lh-call-roles-line { margin-top: .3rem; color: var(--lh-muted); font-size: .85rem; }
-.lh-call-brief > .lh-call-label { margin: 1.1rem 0 .2rem; font-size: .8rem; font-weight: 650; letter-spacing: 0; color: var(--lh-muted); }
+.lh-speaking-shell { width: min(100%, 32.5rem); margin-inline: auto; }
+.lh-speaking-shell .lh-back { min-height: 44px; padding-inline: .85rem; border-radius: 999px; background: #fbf6ed; color: #30251e; }
+.lh-call-brief {
+  position: relative;
+  margin: .55rem auto 0;
+  background: #fbf6ed;
+  border: 1px solid #dbcfbc;
+  border-radius: 4px 12px 12px 4px;
+  padding: 1.15rem 1rem 1rem 1.6rem;
+  color: #30251e;
+  --lh-edge: #dbcfbc;
+  --lh-muted: #66594e;
+  box-shadow: 0 10px 24px #4e322826;
+}
+.lh-call-brief::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 8px;
+  background: #ad7c55 url(/textures/oak-v.svg);
+  border-radius: 3px 0 0 3px;
+  pointer-events: none;
+}
+.lh-call-brief-title { margin-bottom: .85rem; }
+.lh-call-brief-title .lh-title, .lh-call-brief > .lh-call-label { font-family: Georgia, serif; font-weight: 700; }
+.lh-call-brief-title .lh-title { font-size: clamp(1.7rem, 8.35vw, 2.3rem); line-height: 1.07; letter-spacing: -.03em; overflow-wrap: anywhere; }
+.lh-call-brief-title p, .lh-call-roles-line { margin-top: .35rem; color: #66594e; font-size: .85rem; }
+.lh-call-brief > .lh-call-label, .lh-call-brief-hints { margin-top: .85rem; padding-top: .75rem; border-top: 1px solid #dbcfbc; }
+.lh-call-brief > .lh-call-label { font-size: 1.4rem; margin-bottom: .25rem; }
+.lh-call-brief-hints summary { min-height: 44px; align-content: center; color: #714151; font-weight: 700; cursor: pointer; }
 .lh-call-hints { display: grid; gap: .3rem; padding-inline-start: 1.1rem; list-style: disc; font-size: .92rem; }
+.lh-call-brief:has(.lh-speaking-result) > :not(.lh-speaking-practice) { display: none; }
+.lh-call-brief:has(.lh-speaking-result) .lh-speaking-practice { margin-top: 0; border-top: 0; padding-top: 0; }
 .lh-speaking-notice { display: grid; gap: .45rem; padding-inline-start: 1.1rem; list-style: disc; font-size: .875rem; line-height: 1.5; }
 
 

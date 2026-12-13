@@ -62,7 +62,12 @@ test('the exercise links once to Settings; sign-in and consent live there; a rea
   await expect(start).toBeEnabled();
   await expect(page.getByRole('checkbox')).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'Mục tiêu'})).toBeVisible();
-  await expect(page.getByRole('heading',{name:'Gợi ý'})).toBeVisible();
+  const entryHints=page.getByText('Xem gợi ý trước khi gọi',{exact:true});
+  await expect(entryHints).toBeVisible();
+  await expect(entryHints.locator('..')).not.toHaveAttribute('open','');
+  await entryHints.click();
+  await expect(entryHints.locator('..')).toHaveAttribute('open','');
+  await entryHints.click();
   await expect(page.locator('#speaking-today')).toHaveText('Còn 3/3 lượt hôm nay · tối đa 5 phút');
   await expect(page.getByRole('button',{name:'Mở Cài đặt Bài Nói'})).toHaveCount(0);
   expect(await page.evaluate(()=>window.__micRequests)).toBe(0);
@@ -128,14 +133,10 @@ test('the exercise links once to Settings; sign-in and consent live there; a rea
   // Result: the listening question, then the two kinds of feedback, each saying where it comes from.
   await page.getByRole('radio',{name:'Chưa nghe rõ'}).check();
   await page.getByRole('button',{name:'Xem kết quả'}).click();
-  const heading=page.getByRole('heading',{name:/^Kết quả: /});
+  const heading=page.getByRole('heading',{name:'Kết quả bài Nói'});
   await expect(heading).toBeFocused();
-  await expect(page.getByText(/CEFR A2/)).toBeVisible();
-  await expect(page.getByText(/Tự đề nghị đổi hẹn/)).toBeVisible();
-  await expect(page.getByText(/hạ giọng.*lên giọng.*giữ ngang/)).toBeVisible();
-  await expect(page.getByText(/âm tiết mỗi giây/)).toBeVisible();
-  await expect(page.getByText(/khoảng nghỉ từ 1 đến 8 giây/)).toBeVisible();
-  await expect(page.getByText(/Chưa đo được mức người nghe hiểu/)).toBeVisible();
+  await expect(page.getByText(/Chưa đủ căn cứ để nhận xét đầy đủ/)).toBeVisible();
+  await expect(page.locator('.lh-speaking-result')).not.toContainText(/CEFR|âm tiết mỗi giây|cao độ|khoảng nghỉ/i);
   await expect(page.getByRole('button',{name:'Gọi lượt mới'})).toBeVisible();
   expect(await page.evaluate(()=>window.__micRequests)).toBe(2);
 
@@ -157,11 +158,8 @@ test('the exercise links once to Settings; sign-in and consent live there; a rea
   await expect(panel.getByText('Am Wochenende möchte ich …, weil …')).toBeVisible();
   await expect(cc).toHaveAttribute('aria-pressed','false');
   await page.getByRole('button',{name:'Kết thúc',exact:true}).click();
-  await expect(page.getByRole('heading',{name:'Kết quả: Độc lập'})).toBeFocused();
-  await expect(page.getByText(/CEFR A2–B1/)).toBeVisible();
-  await expect(page.getByText(/3 lượt nghe và đáp/)).toBeVisible();
-  await expect(page.getByText(/Bản chép có từ nối chỉ lý do/)).toBeVisible();
-  await expect(page.getByText(/Chưa đủ âm thanh rõ/)).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Kết quả bài Nói'})).toBeFocused();
+  await expect(page.getByText('Bạn đã nghe và đáp lại Bột trong cuộc trò chuyện.')).toBeVisible();
   await expect(page.getByRole('button',{name:'Xong bài'})).toBeVisible();
 });
 

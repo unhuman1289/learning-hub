@@ -67,7 +67,10 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
   });
   const pending={status:'pending',clipMs:5000};
   const posted=[];
-  let audioPath, reopened=false,reads=0;
+  let audioPath, reopened=false,reads=0, savedFeedback;
+  const legacy={status:'done',summary:'Dễ hiểu, nhịp đều.',clipMs:5000,notes:[]};
+  const current={status:'done',summary:'Nghe rõ các cụm từ.',clipMs:5000,coverage:{callMs:15000,retainedMs:5000},
+    notes:[{area:'word_stress',heard:'Nghe rõ trọng âm ở từ Freitag.',tip:'Giữ trọng âm đó khi nói cả câu.'}]};
   await page.route('**/api/speaking/calls/*/audio-feedback',async route=>{
     if (route.request().method()==='POST') {
       audioPath=route.request().url();
@@ -76,7 +79,7 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
     }
     if (route.request().url()!==audioPath) return route.fulfill({json:{feedback:null}});
     if (reopened) reads++;
-    const feedback=reads<23 ? pending : {status:'done',summary:'Dễ hiểu, nhịp đều.',clipMs:5000,notes:[]};
+    const feedback=savedFeedback!==undefined ? savedFeedback : reads<23 ? pending : legacy;
     await route.fulfill({json:{feedback}});
   });
   let releaseClose, holdClose=false;
@@ -111,6 +114,24 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
   const start=page.getByRole('button',{name:'Bắt đầu gọi'});
   await start.click();
   await connected(page,1);
+  const screen=page.getByRole('dialog',{name:'Bột'});
+  const viewport=page.viewportSize();
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.addStyleTag({content:'html { font-size: 125% !important; }'});
+  for (const width of [viewport.width,viewport.width < 600 ? 320 : 768]) {
+    await page.setViewportSize({...viewport,width});
+    const controls=screen.getByRole('group',{name:'Điều khiển cuộc gọi'});
+    await expect(controls).toBeInViewport({ratio:1});
+    for (const button of await controls.getByRole('button').all()) {
+      const box=await button.boundingBox();
+      expect(Math.min(box.width,box.height)).toBeGreaterThanOrEqual(44);
+      await expect(button).toBeInViewport({ratio:1});
+    }
+  }
+  await page.setViewportSize(viewport);
+  await page.addStyleTag({content:'html { font-size: revert !important; }'});
+  await page.emulateMedia({reducedMotion:'no-preference'});
+
   await page.clock.runFor(2700);
   await page.getByRole('button',{name:'Tắt mic',exact:true}).click();
   await page.clock.runFor(1000);
@@ -130,7 +151,7 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
   await expect.poll(()=>!!releaseClose).toBe(true);
   expect(posted).toHaveLength(0);
   releaseClose();
-  await expect(page.getByRole('heading',{name:/^Kết quả: /})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Kết quả bài Nói'})).toBeVisible();
   await expect.poll(()=>posted.length).toBe(1);
   const [{metadata,samples}]=posted;
   expect(metadata.segments).toHaveLength(4);
@@ -149,6 +170,11 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
     if (index>0) expect(callAt).toBeGreaterThan(wavAt);
   }
 
+  savedFeedback=current;
+  await page.clock.runFor(2500);
+  await expect(page.getByText(current.summary,{exact:true})).toBeVisible();
+  savedFeedback=undefined;
+
   await page.reload();
   reopened=true;
   await page.getByRole('button',{name:'Xem kết quả lượt trước'}).click();
@@ -160,6 +186,45 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
     if (n===20) await expect(waiting).toBeVisible(); // Still pending at the previous 47.5 s cutoff.
   }
   await expect(page.getByText('Dễ hiểu, nhịp đều.')).toBeVisible();
+  await expect(page.getByText('Gợi ý luyện thêm')).toHaveCount(0);
+  const mutations=[];
+  const collect=request=>{
+    const path=new URL(request.url()).pathname;
+    if (!path.startsWith('/api/') || !['POST','PUT','PATCH','DELETE'].includes(request.method())) return;
+    if (path==='/api/study') return; // Normal study timer.
+    if (request.method()==='POST' && /^\/api\/speaking\/calls\/[^/]+$/.test(path) && request.postDataJSON()?.action==='transcript') return;
+    if (request.method()==='POST' && path==='/api/speaking/owner' && request.postDataJSON()?.action==='resume') return;
+    mutations.push(path);
+  };
+  page.on('request',collect);
+  const result=page.getByRole('region',{name:'Kết quả bài Nói'});
+  for (const [feedback,message] of [
+    [current,current.summary],
+    [{...current,partnerEcho:true},'Đoạn ghi có thể lẫn tiếng Bột, nên chưa đủ căn cứ để góp ý về giọng bạn.'],
+    [{status:'abstained',reason:'overlap',clipMs:5000},'Đoạn ghi có nhiều giọng chồng nhau, nên chưa nhận xét.'],
+    [{status:'failed',clipMs:5000},'Chưa nhận xét được giọng nói cho lượt này.'],
+    [null,'Lượt này chưa có nhận xét giọng nói.'],
+  ]) {
+    savedFeedback=feedback;
+    await page.getByRole('button',{name:'Gọi lượt mới'}).click();
+    await page.reload();
+    await page.getByRole('button',{name:'Xem kết quả lượt trước'}).click();
+    await expect(result.getByText(message,{exact:true})).toBeVisible();
+    await expect(result).not.toContainText(/Đã gửi|Thời gian bạn nói|âm tiết mỗi giây|CEFR/);
+    const notes=result.getByText('Gợi ý luyện thêm',{exact:true});
+    if (feedback===current) {
+      const tip=result.getByText(current.notes[0].tip,{exact:true});
+      await expect(tip).toBeHidden();
+      await notes.click();
+      await expect(tip).toBeVisible();
+    } else {
+      await expect(notes).toHaveCount(0);
+      await expect(result.getByText(current.summary,{exact:true})).toHaveCount(0);
+    }
+    expect(await page.evaluate(()=>window.__micRequests ?? 0)).toBe(0);
+  }
+  expect(mutations).toEqual([]);
+  page.off('request',collect);
 
   await page.getByRole('button',{name:'Gọi lượt mới'}).click();
   await start.click();
@@ -172,6 +237,6 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await hiddenClose;
-  await expect(page.getByRole('heading',{name:/^Kết quả: /})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Kết quả bài Nói'})).toBeVisible();
   expect(posted).toHaveLength(1);
 });

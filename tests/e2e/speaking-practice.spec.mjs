@@ -294,12 +294,12 @@ for (const locale of ['de-DE','zh-CN']) {
     expect(await page.evaluate(()=>window.__fakeMic.stopped)).toBe(true);
     await page.getByRole('radio',{name:'Thứ Năm, 10:30'}).check();
     await page.getByRole('button',{name:'Xem kết quả'}).click();
-    await expect(page.getByRole('heading',{name:'Kết quả: Có hỗ trợ'})).toBeFocused();
-    await expect(page.getByText(/^Không có số đo cách nói cho lượt này/)).toBeVisible();
+    await expect(page.getByRole('heading',{name:'Kết quả bài Nói'})).toBeFocused();
+    await expect(page.getByText('Lượt này chưa có nhận xét giọng nói.')).toBeVisible();
     // The transcript stays folded under the result until opened; it is shown from the room's memory, never stored.
     const kept=page.getByRole('list',{name:'Bản chép lời sau cuộc gọi'});
     await expect(kept).toBeHidden();
-    await page.getByText('Bản chép lời (không lưu)').click();
+    await page.getByText('Bản chép lời tạm thời').click();
     await expect(kept).toContainText(transcript);
     await page.getByRole('button',{name:'Xong bài'}).click();
     await expect(page.getByText('Đã hoàn thành bài Nói.')).toBeVisible();

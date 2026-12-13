@@ -74,7 +74,7 @@ test('Settings remembers a private browser; three calls end three ways and count
   const result=async()=>{
     await page.getByRole('radio',{name:'Chưa nghe rõ'}).check();
     await page.getByRole('button',{name:'Xem kết quả'}).click();
-    await expect(page.getByRole('heading',{name:/^Kết quả: /})).toBeFocused();
+    await expect(page.getByRole('heading',{name:'Kết quả bài Nói'})).toBeFocused();
   };
   // 1: Hang Up.
   await live();

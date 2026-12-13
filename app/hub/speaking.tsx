@@ -45,25 +45,24 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
   useEffect(()=>{ if (shown) title.current?.focus(); },[shown]);
   const back: Route = returnTo ?? (topic ? {view:"book",id} : briefing ? {view:"book",id:briefing.subjectId} : {view:"desk"});
   const task = briefing?.scenario;
-  const language = task?.locale==="de-DE" ? "Tiếng Đức" : "Tiếng Trung";
+  const language = task?.locale==="de-DE" ? "Tiếng Đức" : task?.locale==="zh-CN" ? "Tiếng Trung" : "Tiếng Anh";
   return <div className="lh-speaking-shell">
     <RouteLink route={back} go={go} className="lh-text-button lh-back">{back.view==="journey" ? "Về tình huống" : back.view==="book" ? "Về sổ" : "Về Bàn học"}</RouteLink>
     {!task ? error ? <p role="alert">{error} <button type="button" className={buttonClass("secondary")} onClick={()=>{setLoaded(null);setReload(value=>value+1);}}>Thử lại</button></p>
       : <p role="status">Đang mở bài Nói…</p> : <>
       <section className="lh-panel lh-sheet lh-call-brief">
         <header className="lh-call-brief-title">
-          <h1 ref={title} tabIndex={-1} className="lh-title">{topic ? "Luyện nói" : task.title}</h1>
-          <p>{language} · {briefing.mode==="discussion" ? "Trò chuyện" : "Nhập vai"} · {task.maxSeconds/60} phút</p>
+          <h1 ref={title} tabIndex={-1} className="lh-title">{task.title}</h1>
+          <p>{language} · {briefing.mode==="discussion" ? "Trò chuyện" : "Nhập vai"} với Bột · {task.maxSeconds/60} phút</p>
         </header>
-        {topic && <h2>{task.title}</h2>}
         <p>{task.situation}</p>
-        <p className="lh-call-roles-line">Bạn: {task.learnerRole} · Bột: {task.partnerRole}</p>
+        <p className="lh-call-roles-line">Bạn là {task.learnerRole}. Bột là {task.partnerRole}.</p>
         <h2 className="lh-call-label">Mục tiêu</h2>
         <p>{task.goal}</p>
-        {!!task.hints?.length && <>
-          <h2 className="lh-call-label">Gợi ý</h2>
+        {!!task.hints?.length && <details className="lh-call-brief-hints">
+          <summary>Xem gợi ý trước khi gọi</summary>
           <ul className="lh-call-hints">{task.hints.map(hint=><li key={hint}>{hint}</li>)}</ul>
-        </>}
+        </details>}
         {(briefing.callAvailable || briefing.callBlocked?.reason==="setup") && !briefing.completedAt && !learner
           ? <Suspense fallback={<p role="status">Đang tải…</p>}>
             <SpeakingPractice key={key} subjectId={briefing.subjectId} assignmentId={topic ? null : id} owner={briefing.owner} latestCall={briefing.latestCall}
