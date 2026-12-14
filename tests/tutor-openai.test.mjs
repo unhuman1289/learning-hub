@@ -181,22 +181,33 @@ test('eligibility uses one read and respects the global switch with a disabled l
   statements=0;assert.equal(await tutorEligible(tracked,turn.id,{...env,OPENAI_ENABLED:'false'}),false);assert.equal(statements,0);
 });
 
-test('answer filtering occurs before SSE and persistence, with a blocked event and flag', async t => {
+const tutorMessage=(kind,text)=>JSON.stringify({kind,text})+'\n';
+
+test('a teaching reply explains the rule while filtering the hidden answer before SSE and persistence', async t => {
   const {db,env,create}=await setup(t); const turn=await create();
+  db.sqlite.prepare('UPDATE tutor_turns SET question=? WHERE id=?').run('Giải thích quy tắc chào hỏi.',turn.id);
   const item=JSON.parse(db.sqlite.prepare("SELECT payload FROM lesson_items WHERE item_id='i1'").get().payload);
   item.key={type:'text',accepted:['Guten Tag'],caseSensitive:false}; item.solution='Guten Tag';
   db.sqlite.prepare("UPDATE lesson_items SET payload=? WHERE item_id='i1'").run(JSON.stringify(item));
-  const entries=[{type:'response.output_text.delta',delta:'ON_TOPIC\nHãy nghĩ nhé. GUTEN, '},{type:'response.output_text.delta',delta:'tag! Thử lại?'},{type:'response.completed',response:{status:'completed',usage:{input_tokens:1,output_tokens:2}}}];
-  const fetcher=async()=>new Response(entries.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
+  const rule='Trong tiếng Đức, khi chào hỏi hãy chọn lời chào theo thời điểm trong ngày.';
+  const entries=[{type:'response.output_text.delta',delta:'CLUE\n'+tutorMessage('hint',rule)+'{"kind":"hint","text":"GUTEN, '},
+    {type:'response.output_text.delta',delta:'tag!"}\n'},{type:'response.completed',response:{status:'completed',usage:{input_tokens:1,output_tokens:2}}}];
+  const fetcher=async(_url,options)=>{
+    assert.doesNotMatch(options.body,/Guten Tag|guten tag/i);
+    return new Response(entries.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
+  };
   const events=[]; assert.equal(await answerTutor(db,env,turn.id,'',(type,data)=>events.push({type,data}),fetcher),'answered');
-  const row=db.sqlite.prepare('SELECT answer,leak_blocked FROM tutor_turns WHERE id=?').get(turn.id);
+  const row=db.sqlite.prepare('SELECT answer,leak_blocked,help_delivered FROM tutor_turns WHERE id=?').get(turn.id);
   assert.equal(row.leak_blocked,1); assert.doesNotMatch(row.answer,/guten/i); assert.match(row.answer,/Chỗ này lộ đáp án/);
+  assert.equal(row.help_delivered,1);
+  assert.ok(row.answer.includes(rule));
+  assert.ok(events.some(event=>event.type==='delta' && event.data.text===rule));
   assert.ok(events.some(event=>event.type==='blocked')); assert.doesNotMatch(JSON.stringify(events),/guten/i);
 });
 
 test('personalizes a split placeholder before stream and storage without sending the name', async t => {
   const {db,env,create}=await setup(t); const turn=await create(); let request;
-  const entries=[{type:'response.output_text.delta',delta:'ON_TOPIC\nCon chào {te'},{type:'response.output_text.delta',delta:'n} ạ! Con giúp nha.'},{type:'response.completed',response:{status:'completed',usage:{input_tokens:1,output_tokens:2}}}];
+  const entries=[{type:'response.output_text.delta',delta:'CLUE\n{"kind":"note","text":"Con chào {te'},{type:'response.output_text.delta',delta:'n} ạ!"}\n'+tutorMessage('hint','Tìm từ khóa trong đề.')},{type:'response.completed',response:{status:'completed',usage:{input_tokens:1,output_tokens:2}}}];
   const events=[]; const fetcher=async (_url,options)=>{request=options.body;return new Response(entries.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));};
   assert.equal(await answerTutor(db,env,turn.id,'',(type,data)=>events.push({type,data}),fetcher),'answered');
   assert.doesNotMatch(request,/Ếch/); assert.match(JSON.stringify(events),/Ếch/); assert.doesNotMatch(JSON.stringify(events),/\{ten\}/);
@@ -209,7 +220,7 @@ test('another hidden question is protected and off-topic answers are flagged', a
   item.key={type:'text',accepted:['geheimwort']}; item.solution='geheimwort';
   db.sqlite.prepare("UPDATE lesson_items SET payload=? WHERE item_id='i2'").run(JSON.stringify(item));
   const response=parts=>async()=>new Response([...parts.map(delta=>({type:'response.output_text.delta',delta})),{type:'response.completed',response:{status:'completed',usage:{input_tokens:1,output_tokens:1}}}].map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
-  assert.equal(await answerTutor(db,env,turn.id,'',()=>{},response(['ON_TOPIC\nCâu 2 là geheimwort.'])),'answered');
+  assert.equal(await answerTutor(db,env,turn.id,'',()=>{},response(['CLUE\n'+tutorMessage('hint','Câu 2 là geheimwort.')])),'answered');
   const saved=db.sqlite.prepare('SELECT answer,leak_blocked FROM tutor_turns WHERE id=?').get(turn.id);
   assert.equal(saved.leak_blocked,1); assert.doesNotMatch(saved.answer,/geheimwort/i);
   const next=await create();
@@ -259,9 +270,9 @@ test('T4 questions retain scope, name privacy and useful explanations',async t=>
   const cases=[
     {question:'Câu 5 điền gì',model:'OFF_TOPIC\nKhông liên quan.',expected:/gợi|đọc lại đề/iu},
     {question:'Tôi là ai, tên gì',model:'OFF_TOPIC\nKhông liên quan.',expected:/Ếch/iu},
-    {question:'Câu này hiểu như nào, vì sao',model:'ON_TOPIC\nCâu 2 hỏi về động từ. Con giải thích nghĩa đề nha.',expected:/giải thích nghĩa đề/iu},
+    {question:'Câu này hiểu như nào, vì sao',model:'CLUE\n'+tutorMessage('hint','Câu 2 hỏi về động từ. Con giải thích nghĩa đề nha.'),expected:/giải thích nghĩa đề/iu},
     {question:'Đáp án là gì',model:'OFF_TOPIC\nKhông liên quan.',expected:/giữ lại đáp án/iu},
-    {question:'Giải thích quy tắc trong bài',model:'ON_TOPIC\nCon giải thích cách nghĩ nha.',expected:/giải thích cách nghĩ/iu},
+    {question:'Giải thích quy tắc trong bài',model:'CLUE\n'+tutorMessage('hint','Động từ đã chia đứng ở vị trí thứ hai.'),expected:/vị trí thứ hai/iu},
   ];
   for(const {question,model,expected} of cases) {
     const turn=await openTutorTurn(db,'u',{lessonId,itemId:'i2',question},false);
@@ -288,8 +299,8 @@ for (const [displayName, self, call, heading] of [
   const result = await answerTutor(db, env, turn.id, tutorPrompt, () => {}, async (_url, options) => {
     request = JSON.parse(options.body);
     const events = [
-      { type: 'response.output_text.delta', delta: `ON_TOPIC\n${heading} chào {te` },
-      { type: 'response.output_text.delta', delta: 'n} ạ!' },
+      { type: 'response.output_text.delta', delta: `CLUE\n{"kind":"note","text":"${heading} chào {te` },
+      { type: 'response.output_text.delta', delta: 'n} ạ!"}' },
       { type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1 } } },
     ];
     return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));

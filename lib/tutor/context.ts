@@ -6,6 +6,7 @@ import { safeText } from '../automation/privacy.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { tutorAddress, type TutorSelf } from './address.ts';
 import type { SubjectSensitivity } from '../subjects/sql.ts';
+import { tutorSlotSql } from './attempt-support.ts';
 
 /** Build model input from the lesson, keeping hidden answers exclusively in the Worker. */
 export async function tutorContext(db: EvidenceDb, id: string) {
@@ -15,7 +16,8 @@ export async function tutorContext(db: EvidenceDb, id: string) {
     FROM tutor_turns t JOIN learning_lessons l ON l.id=t.lesson_id AND l.user_id=t.learner_id
     JOIN lesson_items i ON i.lesson_id=t.lesson_id AND i.item_id=t.item_id AND i.learner_id=t.learner_id
     LEFT JOIN "user" u ON u.id=t.learner_id
-    LEFT JOIN learner_settings s ON s.user_id=t.learner_id WHERE t.id=? AND t.status='queued' AND NOT EXISTS(${pendingRevisitItem})`)
+    LEFT JOIN learner_settings s ON s.user_id=t.learner_id WHERE t.id=? AND t.status='queued'
+      AND ${tutorSlotSql('t')} AND NOT EXISTS(${pendingRevisitItem})`)
     .bind(id).first<{learner_id:string;item_id:string;question:string;lesson_id:string;lesson:string;draft:string;support:string;display_name:string|null;account_name:string|null;tutor_self:TutorSelf|null;tutor_call:string|null;enabled:number;completed_at:string|null;flag:string|null;sensitivity:SubjectSensitivity|null}>();
   if (!row || !row.enabled || row.completed_at || row.flag === 'item_void') return null;
   const displayName = row.display_name?.trim() || row.account_name?.trim() || '';

@@ -19,6 +19,7 @@ export function memoryDb({ through = "0054", weeklyEditions = true } = {}){
  if(through>='0047' && through<'0064')sqlite.exec(readFileSync(new URL('../drizzle/0065_speaking_profile.sql',import.meta.url),'utf8'));
  if(through>='0047' && through<'0069')sqlite.exec(readFileSync(new URL('../drizzle/0069_speaking_close_only.sql',import.meta.url),'utf8'));
  if(through>='0047' && through<'0070')sqlite.exec(readFileSync(new URL('../drizzle/0070_lesson_error_revisits.sql',import.meta.url),'utf8'));
+ if(through>='0047' && through<'0078')sqlite.exec(readFileSync(new URL('../drizzle/0078_tutor_attempt_support.sql',import.meta.url),'utf8'));
  const api={
   sqlite,
   setSqlClock(value){clock=value;},

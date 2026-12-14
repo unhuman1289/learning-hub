@@ -103,7 +103,7 @@ export default function Tutor({lessonId,items,number}:{lessonId:string;items:str
       <div className="tutor-messages" aria-live="polite">
         {!messages.length && <div className="tutor-bot"><TutorPet size="panel" state={state}/><p>{tutorGreeting({self,call})} Bài này có {items.length} câu, đang ở câu {number}{formal ? '.' : ' nè.'} Chỗ nào chưa hiểu cứ hỏi {self} nhé. {Self} sẽ gợi ý cách làm.</p></div>}
         {messages.map((m,index)=><div key={m.id} className="tutor-message"><p className="tutor-question">{m.question}</p>{(m.answer || m.status==='queued' || (sending && m.status==='streaming')) && <div className="tutor-bot">{index===messages.length-1 && <TutorPet size="panel" state={remaining===0?'limit':state}/>}<p>{m.answer ? m.answer.split(blockedText).map((part,i)=>i%2 ? <strong key={i}>{part}</strong> : <span key={i}>{renderEmphasis(part)}</span>) : m.status==='queued' ? busyText : `Để ${self} nghĩ ${formal ? 'một chút ạ' : 'xíu nha'}…`}</p></div>}</div>)}
-        {offline && <p role="status">Mất kết nối. Phần đã nghe vẫn được giữ. <button type="button" className="notebook-button notebook-secondary" onClick={()=>{setOffline(false);setState('listen');input.current?.focus();}}>Hỏi tiếp</button></p>}
+        {offline && <p role="status">Mất kết nối. Mở lại để xem câu trả lời đã lưu. <button type="button" className="notebook-button notebook-secondary" onClick={()=>{setOffline(false);setState('listen');input.current?.focus();}}>Hỏi tiếp</button></p>}
         {notice && <p role="alert">{notice}</p>}
         {remaining===0 && <p>{`Hôm nay đã đủ ${TUTOR_DAY_LIMIT} lượt hỏi. Mai hỏi ${self} tiếp ${formal ? 'ạ' : 'nhé'}!`}</p>}
       </div>

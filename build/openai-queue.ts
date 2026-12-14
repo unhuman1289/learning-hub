@@ -113,7 +113,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
     if (tutorId && /^tur_[0-9a-f-]{36}$/.test(tutorId)) {
       if (!db || !apiKey || !tutorPrompt) { message.retry({delaySeconds:60}); continue; }
       try {
-        const outcome=await answerTutor(db,env,tutorId,tutorPrompt,()=>{},fetcher);
+        const outcome=await answerTutor(db,env,tutorId,tutorPrompt,undefined,fetcher);
         if (outcome==='ineligible') await db.prepare(`UPDATE tutor_turns SET status='blocked' WHERE id=? AND status='queued'
           AND EXISTS(SELECT 1 FROM learning_lessons l WHERE l.id=tutor_turns.lesson_id AND l.completed_at IS NOT NULL)`).bind(tutorId).run();
         if (outcome==='queued' || outcome==='claimed') message.retry({delaySeconds:90}); else message.ack();

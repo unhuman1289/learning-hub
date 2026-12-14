@@ -12,6 +12,7 @@ import { hasLessonAnswer, parseStructuredAnswer } from '../lesson-v2/answer.ts';
 import { evidenceStrength } from './strength.ts';
 import { assessmentJoins, assessmentActiveSql, assessmentJobActiveSql, assessmentJobStatusSql, attemptAssessmentSql, missingAssessmentGradeSql, type AssessmentState } from '../ai-jobs/assessment-status.ts';
 import { submissionBatch } from './submission-batch.ts';
+import { latestAttemptSql } from './attempt-slot.ts';
 export type EvidenceDb = Db & { batch(statements: unknown[]): Promise<unknown> };
 export type SubmissionInput = { clientSubmissionId: string; draftRevision: number; stage: string | null; itemIds: string[] | null; answers?: DraftAnswers };
 const stages = ['retrieval', 'guided', 'independent', 'analyze', 'output', 'check'];
@@ -154,11 +155,6 @@ function findSaved(db: Db, learnerId: string, key: string) {
   return db.prepare('SELECT id,lesson_id,request_hash FROM submissions WHERE learner_id=? AND client_submission_id=?')
     .bind(learnerId, key).first<SavedKey>();
 }
-
-// Through the primary key and attempt number index, at most one latest attempt is read per item.
-const latestAttemptSql = (item: string, lesson: string, learner: string) =>
-  `SELECT id FROM attempts WHERE lesson_id=${lesson} AND item_id=${item} AND learner_id=${learner}
-    ORDER BY attempt_no DESC LIMIT 1`;
 
 const pendingLessonSql = (lesson: string, learner: string) => `EXISTS(
   SELECT 1 FROM lesson_items i JOIN attempts a ON a.id=(${latestAttemptSql('i.item_id', 'i.lesson_id', 'i.learner_id')})

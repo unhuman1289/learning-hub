@@ -10,13 +10,22 @@ const gradeColumns = 'id,attempt_id,grader,result,score,feedback,correction,erro
 
 function bulkWrites(db: EvidenceDb, table: string, columns: string, rows: Cell[][], gate: string, identity: string[]) {
   const values = columns.split(',');
+  const selectValues = (value: (index: number) => string) => values.map((column, i) => {
+    if (column !== 'support') return value(i);
+    // Sample tutor help inside the same transaction that consumes this attempt slot.
+    // Only the evidence label changes. Autograding and stimulus depend on stronger support.
+    return `CASE WHEN ${value(i)}='none' AND EXISTS(
+      SELECT 1 FROM tutor_turns t WHERE t.learner_id=${value(2)} AND t.lesson_id=${value(3)}
+        AND t.item_id=${value(4)} AND t.after_attempt_id=coalesce(${value(9)},'') AND t.help_delivered=1
+      ) THEN 'hint1' ELSE ${value(i)} END`;
+  }).join(',');
   const writes = [];
   let chunk: string[] = [];
   let bytes = 2;
   const flush = () => {
     if (!chunk.length) return;
     writes.push(db.prepare(`INSERT INTO ${table}(${columns})
-      SELECT ${values.map((_, i) => `json_extract(value,'$[${i}]')`).join(',')}
+      SELECT ${selectValues(i => `json_extract(value,'$[${i}]')`)}
       FROM json_each(?) WHERE ${gate} ORDER BY CAST(key AS INTEGER)`)
       .bind('[' + chunk.join(',') + ']', ...identity));
     chunk = [];
@@ -28,7 +37,7 @@ function bulkWrites(db: EvidenceDb, table: string, columns: string, rows: Cell[]
     if (bytes + size > bulkBytes) flush();
     if (size + 2 > bulkBytes) {
       writes.push(db.prepare(`INSERT INTO ${table}(${columns})
-        SELECT ${values.map(() => '?').join(',')} WHERE ${gate}`).bind(...row, ...identity));
+        SELECT ${selectValues(i => `?${i+1}`)} WHERE ${gate}`).bind(...row, ...identity));
     } else {
       chunk.push(json);
       bytes += size;

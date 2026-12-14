@@ -10,6 +10,7 @@ import {
 import type { Db } from '../subjects/service.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { SubjectSensitivity } from '../subjects/sql.ts';
+import { latestAttemptSql } from '../evidence/attempt-slot.ts';
 
 
 const eligibleItem = `FROM learning_lessons l JOIN lesson_items i ON i.lesson_id=l.id AND i.learner_id=l.user_id
@@ -38,20 +39,13 @@ export async function openTutorTurn(db: EvidenceDb, learnerId: string, input: Tu
   const createdAt = now.toISOString();
   const day = berlinDay(now), start = cutoffFor(day), end = cutoffFor(addDays(day, 1));
   // The write rechecks eligibility and both limits in a single SQLite statement.
-  const insert = db.prepare(`INSERT INTO tutor_turns (id, lesson_id, item_id, learner_id, question, status, created_at)
-    SELECT ?, l.id, i.item_id, l.user_id, ?, ?, ? ${eligibleItem}
+  const result = await db.prepare(`INSERT INTO tutor_turns (id, lesson_id, item_id, learner_id, question, status, created_at, after_attempt_id)
+    SELECT ?, l.id, i.item_id, l.user_id, ?, ?, ?,
+      coalesce((${latestAttemptSql('i.item_id','l.id','l.user_id')}),'') ${eligibleItem}
       AND l.completed_at IS NULL AND COALESCE(s.tutor_enabled,1)=1 AND NOT EXISTS(${pendingRevisitItem})
       AND (SELECT count(*) FROM tutor_turns WHERE learner_id=l.user_id AND status IN ('queued','streaming')) < ?
       AND (SELECT count(*) FROM tutor_turns WHERE learner_id=l.user_id AND created_at>=? AND created_at<?) < ?`)
-    .bind(id, question, status, createdAt, ...scope, TUTOR_OPEN_TURN_LIMIT, start, end, TUTOR_DAY_LIMIT);
-  // The support update shares the insertion transaction with the submission gate.
-  // It never lowers existing support and does not alter already submitted work.
-  const support = db.prepare(`UPDATE learning_lessons SET support=json_set(support,?, 'hint1')
-    WHERE id=? AND user_id=? AND EXISTS(SELECT 1 FROM tutor_turns WHERE id=? AND status=?)
-      AND NOT EXISTS(SELECT 1 FROM attempts WHERE lesson_id=? AND item_id=? AND learner_id=?)
-      AND coalesce(json_extract(support,?), '') NOT IN ('hint1','hint2','solution')`)
-    .bind('$.'+input.itemId,input.lessonId,learnerId,id,status,input.lessonId,input.itemId,learnerId,'$.'+input.itemId);
-  const [result] = await db.batch([insert,support]) as {meta:{changes?:number}}[];
+    .bind(id, question, status, createdAt, ...scope, TUTOR_OPEN_TURN_LIMIT, start, end, TUTOR_DAY_LIMIT).run();
   if (!result.meta.changes) {
     throw new ApiError(409, `Chỉ có thể chờ một câu trả lời mỗi lần, hỏi tối đa ${TUTOR_DAY_LIMIT} lượt mỗi ngày.`);
   }

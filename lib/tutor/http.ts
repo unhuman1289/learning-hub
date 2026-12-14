@@ -40,18 +40,20 @@ export async function postTutor(req: Request, user: Viewer | null, storage: () =
       phase=Date.now();
       const turn = await openTutorTurn(db, learnerId, input.data, false);
       timing.open_turn_ms=Date.now()-phase;
-      const encoder=new TextEncoder(); let cancelled=false;
+      const encoder=new TextEncoder();
+      const disconnect=new AbortController();
+      const signal=AbortSignal.any([req.signal,disconnect.signal]);
       const stream=new ReadableStream<Uint8Array>({
         async start(controller) {
-          const emit=(event:string,data:object) => { if (!cancelled) try { controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); } catch { cancelled=true; } };
+          const emit=(event:string,data:object) => { if (!signal.aborted) try { controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); } catch { disconnect.abort(); } };
           try {
-            const state=await answerTutor(db,openai.env,turn.id,openai.prompt,emit,openai.fetcher,10000,startedAt,timing);
-            if (state==='queued') await dispatchTutor(openai.env,turn.id).catch(()=>console.error('Tutor queue dispatch failed; turn retained.'));
+            const state=await answerTutor(db,openai.env,turn.id,openai.prompt,emit,openai.fetcher,10000,startedAt,timing,signal);
+            if (state==='queued' && !signal.aborted) await dispatchTutor(openai.env,turn.id).catch(()=>console.error('Tutor queue dispatch failed; turn retained.'));
             if (state==='ineligible') { await db.prepare("UPDATE tutor_turns SET status='blocked' WHERE id=? AND status='queued'").bind(turn.id).run(); emit('error',{message:'Câu hỏi không còn trong bài đang làm.'}); }
           } catch { emit('error',{message:'Mở lại để xem trạng thái câu hỏi.'}); }
-          finally { if (!cancelled) controller.close(); }
+          finally { if (!disconnect.signal.aborted) controller.close(); }
         },
-        cancel(){cancelled=true;},
+        cancel(){disconnect.abort();},
       });
       return new Response(stream,{headers:{...privateHeaders,'Content-Type':'text/event-stream; charset=utf-8'}});
     }
