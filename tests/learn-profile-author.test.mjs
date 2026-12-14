@@ -132,7 +132,7 @@ const beforeFetch = new Map([
 const afterFetch = new Set(['revoke','epoch','save-race','switch-off-at-save','activation-after-fetch']);
 const flags = { guided:true, extend:true, 'review-only':false, 'switch-off':false, 'other-requester':false,
   'delayed-revoke':false, 'delayed-rollback':false, 'verified-only':false, 'uncertain-only':false,
-  'legacy-assessment':false };
+  'legacy-assessment':false, 'dated-assessment':false };
 for (const mode of [...Object.keys(flags), ...beforeFetch.keys(), ...afterFetch]) test('native Queue learn profile: '+mode, async t => {
   const {db,queue,bindings} = await setup(t,mode);
   if (beforeFetch.has(mode)) await db.prepare(`CREATE TRIGGER mutate_after_lease AFTER UPDATE OF context_snapshot ON ai_jobs
@@ -144,11 +144,12 @@ for (const mode of [...Object.keys(flags), ...beforeFetch.keys(), ...afterFetch]
   const request = await createRequest(db,mode==='delayed-rollback' ? env : bindings,owner,
     mode==='other-requester' ? 'different-owner' : owner,input);
   assert.equal(request.status,'in_job');
-  if (mode === 'legacy-assessment') {
+  if (mode === 'legacy-assessment' || mode === 'dated-assessment') {
     assert.match(await db.prepare('SELECT learn_profile_receipt FROM learner_requests WHERE id=?')
       .bind(request.id).first('learn_profile_receipt'),/^learn-profile:/);
     // Same aggregate and valid consent, but the guidance came from the old policy.
-    await db.prepare(`UPDATE notebook_learn_guidance SET assessment='["independent-v1",1,0.5]'`).run();
+    const version = mode === 'legacy-assessment' ? 'independent-v1' : 'independent-v2';
+    await db.prepare('UPDATE notebook_learn_guidance SET assessment=?').bind(JSON.stringify([version,1,0.5])).run();
     const profile = await readLearnProfile(db,env,owner,subject);
     assert.deepEqual(profile.assessment,{scoredAttempts:1,meanPercent:50});
     assert.equal(profile.guidance,null);

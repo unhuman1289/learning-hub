@@ -68,7 +68,7 @@ for (const [label, turn, count] of cases) test(`Profile historical evidence: ${l
     const before = snapshot();
     const assessment = sqlite.prepare(`SELECT (${independentBriefAssessmentSql}) AS evidence FROM subjects s WHERE s.id='s'`);
     for (let replay = 0; replay < 2; replay++) {
-      assert.deepEqual(JSON.parse(assessment.get().evidence), ['independent-v2', count, count]);
+      assert.deepEqual(JSON.parse(assessment.get().evidence), ['independent-v3', count, count]);
     }
     assert.deepEqual(snapshot(), before);
   } finally {
