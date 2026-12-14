@@ -64,7 +64,7 @@ export async function POST(request:Request,context:Context) {
     const {db,learner,call}=await admitted(request,context);
     const now=Date.now();
     const permit=await callRequestPermit(db,env,call,request);
-    if (!fullSpeakingAudioEnabled(env,learner) || !call.profile_revision || call.profile_audio!==FULL_AUDIO_GRANT ||
+    if (call.close_only || !fullSpeakingAudioEnabled(env,learner) || !call.profile_revision || call.profile_audio!==FULL_AUDIO_GRANT ||
       !await callScopeAllowed(db,env,call,permit,now)) throw notFound();
     const prior=await readAudioFeedback(db,learner,call.id,now);
     if (prior) return Response.json({feedback:await visibleFeedback(db,learner,call.id,prior)},{headers:privateHeaders});

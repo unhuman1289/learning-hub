@@ -13,7 +13,7 @@ import type { AudioFeedback } from "../../lib/speaking/audio-feedback";
 
 const ownerStepUpCode="owner_step_up";
 
-export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string;fullAudioFeedback?:boolean;fullAudioUploadAllowed?:boolean};
+export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string;fullAudioFeedback?:boolean;fullAudioUploadAllowed?:boolean;closeOnly?:boolean};
 export type SpeakingResult={id:string;level:string;feedback:string;completedAssignment:number;assignmentId?:string|null;locale?:string;delivery?:DeliverySummary|null};
 type OwnerPreflight={steppedUp:boolean;signedIn?:boolean;consent?:boolean;ready?:boolean;fullAudioFeedback?:boolean;startScope?:string};
 export type AudioFeedbackState={state:"unavailable"}|{state:"sending"}|{state:"done";feedback:AudioFeedback}|{state:"error";message:string};
@@ -192,6 +192,17 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     clearTimeout(timeout.current);
   },[]);
 
+  const leaveCloseOnly=useCallback(()=>{
+    dispose();
+    dropClip();
+    clearCaptions();
+    active.current=null;
+    intent.current=undefined;
+    setSession(null);
+    setError("");
+    setPhase("ready");
+  },[clearCaptions,dispose,dropClip]);
+
   const close=useCallback(async (retainCaptions:boolean)=>{
     const current=active.current;
     const id=current?.id;
@@ -231,6 +242,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     try {
       const saved=await apiJson<CallSession>(callUrl+"/"+id,{method:"POST",json:{action:"end",...(playback && {playback}),...(delivery && {delivery})},keepalive:true});
       if (operation.current!==turn) return;
+      if (saved.closeOnly) {
+        leaveCloseOnly();
+        return;
+      }
       setPhase(saved.phase==="closed" ? "review" : "ending");
       if (saved.phase==="closed") {
         if (saved.fullAudioUploadAllowed===true) void sendAudioFeedback(id);
@@ -240,7 +255,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     } catch {
       if (operation.current===turn) setError("Đã tắt mic. Đang chờ máy chủ xác nhận kết thúc.");
     }
-  },[clearCaptions,dispose,dropClip,sendAudioFeedback]);
+  },[clearCaptions,dispose,dropClip,leaveCloseOnly,sendAudioFeedback]);
 
   const record=useCallback(async (action:"playback"|"captions",observation?:AudioWindow)=>{
     const current=active.current;
@@ -589,6 +604,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       }
       // This is an exact replay of a failed earlier start, not a new conversation.
       // Let the next explicit tap use a new key only after the server confirms the old one closed.
+      if (saved.closeOnly) {
+        leaveCloseOnly();
+        return;
+      }
       if (!reconnect && !last && saved.phase==="closed") {
         intent.current=undefined;
         dispose();
@@ -656,6 +675,10 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       pending=true;
       attempts++;
       void apiJson<CallSession>(callUrl+"/"+session.id).then(state=>{
+        if (live && state.closeOnly) {
+          leaveCloseOnly();
+          return;
+        }
         if (live && state.phase==="closed") {
           setPhase("review");setError("");
           if (state.fullAudioUploadAllowed===true) void sendAudioFeedback(session.id);
@@ -665,7 +688,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       }).catch(()=>{}).finally(()=>{pending=false;});
     },1800);
     return ()=>{live=false;clearInterval(timer);};
-  },[dropClip,phase,sendAudioFeedback,session]);
+  },[dropClip,leaveCloseOnly,phase,sendAudioFeedback,session]);
 
   useEffect(()=>{
     const hide=()=>{
@@ -743,7 +766,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
    */
   const openPrevious=useCallback(async (id:string,renew:boolean)=>{
     if (active.current || started.current) return "busy" as const;
-    const read=()=>apiJson<{phase:string;result?:SpeakingResult;evaluable?:boolean}>(callUrl+"/"+id);
+    const read=()=>apiJson<{phase:string;result?:SpeakingResult;closeOnly?:boolean}>(callUrl+"/"+id);
     let state;
     try { state=await read(); }
     catch (cause) {
@@ -764,7 +787,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
         .then(kept=>{if (active.current?.id===id && kept?.lines) setTranscript(kept);}).catch(()=>undefined);
       return "shown" as const;
     }
-    if (state.phase==="closed") {
+    if (state.phase==="closed" && !state.closeOnly) {
       active.current={id,phase:"closed",generation:0,startedAt:0,deadlineAt:0,serverNow:0};
       setPhase("review");
       return "shown" as const;

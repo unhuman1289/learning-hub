@@ -4,19 +4,22 @@ import { callControl, newCallControl, type CallControl } from '../lib/speaking/c
 import { speakingAssessment, speakingCallId, speakingConsentVersion, type SpeakingScenario } from '../lib/speaking/contracts.ts';
 import { addAudioWindow, captionFragments, emptySpeakingEvidence, evidenceAtCheckpoint, markSpeakingEvidence, readCaption, reflectedAudioWindow, speakingCheckpoint, type AudioWindow } from '../lib/speaking/evidence.ts';
 import { LiveCreateError, confirmLiveSideband, liveProvider, type LiveProvider } from '../lib/speaking/live.ts';
-import { finishSpeakingControl, readCall, recordSpeakingTransportTrace, resolveSpeakingNotebook, callScopeAllowed, scopedCallCredential, updateClosedEvidence, type StoredCall } from '../lib/speaking/store.ts';
+import { claimExpiredSpeakingClose, finishExpiredSpeakingClose, finishSpeakingControl, readCall, readCallScope, recordSpeakingTransportTrace, resolveSpeakingNotebook, callScopeAllowed, scopedCallCredential, updateClosedEvidence, type StoredCall } from '../lib/speaking/store.ts';
 import { deliverySummary, type DeliverySummary } from '../lib/speaking/delivery.ts';
 import { TranscriptBuffer } from '../lib/speaking/transcript.ts';
 
 type SealedEvidence={generation:number;at:number;checkpoint:ReturnType<typeof speakingCheckpoint>;playback:AudioWindow[]};
 type Event=Parameters<typeof callControl>[1];
+type CallScope=NonNullable<Awaited<ReturnType<typeof readCallScope>>>;
 type RoomState={owner:string;id:string;control:CallControl;cleanup:string[];tries:number;
   finalUsage:Record<string,number>; proof:ReturnType<typeof emptySpeakingEvidence>;
   syncPending:boolean; ownerPermitHash?:string; confirmedClosed?:string[]; sealed?:SealedEvidence; closedAt?:number; proofExpired?:boolean; pendingUsage:Record<string,{generation:number;until:number}>;
+  unresolvedTransports?:Record<string,number>;
+  expiredClose?:'attempted'|'confirmed'|'abandoned';
   /** The page's delivery numbers for this call (lib/speaking/delivery.ts). Numbers only; never audio. */
   delivery?:DeliverySummary};
 type PlaybackReport={generation?:number;fromMs?:number;toMs?:number};
-type RequestBody=PlaybackReport & {learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence'|'transcript';
+type RequestBody=PlaybackReport & {learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence'|'transcript'|'expired-close-status'|'expired-close';
   offer?:string;ownerPermit?:string;playback?:PlaybackReport[];delivery?:unknown};
 
 const noCache={'Cache-Control':'private, no-store'};
@@ -74,12 +77,22 @@ export class SpeakingCallRoom {
     const body=await request.json() as RequestBody;
     const db=this.env.DB;
     if (!db || !speakingCallId.test(body.id)) return issue(404,'Không tìm thấy cuộc gọi.');
+    if (body.action==='expired-close-status' || body.action==='expired-close') {
+      const call=await readCallScope(db,body.learner,body.id);
+      if (!call || call.abandoned_at!=null) return issue(404,'Không tìm thấy cuộc gọi.');
+      if (this.now()<call.deadline_at) return issue(409,'Lượt gọi chưa hết thời gian.');
+      return this.expiredClose(call,body.action==='expired-close');
+    }
     const call=await readCall(db,body.learner,body.id);
     if (!call) return issue(404,'Không tìm thấy cuộc gọi.');
     if (call.abandoned_at!=null) return issue(410,'Lượt gọi cũ đã được bỏ theo dõi.');
     const room=await this.room(call);
     if (room.owner!==body.learner || room.id!==body.id) return issue(404,'Không tìm thấy cuộc gọi.');
     if (room.syncPending) await this.syncStatus();
+    if (room.expiredClose || call.close_only) {
+      if (body.action!=='status' && body.action!=='end') return issue(410,'Lượt này chỉ được đóng.');
+      return Response.json({...this.publicState(await this.room(call)),closeOnly:true},{headers:noCache});
+    }
     const at=this.now();
     if (at>=room.control.deadlineAt && !['closed','uncertain'].includes(room.control.phase))
       await this.end('deadline');
@@ -98,14 +111,15 @@ export class SpeakingCallRoom {
         await this.end('end');
         const ended=await this.room(call);
         // A close confirmed earlier (timeout, provider) already wrote its evidence; add what arrived with this request.
-        if (ended.control.phase==='closed' && !ended.syncPending) await updateClosedEvidence(db,ended.owner,ended.id,keptEvidence(ended)).catch(()=>{});
+        if (this.reviewable(ended) && !ended.syncPending && ended.closedAt!==undefined)
+          await updateClosedEvidence(db,ended.owner,ended.id,keptEvidence(ended)).catch(()=>{});
         return Response.json(this.publicState(ended),{headers:noCache});
       }
       case 'transcript': {
         const current=await this.room(call);
         const now=this.now();
         if (this.transcriptUntil && now>=this.transcriptUntil) this.transcript.clear();
-        if (current.control.phase!=='closed' || !this.transcriptUntil || now>=this.transcriptUntil || this.transcript.empty)
+        if (!this.reviewable(current) || !this.transcriptUntil || now>=this.transcriptUntil || this.transcript.empty)
           return issue(409,'Bản chép lời không còn.');
         return Response.json({lines:this.transcript.lines(),coverage:this.transcript.coverage(now)},{headers:noCache});
       }
@@ -136,9 +150,9 @@ export class SpeakingCallRoom {
       }
       case 'evidence': {
         const saved=await this.room(call);
-        if (saved.proofExpired || (saved.closedAt!==undefined && this.now()>=saved.closedAt+proofRetentionMs))
+        if (saved.expiredClose || saved.proofExpired || (saved.closedAt!==undefined && this.now()>=saved.closedAt+proofRetentionMs))
           return issue(410,'Đã hết thời gian lưu lượt luyện.');
-        return saved.control.phase==='closed' && !saved.syncPending
+        return this.reviewable(saved) && !saved.syncPending
           ? Response.json({evidence:saved.proof},{headers:noCache}) : issue(409,'Lượt gọi chưa xác nhận bằng chứng.');
       }
       case 'status':
@@ -148,22 +162,132 @@ export class SpeakingCallRoom {
     }
   }
 
+  private cleanupExhausted(room:RoomState) {
+    return this.now()>=room.control.deadlineAt && room.tries>=maxCleanupTries;
+  }
+
+  private unresolvedTransports(room:RoomState) {
+    // Older rooms kept the generation alongside the usage deadline.
+    return room.unresolvedTransports ??= Object.fromEntries(Object.entries(room.pendingUsage)
+      .filter(([id])=>!room.confirmedClosed?.includes(id)).map(([id,pending])=>[id,pending.generation]));
+  }
+
+  private hasUnresolvedTransport(room:RoomState,except?:string) {
+    return [room.control.providerId,...room.cleanup,...Object.keys(this.unresolvedTransports(room))]
+      .some(id=>id!==null && id!==except && !room.confirmedClosed?.includes(id));
+  }
+
+  private reviewable(room:RoomState) {
+    return room.control.phase==='closed' && !room.expiredClose && !this.cleanupExhausted(room) &&
+      !this.hasUnresolvedTransport(room);
+  }
+
+  private confirmTransportClosed(room:RoomState,id:string) {
+    delete this.unresolvedTransports(room)[id];
+    room.confirmedClosed=[...new Set([...(room.confirmedClosed ?? []),id])];
+  }
+
+  private expiredHandle(room:RoomState|undefined) {
+    if (!room || !this.cleanupExhausted(room) || !['uncertain','closing'].includes(room.control.phase)) return null;
+    const {providerId}=room.control;
+    // Let the regular cleanup finish first and require a single unambiguous transport.
+    return providerId && !this.hasUnresolvedTransport(room,providerId) ? providerId : null;
+  }
+
+  private async expiredClose(call:CallScope,retry:boolean) {
+    const state=(pending:boolean,canRetryClose=false)=>Response.json({pending,uncertain:pending,canRetryClose},{headers:noCache});
+    if (call.status==='closed') return state(false);
+    const savedRoom=await this.state.storage.get<RoomState>('call');
+    const room=savedRoom?.owner===call.learner_id && savedRoom.id===call.id ? savedRoom : undefined;
+    const handle=this.expiredHandle(room);
+    const stillPending=async()=>{
+      const saved=await readCallScope(this.env.DB!,call.learner_id,call.id);
+      return !!saved && saved.abandoned_at==null && saved.status!=='closed';
+    };
+    if (room?.expiredClose==='confirmed') {
+      if (retry) await this.syncStatus();
+      return state(await stillPending());
+    }
+    // Both the project and key must still match the original call, including on legacy rows.
+    const key=handle && !room?.expiredClose && !call.close_only ? await scopedCallCredential(this.env,call) : null;
+    if (!retry) return state(true,!!key);
+    if (!handle || !key) {
+      console.warn('Speaking expired close',{reason:room?.expiredClose ? 'already_attempted' : handle ? 'credential_unavailable' : 'handle_unavailable'});
+      return state(true);
+    }
+    const claimed=await this.state.blockConcurrencyWhile(async()=>{
+      const current=await this.state.storage.get<RoomState>('call');
+      if (!current || current.owner!==call.learner_id || current.id!==call.id ||
+          current.expiredClose || this.expiredHandle(current)!==handle) return false;
+      if (!await claimExpiredSpeakingClose(this.env.DB!,call.learner_id,call.id,this.now())) return false;
+      current.expiredClose='attempted';
+      current.syncPending=false;
+      await this.state.storage.put('call',current);
+      await this.alarmFor(current);
+      return true;
+    });
+    if (!claimed) return state(await stillPending());
+
+    let confirmed=room?.confirmedClosed?.includes(handle) ?? false;
+    let socket:WebSocket|null=null;
+    try {
+      if (!confirmed) {
+        const provider=this.providerFactory(key,undefined,true);
+        // This socket receives only the close acknowledgement; it has no media or evidence handlers.
+        socket=await provider.attach(handle,AbortSignal.timeout(1800));
+        if (socket) {
+          socket.accept?.();
+          confirmed=await provider.hangup(handle,AbortSignal.timeout(2500),socket);
+        }
+      }
+    } catch { /* Transport failure is not proof of closure. */ }
+    finally { try { socket?.close(); } catch { /* Socket may already be closed. */ } }
+    if (!confirmed) {
+      console.warn('Speaking expired close',{reason:socket ? 'closure_unconfirmed' : 'sideband_unavailable'});
+      return state(await stillPending());
+    }
+    const recorded=await this.state.blockConcurrencyWhile(async()=>{
+      const current=await this.state.storage.get<RoomState>('call');
+      return !!current && this.recordExpiredClosure(current,handle);
+    });
+    if (recorded) await this.syncStatus();
+    return state(await stillPending());
+  }
+
+  // Both the existing sideband and the recovery socket use the same durable transition.
+  private async recordExpiredClosure(room:RoomState,handle:string) {
+    if (room.expiredClose!=='attempted' || this.expiredHandle(room)!==handle) return false;
+    room.control={...room.control,phase:'closed',providerId:null};
+    room.cleanup=[];
+    room.pendingUsage={};
+    room.unresolvedTransports={};
+    room.expiredClose='confirmed';
+    room.syncPending=true;
+    await this.state.storage.setAlarm(this.now()+2500);
+    await this.state.storage.put('call',room);
+    return true;
+  }
+
   private publicState(room:RoomState) {
     const {phase,generation,deadlineAt,startedAt}=room.control;
-    const visiblePhase=phase==='closed' && room.syncPending ? 'closing' : phase;
+    const visiblePhase=phase==='closed' && (room.syncPending || this.hasUnresolvedTransport(room))
+      ? 'closing' : phase;
     return {id:room.id,phase:visiblePhase,generation,deadlineAt,startedAt,serverNow:this.now(),
+      ...(room.expiredClose && {closeOnly:true}),
       usageSeconds:Object.values(room.finalUsage).reduce((sum,value)=>sum+value,0),
-      canClose:!!room.control.providerId && visiblePhase!=='closed',
+      canClose:!room.expiredClose && !!room.control.providerId && visiblePhase!=='closed',
       usageConfirmed:Object.keys(room.finalUsage).length===generation && generation>0};
   }
 
   private room(call:StoredCall) {
     return this.state.blockConcurrencyWhile(async()=>{
       const saved=await this.state.storage.get<RoomState>('call');
-      if (saved) return saved;
+      if (saved && !(saved.control.generation===0 && !saved.control.providerId &&
+          call.status!=='closed' && call.transport_trace_id)) return saved;
       const room:RoomState={owner:call.learner_id,id:call.id,control:newCallControl(call.started_at),cleanup:[],tries:0,
         finalUsage:{},pendingUsage:{},proof:emptySpeakingEvidence(),syncPending:false,...(call.owner_permit_hash && {ownerPermitHash:call.owner_permit_hash})};
-      if (call.status!=='open') room.control.phase=call.status==='closed' ? 'closed' : 'uncertain';
+      if (call.status!=='open' || call.transport_trace_id)
+        room.control.phase=call.status==='closed' ? 'closed' : 'uncertain';
       await this.state.storage.put('call',room);
       if (room.control.phase==='reserved') await this.state.storage.setAlarm(room.control.deadlineAt);
       return room;
@@ -178,8 +302,9 @@ export class SpeakingCallRoom {
     const mediaDeadline=tracksDeadline ? room.control.deadlineAt : Infinity;
     const needsUsageCheck=Object.entries(room.pendingUsage).some(([id,pending])=>
       !this.socketById.has(id) || pending.until<room.control.deadlineAt+usageGraceMs || now>=room.control.deadlineAt);
-    const recoveryAt=room.syncPending || needsUsageCheck || (room.cleanup.length && room.tries<maxCleanupTries) ? now+2500 : Infinity;
-    const proofExpiry=room.closedAt!==undefined && !room.proofExpired ? room.closedAt+proofRetentionMs : Infinity;
+    const recoveryAt=room.syncPending || (!room.expiredClose && !this.cleanupExhausted(room) &&
+      (needsUsageCheck || (room.cleanup.length && room.tries<maxCleanupTries))) ? now+2500 : Infinity;
+    const proofExpiry=!room.expiredClose && room.closedAt!==undefined && !room.proofExpired ? room.closedAt+proofRetentionMs : Infinity;
     const permitCheck=room.ownerPermitHash && ['reserved','connecting','active','replacing'].includes(phase) ? now+2500 : Infinity;
     const next=Math.min(mediaDeadline,recoveryAt,proofExpiry,permitCheck);
     return Number.isFinite(next) ? this.state.storage.setAlarm(next) : this.state.storage.deleteAlarm();
@@ -213,7 +338,7 @@ export class SpeakingCallRoom {
     if (!played.length) return Promise.resolve(false);
     return this.state.blockConcurrencyWhile(async()=>{
       const room=await this.state.storage.get<RoomState>('call');
-      if (!room || !['active','closed'].includes(room.control.phase)) return false;
+      if (!room || (room.control.phase!=='active' && !this.reviewable(room))) return false;
       const sealed=room.sealed;
       if (!sealed || this.now()-sealed.at>2500) return false;
       const windows=played.filter(item=>item.generation===sealed.generation)
@@ -234,7 +359,7 @@ export class SpeakingCallRoom {
     if (!parsed.success) return Promise.resolve(false);
     return this.state.blockConcurrencyWhile(async()=>{
       const room=await this.state.storage.get<RoomState>('call');
-      if (!room || room.delivery || !['active','closed'].includes(room.control.phase) ||
+      if (!room || room.delivery || (room.control.phase!=='active' && !this.reviewable(room)) ||
           (room.control.phase==='closed' && (room.closedAt===undefined || this.now()-room.closedAt>15_000))) return false;
       room.delivery=parsed.data;
       await this.state.storage.put('call',room);
@@ -281,7 +406,7 @@ export class SpeakingCallRoom {
   private allowReviewCaptions(generation:number) {
     return this.state.blockConcurrencyWhile(async()=>{
       const room=await this.state.storage.get<RoomState>('call');
-      if (!room || room.control.phase!=='closed' || room.control.generation!==generation ||
+      if (!room || !this.reviewable(room) || room.control.generation!==generation ||
           room.closedAt===undefined || this.now()>=room.closedAt+120_000) return false;
       room.proof.assisted=true;
       await this.state.storage.put('call',room);
@@ -294,14 +419,27 @@ export class SpeakingCallRoom {
     return this.state.blockConcurrencyWhile(async()=>{
       const room=await this.state.storage.get<RoomState>('call');
       if (!room?.syncPending || !this.env.DB) return;
-      const {phase}=room.control;
-      const status=phase==='closed' && !room.cleanup.length ? 'closed' : 'uncertain';
       try {
-        await finishSpeakingControl(this.env.DB,room.owner,room.id,status,status==='closed' ? keptEvidence(room) : null);
+        if (room.control.phase==='closed' && room.control.generation===0) {
+          const row=await readCallScope(this.env.DB,room.owner,room.id);
+          if (row?.status!=='closed' && row?.transport_trace_id) room.control.phase='uncertain';
+        }
+        const status=room.control.phase==='closed' && !this.hasUnresolvedTransport(room) ? 'closed' : 'uncertain';
+        if (room.expiredClose==='confirmed') {
+          const outcome=await finishExpiredSpeakingClose(this.env.DB,room.owner,room.id,this.now());
+          if (outcome==='pending') throw new Error('D1 did not confirm the expired speaking close');
+          if (outcome==='abandoned') room.expiredClose='abandoned';
+        } else if (room.expiredClose) {
+          return;
+        } else {
+          const evidence=status==='closed' && !this.cleanupExhausted(room) ? keptEvidence(room) : null;
+          await finishSpeakingControl(this.env.DB,room.owner,room.id,status,evidence);
+        }
         room.syncPending=false;
         await this.state.storage.put('call',room);
       } catch {
         // Keep the repair alarm until D1 acknowledges this terminal state.
+        if (room.expiredClose==='confirmed') console.warn('Speaking expired close',{reason:'sync_unconfirmed'});
       }
       await this.alarmFor(room);
     });
@@ -311,10 +449,17 @@ export class SpeakingCallRoom {
     return this.state.blockConcurrencyWhile(async()=>{
       const room=await this.state.storage.get<RoomState>('call');
       if (!room) throw new Error('Missing durable call record');
+      if (room.expiredClose) return {room,effects:[],dispatchAllowed:false};
       const next=callControl(room.control,event,this.now());
       const cleanup=new Set(room.cleanup);
+      const unresolved=this.unresolvedTransports(room);
       for (const effect of next.effects) if (effect.type==='stop') cleanup.add(effect.providerId);
-      if (event.type==='stopped') cleanup.delete(event.providerId);
+      if (event.type==='stopped') {
+        this.confirmTransportClosed(room,event.providerId);
+        cleanup.delete(event.providerId);
+      }
+      if ((event.type==='created' || event.type==='rejectTransport') && !room.confirmedClosed?.includes(event.providerId))
+        unresolved[event.providerId]=event.generation;
       if ((event.type==='created' || event.type==='rejectTransport') &&
           room.finalUsage[String(event.generation)]===undefined)
         room.pendingUsage[event.providerId] ??= {generation:event.generation,until:room.control.deadlineAt+usageGraceMs};
@@ -338,7 +483,8 @@ export class SpeakingCallRoom {
         }
       }
       const phaseChanged=next.state.phase!==room.control.phase;
-      if (phaseChanged && ['closed','uncertain'].includes(next.state.phase)) room.syncPending=true;
+      if ((phaseChanged && ['closed','uncertain'].includes(next.state.phase)) ||
+          (event.type==='stopped' && next.state.phase==='closed')) room.syncPending=true;
       if (phaseChanged && next.state.phase==='closed') {
         room.closedAt=this.now();
         delete room.sealed;
@@ -494,17 +640,22 @@ export class SpeakingCallRoom {
         this.state.waitUntil(this.state.blockConcurrencyWhile(async()=>{
           const room=await this.state.storage.get<RoomState>('call');
           if (!room) return false;
-          const current=room.control.providerId===id && room.control.generation===generation;
-          const known=room.pendingUsage[id]?.generation===generation;
-          if (!current && !known) return false;
+          const current=room.control.providerId===id;
+          const knownGeneration=this.unresolvedTransports(room)[id] ?? room.pendingUsage[id]?.generation ??
+            (current ? room.control.generation : undefined);
+          if (knownGeneration!==generation) return false;
+          if (room.expiredClose)
+            return await this.recordExpiredClosure(room,id) && {syncNow:true};
           // An explicit WebRTC close request already owns its D1 acknowledgement.
           // An unsolicited closure or a terminal failure is reconciled here.
           const syncNow=room.control.phase==='active' || room.control.phase==='uncertain' || room.control.phase==='closed';
-          room.confirmedClosed=[...new Set([...(room.confirmedClosed ?? []),id])];
+          const replacing=current && room.control.phase==='replacing';
+          this.confirmTransportClosed(room,id);
+          if (!replacing) room.cleanup=room.cleanup.filter(handle=>handle!==id);
           if (seconds!==null && room.finalUsage[String(generation)]===undefined)
             room.finalUsage[String(generation)]=seconds;
           delete room.pendingUsage[id];
-          if (current && room.control.phase!=='replacing') {
+          if (current && !replacing) {
             const evidence=this.finalizeEvidence(generation);
             if (evidence) {
               room.proof=evidence.proof;
@@ -513,11 +664,7 @@ export class SpeakingCallRoom {
             room.control=callControl(room.control,{type:'stopped',providerId:id},this.now()).state;
             room.closedAt ??= this.now();
             room.syncPending=true;
-            room.cleanup=room.cleanup.filter(handle=>handle!==id);
-          } else if (room.control.providerId!==id) {
-            room.cleanup=room.cleanup.filter(handle=>handle!==id);
-            if (room.control.phase==='closed') room.syncPending=true;
-          }
+          } else if (room.control.phase==='closed') room.syncPending=true;
           await this.state.storage.put('call',room);
           await this.alarmFor(room);
           return {syncNow};
@@ -538,7 +685,10 @@ export class SpeakingCallRoom {
         this.socketById.get(id)?.close();
         await this.state.blockConcurrencyWhile(async()=>{
           const latest=await this.state.storage.get<RoomState>('call');
-          if (!latest?.pendingUsage[id] || latest.pendingUsage[id].until>this.now()) return;
+          if (!latest?.pendingUsage[id] || latest.expiredClose || this.cleanupExhausted(latest) ||
+              latest.pendingUsage[id].until>this.now()) return;
+          // Ending usage collection cannot acknowledge closure.
+          this.unresolvedTransports(latest);
           delete latest.pendingUsage[id];
           await this.state.storage.put('call',latest);
           await this.alarmFor(latest);
@@ -550,15 +700,17 @@ export class SpeakingCallRoom {
   }
 
   private async stopTransport(id:string,canCreate=false) {
+    const before=await this.state.storage.get<RoomState>('call');
+    if (before && (before.expiredClose || (this.cleanupExhausted(before) && !before.confirmedClosed?.includes(id)))) return null;
     const provider=await this.roomProvider();
     if (!provider) return null;
-    const before=await this.state.storage.get<RoomState>('call');
     const pending=before?.pendingUsage[id];
     let confirmed=before?.confirmedClosed?.includes(id) ?? false;
     if (!confirmed) {
       const generation=pending?.generation ?? (before?.control.providerId===id ? before.control.generation : undefined);
       const socket=this.socketById.get(id) ?? (generation===undefined ? null : await this.ensureSideband(id,generation));
       const afterAttach=await this.state.storage.get<RoomState>('call');
+      if (afterAttach?.expiredClose) return null;
       confirmed=afterAttach?.confirmedClosed?.includes(id) ?? false;
       if (!confirmed) confirmed=await provider.hangup(id,AbortSignal.timeout(2500),socket);
       if (!confirmed) confirmed=(await this.state.storage.get<RoomState>('call'))?.confirmedClosed?.includes(id) ?? false;
@@ -584,6 +736,7 @@ export class SpeakingCallRoom {
     const room=await this.state.storage.get<RoomState>('call');
     if (!room || !this.env.DB) return;
     if (room.syncPending) await this.syncStatus();
+    if (room.expiredClose) return;
     const call=await readCall(this.env.DB,room.owner,room.id);
     if (call && ['reserved','connecting','active','replacing'].includes(room.control.phase)
         && !await callScopeAllowed(this.env.DB,this.env,call,call.owner_permit_hash,this.now()))
@@ -591,13 +744,15 @@ export class SpeakingCallRoom {
     if (this.now()>=room.control.deadlineAt && !['closed','uncertain'].includes(room.control.phase))
       await this.end('deadline',false);
     const pending=await this.state.storage.get<RoomState>('call');
-    if (!pending) return;
-    await Promise.all(pending.cleanup.length && pending.tries<maxCleanupTries
-      ? [this.recoverUsage(pending),...pending.cleanup.map(id=>this.stopTransport(id))]
-      : [this.recoverUsage(pending)]);
+    if (!pending || pending.expiredClose) return;
+    if (!this.cleanupExhausted(pending)) {
+      await Promise.all(pending.tries<maxCleanupTries
+        ? [this.recoverUsage(pending),...pending.cleanup.map(id=>this.stopTransport(id))]
+        : [this.recoverUsage(pending)]);
+    }
     await this.state.blockConcurrencyWhile(async()=>{
       const latest=await this.state.storage.get<RoomState>('call');
-      if (!latest) return;
+      if (!latest || latest.expiredClose) return;
       if (latest.closedAt!==undefined && !latest.proofExpired && this.now()>=latest.closedAt+proofRetentionMs) {
         latest.proof=emptySpeakingEvidence();
         latest.proofExpired=true;
@@ -606,7 +761,8 @@ export class SpeakingCallRoom {
       if (!latest.cleanup.length || latest.tries>=maxCleanupTries) {await this.alarmFor(latest);return;}
       latest.tries++;
       if (latest.tries>=maxCleanupTries) {
-        latest.control.phase='uncertain';
+        console.warn('Speaking cleanup unconfirmed',{reason:'cleanup_exhausted'});
+        if (latest.control.phase!=='closed') latest.control.phase='uncertain';
         latest.syncPending=true;
       }
       await this.state.storage.put('call',latest);

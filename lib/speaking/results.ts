@@ -66,7 +66,7 @@ export async function saveSpeakingResult(db:EvidenceDb,call:StoredCall,evidence:
       ) THEN 1 ELSE 0 END,?
       FROM speaking_calls c JOIN user u ON u.id=c.learner_id
       JOIN subjects s ON s.id=c.subject_id AND s.learner_id=c.learner_id
-      WHERE c.id=? AND c.learner_id=? AND c.status='closed' AND u.status='active'
+      WHERE c.id=? AND c.learner_id=? AND c.status='closed' AND c.close_only=0 AND u.status='active'
         AND s.status='active' AND s.sensitivity='normal' AND s.system_kind IS NOT 'explore'
         AND (${notebookLanguageSql('s')})=?`)
       .bind(scenario.locale,scenario.title,level,feedback,finishedAt,Number(completeAssignment),delivery ? JSON.stringify(delivery) : null,
@@ -78,7 +78,7 @@ export async function saveSpeakingResult(db:EvidenceDb,call:StoredCall,evidence:
           AND h.completed_assignment=1 AND h.finished_at=?
       )`).bind(finishedAt,call.id,call.learner_id,finishedAt),
     // The saved result now carries what it needs; the kept evidence is not stored any longer than that.
-    db.prepare(`UPDATE speaking_calls SET evidence=NULL WHERE id=? AND learner_id=?
+    db.prepare(`UPDATE speaking_calls SET evidence=NULL WHERE id=? AND learner_id=? AND close_only=0
       AND EXISTS(SELECT 1 FROM speaking_history h WHERE h.id=speaking_calls.id)`).bind(call.id,call.learner_id),
   ]);
   const saved=await readSpeakingResult(db,call.learner_id,call.id);

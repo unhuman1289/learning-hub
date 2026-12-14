@@ -28,8 +28,11 @@ type Quota = {owner:number;total:number};
 export type StoredCall = {
   id:string; learner_id:string; subject_id:string; assignment_id:string|null; request_id:string; request_hash:string; scenario:string;
   profile_proof?:ProfileIdentity['kind']|null; profile_revision?:number|null; profile_session_until?:number|null; profile_audio?:number|null; profile_session_revoked_at?:number|null;
-  owner_permit_hash?:string|null; owner_project_id?:string|null; owner_key_hash?:string|null; evidence?:string|null; started_at:number; deadline_at:number; abandoned_at:number|null; consent_version:number; status:'open'|'closed'|'uncertain';
+  close_only:number;
+  owner_permit_hash?:string|null; owner_project_id?:string|null; owner_key_hash?:string|null; transport_trace_id?:string|null; evidence?:string|null; started_at:number; deadline_at:number; abandoned_at:number|null; consent_version:number; status:'open'|'closed'|'uncertain';
 };
+type CallScope = Pick<StoredCall,'id'|'learner_id'|'subject_id'|'owner_permit_hash'|'owner_project_id'|'owner_key_hash'|
+  'profile_revision'|'profile_proof'|'profile_audio'|'status'|'deadline_at'|'abandoned_at'|'transport_trace_id'|'close_only'>;
 
 type SpeakingAccess = {quota:Quota;owner:true;subject?:string;revision?:number};
 
@@ -69,7 +72,7 @@ export async function currentOwnerPermit(db:EvidenceDb,env:SpeakingBindings,lear
     ? ownerPermitHash(db,cookies,env.PROFILE_COOKIE_SECRET,pilot,learner,now) : null;
 }
 
-export async function callScopeAllowed(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,permit:string|null|undefined,now:number) {
+export async function callScopeAllowed(db:EvidenceDb,env:SpeakingBindings,call:CallScope,permit:string|null|undefined,now:number) {
   if (!call.owner_permit_hash || permit!==call.owner_permit_hash || !await scopedCallCredential(env,call)) return false;
   const config=profileSpeakingConfig(env);
   if (!config) return false;
@@ -83,7 +86,7 @@ export async function callScopeAllowed(db:EvidenceDb,env:SpeakingBindings,call:S
     await ownerPermitActive(db,pilot,permit,now) && !!await ownerEnrollment(db,pilot) && await ownerConsentCurrent(db,pilot);
 }
 
-export async function profileCallGuard(call:StoredCall,now:number,audio:boolean,uploadWindow?:number) {
+export async function profileCallGuard(call:CallScope,now:number,audio:boolean,uploadWindow?:number) {
   const grant=await profileGrantGuard(call.learner_id,call.owner_project_id!,call.profile_revision!,!audio && call.profile_audio!==FULL_AUDIO_GRANT);
   const proof=call.profile_proof && call.owner_permit_hash
     ? profileProofGuard(call.learner_id,{kind:call.profile_proof,session:call.owner_permit_hash},now)
@@ -96,7 +99,7 @@ export async function profileCallGuard(call:StoredCall,now:number,audio:boolean,
     params:[...grant.params,...proof.params,call.id,call.learner_id,call.profile_revision,now,...(uploadWindow===undefined ? [] : [uploadWindow,now]),call.subject_id,call.learner_id]};
 }
 
-export async function callRequestPermit(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,request:Request) {
+export async function callRequestPermit(db:EvidenceDb,env:SpeakingBindings,call:CallScope,request:Request) {
   if (!call.profile_revision) return currentOwnerPermit(db,env,call.learner_id,request.headers.get('cookie'));
   const identity=await profileIdentity(db,env,call.learner_id,request);
   return identity?.verifiedAt!=null && identity.kind===call.profile_proof ? identity.session : null;
@@ -107,14 +110,14 @@ export async function canReadProfileSpeaking(db:EvidenceDb,env:SpeakingBindings,
     !!await legacyPersonalProof(db,env,learner,request);
 }
 
-export async function callReadAllowed(db:EvidenceDb,env:SpeakingBindings,call:StoredCall,request:Request) {
+export async function callReadAllowed(db:EvidenceDb,env:SpeakingBindings,call:CallScope,request:Request) {
   if (!call.owner_permit_hash) return true;
   if (call.profile_revision) return (await profileIdentity(db,env,call.learner_id,request))?.verifiedAt!=null;
   return canReadProfileSpeaking(db,env,call.learner_id,request);
 }
 
 /** Cleanup may continue when the pilot kill switch is off, but never with a rotated key or other project. */
-export async function scopedCallCredential(env:SpeakingBindings,call:StoredCall) {
+export async function scopedCallCredential(env:SpeakingBindings,call:CallScope) {
   const key=env.OPENAI_API_KEY;
   return call.owner_permit_hash && key && call.owner_project_id &&
     call.owner_project_id===env.SPEAKING_OWNER_OPENAI_PROJECT && call.owner_key_hash===await sha256Hex(key) ? key : null;
@@ -144,6 +147,12 @@ export async function readySpeakingLocale(db:EvidenceDb,env:SpeakingBindings,lea
 
 export function readCall(db:EvidenceDb,learner:string,id:string) {
   return db.prepare('SELECT * FROM speaking_calls WHERE id=? AND learner_id=?').bind(id,learner).first<StoredCall>();
+}
+
+export function readCallScope(db:EvidenceDb,learner:string,id:string) {
+  return db.prepare(`SELECT id,learner_id,subject_id,owner_permit_hash,owner_project_id,owner_key_hash,
+    profile_revision,profile_proof,profile_audio,status,deadline_at,abandoned_at,transport_trace_id,close_only
+    FROM speaking_calls WHERE id=? AND learner_id=?`).bind(id,learner).first<CallScope>();
 }
 
 export function findPendingSpeakingCall(db:EvidenceDb,learner:string) {
@@ -290,14 +299,33 @@ export async function recordSpeakingTransportTrace(db:EvidenceDb,learner:string,
 export async function finishSpeakingControl(db:EvidenceDb,learner:string,id:string,status:'closed'|'uncertain',evidence?:string|null) {
   const saved=await db.prepare(`UPDATE speaking_calls SET status=CASE WHEN status='closed' THEN status ELSE ? END,
       evidence=CASE WHEN ?='closed' AND ? IS NOT NULL AND NOT EXISTS(SELECT 1 FROM speaking_history h WHERE h.id=speaking_calls.id) THEN ? ELSE evidence END
-    WHERE id=? AND learner_id=? RETURNING id`)
+    WHERE id=? AND learner_id=? AND close_only=0 RETURNING id`)
     .bind(status,status,evidence ?? null,evidence ?? null,id,learner).first<{id:string}>();
   if (saved?.id!==id) throw new Error('D1 did not confirm the speaking control update');
 }
 
+export async function claimExpiredSpeakingClose(db:EvidenceDb,learner:string,id:string,now:number) {
+  const claimed=await db.prepare(`UPDATE speaking_calls SET close_only=1
+    WHERE learner_id=? AND id=? AND abandoned_at IS NULL AND deadline_at<=?
+      AND status IN ('open','uncertain') AND close_only=0 RETURNING id`).bind(learner,id,now).first<{id:string}>();
+  return claimed?.id===id;
+}
+
+/** Reconcile a verified expired transport and verify the terminal row after any write outcome. */
+export async function finishExpiredSpeakingClose(db:EvidenceDb,learner:string,id:string,now:number) {
+  try {
+    await db.prepare(`UPDATE speaking_calls SET status='closed'
+      WHERE learner_id=? AND id=? AND abandoned_at IS NULL AND deadline_at<=?
+        AND status IN ('open','uncertain') AND close_only=1`).bind(learner,id,now).run();
+  } catch { /* The write may have committed before the acknowledgement failed. */ }
+  const saved=await readCallScope(db,learner,id);
+  if (saved?.abandoned_at!=null) return 'abandoned';
+  return saved?.close_only && saved.status==='closed' ? 'closed' : 'pending';
+}
+
 /** Replaces the kept evidence of a closed call whose result is not saved yet (late playback or delivery report). */
 export async function updateClosedEvidence(db:EvidenceDb,learner:string,id:string,evidence:string) {
-  await db.prepare(`UPDATE speaking_calls SET evidence=? WHERE id=? AND learner_id=? AND status='closed'
+  await db.prepare(`UPDATE speaking_calls SET evidence=? WHERE id=? AND learner_id=? AND status='closed' AND close_only=0
     AND NOT EXISTS(SELECT 1 FROM speaking_history h WHERE h.id=speaking_calls.id) RETURNING id`).bind(evidence,id,learner).first();
 }
 
@@ -307,10 +335,10 @@ export async function updateClosedEvidence(db:EvidenceDb,learner:string,id:strin
  * call route, which applies the owner permit.
  */
 export async function latestSpeakingCall(db:EvidenceDb,learner:string,subjectId:string,assignmentId:string|null,day:string) {
-  const row=await db.prepare(`SELECT c.id,c.status,EXISTS(SELECT 1 FROM speaking_history h WHERE h.id=c.id) AS saved
+  const row=await db.prepare(`SELECT c.id,c.status,c.close_only,EXISTS(SELECT 1 FROM speaking_history h WHERE h.id=c.id) AS saved
     FROM speaking_calls c WHERE c.learner_id=? AND c.subject_id=? AND c.abandoned_at IS NULL
       AND ${assignmentId ? 'c.assignment_id=?' : 'c.assignment_id IS NULL AND c.learning_day=?'}
     ORDER BY c.started_at DESC,c.id DESC LIMIT 1`).bind(learner,subjectId,assignmentId ?? day)
-    .first<{id:string;status:StoredCall['status'];saved:number}>();
-  return row ? {id:row.id,phase:row.status,saved:!!row.saved} : null;
+    .first<{id:string;status:StoredCall['status'];saved:number;close_only:number}>();
+  return row && (!row.close_only || row.saved) ? {id:row.id,phase:row.status,saved:!!row.saved} : null;
 }

@@ -12,7 +12,7 @@ import { OPEN_SPEAKING_SETTINGS, speakingBlockMessage, type SpeakingDay } from "
 import "./speaking-practice.css";
 
 const questionOptions=[["thu-5-1030","Thứ Năm, 10:30"],["thu-5-1130","Thứ Năm, 11:30"],["thu-6-1030","Thứ Sáu, 10:30"]] as const;
-type PreviousCall={pending:boolean;uncertain?:boolean;canClose?:boolean;today?:SpeakingDay};
+type PreviousCall={pending:boolean;uncertain?:boolean;canClose?:boolean;expired?:boolean;retryCallId?:string;closureConfirmed?:boolean;today?:SpeakingDay};
 export type OwnerSetup={steppedUp:boolean;signedIn?:boolean;consent?:boolean;ready?:boolean;audioFeedback?:boolean};
 export type LatestCall={id:string;phase:string;saved:boolean};
 const previousEndpoint="/api/speaking/calls/pending";
@@ -47,6 +47,11 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
   const [previous,setPrevious]=useState<PreviousCall>();
   const [checking,setChecking]=useState(false);
   const [previousError,setPreviousError]=useState("");
+  const [retryStatus,setRetryStatus]=useState<"idle"|"checking"|"confirmed"|"available"|"unconfirmed">("idle");
+  const retryResult=useRef<HTMLParagraphElement>(null);
+  useEffect(()=>{
+    if (retryStatus==="confirmed" || retryStatus==="available" || retryStatus==="unconfirmed") retryResult.current?.focus();
+  },[retryStatus]);
   const [earlier,setEarlier]=useState<"idle"|"locked"|"opening">("idle");
   useEffect(()=>{
     if (call.phase!=="ready" || setupNeeded) return;
@@ -73,13 +78,26 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
     setEarlier(state==="locked" ? "locked" : "idle");
     if (state==="locked" && owner && !owner.signedIn) needSetup();
   }
-  async function checkPrevious(end:boolean) {
+  async function checkPrevious(action?:"end"|"retry-close") {
     setChecking(true);
     setPreviousError("");
+    const retry=action==="retry-close";
+    if (retry) setRetryStatus("checking");
     try {
-      const current=await readPrevious(end ? {method:"POST",json:{action:"end"}} : undefined);
+      const current=await readPrevious(action ? {method:"POST",json:{action,
+        ...(action==="retry-close" && {callId:previous?.retryCallId})}} : undefined);
       setPrevious(current);
-    } catch {setPreviousError(previousErrorText);}
+      if (retry) {
+        if (current.pending) setRetryStatus("unconfirmed");
+        else setRetryStatus(current.closureConfirmed===true ? "confirmed" : "available");
+      }
+    } catch {
+      if (retry) {
+        setPrevious({pending:true,uncertain:true,expired:true});
+        setRetryStatus("unconfirmed");
+      }
+      else setPreviousError(previousErrorText);
+    }
     finally {setChecking(false);}
   }
   const today=call.phase==="ready" ? previous?.today : undefined;
@@ -110,19 +128,32 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={event=>setConsent(event.target.checked)} />
         <span>Tôi đồng ý bật mic và gửi âm thanh tới OpenAI. Bột là giọng AI. Theo chính sách lưu giữ mặc định, OpenAI có thể giữ nội dung trong nhật ký an toàn tối đa 30 ngày. Chỉ luyện hội thoại giả định; không nói thông tin riêng tư hoặc dữ liệu bệnh nhân. Phòng học lưu nhận xét, không ghi âm hay lưu toàn bộ bản chép lời.</span>
       </label>}
+      <p role="status" tabIndex={-1} ref={retryResult} className={retryStatus==="idle" ? "sr-only" : undefined}>
+        {retryStatus==="checking" ? "Đang xác nhận cuộc gọi cũ đã đóng…" : retryStatus==="confirmed"
+          ? "Đã xác nhận cuộc gọi cũ đã đóng." : retryStatus==="available"
+          ? "Lượt gọi cũ không còn chặn lượt gọi mới." : retryStatus==="unconfirmed"
+          ? "Chưa xác nhận được cuộc gọi cũ đã đóng. Hãy nhờ quản trị viên kiểm tra trước khi gọi lại." : ""}
+      </p>
       {previousError ? <div className="space-y-2">
           <p role="alert">{previousError}</p>
-          <button type="button" className={buttonClass("secondary","lh-cta")} onClick={()=>void checkPrevious(false)}>Kiểm tra lại</button>
+          <button type="button" className={buttonClass("secondary","lh-cta")} disabled={checking} onClick={()=>void checkPrevious()}>Kiểm tra lại</button>
+        </div> : previous?.pending && previous.expired ? <div className="space-y-2">
+          {retryStatus==="idle" && <p role="status">{previous.retryCallId
+            ? "Lượt gọi cũ đã hết thời gian. Bạn có thể thử đóng lại một lần. Mic vẫn tắt."
+            : "Chưa xác nhận được cuộc gọi cũ đã đóng. Hãy nhờ quản trị viên kiểm tra trước khi gọi lại."}</p>}
+          {previous.retryCallId && <button type="button" className={buttonClass("secondary","lh-cta")} disabled={checking}
+            onClick={()=>void checkPrevious("retry-close")}>Thử đóng cuộc gọi cũ</button>}
         </div> : previous?.pending ? <div className="space-y-2">
           <p role="status">{previous.uncertain ? "Chưa xác nhận được cuộc gọi cũ đã đóng. Mic ở trang này đang tắt." : "Hồ sơ còn một cuộc gọi đang mở."}</p>
           <button type="button" className={buttonClass("secondary","lh-cta")} disabled={checking}
-            onClick={()=>void checkPrevious(previous.canClose===true)}>{previous.canClose ? "Kết thúc cuộc gọi cũ" : "Kiểm tra lại"}</button>
+            onClick={()=>void checkPrevious(previous.canClose ? "end" : undefined)}>{previous.canClose ? "Kết thúc cuộc gọi cũ" : "Kiểm tra lại"}</button>
         </div> : null}
       {spent && today && <p role="status" className="leading-6">{speakingBlockMessage({reason:"quota",...today})}</p>}
       {!previous?.pending && <div className="lh-speaking-start">
         <button type="button" className="lh-speaking-primary" disabled={!canStart} aria-describedby="speaking-today"
           onClick={()=>{
             if (!canStart || document.hidden) return;
+            setRetryStatus("idle");
             setPrevious(undefined);
             void call.connect();
           }}><SketchIcon name="mic" size={17}/>Bắt đầu gọi</button>

@@ -28,6 +28,7 @@ const hooks=registerHooks({
 const owner=await import('../app/api/speaking/owner/route.ts');
 const profiles=await import('../app/api/profiles/route.ts');
 const calls=await import('../app/api/speaking/calls/route.ts');
+const pending=await import('../app/api/speaking/calls/pending/route.ts');
 const topic=await import('../app/api/speaking/topic/route.ts');
 const callRoute=await import('../app/api/speaking/calls/[id]/route.ts');
 const audio=await import('../app/api/speaking/calls/[id]/audio-feedback/route.ts');
@@ -126,9 +127,9 @@ async function setup(t,{legacy=false,passphrase=false,mailboxSettings=true}={}) 
       .setProtectedHeader({alg:'RS256',kid:'fixture'}).setIssuer(issuer).setAudience('fixture')
       .setSubject(identity).setJti(crypto.randomUUID()).setExpirationTime(expiry).sign(privateKey);
     let token=await assertion('1h');
-    async function send(route,path,method,payload,id) {
+    async function send(route,path,method,payload,id,requestOrigin=origin) {
       const headers=new Headers({cookie:[...cookies].map(([key,value])=>key+'='+encodeURIComponent(value)).join('; '),
-        origin,'content-type':'application/json',...(token && {'cf-access-jwt-assertion':token})});
+        origin:requestOrigin,'content-type':'application/json',...(token && {'cf-access-jwt-assertion':token})});
       runtime.headers=headers;
       if (payload instanceof Blob) headers.set('content-type',payload.type);
       const response=await route[method](new Request(origin+path,{method,headers,
@@ -164,6 +165,8 @@ async function setup(t,{legacy=false,passphrase=false,mailboxSettings=true}={}) 
       legacy:action=>send(owner,'/api/speaking/owner','POST',{action}),
       end:id=>send(callRoute,'/api/speaking/calls/'+id,'POST',{action:'end'},id),
       status:id=>send(callRoute,'/api/speaking/calls/'+id,'GET',undefined,id),
+      command:(id,command)=>send(callRoute,'/api/speaking/calls/'+id,'POST',command,id),
+      pending:(command,requestOrigin)=>send(pending,'/api/speaking/calls/pending',command ? 'POST' : 'GET',command,undefined,requestOrigin),
       start:async(subjectId=german,requestId=crypto.randomUUID(),assignmentId=null,scope)=>send(calls,'/api/speaking/calls','POST',{subjectId,requestId,
         assignmentId,consentVersion:2,ownerConsent:{microphone:true,retention:'openai-standard-30d'},offer,scope:scope ?? await startScope(subjectId)}),
       clip:(id,body)=>send(audio,'/api/speaking/calls/'+id+'/audio-feedback','POST',body instanceof Blob ? body

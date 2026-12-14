@@ -34,14 +34,14 @@ async function ownedCall({db,user,id}:Awaited<ReturnType<typeof callOwner>>) {
 
 async function audioUploadAllowed(db:ReturnType<typeof storage>,call:NonNullable<Awaited<ReturnType<typeof readCall>>>,permit:string|null) {
   const now=Date.now();
-  return call.profile_audio===FULL_AUDIO_GRANT && fullSpeakingAudioEnabled(env,call.learner_id) &&
+  return !call.close_only && call.profile_audio===FULL_AUDIO_GRANT && fullSpeakingAudioEnabled(env,call.learner_id) &&
     now<=call.deadline_at+FEEDBACK_WINDOW_MS && await callScopeAllowed(db,env,call,permit,now);
 }
 
 async function roomState(response:Response,db:ReturnType<typeof storage>,call:NonNullable<Awaited<ReturnType<typeof readCall>>>,permit:string|null) {
   if (!response.ok) return response;
-  const state=await response.json() as {phase:string};
-  return Response.json({...state,fullAudioUploadAllowed:state.phase==='closed' && await audioUploadAllowed(db,call,permit)},
+  const state=await response.json() as {phase:string;closeOnly?:boolean};
+  return Response.json({...state,fullAudioUploadAllowed:state.phase==='closed' && !state.closeOnly && await audioUploadAllowed(db,call,permit)},
     {headers:privateHeaders});
 }
 
@@ -71,6 +71,7 @@ export async function GET(request:Request,context:Context) {
     if (!await callReadAllowed(db,env,call,request)) throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
     const saved=await readSpeakingResult(db,user.id,id);
     if (saved) return Response.json({id,phase:'closed',result:saved,fullAudioUploadAllowed:await audioUploadAllowed(db,call,permit)},{headers:privateHeaders});
+    if (call.close_only) return Response.json({id,phase:call.status,closeOnly:true},{headers:privateHeaders});
     // Another browser of the same person, or a renewed permit: the state from D1, without touching the live room.
     if (call.owner_permit_hash && !await callScopeAllowed(db,env,call,permit,Date.now()))
       return Response.json({id,phase:call.status,evaluable:call.status==='closed' && !!readKeptEvidence(call.evidence)},{headers:privateHeaders});
@@ -84,6 +85,14 @@ export async function POST(request:Request,context:Context) {
   try {
     const command=await parseSpeakingRequest(request,speakingAction);
     const {db,user,call}=await ownedCall(await callOwner(request,context));
+    if (call.close_only && command.action!=='end') {
+      if (!await callReadAllowed(db,env,call,request)) throw new ApiError(403,'Hãy xác minh lại để mở cuộc gọi.');
+      if (command.action==='result') {
+        const saved=await readSpeakingResult(db,user.id,call.id);
+        if (saved) return Response.json({result:saved},{headers:privateHeaders});
+      }
+      throw new ApiError(410,'Lượt này chỉ được đóng.');
+    }
     const permit=call.owner_permit_hash ? await callRequestPermit(db,env,call,request) : null;
     const scope={...(permit && {ownerPermit:permit})};
     if (command.action==='result' || command.action==='complete') {

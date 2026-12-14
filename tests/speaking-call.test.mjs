@@ -721,6 +721,79 @@ test('a provider-closed event without usage releases only the matching active We
   assert.equal((await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt+1000)).created,true);
 });
 
+test('usage collection expiry keeps unconfirmed transport identities through cleanup exhaustion',async t=>{
+  const db=setup(t);
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
+  const storage=roomStorage();
+  const now=call.deadline_at+20_000;
+  const room=new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>({
+    async attach(){return null;},
+    async hangup(){return false;},
+  }),()=>now);
+  await storage.storage.put('call',{
+    owner:learner,id:call.id,control:{...newCallControl(startAt),phase:'uncertain',generation:2,providerId:'current'},
+    tries:5,cleanup:['current'],pendingUsage:{previous:{generation:1,until:now-1}},
+    finalUsage:{},proof:emptySpeakingEvidence(),syncPending:false,
+  });
+  await room.alarm();
+  const saved=await storage.storage.get('call');
+  assert.equal(saved.tries,6);
+  assert.deepEqual(saved.pendingUsage,{});
+  assert.deepEqual(saved.unresolvedTransports,{previous:1});
+  assert.equal((await readCall(db,learner,call.id)).status,'uncertain');
+  const response=await room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner,action:'expired-close-status'})}));
+  assert.deepEqual(await response.json(),{pending:true,uncertain:true,canRetryClose:false});
+});
+
+for (const order of [['previous','current'],['current','previous']]) {
+  test('exhausted cleanup keeps saved evidence across closure order '+order.join(', '),async t=>{
+    const db=setup(t);
+    const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
+    const storage=roomStorage();
+    const evidence=JSON.stringify({proof:{...emptySpeakingEvidence(),observed:true},delivery:null});
+    db.sqlite.prepare("UPDATE speaking_calls SET status='uncertain', evidence=? WHERE id=?").run(evidence,call.id);
+    await storage.storage.put('call',{
+      owner:learner,id:call.id,control:{...newCallControl(startAt),phase:'uncertain',generation:2,providerId:'current'},
+      tries:6,cleanup:['current'],pendingUsage:{},unresolvedTransports:{previous:1,current:2},
+      finalUsage:{},proof:emptySpeakingEvidence(),syncPending:false,
+    });
+    const room=new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>assert.fail('sideband acknowledgements need no provider request'),
+      ()=>call.deadline_at);
+    const jobs=[];
+    storage.waitUntil=job=>jobs.push(job);
+    const acknowledge=async(id,generation)=>{
+      room.liveEvent(id,generation,JSON.stringify({type:'session.closed',session:{id}}));
+      await Promise.all(jobs.splice(0));
+    };
+    await acknowledge('previous',2);
+    assert.deepEqual((await storage.storage.get('call')).unresolvedTransports,{previous:1,current:2});
+    for (const [index,id] of order.entries()) {
+      await acknowledge(id,id==='current' ? 2 : 1);
+      const saved=await readCall(db,learner,call.id);
+      assert.equal(saved.status,index===0 ? 'uncertain' : 'closed');
+      assert.equal(saved.evidence,evidence);
+    }
+  });
+}
+
+for (const action of ['status','end']) {
+  test('a traced reservation with missing room state remains pending on '+action,async t=>{
+    const db=setup(t);
+    const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
+    await recordSpeakingTransportTrace(db,learner,call.id,'fixture-trace');
+    const room=new SpeakingCallRoom(roomStorage(),{...fakeEnv,DB:db},()=>assert.fail('trace alone cannot address a provider'),
+      ()=>call.deadline_at);
+    const send=(action)=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+      body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action})}));
+    const response=await send(action);
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).phase,'uncertain');
+    assert.equal((await findPendingSpeakingCall(db,learner)).id,call.id);
+    assert.deepEqual(await (await send('expired-close-status')).json(),{pending:true,uncertain:true,canRetryClose:false});
+  });
+}
+
 test('late answers wait for authenticated sideband closure and count a terminal event only once',async t=>{
   const db=setup(t);
   const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);

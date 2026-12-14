@@ -1,10 +1,74 @@
 import { deskReady } from './room.mjs';
 import {expect,test} from '@playwright/test';
+import {practiceTopic} from '../../lib/speaking/contracts.ts';
 
 const assigned='la_99999999999999999999';
 const topic='sub_99999999999999999999';
 const callId='sp_11111111111111111111';
 const mandarinAssignment='la_77777777777777777777';
+
+for (const outcome of ['confirmed','released','unconfirmed','unavailable','still open','lost response']) {
+  test(`previous Speaking call from the exercise stays close-only: ${outcome}`,async({page})=>{
+    await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
+    await page.addInitScript(()=>{
+      window.fixtureMicRequests=0;
+      Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{
+        window.fixtureMicRequests++;
+        throw new Error('Unexpected microphone request');
+      }}});
+    });
+    await page.route('/api/speaking/'+assigned,route=>route.fulfill({json:{
+      id:assigned,subjectId:topic,callAvailable:true,scenario:practiceTopic('de-DE'),
+      owner:{ready:true,steppedUp:true,signedIn:true},assessmentAvailable:true,
+    }}));
+    const calls=[];
+    await page.route(url=>url.pathname.startsWith('/api/speaking/calls'),route=>{
+      const request=route.request();
+      const command=request.postDataJSON();
+      calls.push({path:new URL(request.url()).pathname,command});
+      if (command && outcome==='lost response') return route.abort();
+      return route.fulfill({json:command && ['confirmed','released','still open'].includes(outcome)
+        ? {pending:false,today:{used:1,limit:2},...(outcome==='confirmed' && {closureConfirmed:true})}
+        : outcome==='still open' ? {pending:true,canClose:true} : {
+        pending:true,uncertain:true,expired:true,...(!command && outcome!=='unavailable' && {retryCallId:callId}),
+      }});
+    });
+    await page.goto('/');
+    await page.getByRole('button',{name:'Người học thử'}).tap();
+    await deskReady(page);
+    await page.goto('/?noi='+assigned);
+    const close=page.getByRole('button',{name:outcome==='still open' ? 'Kết thúc cuộc gọi cũ' : 'Thử đóng cuộc gọi cũ'});
+    if (outcome!=='unavailable') {
+      await expect(close).toBeVisible();
+      await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
+      if (outcome==='still open') await close.tap();
+      else {
+        await close.focus();
+        await close.press('Enter');
+        const message=outcome==='confirmed' ? 'Đã xác nhận cuộc gọi cũ đã đóng.'
+          : outcome==='released' ? 'Lượt gọi cũ không còn chặn lượt gọi mới.'
+          : 'Chưa xác nhận được cuộc gọi cũ đã đóng. Hãy nhờ quản trị viên kiểm tra trước khi gọi lại.';
+        const status=page.getByRole('status').filter({hasText:message});
+        await expect(status).toBeVisible();
+        await expect(status).toBeFocused();
+      }
+    }
+    if (outcome==='released') await expect(page.getByText('Đã xác nhận cuộc gọi cũ đã đóng.',{exact:true})).toHaveCount(0);
+    if (['confirmed','released','still open'].includes(outcome)) {
+      await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toBeEnabled();
+      await expect(page.getByText('Còn 1/2 lượt hôm nay', {exact:false})).toBeVisible();
+    } else {
+      await expect(page.getByText('Hãy nhờ quản trị viên kiểm tra',{exact:false})).toBeVisible();
+      await expect(close).toHaveCount(0);
+      await expect(page.getByRole('button',{name:'Kiểm tra lại',exact:true})).toHaveCount(0);
+      await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
+    }
+    expect(await page.evaluate(()=>window.fixtureMicRequests)).toBe(0);
+    expect(calls).toEqual([{path:'/api/speaking/calls/pending',command:null},
+      ...(outcome==='unavailable' ? [] : [{path:'/api/speaking/calls/pending',
+        command:outcome==='still open' ? {action:'end'} : {action:'retry-close',callId}}])]);
+  });
+}
 
 test('withdrawing call readiness after opening an assigned brief stops before mic',async ({page})=>{
   await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));

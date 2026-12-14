@@ -116,6 +116,13 @@ globalThis.fetch = async (input, init) => {
 import app from ${realEntry};
 export default ${ownerMail ? `{ ...app, async fetch(request, env, ctx) {
   const url = new URL(request.url);
+  if (${process.env.E2E_SPEAKING_EXPIRED === '1'} && url.pathname === '/__fixture/expired-speaking' && request.method === 'POST' &&
+      env.ENVIRONMENT === 'local' && ['127.0.0.1','localhost'].includes(url.hostname)) {
+    const {id} = await request.json();
+    if (!/^sp_[a-f0-9]{20}$/.test(id)) return new Response(null,{status:400});
+    return env.SPEAKING_ROOM.get(env.SPEAKING_ROOM.idFromName(id))
+      .fetch('https://speaking.internal/fixture-expire',{method:'POST',body:JSON.stringify({id})});
+  }
   if (url.pathname === '/__fixture/owner-mail' && ['127.0.0.1','localhost'].includes(url.hostname)) {
     if (request.method === 'GET') return Response.json({ code: /(\\d{6})/.exec(mail.last?.text ?? '')?.[1] ?? null, to: mail.last?.to ?? null });
     const body = await request.json();
@@ -133,6 +140,7 @@ class FixtureSocket extends EventTarget {
     this.scenario=scenario;
   }
   accept() {
+    if (!this.scenario) return;
     const mandarin=this.scenario.locale==='zh-CN';
     const emit=data=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(data)}));
     const emitText=(type,event_id,start_ms,end_ms,delta)=>emit({type,event_id,start_ms,end_ms,delta});
@@ -185,6 +193,27 @@ export class SpeakingCallRoom extends RealRoom {
         return true;
       },
     }));
+    this.fixtureState=state;
+    this.fixtureDb=env.DB;
+  }
+  async fetch(request) {
+    if (new URL(request.url).pathname!=='/fixture-expire') return super.fetch(request);
+    const {id}=await request.json();
+    return this.fixtureState.blockConcurrencyWhile(async()=>{
+      const room=await this.fixtureState.storage.get('call');
+      if (room?.id!==id || room.owner!=='demo-adult' || !room.control.providerId?.startsWith('live_fixture_'))
+        return new Response(null,{status:404});
+      const deadline=Date.now()-1;
+      const saved=await this.fixtureDb.prepare("UPDATE speaking_calls SET status='uncertain',started_at=?,deadline_at=?,evidence=? WHERE id=? AND learner_id=? AND status='open' RETURNING id")
+        .bind(deadline-300000,deadline,'{"proof":{"observed":true},"delivery":null}',id,room.owner).first();
+      if (!saved) return new Response(null,{status:409});
+      room.control={...room.control,phase:'uncertain',deadlineAt:deadline};
+      room.tries=6;
+      room.cleanup=[room.control.providerId];
+      await this.fixtureState.storage.put('call',room);
+      await this.fixtureState.storage.deleteAlarm();
+      return Response.json({id});
+    });
   }
 }
 `);
