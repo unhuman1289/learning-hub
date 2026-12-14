@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SpeakingCallScreen, type CallBrief } from "./speaking-call-screen";
-import { SpeakingResultView } from "./speaking-result";
+import { SpeakingFollowUp, SpeakingResultView } from "./speaking-result";
 import { SpeakingAudioFeedback } from "./speaking-audio-feedback";
 import { SketchIcon } from "./sketch-icons";
 import { buttonClass } from "./ui";
@@ -29,9 +29,9 @@ const openSettings=()=>window.dispatchEvent(new CustomEvent(OPEN_SPEAKING_SETTIN
  * call cannot start). On the owner pilot, consent and the browser sign-in live in Settings; a missing setup shows one
  * link there instead of Start. After a call: the saved observations from the call.
  */
-export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,completable=assessmentAvailable,brief,owner,latestCall}:{
+export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,completable=assessmentAvailable,brief,owner,latestCall,profileLeaving}:{
   subjectId:string;assignmentId:string|null;assessmentAvailable:boolean;completable?:boolean;brief:CallBrief;
-  owner?:OwnerSetup;latestCall?:LatestCall;
+  owner?:OwnerSetup;latestCall?:LatestCall;profileLeaving:boolean;
 }) {
   // A refusal at Start (consent withdrawn or sign-in ended meanwhile) holds until Settings reports a change, which
   // reloads the exercise and so brings a new `owner` object.
@@ -40,7 +40,7 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
   useEffect(()=>{currentOwner.current=owner;},[owner]);
   const needSetup=useCallback(()=>setRefusedFor(currentOwner.current ?? null),[]);
   const setupNeeded=!!owner && (!owner.ready || refusedFor===owner);
-  const {ui:call,audio,remoteLevel}=useSpeakingCall(subjectId,assignmentId,owner ? needSetup : undefined);
+  const {ui:call,audio,remoteLevel}=useSpeakingCall(subjectId,assignmentId,brief.locale,owner ? needSetup : undefined);
   // Household path only (switched off in production): it has no Settings consent, so it keeps its one box.
   const [consent,setConsent]=useState(false);
   const [answer,setAnswer]=useState<string|null>(null);
@@ -118,6 +118,8 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
   const blocked=checking || !previous || !!previousError || previous.pending || spent;
   const canStart=!blocked && (!!owner || consent);
   const completedNow=!!call.result?.completedAssignment;
+  // Reopened history has no live session in this view and may have used a different exercise goal.
+  const currentResult=call.result && call.session?.id===call.result.id && call.result.title===brief.title;
   return <section aria-label="Gọi Bột" className="lh-speaking-practice mt-4 border-t border-rule pt-4">
     <audio ref={audio} autoPlay playsInline aria-hidden="true" />
     {call.phase==="ready" && (setupNeeded ? <div className="lh-speaking-setup">
@@ -184,8 +186,9 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
     </form> : call.error ? <button type="button" className={buttonClass("secondary","lh-cta")} disabled={call.saving}
         onClick={()=>void call.save(null)}>Thử lại</button>
       : <p role="status">Đang chấm kết quả…</p>)}
-    {call.phase==="result" && call.result && <SpeakingResultView result={call.result} transcript={call.transcript} topic={brief.title}
+    {!profileLeaving && call.phase==="result" && call.result && <SpeakingResultView result={call.result} transcript={call.transcript} topic={brief.title}
       audio={<SpeakingAudioFeedback state={call.audioFeedback} />}
+      followUp={currentResult && <SpeakingFollowUp key={call.result.id} brief={brief} />}
       actions={<>
       {assignmentId && completable && call.result.level!=="insufficient" && !completedNow &&
         <button type="button" disabled={call.saving} className={buttonClass("primary","lh-cta")} onClick={()=>void call.complete()}>Xong bài</button>}

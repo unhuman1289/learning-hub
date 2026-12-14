@@ -152,6 +152,9 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
   expect(posted).toHaveLength(0);
   releaseClose();
   await expect(page.getByRole('heading',{name:'Kết quả bài Nói'})).toBeVisible();
+  const drill=page.getByRole('region',{name:'Luyện tiếp một điểm'});
+  await expect(drill.getByRole('button',{name:'Luyện ngay'})).toBeVisible();
+  await expect(drill.getByText('Gợi ý luyện chung · Không ghi âm, không chấm điểm')).toBeVisible();
   await expect.poll(()=>posted.length).toBe(1);
   const [{metadata,samples}]=posted;
   expect(metadata.segments).toHaveLength(4);
@@ -173,11 +176,41 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
   savedFeedback=current;
   await page.clock.runFor(2500);
   await expect(page.getByText(current.summary,{exact:true})).toBeVisible();
+  const practiceRequests=[];
+  const recordRequest=request=>{if (new URL(request.url()).pathname.startsWith('/api/speaking/')) practiceRequests.push(request.url());};
+  page.on('request',recordRequest);
+  const micBefore=await page.evaluate(()=>window.__micRequests);
+  const reveal=drill.getByRole('button',{name:'Luyện ngay'});
+  const frame=drill.locator('[lang="de-DE"]');
+  await expect(frame).toBeHidden();
+  await page.setViewportSize({...viewport,width:320});
+  await reveal.focus();
+  await page.keyboard.press('Enter');
+  await expect(drill.getByRole('button',{name:'Thu gọn'})).toHaveAttribute('aria-expanded','true');
+  await expect(frame).toBeVisible();
+  await expect(frame).toContainText('weil');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(()=>window.__micRequests)).toBe(micBefore);
+  expect(practiceRequests).toEqual([]);
+  page.off('request',recordRequest);
+  await page.setViewportSize(viewport);
   savedFeedback=undefined;
 
   await page.reload();
   reopened=true;
+  const resultPath=audioPath.replace(/\/audio-feedback$/,'');
+  await page.route(resultPath,async route=>{
+    if (route.request().method()!=='GET') return route.fallback();
+    const response=await route.fetch();
+    const state=await response.json();
+    await route.fulfill({response,json:{...state,result:{...state.result,id:'sp_other'}}});
+  });
   await page.getByRole('button',{name:'Xem kết quả lượt trước'}).click();
+  await expect(page.getByRole('alert')).toHaveText('Chưa mở được kết quả của lượt này.');
+  await expect(page.getByRole('heading',{name:'Kết quả bài Nói'})).toHaveCount(0);
+  await page.unroute(resultPath);
+  await page.getByRole('button',{name:'Xem kết quả lượt trước'}).click();
+  await expect(drill).toHaveCount(0);
   const waiting=page.getByText('Lượt gửi trước vẫn đang được xử lý. Chưa có nhận xét.');
   await expect(waiting).toBeVisible();
   for (let n=2;n<=23;n++) {

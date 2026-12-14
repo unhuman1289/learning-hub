@@ -1,7 +1,29 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
+import type { CallBrief } from "./speaking-call-screen";
 import type { SpeakingResult, Transcript } from "./use-speaking-call";
+import { buttonClass } from "./ui";
+
+export function SpeakingFollowUp({brief}:{brief:CallBrief}) {
+  const [open,setOpen]=useState(false);
+  const heading=useId();
+  const task=useId();
+  return <section className="lh-speaking-result-part break-words" aria-labelledby={heading}>
+    <h3 id={heading}>Luyện tiếp một điểm</h3>
+    <p className="lh-speaking-source">Gợi ý luyện chung · Không ghi âm, không chấm điểm</p>
+    <p>{brief.goal}</p>
+    <div>
+      <button type="button" className={buttonClass("secondary","lh-cta")} aria-expanded={open} aria-controls={task}
+        onClick={()=>setOpen(!open)}>{open ? "Thu gọn" : "Luyện ngay"}</button>
+    </div>
+    <div id={task} hidden={!open}>
+      <p>{brief.aid?.frame ? "Điền ý của bạn vào chỗ trống rồi tự nói một câu mới."
+        : brief.aid?.intent ?? "Tự nói một câu mới theo mục tiêu của bài."}</p>
+      {brief.aid?.frame && <p className="mt-1" lang={brief.locale}>{brief.aid.frame}</p>}
+    </div>
+  </section>;
+}
 
 function contentObservation(feedback: string) {
   // Saved rubric observations have fixed labels. Only render recognized task evidence.
@@ -15,8 +37,8 @@ function contentObservation(feedback: string) {
   return null;
 }
 
-export function SpeakingResultView({result,transcript,actions,audio,topic}:{
-  result:SpeakingResult;transcript:Transcript|null;actions:ReactNode;audio?:ReactNode;topic:string;
+export function SpeakingResultView({result,transcript,actions,audio,followUp,topic}:{
+  result:SpeakingResult;transcript:Transcript|null;actions:ReactNode;audio?:ReactNode;followUp?:ReactNode;topic:string;
 }) {
   const observation=contentObservation(result.feedback);
   return <section className="lh-speaking-result" aria-labelledby="speaking-result-heading">
@@ -29,6 +51,7 @@ export function SpeakingResultView({result,transcript,actions,audio,topic}:{
         : !observation && <p>Chưa có nhận xét về mục tiêu của lượt này.</p>}
     </div>
     {audio}
+    {followUp}
     {transcript && (transcript.lines.length
       ? <details className="lh-speaking-transcript">
         <summary>Bản chép lời tạm thời</summary>

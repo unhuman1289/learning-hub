@@ -14,7 +14,7 @@ import type { AudioFeedback } from "../../lib/speaking/audio-feedback";
 const ownerStepUpCode="owner_step_up";
 
 export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string;fullAudioFeedback?:boolean;fullAudioUploadAllowed?:boolean;closeOnly?:boolean};
-export type SpeakingResult={id:string;level:string;feedback:string;completedAssignment:number;assignmentId?:string|null;locale?:string;delivery?:DeliverySummary|null};
+export type SpeakingResult={id:string;level:string;feedback:string;completedAssignment:number;subjectId:string;assignmentId:string|null;locale:string;title:string;delivery?:DeliverySummary|null};
 type OwnerPreflight={steppedUp:boolean;signedIn?:boolean;consent?:boolean;ready?:boolean;fullAudioFeedback?:boolean;startScope?:string};
 export type AudioFeedbackState={state:"unavailable"}|{state:"sending"}|{state:"done";feedback:AudioFeedback}|{state:"error";message:string};
 /** Bột's voice can still be in the room (echo, trailing syllable) just after the level drops: keep skipping this long. */
@@ -44,7 +44,7 @@ function gatherOffer(peer:RTCPeerConnection) {
  * `onSetupNeeded` is set only on the owner-only pilot path. Start then renews this browser's permit from its sign-in
  * when needed (before any microphone), and reports missing Settings (consent or sign-in) instead of opening the mic.
  */
-export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetupNeeded?:()=>void) {
+export function useSpeakingCall(subjectId:string,assignmentId:string|null,locale:string,onSetupNeeded?:()=>void) {
   const [phase,setPhase]=useState<CallPhase>("ready");
   const [error,setError]=useState("");
   const [session,setSession]=useState<CallSession|null>(null);
@@ -59,6 +59,9 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
   const [reviewAvailable,setReviewAvailable]=useState(false);
   const [transcript,setTranscript]=useState<Transcript|null>(null);
   const [saving,setSaving]=useState(false);
+  const matchesResult=useCallback((saved:SpeakingResult,id:string)=>
+    saved.id===id && saved.subjectId===subjectId && saved.assignmentId===assignmentId && saved.locale===locale,
+  [subjectId,assignmentId,locale]);
   const meter=useRef<DeliveryMeter|null>(null);
   const micTap=useRef<{stream:MediaStream;source:MediaStreamAudioSourceNode}|null>(null);
   const [unstable,setUnstable]=useState(false);
@@ -733,31 +736,37 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
   async function save(answer:string|null) {
     const id=active.current?.id;
     if (!id) return;
+    const turn=operation.current;
     setSaving(true);
     setError("");
     try {
       const saved=await apiJson<{result:SpeakingResult}>(callUrl+"/"+id,{method:"POST",json:{action:"result",answer,completeAssignment:false}});
+      if (operation.current!==turn) return;
+      if (!matchesResult(saved.result,id)) throw new Error("Chưa mở được kết quả của lượt này.");
       clearCaptions();
       setResult(saved.result);
       setPhase("result");
       // Captions of this call, if the room still holds them (memory only, about 2 minutes). Shown after the result.
       const kept=await apiJson<Transcript>(callUrl+"/"+id,{method:"POST",json:{action:"transcript"}}).catch(()=>null);
-      if (active.current?.id===id) setTranscript(kept?.lines ? kept : {lines:[],coverage:null});
-    } catch (cause) {setError((cause as Error).message);}
-    finally {setSaving(false);}
+      if (operation.current===turn && active.current?.id===id) setTranscript(kept?.lines ? kept : {lines:[],coverage:null});
+    } catch (cause) {if (operation.current===turn) setError((cause as Error).message);}
+    finally {if (operation.current===turn) setSaving(false);}
   }
 
   /** "Xong bài": an explicit tap after the result is shown. */
   async function complete() {
     const id=result?.id;
     if (!id) return;
+    const turn=operation.current;
     setSaving(true);
     setError("");
     try {
       const saved=await apiJson<{result:SpeakingResult}>(callUrl+"/"+id,{method:"POST",json:{action:"complete"}});
+      if (operation.current!==turn) return;
+      if (!matchesResult(saved.result,id)) throw new Error("Chưa mở được kết quả của lượt này.");
       setResult(saved.result);
-    } catch (cause) {setError((cause as Error).message);}
-    finally {setSaving(false);}
+    } catch (cause) {if (operation.current===turn) setError((cause as Error).message);}
+    finally {if (operation.current===turn) setSaving(false);}
   }
 
   /**
@@ -766,25 +775,37 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
    */
   const openPrevious=useCallback(async (id:string,renew:boolean)=>{
     if (active.current || started.current) return "busy" as const;
+    const turn=operation.current;
     const read=()=>apiJson<{phase:string;result?:SpeakingResult;closeOnly?:boolean}>(callUrl+"/"+id);
     let state;
     try { state=await read(); }
     catch (cause) {
+      if (operation.current!==turn) return "busy" as const;
       if (!renew) return "locked" as const;
       try {
         await apiJson("/api/speaking/owner",{method:"POST",json:{action:"resume"}});
+        if (operation.current!==turn) return "busy" as const;
         state=await read();
-      } catch { setError((cause as Error).message); return "locked" as const; }
+      } catch {
+        if (operation.current!==turn) return "busy" as const;
+        setError((cause as Error).message);
+        return "locked" as const;
+      }
     }
-    if (active.current || started.current) return "busy" as const;
+    if (operation.current!==turn || active.current || started.current) return "busy" as const;
     if (state.result) {
+      if (!matchesResult(state.result,id)) {
+        setError("Chưa mở được kết quả của lượt này.");
+        return "none" as const;
+      }
       active.current={id,phase:"closed",generation:0,startedAt:0,deadlineAt:0,serverNow:0};
+      setError("");
       setResult(state.result);
       setTranscript({lines:[],coverage:null});
       setPhase("result");
       // Reopened within about two minutes of the close: the room may still hold the transcript in memory.
       void apiJson<Transcript>(callUrl+"/"+id,{method:"POST",json:{action:"transcript"}})
-        .then(kept=>{if (active.current?.id===id && kept?.lines) setTranscript(kept);}).catch(()=>undefined);
+        .then(kept=>{if (operation.current===turn && active.current?.id===id && kept?.lines) setTranscript(kept);}).catch(()=>undefined);
       return "shown" as const;
     }
     if (state.phase==="closed" && !state.closeOnly) {
@@ -793,7 +814,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
       return "shown" as const;
     }
     return "none" as const;
-  },[]);
+  },[matchesResult]);
 
   const readFeedback=!audioFeedback || (audioFeedback.state==="done" && audioFeedback.feedback.status==="pending");
   const resultId=phase==="result" ? result?.id : undefined;
@@ -828,6 +849,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,onSetu
     active.current=null;
     intent.current=undefined;
     setSession(null);
+    setSaving(false);
     setResult(null);
     setTranscript(null);
     setError("");

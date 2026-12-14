@@ -20,13 +20,21 @@ type Briefing = Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignmen
 };
 const SpeakingPractice=lazy(()=>import("./speaking-practice").then(module=>({default:module.SpeakingPractice})));
 
-export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { id:string; learner:string|null; go:(route:Route)=>void; returnTo?:Route; topic?:boolean }) {
+export function SpeakingBriefing({ id, learner, profileId, go, returnTo, topic=false }: { id:string; learner:string|null; profileId:string; go:(route:Route)=>void; returnTo?:Route; topic?:boolean }) {
   const key=JSON.stringify([id,learner,topic]);
   const [loaded,setLoaded]=useState<{key:string;briefing?:Briefing;error?:string}|null>(null);
   const briefing=loaded?.key===key ? loaded.briefing : undefined;
   const error=loaded?.key===key ? loaded.error : undefined;
   const [reload,setReload] = useState(0);
+  const [profileLeaving,setProfileLeaving]=useState(false);
   const title = useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{
+    const change=(event:Event)=>{
+      if ((event as CustomEvent<string>).detail!==profileId) setProfileLeaving(true);
+    };
+    window.addEventListener("lh:profile-change",change);
+    return ()=>window.removeEventListener("lh:profile-change",change);
+  },[profileId]);
   useEffect(() => {
     const request = new AbortController();
     const url=topic ? "/api/speaking/topic?subject="+id : "/api/speaking/"+id+learnerQuery(learner);
@@ -65,7 +73,8 @@ export function SpeakingBriefing({ id, learner, go, returnTo, topic=false }: { i
         </details>}
         {(briefing.callAvailable || briefing.callBlocked?.reason==="setup") && !briefing.completedAt && !learner
           ? <Suspense fallback={<p role="status">Đang tải…</p>}>
-            <SpeakingPractice key={key} subjectId={briefing.subjectId} assignmentId={topic ? null : id} owner={briefing.owner} latestCall={briefing.latestCall}
+            <SpeakingPractice key={JSON.stringify([key,briefing.subjectId,task.locale,task.goal])} subjectId={briefing.subjectId} assignmentId={topic ? null : id} owner={briefing.owner} latestCall={briefing.latestCall}
+              profileLeaving={profileLeaving}
               assessmentAvailable={!!briefing.assessmentAvailable} completable={!!briefing.completable}
               brief={{title:task.title,goal:task.goal,locale:task.locale,language,aid:task.aid}} />
           </Suspense>
