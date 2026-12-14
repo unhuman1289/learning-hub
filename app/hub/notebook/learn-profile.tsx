@@ -9,7 +9,7 @@ const messages: Record<LearnProfileResult["status"], string> = {
   updated: "Đã lưu cách luyện cho bước chưa giao tiếp theo.",
   current: "Cách luyện đã lưu vẫn phù hợp với kết quả hiện có.",
   disabled: "Rà soát đã tắt.",
-  no_scores: "Cần có ít nhất một lượt được chấm để đề xuất cách luyện.",
+  insufficient_evidence: "Cần có bài làm lần đầu không dùng trợ giúp và đã được chấm để đề xuất cách luyện.",
   no_future_step: "Chưa có bước chưa giao để rà soát.",
   weekly_limit: "Sổ đã được cập nhật theo lịch trong tuần này.",
 };
@@ -76,10 +76,10 @@ export function LearnProfile({ id, revision, viewer, dirty, onRefresh }: {
   const { assessment, stepTitle, guidance, optedIn, weekly, weeklyAvailable, authorAvailable, authorAllowed } = current;
   return <div className="grid min-w-0 gap-3 text-sm leading-6">
     <div>
-      <h4 className="font-semibold">Điểm chấm lần đầu</h4>
+      <h4 className="font-semibold">Kết quả tự làm</h4>
       <p className="text-muted">{assessment.scoredAttempts
-        ? `${assessment.scoredAttempts} lượt có điểm lần đầu · Trung bình ${assessment.meanPercent}%`
-        : "Chưa có điểm lần đầu đủ điều kiện."}</p>
+        ? `${assessment.scoredAttempts} lượt tự làm lần đầu đã chấm · Trung bình ${assessment.meanPercent}%`
+        : "Chưa đủ kết quả tự làm để đề xuất cách luyện."}</p>
     </div>
     <div>
       <h4 className="font-semibold">Bước chưa giao tiếp theo</h4>

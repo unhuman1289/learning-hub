@@ -2,12 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { memoryDb } from './d1-adapter.mjs';
 import { createRequest, parseRequest } from '../lib/requests/service.ts';
 import { readJob } from '../lib/ai-jobs/lease.ts';
-import { readLearnProfile, reviewLearnProfile, reviewWeeklyLearnProfile, saveLearnProfile } from '../lib/subjects/learn-profile.ts';
+import { learnProfilePractice, readLearnProfile, reviewLearnProfile, reviewWeeklyLearnProfile, saveLearnProfile } from '../lib/subjects/learn-profile.ts';
+import { parseSubmission, readSubmission, submitLesson } from '../lib/evidence/submit.ts';
+import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
 import { learnProfileAuthorPin, visibleLearnProfile } from '../lib/subjects/learn-profile-scope.ts';
 import { createBackup } from '../lib/backup-store.ts';
 import { buildRestoreSql, nonRestorableProfileTables } from '../lib/backup-contract.mjs';
@@ -28,6 +31,7 @@ const nextCommit = 'b'.repeat(40);
 const nextEnv = {...env, APP_COMMIT:nextCommit, NOTEBOOK_LEARN_PROFILE_ACTIVATION:'b'.repeat(32),
   NOTEBOOK_LEARN_PROFILE_AUTHOR:env.NOTEBOOK_LEARN_PROFILE_AUTHOR.replace(commit,nextCommit)};
 const rollbackEnv = {...env, NOTEBOOK_LEARN_PROFILE_ACTIVATION:'c'.repeat(32)};
+const tutorOnly = new Map([['verified-only','verified'],['uncertain-only','uncertain']]);
 
 const disable = (db, id, previous) => db.prepare(`INSERT INTO notebook_learn_activations
   (deployment_id,activation_id,previous_id) VALUES(?,?,?)`).bind(env.DEPLOYMENT_ID,id,previous).run();
@@ -96,12 +100,27 @@ async function setup(t, mode) {
   assert.equal(enrolled.authorAllowed,false);
   if (mode!=='review-only') enrolled = await saveLearnProfile(...scope,{...enrolled, authorAllowed:true});
   assert.equal(enrolled.authorAllowed,mode!=='review-only');
-  assert.equal((await reviewLearnProfile(...scope,{})).status,'updated');
+  const exposure = tutorOnly.get(mode);
+  if (exposure) {
+    await db.batch([
+      db.prepare("UPDATE attempts SET tutor_evidence=?, support=?")
+        .bind(exposure, exposure === 'verified' ? 'hint1' : 'none'),
+      db.prepare("UPDATE grades SET result='correct', score=1 WHERE id='grade_fixture'"),
+    ]);
+    const reviewed = await reviewLearnProfile(...scope,{});
+    assert.equal(reviewed.status,'insufficient_evidence');
+    assert.deepEqual(reviewed.assessment,{scoredAttempts:0,meanPercent:null});
+    assert.equal(reviewed.guidance,null);
+    assert.equal(reviewed.revision,enrolled.revision);
+  } else {
+    assert.equal((await reviewLearnProfile(...scope,{})).status,'updated');
+  }
   return {db,queue:await mf.getQueueProducer('AI_QUEUE'),bindings};
 }
 
 const beforeFetch = new Map([
   ['changed-grade', "UPDATE grades SET score=.9 WHERE id='grade_fixture';"],
+  ['changed-tutor-evidence', "UPDATE attempts SET tutor_evidence='uncertain' WHERE id='att_fixture';"],
   ['assigned-step', "UPDATE learning_lessons SET roadmap_step_id='rs_fixture_1' WHERE id='les_00000000000000000007';"],
   ['changed-book', "UPDATE subjects SET revision=revision+1;"],
   ['admin-profile', "UPDATE user SET role='admin' WHERE id='synthetic-owner';"],
@@ -112,7 +131,8 @@ const beforeFetch = new Map([
 ]);
 const afterFetch = new Set(['revoke','epoch','save-race','switch-off-at-save','activation-after-fetch']);
 const flags = { guided:true, extend:true, 'review-only':false, 'switch-off':false, 'other-requester':false,
-  'delayed-revoke':false, 'delayed-rollback':false };
+  'delayed-revoke':false, 'delayed-rollback':false, 'verified-only':false, 'uncertain-only':false,
+  'legacy-assessment':false };
 for (const mode of [...Object.keys(flags), ...beforeFetch.keys(), ...afterFetch]) test('native Queue learn profile: '+mode, async t => {
   const {db,queue,bindings} = await setup(t,mode);
   if (beforeFetch.has(mode)) await db.prepare(`CREATE TRIGGER mutate_after_lease AFTER UPDATE OF context_snapshot ON ai_jobs
@@ -124,6 +144,18 @@ for (const mode of [...Object.keys(flags), ...beforeFetch.keys(), ...afterFetch]
   const request = await createRequest(db,mode==='delayed-rollback' ? env : bindings,owner,
     mode==='other-requester' ? 'different-owner' : owner,input);
   assert.equal(request.status,'in_job');
+  if (mode === 'legacy-assessment') {
+    assert.match(await db.prepare('SELECT learn_profile_receipt FROM learner_requests WHERE id=?')
+      .bind(request.id).first('learn_profile_receipt'),/^learn-profile:/);
+    // Same aggregate and valid consent, but the guidance came from the old policy.
+    await db.prepare("UPDATE notebook_learn_guidance SET assessment='[1,0.5]'").run();
+    const profile = await readLearnProfile(db,env,owner,subject);
+    assert.deepEqual(profile.assessment,{scoredAttempts:1,meanPercent:50});
+    assert.equal(profile.guidance,null);
+  }
+  if (tutorOnly.has(mode))
+    assert.equal(await db.prepare('SELECT learn_profile_receipt FROM learner_requests WHERE id=?')
+      .bind(request.id).first('learn_profile_receipt'),null);
   if (mode === 'delayed-rollback' || mode === 'delayed-revoke') {
     assert.match((await db.prepare('SELECT learn_profile_receipt AS receipt FROM learner_requests WHERE id=?')
       .bind(request.id).first()).receipt,/^learn-profile:/);
@@ -182,10 +214,71 @@ for (const mode of [...Object.keys(flags), ...beforeFetch.keys(), ...afterFetch]
   }
   assert.deepEqual(await readPrior(),mode==='assigned-step' ? {...original,roadmap_step_id:step} : original);
   if (mode==='save-race') assert.equal(await db.prepare("SELECT revision FROM roadmap_steps WHERE id=?").bind(step).first('revision'),2);
-  assert.equal(await db.prepare('SELECT score FROM grades').first('score'),mode==='changed-grade'?.9:.5);
+  const expectedGrade = tutorOnly.has(mode) ? 1 : mode === 'changed-grade' ? .9 : .5;
+  assert.equal(await db.prepare('SELECT score FROM grades').first('score'),expectedGrade);
   if (mode==='extend') assert.equal(await db.prepare("SELECT count(*) n FROM roadmap_steps WHERE origin_job_id=?").bind(jobId).first('n'),3);
   assert.deepEqual(await db.prepare('SELECT source_scope,source_scope_review_pending FROM subjects').first(),
     {source_scope:'supplemental',source_scope_review_pending:0});
+});
+
+test('mixed submission and replay preserve grades while manual and weekly review use independent first attempts', async t => {
+  const {db} = await setup(t,'uncertain-only');
+  const scope = [db,{...env,NOTEBOOK_LEARN_PROFILE_WEEKLY:'1'},owner,subject];
+  const optedIn = await readLearnProfile(...scope);
+  const enrolled = await saveLearnProfile(...scope,{...optedIn,weekly:true});
+  const now = new Date('2026-12-13T04:00:00Z');
+  const weekly = () => reviewWeeklyLearnProfile(db,scope[1],now);
+  assert.equal((await weekly()).status,'insufficient_evidence');
+  assert.deepEqual(await readLearnProfile(...scope),enrolled);
+  assert.equal(await db.prepare('SELECT count(*) AS n FROM notebook_learn_guidance').first('n'),0);
+
+  const lesson = JSON.parse(readFileSync(new URL('../fixtures/contracts/lesson-v2/deutsch-modalverb.json',import.meta.url),'utf8'));
+  const textItem = lesson.items[1];
+  lesson.kind = 'exploration';
+  lesson.items = [lesson.items[0],textItem,{...textItem,id:'i6'},{...textItem,id:'i7'}];
+  lesson.stages = [{stage:'independent',itemIds:lesson.items.map(item => item.id)}];
+  const lessonId = await insertLessonV2(db,{learnerId:owner,subjectId:subject,day:'2026-12-12',lesson});
+  await db.batch([
+    ...[['i2','verified',1],['i6','uncertain',0]].map(([itemId,evidence,delivered]) =>
+      db.prepare(`INSERT INTO tutor_turns(id,lesson_id,item_id,learner_id,question,answer,status,created_at,
+        after_attempt_id,help_delivered,evidence) VALUES(?,?,?,?,'Question','Reply','answered','t','',?,?)`)
+        .bind('turn_'+itemId,lessonId,itemId,owner,delivered,evidence)),
+    db.prepare(`UPDATE learning_lessons SET support='{"i7":"hint1"}' WHERE id=?`).bind(lessonId),
+  ]);
+  const input = (draftRevision, answers) => parseSubmission({clientSubmissionId:crypto.randomUUID(),
+    draftRevision,itemIds:Object.keys(answers),answers:Object.fromEntries(Object.entries(answers).map(([id,answer]) => [id,{answer}]))});
+  const mixed = input(0,{i1:'a',i2:textItem.solution,i6:textItem.solution,i7:textItem.solution});
+  const post = data => submitLesson(db,owner,lessonId,data,now);
+  const submitted = await post(mixed);
+  const scores = rows => Object.fromEntries(rows.map(row => [row.item_id,[row.score,row.support,row.tutor_evidence]]));
+  assert.deepEqual(scores(submitted.attempts),{i1:[0,'none','none'],i2:[1,'hint1','verified'],
+    i6:[1,'none','uncertain'],i7:[1,'hint1','none']});
+  const retried = await post(input(submitted.draftRevision,{i1:'b'}));
+  assert.deepEqual(retried.attempts.map(row => [row.attempt_no,row.score]),[[2,1]]);
+  const replay = await post(mixed);
+  assert.equal(replay.replayed,true);
+  assert.equal(replay.id,submitted.id);
+  assert.deepEqual(replay.attempts,submitted.attempts);
+  assert.deepEqual((await readSubmission(db,owner,submitted.id)).attempts,submitted.attempts);
+
+  const first = submitted.attempts.find(row => row.item_id === 'i1');
+  await db.batch([
+    db.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+      VALUES('replacement',?,'admin','correct',1,'Reviewed','2026-12-14')`).bind(first.id),
+    db.prepare("UPDATE attempts SET current_grade_id='replacement' WHERE id=?").bind(first.id),
+  ]);
+  const readEvidence = async () => (await Promise.all(['attempts','grades','tutor_turns'].map(async table =>
+    (await db.prepare(`SELECT * FROM ${table} ORDER BY id`).all()).results)));
+  const saved = await readEvidence();
+  const updated = await weekly();
+  assert.equal(updated.status,'updated');
+  assert.deepEqual(updated.assessment,{scoredAttempts:1,meanPercent:0});
+  assert.equal(updated.guidance.practice,learnProfilePractice.guided);
+  assert.equal((await weekly()).status,'current');
+  assert.equal((await reviewLearnProfile(...scope,{expectedRevision:updated.revision-1,
+    expectedEpoch:updated.epoch,expectedFormKey:updated.formKey})).status,'current');
+  assert.deepEqual(await readEvidence(),saved);
+  assert.equal((await readSubmission(db,owner,submitted.id)).attempts.find(row => row.id === first.id).score,1);
 });
 
 test('pre-revocation backup restores evidence and rights without reinstating consent or old forms', async t => {

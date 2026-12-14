@@ -70,7 +70,7 @@ for (const width of [390, 1280]) {
     const newGoal = (await goal.inputValue()).endsWith('ví dụ minh họa.')
       ? 'Giải thích hệ thống qua một ví dụ kiểm tra.'
       : 'Giải thích hệ thống qua một ví dụ minh họa.';
-    await expect(card.getByText('1 lượt có điểm lần đầu · Trung bình 50%')).toBeVisible();
+    await expect(card.getByText('1 lượt tự làm lần đầu đã chấm · Trung bình 50%')).toBeVisible();
     await expect(card.getByText('Giải thích một hệ thống')).toBeVisible();
     await expect(manual).toBeDisabled();
     await expect(weekly).toBeDisabled();
