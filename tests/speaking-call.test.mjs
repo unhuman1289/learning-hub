@@ -380,7 +380,7 @@ test('both locales distinguish supported evidence and restore only the single pe
     assert.ok(!('scenario' in backup.tables.speaking_history[0]));
     const restored=memoryDb({through:'0051'});
     t.after(()=>restored.sqlite.close());
-    restored.sqlite.exec(buildRestoreSql(backup));
+    restored.sqlite.exec(buildRestoreSql(backup, {legacyTargetWithoutSourceScope:true}));
     assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM speaking_calls').get().n,0);
     assert.equal(restored.sqlite.prepare('SELECT level FROM speaking_history').get().level,'independent');
   }
@@ -592,7 +592,7 @@ test('a different rubric stays incomplete even with valid checkpoint evidence',a
   const backup=await createBackup(second,learner,new Date(startAt+2000),'compatibility');
   const restored=memoryDb({through:'0051'});
   t.after(()=>restored.sqlite.close());
-  restored.sqlite.exec(buildRestoreSql(backup));
+  restored.sqlite.exec(buildRestoreSql(backup, {legacyTargetWithoutSourceScope:true}));
   const lane=async at=>(await readLanguageLanes(restored,learner,subject,at,['speak'])).find(row=>row.skill==='speak');
   assert.equal((await lane(day)).reason,'assigned_today');
   assert.equal((await lane('2026-03-30')).reason,'eligible');

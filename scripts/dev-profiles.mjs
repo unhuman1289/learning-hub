@@ -7,12 +7,13 @@ import { berlinDay } from '../lib/daily-policy.ts';
 
 const config = JSON.parse(readFileSync('.wrangler/demo-runner.json', 'utf8'));
 const testGoal = process.env.E2E_GOAL_ASSIGNMENT === '1';
+const testLearnProfile = process.env.E2E_LEARN_PROFILE === '1';
 const client = {
   id: 'local-runner',
   accessClientId: 'local-demo-only',
   keySha256: config.keySha256 ?? config.client.keySha256,
   scopes: ['jobs:plan', 'jobs:assess'],
-  learnerIds: [testGoal ? 'demo-adult' : 'demo-ech'],
+  learnerIds: [testGoal || testLearnProfile ? 'demo-adult' : 'demo-ech'],
   purposes: ['initial', 'request', 'submission', 'recheck'],
   triggers: ['on_demand', 'deferred'],
 };
@@ -251,6 +252,12 @@ const args = [
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
 if (process.env.E2E_AI_CONTROLS === '1' && !testAssessment) args.push('--var', 'OPENAI_ENABLED:true');
+if (testLearnProfile) {
+  if (!state.startsWith('.wrangler/e2e-') || testAssessment || testSpeaking || testGoal)
+    throw new Error('Learn profile fixtures require isolated local state.');
+  args.push('--var', 'NOTEBOOK_LEARN_PROFILE:demo-adult:sub_77777777777777777777:browser-fixture',
+    '--var', 'NOTEBOOK_LEARN_PROFILE_WEEKLY:1', '--var', 'OPENAI_ENABLED:false');
+}
 if (testGoal) {
   if (!state.startsWith('.wrangler/e2e-')) throw new Error('Goal fixtures require isolated local state.');
   args.push('--var','GOAL_ASSIGNMENT_WRITER:'+JSON.stringify({fromDay:berlinDay(),learnerIds:client.learnerIds}));

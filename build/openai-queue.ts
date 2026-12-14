@@ -1,3 +1,4 @@
+import { learnProfileAuthorGuard, type GuidedPlanSnapshot } from '../lib/ai-jobs/learn-profile-author.ts';
 import { isFixedGoalListenError } from '../lib/ai-jobs/fixed-goal-listen.ts';
 import { dailyJobCap } from '../lib/ai-jobs/queue.ts';
 import { groupedCapacityAvailableSql, groupedCapacityPendingSql, isLegacyDailyGroup, splitLegacyDaily } from '../lib/ai-jobs/legacy-daily-sources.ts';
@@ -177,7 +178,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, sourceScopeCapability, 'vision', ...(goalListenGrant ? [goalListenCapability] : []), ...(tts ? ['tts'] : [])],
         ...(tts ? { ttsVoices: realtime ? openAiRealtimeLanguageVoices : job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
         runner: { name: 'openai-staging', version: '1', model: 'openai' },
-      }, 'staging', leaseAt, env, { goalListenGrant });
+      }, 'staging', leaseAt, env, { goalListenGrant, nativeProfileAuthor: true });
       if (!lease) {
         const current = await readJob(db, id);
         if (current?.status === 'queued' || (current?.status === 'leased' && current.lease_client_id === client.id))
@@ -201,14 +202,15 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         component: 'openai-queue-tts', jobId: id, leaseCount: active.lease_count, event, ...details,
       }));
       const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, priceTable: env.AI_PRICE_TABLE, beforeFetch: async lane => {
+        const profileGuard = learnProfileAuthorGuard(active, env);
         const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1
           ${active.assignment_protocol===1 ? ',assignment_call_serial=openai_calls+1' : ''}
           WHERE id=? AND openai_calls<${lane === 'assess' ? '1' : openAiCallLimitSql('ai_jobs')}
           AND status='leased' AND lease_token_sha256=? AND ?=1
           AND ${job.kind==='plan' ? planSourcesAllowedSql : jobKnowledgeAllowedSql}
-          ${openingStillCurrent}
+          ${openingStillCurrent} AND ${profileGuard.sql}
           ${planGuard ? 'AND ' + planGuard.sql : ''}`)
-          .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...(planGuard?.bindings ?? [])).run();
+          .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...profileGuard.bindings, ...(planGuard?.bindings ?? [])).run();
         if (!counted.meta.changes) {
           await assertJobKnowledgeScope(db,active);
           await checkPlan?.();
@@ -219,6 +221,8 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         }
       } });
       const snapshot = JSON.parse(active.context_snapshot!);
+      const guidedProfile = typeof (snapshot as GuidedPlanSnapshot).learnProfileReceipt === 'string';
+      delete snapshot.learnProfileReceipt;
       const ttsSubjectIds = !goalAssignment && job.kind === 'plan' && bucket
         ? snapshot.subjects?.length === 1 && snapshot.subjects[0].subjectId === job.subject_id
           ? tts ? [job.subject_id] : []
@@ -260,13 +264,13 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         attachment: async (_lease: unknown, attachmentId: string) => { const image = photoData.get(attachmentId); if (!image) throw new Error('Ảnh đã hết hạn.'); return image; },
         context: async () => {
           await assertJobKnowledgeScope(db,active);
-          return JSON.parse(active.context_snapshot!);
+          return snapshot;
         },
         checkPlan,
         heartbeat: async () => heartbeat(db, client, id, token),
         result: async (_lease: unknown, body: unknown, dry: boolean) => {
           stage = dry ? 'validate_result' : 'save_result';
-          const response = await applyResult(db, client, id, token, body, dry, new Date(), env.AI_PRICE_TABLE, bucket, ttsSubjectIds, { checkDailyContext: true, speaking: env, goalListen: env });
+          const response = await applyResult(db, client, id, token, body, dry, new Date(), env.AI_PRICE_TABLE, bucket, ttsSubjectIds, { checkDailyContext: true, speaking: env, goalListen: env, profileAuthor: env });
           return { status: response.status, body: response };
         },
         state: async () => {
@@ -280,8 +284,8 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
             new Date(), isFixedGoalListenError(reason) ? reason : undefined);
         },
       }, lease, engine, {
-        getPrompt,
-        ...(tts && bucket ? { prepareAudio: async (context: Parameters<typeof uploadOpenAiPlanAudio>[0],
+        getPrompt, guidedProfile,
+        ...(tts && bucket && !guidedProfile ? { prepareAudio: async (context: Parameters<typeof uploadOpenAiPlanAudio>[0],
           result: Parameters<typeof uploadOpenAiPlanAudio>[1], uploaded: Set<string>) => {
           try {
             return await uploadOpenAiPlanAudio(context, result, apiKey, async (request, hash) => {

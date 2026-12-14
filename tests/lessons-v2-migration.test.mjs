@@ -92,7 +92,7 @@ test('format-3 backups restore into the rebuilt table; format-4 backups round-tr
     learning_workspace: [], learning_slots: [], learning_runs: [], runs: [], legacy_run_items: [], automation_runs: [], run_targets: [], run_items: [], run_events: [], backup_events: [], study_time: [], learner_settings: [],
     subjects: [{ id: 'sub_bbbbbbbbbbbbbbbbbbbb', learner_id: 'vu', title: 'Deutsch', template: 'skill', sensitivity: 'normal', goal: '', level: '', curriculum: '', limits: '{}', weight: 3, status: 'active', ai_enabled: 0, legacy_track: 'Deutsch', progress_summary: '', progress_updated_at: null, revision: 0, created_by: 'migration', created_at: 't', updated_at: 't' }],
     learning_lessons: [{ id: 'old', user_id: 'vu', track: 'Deutsch', payload: '{}', assigned_date: '2026-10-01', completed_at: null, response: 'x', updated: 't', automation_reviewed_at: null }],
-  } }));
+  } }, {legacyTargetWithoutSourceScope:true}));
   const old = { ...restored.prepare("SELECT package_version, kind, subject_id FROM learning_lessons WHERE id='old'").get() };
   assert.deepEqual(old, { package_version: '1', kind: 'legacy', subject_id: 'sub_bbbbbbbbbbbbbbbbbbbb' });
   restored.close();

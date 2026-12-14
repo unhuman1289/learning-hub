@@ -33,6 +33,9 @@ import {tutorSprite} from '../lib/tutor/sprite';
 import { goalBankRenderRoute } from '../lib/qa/goal-bank-render';
 import { goalBankPublishRoute } from '../lib/qa/goal-bank-publish';
 
+import { learnProfilePin } from '../lib/subjects/learn-profile-scope';
+import { reviewWeeklyLearnProfile } from '../lib/subjects/learn-profile';
+
 const berlinHour = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Berlin", hour: "2-digit", hourCycle: "h23" });
 
 /** Each step runs on its own, so one failure (daily cap, CPU, D1) never skips the steps after it. */
@@ -133,6 +136,11 @@ export default {
             .catch(()=>console.error('Owner first Speak not saved.')));
         if (isBerlinCalibrationTime(scheduledAt))
           ctx.waitUntil(enqueueCalibration(db, env, 'weekly:' + berlinDay(scheduledAt), scheduledAt));
+      }
+      if (db && learnProfilePin(env) && env.NOTEBOOK_LEARN_PROFILE_WEEKLY === '1' &&
+          isBerlinKnowledgeWeeklyTime(scheduledAt)) {
+        ctx.waitUntil(reviewWeeklyLearnProfile(db, env, scheduledAt)
+          .catch(() => console.error({ event: 'learn_profile_weekly', status: 'unconfirmed' })));
       }
       // Sunday internal Knowledge maintenance: catalog editions only, no outbound calls.
       const catchUpDeliveredAt = env.ENVIRONMENT === 'production' && controller.cron === assessmentMaintenanceCron

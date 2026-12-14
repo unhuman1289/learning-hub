@@ -6,6 +6,8 @@ import { DEFAULT_LIMITS, exploreSubjectId, usesAdaptivePlan } from '../subjects/
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { enqueue, type QueueBindings } from '../ai-jobs/queue.ts';
 import { goalWriterCohort, goalWriterForBook } from '../ai-jobs/goal-policy.ts';
+import { learnProfileRequestReceipt } from '../ai-jobs/learn-profile-author.ts';
+import type { BriefBindings } from '../subjects/learn-profile-scope.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { containsContactDetails } from '../automation/privacy.ts';
@@ -70,7 +72,7 @@ function requestedScope(input: RequestInput) {
   return input.sourceScope ?? (!needsGoalAccess(input.kind) && detectNotebookOnly(input.text) ? 'notebook' : undefined);
 }
 
-export async function createRequest(db: EvidenceDb, bindings: QueueBindings & FixedGoalListenBindings, learnerId: string, createdBy: string, input: RequestInput, now = new Date()) {
+export async function createRequest(db: EvidenceDb, bindings: QueueBindings & FixedGoalListenBindings & BriefBindings, learnerId: string, createdBy: string, input: RequestInput, now = new Date()) {
   const subject = input.subjectId
     ? await db.prepare("SELECT id,status,legacy_track,source_scope FROM subjects WHERE id=? AND learner_id=? AND status IN ('setup','active')")
       .bind(input.subjectId, learnerId).first<{ id: string; status: string; legacy_track: string | null; source_scope: SourceScope | null }>()
@@ -163,7 +165,7 @@ export async function createRequest(db: EvidenceDb, bindings: QueueBindings & Fi
   return readRequest(db, learnerId, id);
 }
 
-async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings & FixedGoalListenBindings, learnerId: string, createdBy: string, input: RequestInput, metadata: NonNullable<RequestInput['adaptive']>, defaultScope: SourceScope | null | undefined, now: Date) {
+async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings & FixedGoalListenBindings & BriefBindings, learnerId: string, createdBy: string, input: RequestInput, metadata: NonNullable<RequestInput['adaptive']>, defaultScope: SourceScope | null | undefined, now: Date) {
   if(metadata.stepId&&!(await db.prepare("SELECT id FROM roadmap_steps WHERE id=? AND subject_id=? AND learner_id=? AND status IN ('practising','passed','placed')")
    .bind(metadata.stepId,input.subjectId,learnerId).first()))throw bad('Bước học không còn phù hợp.');
   const id = 'req_' + (await sha256Hex(learnerId + ':' + metadata.clientRequestId)).slice(0, 20);
@@ -180,8 +182,14 @@ async function createAdaptiveRequest(db: EvidenceDb, bindings: QueueBindings & F
         (!seedAuthorized && !await verifiedFixedListeningSkill(db, bindings, learnerId, input.subjectId, metadata.focus))))
       throw new ApiError(409, metadata.focus === mandarinFixedListenFocus
         ? 'Sổ này chưa mở bài nghe mẫu tiếng Trung hoặc yêu cầu chỉ dùng tài liệu trong sổ.' : fixedGoalListenError(metadata.focus));
-    await db.prepare("INSERT OR IGNORE INTO learner_requests(id,learner_id,subject_id,kind,text,urgency,created_by,status,created_at,metadata) SELECT ?,?,?,'extra_practice',?,'now',?,'queued',?,? WHERE (SELECT count(*) FROM learner_requests WHERE learner_id=? AND metadata IS NOT NULL AND created_at>?)<20")
-      .bind(id, learnerId, input.subjectId, input.text, createdBy, now.toISOString(), encoded, learnerId, new Date(now.getTime()-600000).toISOString()).run();
+    const receipt = metadata.mode === 'learn' && createdBy === learnerId && input.subjectId && (scope ?? defaultScope) !== 'notebook'
+      ? learnProfileRequestReceipt(bindings, learnerId, input.subjectId) : null;
+    await db.prepare(`INSERT OR IGNORE INTO learner_requests
+      (id,learner_id,subject_id,kind,text,urgency,created_by,status,created_at,metadata${receipt ? ',learn_profile_receipt' : ''})
+      SELECT ?,?,?,'extra_practice',?,'now',?,'queued',?,?${receipt ? `,(${receipt.sql})` : ''}
+      WHERE (SELECT count(*) FROM learner_requests WHERE learner_id=? AND metadata IS NOT NULL AND created_at>?)<20`)
+      .bind(id, learnerId, input.subjectId, input.text, createdBy, now.toISOString(), encoded,
+        ...(receipt?.bindings ?? []), learnerId, new Date(now.getTime()-600000).toISOString()).run();
     row = await existing();
     if (!row) throw new ApiError(429, 'Bạn vừa gửi nhiều yêu cầu. Thử lại sau ít phút.');
   }

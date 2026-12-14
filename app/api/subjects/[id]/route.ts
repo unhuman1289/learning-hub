@@ -25,6 +25,8 @@ import { getSubject, subjectWithRoadmap, toView, updateSubject } from '../../../
 import { profileCandidate, profileSpeakingConfig } from '../../../../lib/speaking/profile-access';
 import { readySpeakingLocale, resolveSpeakingNotebook } from '../../../../lib/speaking/store';
 
+import { visibleLearnProfile } from '../../../../lib/subjects/learn-profile-scope';
+
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'private, no-store' };
 type Context = { params: Promise<{ id: string }> };
@@ -47,6 +49,7 @@ export async function GET(req: Request, context: Context) {
       if (mismatch) return mismatch;
       const row = await getSubject(db, learnerId, id);
       const subject = toView(row);
+      if (await visibleLearnProfile(db, env, user, row)) subject.learnProfile = true;
       const now = new Date();
       const day = berlinDay(now);
       const language = subject.learningPurpose === 'language' ||
@@ -132,7 +135,9 @@ export async function PATCH(req: Request, context: Context) {
       if (JSON.stringify(patch.limits.itemKinds) !== JSON.stringify(previous) && user.role !== 'admin')
         return Response.json({ error: 'Chỉ quản trị viên có thể đổi dạng câu.' }, { status: 403, headers });
     }
-    return Response.json({ subject: await updateSubject(db, learnerId, id, patch) }, { headers: { ...headers, "X-LH-Profile": user.id } });
+    const subject = await updateSubject(db, learnerId, id, patch);
+    if (await visibleLearnProfile(db, env, user, { id, learner_id: learnerId })) subject.learnProfile = true;
+    return Response.json({ subject }, { headers: { ...headers, "X-LH-Profile": user.id } });
   } catch (error) {
     return apiFailure(error, 'Chưa lưu được thay đổi của sổ.', headers);
   }

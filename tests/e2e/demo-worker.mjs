@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { accessSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import '../../scripts/wrangler-env.mjs';
@@ -29,6 +30,10 @@ if (process.env.E2E_NOTEBOOK_VISUAL === '1') {
     INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at)
       SELECT id,1,0,'e2e-fixture','t' FROM subjects WHERE id IN ('sub_92000000000000000001','sub_92000000000000000002');
   `]);
+}
+if (process.env.E2E_LEARN_PROFILE === '1') {
+  runLocalD1(['execute', 'learning-hub', '--file',
+    fileURLToPath(new URL('../fixtures/learn-profile-demo.sql', import.meta.url))]);
 }
 if (process.env.E2E_GOAL_ASSIGNMENT === '1') {
   // Isolated reader fixture for source labels and the notebook's saved citations.

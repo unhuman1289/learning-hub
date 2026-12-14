@@ -12,6 +12,8 @@ import { itemPolicy, type ItemKind } from "../../../lib/subjects/item-kinds";
 import { frameworks } from "../../../lib/roadmap/frameworks";
 import { PaperConfirm } from "../paper-confirm";
 
+import { LearnProfile } from "./learn-profile";
+
 export function NotebookSettings({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const headingId = useId();
@@ -57,8 +59,8 @@ const itemLabels: Record<ItemKind, string> = {
 type Draft = Partial<Pick<ShelfSubject, "goal" | "level" | "curriculum" | "instructions" | "sourceScope">>;
 const draftFields = ["goal", "level", "curriculum", "instructions", "sourceScope"] as const;
 
-export function SubjectForm({ subject, shelf, canManage = false, onSaved, onRefresh }: {
-  subject: ShelfSubject; shelf: ShelfApi; canManage?: boolean; onSaved: (subject: ShelfSubject) => void; onRefresh: () => Promise<void>;
+export function SubjectForm({ subject, shelf, viewer, canManage = false, onSaved, onRefresh }: {
+  subject: ShelfSubject; shelf: ShelfApi; viewer: string; canManage?: boolean; onSaved: (subject: ShelfSubject) => void; onRefresh: () => Promise<void>;
 }) {
   const [draft, setDraft] = useState<Draft>({});
   const [editedFramework, setEditedFramework] = useState<{ key: ShelfSubject["framework"]["key"]; custom: string } | null>(null);
@@ -145,11 +147,12 @@ export function SubjectForm({ subject, shelf, canManage = false, onSaved, onRefr
     }
   }
 
-  return (
-    <form className="mt-4 grid gap-7" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+  const goal = (
       <label className={labelClass}>Mục tiêu
         <textarea value={draft.goal ?? subject.goal} maxLength={2000} rows={3} onChange={(event) => edit({ goal: event.target.value })} className={fieldClass} />
       </label>
+  );
+  const fields = <>
       <label className={labelClass}>Trình độ hiện tại
         <input value={draft.level ?? subject.level} maxLength={200} onChange={(event) => edit({ level: event.target.value })} className={fieldClass} />
       </label>
@@ -197,6 +200,16 @@ export function SubjectForm({ subject, shelf, canManage = false, onSaved, onRefr
         <span role="status" className="text-sm text-muted">{state === "saved" && !changed ? "Đã lưu." : ""}</span>
         <button type="submit" disabled={!changed || kindsInvalid || state === "saving" || reviewRevision !== null} className={paperAction}>{state === "saving" ? "Đang lưu…" : "Lưu"}</button>
       </div>
+  </>;
+  return (
+    <form className="mt-4 grid gap-7" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      {subject.learnProfile ? <section aria-label="Hồ sơ học" className="grid min-w-0 gap-7">
+        <h3 className="font-semibold">Hồ sơ học</h3>
+        {goal}
+        {fields}
+        <LearnProfile key={subject.id + ":" + viewer} id={subject.id} revision={subject.revision} viewer={viewer}
+          dirty={changed || state === "saving" || reviewRevision !== null} onRefresh={onRefresh} />
+      </section> : <>{goal}{fields}</>}
     </form>
   );
 }
