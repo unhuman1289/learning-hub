@@ -2,7 +2,7 @@ import { ApiError } from '../api-error.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinKnowledgeWeek } from '../knowledge/weekly-schedule.mjs';
 import { learnProfileActivationGuard, learnProfileAuthorPin, learnProfileBookSql, learnProfilePin, learnProfileReceiptPrefix, type BriefBindings } from './learn-profile-scope.ts';
-import { originalBriefAssessmentSql as assessmentSql } from './brief-evidence.ts';
+import { independentBriefAssessmentSql as assessmentSql } from './brief-evidence.ts';
 import type { Db } from './service.ts';
 
 const unassigned = `r.learner_id=s.learner_id AND r.subject_id=s.id AND r.status='planned' AND r.opened_at IS NULL
@@ -12,7 +12,7 @@ export const learnProfileNextStep = `SELECT r.id FROM roadmap_steps r WHERE ${un
 
 type BriefAssessment = { scoredAttempts: number; meanPercent: number | null };
 function summary(evidence: string): BriefAssessment {
-  const [scoredAttempts, total] = JSON.parse(evidence) as [number, number];
+  const [, scoredAttempts, total] = JSON.parse(evidence) as [string, number, number];
   return { scoredAttempts, meanPercent: scoredAttempts ? Math.round(total * 100 / scoredAttempts) : null };
 }
 
@@ -44,7 +44,7 @@ export type LearnProfileState = {
   guidance: { practice: string; reviewedAt: string } | null;
 };
 export type LearnProfileResult = LearnProfileState & {
-  status: 'updated' | 'current' | 'disabled' | 'no_scores' | 'no_future_step' | 'weekly_limit';
+  status: 'updated' | 'current' | 'disabled' | 'insufficient_evidence' | 'no_future_step' | 'weekly_limit';
 };
 
 function missing() { return new ApiError(404, 'Không tìm thấy Hồ sơ học.'); }
@@ -160,10 +160,10 @@ export async function reviewLearnProfile(db: EvidenceDb, env: BriefBindings, own
       !(state.guidance && revision === before.revision - 1)) throw stale();
   if (!state.optedIn || (options.week && (!state.weekly || !weekEnabled(env)))) return { ...state, status: 'disabled' };
   if (state.guidance) return { ...state, status: 'current' };
+  if (state.assessment.meanPercent === null) return { ...state, status: 'insufficient_evidence' };
   if (before.scheduled) return { ...state, status: 'weekly_limit' };
   if (!before.stepId || before.stepRevision === null) return { ...state, status: 'no_future_step' };
-  if (state.assessment.meanPercent === null) return { ...state, status: 'no_scores' };
-  // Derive guidance from the original grades without reading answers or feedback.
+  // Derive guidance from independent original grades without reading answers or feedback.
   const practice = state.assessment.meanPercent < 80 ? learnProfilePractice.guided : learnProfilePractice.independent;
   const stamp = (options.now ?? new Date()).toISOString();
   const token = learnProfileReceiptPrefix + crypto.randomUUID();
