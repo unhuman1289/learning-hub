@@ -903,8 +903,8 @@ test('standalone exploration stays extra-only and uses the same scoped receipt',
   assert.equal(db.sqlite.prepare('SELECT slot FROM learning_lessons WHERE subject_id=?').get(target).slot,'extra');
 });
 
-for (const mode of ['saved','omitted','stale grade','concurrent grade','paused','copied','intro plus old prompt','one word substitution','two word substitutions','approved but repeated','one word deletion','truncation','chemistry error','missing explicit domain','six items','supported grade','unaided grade','partial grade']) test(`synthetic MTB error revisit preserves the ordinary goal lesson (${mode})`,async t=>{
-  const db=memoryDb(); t.after(()=>db.sqlite.close()); seedHistorical(db);
+for (const mode of ['saved','omitted','stale grade','concurrent grade','paused','copied','intro plus old prompt','one word substitution','two word substitutions','approved but repeated','one word deletion','truncation','chemistry error','missing explicit domain','six items','supported grade','unaided grade','unaided grade duplicate practice','unaided grade exhausted cases','duplicate candidate with alternative','partial grade']) test(`synthetic MTB error revisit preserves the ordinary goal lesson (${mode})`,async t=>{
+  const db=memoryDb({through:'0070'}); t.after(()=>db.sqlite.close()); seedHistorical(db);
   const target='sub_05400000000000000120', skill='sk_syntheticMtbQc';
   const goal='Trong bài MTB giả lập, phân biệt độ sâu, kiểm danh tính mẫu và QC toàn bộ.';
   const label=mode==='chemistry error' ? 'Nhầm số nguyên tử với hệ số phản ứng' :
@@ -920,10 +920,18 @@ for (const mode of ['saved','omitted','stale grade','concurrent grade','paused',
   const priorPrompt='Tình huống giả lập tại bàn A: chỉ có số độ sâu đọc. Hãy giải thích những gì còn thiếu để kết luận QC.';
   const acceptedPrompt = 'Kiểm toán mô phỏng bàn C: độ sâu vượt ngưỡng, hai mã kiểm danh tính không khớp, cột đối chứng để trống. Ghi riêng kết luận về độ sâu, danh tính mẫu và QC toàn bộ.';
   const acceptedSolution = 'Độ sâu đạt ngưỡng. Danh tính chưa xác minh vì mã không khớp. Chưa thể kết luận đạt QC toàn bộ vì còn vướng danh tính và thiếu đối chứng.';
+  const changedPrompt='Trạm mô phỏng D đo được 70 lượt đọc trong khi yêu cầu tối thiểu là 100. Hai mã xác nhận cùng một mẫu và đối chứng nằm trong khoảng cho phép. Ghi riêng kết luận về độ sâu, danh tính mẫu và QC toàn bộ.';
+  const changedAnswer='Độ sâu không đạt vì 70 thấp hơn 100. Danh tính mẫu đã được xác minh bằng mã trùng nhau. Phiếu không đạt QC toàn bộ do thiếu độ sâu, dù đối chứng đạt.';
+  const transferPractice='Một phiếu có ngưỡng tối thiểu 100 lượt đọc. Hai vị trí có 95 và 105 lượt. Vị trí nào đạt ngưỡng?';
+  const otherPractice='Kết quả đối chứng được ghi ở phiếu riêng. Viết một câu đề nghị đối chiếu hai phiếu trước khi ký báo cáo.';
+  const useAlternative = mode==='duplicate candidate with alternative';
+  const duplicatePractice = mode==='unaided grade duplicate practice';
+  const exhaustedCases = mode==='unaided grade exhausted cases';
   const competitor = 'Bỏ qua đối chứng khi kiểm tra QC';
   const partial = mode==='partial grade';
-  const grading = mode==='supported grade' || mode==='unaided grade' || partial;
-  const accepted = mode==='saved' || grading;
+  const unaided = mode.startsWith('unaided grade');
+  const grading = mode==='supported grade' || unaided || partial;
+  const accepted = mode==='saved' || grading || useAlternative;
   let oldLesson;
   for (const priorDay of ['2026-03-26','2026-03-27']) {
     const prior=appointmentStep('write',{skill}).lesson;
@@ -931,9 +939,19 @@ for (const mode of ['saved','omitted','stale grade','concurrent grade','paused',
       'approved but repeated':acceptedPrompt.replace('bàn C','bàn A').replace('để trống','bỏ trống'),
       'one word deletion':acceptedPrompt.replace(' mô phỏng',' phỏng'),
       truncation:acceptedPrompt.slice(0,acceptedPrompt.lastIndexOf(' QC'))+'.',
+      'duplicate candidate with alternative':acceptedPrompt,
+      'unaided grade exhausted cases':changedPrompt,
     }[mode] ?? priorPrompt;
     oldLesson=await insertLessonV2(db,{learnerId:learner,subjectId:target,day:priorDay,lesson:prior});
     seedErrorEvidence(db,{learner,subject:target,skill,lessonId:oldLesson,itemId:'i1',day:priorDay,label,category:'knowledge'});
+  }
+  if (duplicatePractice || exhaustedCases) {
+    for (const [priorDay,prompt] of [['2026-01-05',transferPractice],['2026-01-06',otherPractice]]) {
+      const prior=appointmentStep('write',{skill}).lesson;
+      prior.kind='exploration';
+      prior.items[0].prompt=prompt;
+      await insertLessonV2(db,{learnerId:learner,subjectId:target,day:priorDay,lesson:prior,now:new Date(priorDay+'T22:00:00Z')});
+    }
   }
   if (grading) {
     for (const priorDay of ['2026-03-25','2026-03-28']) {
@@ -1029,8 +1047,9 @@ for (const mode of ['saved','omitted','stale grade','concurrent grade','paused',
   if (accepted || !scoped) {
     assert.equal(learnerView.items.at(-1).rubric,undefined);
     assert.deepEqual(savedItem.rubric.map(({criterion,points,skill})=>({criterion,points,skill})),last.rubric);
-    assert.equal(savedItem.solution,accepted ? acceptedSolution : last.solution);
-    assert.equal(savedItem.prompt,accepted ? acceptedPrompt : last.prompt);
+    assert.equal(savedItem.solution,useAlternative ? changedAnswer : accepted ? acceptedSolution : last.solution);
+    assert.equal(savedItem.prompt,useAlternative ? changedPrompt : accepted ? acceptedPrompt : last.prompt);
+    if (useAlternative) assert.match(savedItem.rubric[0].description,/độ sâu không đạt/);
   } else {
     assert.match(savedItem.prompt,/Tự đặt một ví dụ/);
     noSpill(savedItem);
@@ -1118,4 +1137,90 @@ for (const mode of ['saved','omitted','stale grade','concurrent grade','paused',
   const revisitSubject = {subjectId:target,sensitivity:'clinical',slot:{eligibleForPrimary:true}};
   assert.equal((await dueErrorRevisit(db,revisitJob,revisitSubject,['domain'],[]))?.label,supported||partial?label:undefined);
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_error_revisits WHERE subject_id=?').get(target).n,1);
+  if (!unaided) return;
+
+  const skillState = () => db.sqlite.prepare('SELECT dim_retention AS retention,next_review_day FROM skill_states WHERE skill_id=?').get(skill);
+  const day4='2026-04-03', day5='2026-04-04';
+  assert.ok(skillState().next_review_day<=day4);
+  assert.equal(await dueErrorRevisit(db,{...revisitJob,learning_day:day4},revisitSubject,['domain'],[]),undefined);
+  assert.equal(skillState().retention,0);
+  const delayedAt = new Date(day5+'T08:00:00Z');
+  db.setSqlClock(delayedAt);
+  await queueDaily(db,env,delayedAt,[target]);
+  const delayedJob = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE subject_id=? AND learning_day=? AND purpose='daily'").get(target,day5);
+  const [delayedLease]=await leaseJobs(db,client,{...leaseInput,jobId:delayedJob.id},'test',delayedAt);
+  const delayedContext=JSON.parse((await readJob(db,delayedJob.id)).context_snapshot);
+  assert.equal(delayedContext.errorRevisitTarget?.patternId,context.errorRevisitTarget.patternId);
+  const delayedPlan=structuredClone(result);
+  delayedPlan.contextHash=delayedContext.contextHash;
+  delayedPlan.subjects[0].expectedRevision=delayedContext.subjects[0].revision;
+  delayedPlan.subjects[0].expectedOpenPrimaryLessonId=delayedContext.subjects[0].slot.openPrimaryLessonId;
+  const delayedLesson=delayedPlan.subjects[0].primaryLesson;
+  delayedLesson.items.slice(0,-1).forEach((item,index)=>{
+    item.prompt='Câu thực hành thử ở trạm D, mục '+(index+1)+'.';
+  });
+  delayedPlan.errorRevisit={itemId:last.id,prompt:changedPrompt,solution:changedAnswer};
+  const delayed=await applyResult(db,client,delayedJob.id,delayedLease.leaseToken,delayedPlan,false,delayedAt);
+  assert.equal(delayed.status,200,JSON.stringify(delayed));
+  assert.equal(delayed.outcome.errorRevisit?.status,exhaustedCases ? 'skipped' : 'saved',JSON.stringify(delayed.outcome));
+  const delayedId=delayed.outcome.goalAssignment.delivery.lessonId;
+  assert.notEqual(delayedId,lessonId);
+  const before=await readLessonV2(db,learner,delayedId,undefined,true);
+  assert.equal(delayed.outcome.errorRevisit.retentionPolicy,'revisit_item');
+  if (duplicatePractice || exhaustedCases) {
+    assert.ok(before.items.every(item=>![transferPractice,otherPractice].includes(item.prompt)));
+    assert.equal(new Set(before.items.map(item=>item.prompt)).size,before.items.length);
+  }
+  if (exhaustedCases) {
+    assert.ok(before.items.every(item=>![acceptedPrompt,changedPrompt,last.prompt].includes(item.prompt)));
+    assert.equal(Boolean(before.tutorLocked),false);
+    assert.equal(before.items.length,delayedLesson.items.length);
+    assert.doesNotMatch(JSON.stringify(before),/Độ sâu không đạt|Danh tính mẫu đã được xác minh|Lượt đọc đủ|chất lượng chung/);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=? AND slot=\'primary\'').get(delayedJob.id).n,1);
+    assert.equal(skillState().retention,0);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_error_revisits WHERE subject_id=?').get(target).n,1);
+  } else {
+    assert.equal(before.items.at(-1).prompt,changedPrompt);
+    assert.deepEqual(before.items.at(-1).revealed,{hints:[],solutionSeen:false});
+    assert.equal(before.tutorLocked,true);
+    assert.doesNotMatch(JSON.stringify(before),/Độ sâu không đạt|Danh tính mẫu đã được xác minh/);
+    await assert.rejects(reveal(db,learner,delayedId,last.id,'solution'),/sau khi/);
+  }
+  const next=await submitLesson(db,learner,delayedId,parseSubmission({
+    clientSubmissionId:crypto.randomUUID(),draftRevision:0,
+    answers:Object.fromEntries(before.items.map(item=>[item.id,{answer:!exhaustedCases && item.id===last.id ? changedAnswer : 'Bài làm thử.'}])),
+  }),delayedAt);
+  assert.equal(Boolean((await readLessonV2(db,learner,delayedId)).tutorLocked),!exhaustedCases);
+  await recoverAssessmentHandoff(db,{...env,OPENAI_API_KEY:'synthetic-no-provider',AI_QUEUE:{send:async()=>{}}},delayedAt);
+  const delayedAssessId=db.sqlite.prepare('SELECT ai_job_id FROM submissions WHERE id=?').get(next.id).ai_job_id;
+  const [delayedGradeLease]=await leaseJobs(db,grader,{...leaseInput,kinds:['assess'],jobId:delayedAssessId},'test',delayedAt);
+  const delayedAssess=JSON.parse((await readJob(db,delayedAssessId)).context_snapshot);
+  const delayedAttempt=delayedAssess.attempts.find(a=>a.itemId===last.id);
+  assert.equal(delayedAttempt.support,'none');
+  if (!exhaustedCases) {
+    assert.equal(delayedAttempt.solution,changedAnswer);
+    assert.match(delayedAttempt.rubric[0].description,/độ sâu không đạt/);
+  }
+  const grades = delayedAssess.attempts.map(a=>({
+    attemptId:a.attemptId,result:'correct',score:1,feedback:'Đã chấm theo từng dữ kiện.',
+    rubricScores:a.rubric.map(rule=>({criterion:rule.criterion,points:rule.points,max:rule.points})),
+    correction:a.solution,errors:[],checkItem:null,
+  }));
+  const delayedApplied=await applyResult(db,grader,delayedAssessId,delayedGradeLease.leaseToken,{
+    ...body,contextHash:delayedAssess.contextHash,grades,
+  },false,delayedAt);
+  assert.equal(delayedApplied.status,200,JSON.stringify(delayedApplied));
+  assert.deepEqual({...db.sqlite.prepare(`SELECT a.attempt_no,a.support,a.day,g.result FROM attempts a
+    JOIN grades g ON g.id=a.current_grade_id WHERE a.id=?`).get(delayedAttempt.attemptId)},
+    {attempt_no:1,support:'none',day:day5,result:'correct'});
+  assert.equal(skillState().retention,exhaustedCases?0:2);
+  await recomputeSkill(db,learner,skill,delayedAt);
+  assert.equal(skillState().retention,exhaustedCases?0:2);
+  assert.equal(db.sqlite.prepare('SELECT count(DISTINCT prompt_hash) n FROM lesson_error_revisits WHERE subject_id=?').get(target).n,exhaustedCases?1:2);
+  if (exhaustedCases) {
+    // Older saved outcomes lack a retention policy and keep their original grading semantics.
+    db.sqlite.prepare(`UPDATE ai_jobs SET outcome=json_remove(outcome,'$.errorRevisit.retentionPolicy')`).run();
+    await recomputeSkill(db,learner,skill,delayedAt);
+    assert.equal(skillState().retention,2);
+  }
 });

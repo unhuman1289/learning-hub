@@ -11,7 +11,7 @@ import {
   type Evidence,
   type Mastery,
 } from './rules.ts';
-import { skillEvidence } from './recompute.ts';
+import { retentionEligibleSql, retentionOutcomeJoin, skillEvidence } from './recompute.ts';
 import { errorPatternId, sha256Hex } from '../hash.ts';
 import type { Job } from '../ai-jobs/context/common.ts';
 import { berlinDay } from '../daily-policy.ts';
@@ -41,9 +41,10 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
       const a = context.attempts.find((a) => a.attemptId === g.attemptId);
       if (!a?.skills.includes(id)) continue;
       const row = await db
-        .prepare('SELECT created_at,submission_id,context,status,answer,stimulus FROM attempts WHERE id=? AND learner_id=?')
+        .prepare(`SELECT a.created_at,a.submission_id,a.context,a.answer,a.stimulus,${retentionEligibleSql}
+          FROM attempts a ${retentionOutcomeJoin} WHERE a.id=? AND a.learner_id=?`)
         .bind(a.attemptId, job.learner_id)
-        .first<{ created_at: string; submission_id: string; context: Evidence['context']; status: string; answer: string; stimulus: Evidence['stimulus'] }>();
+        .first<{ created_at: string; submission_id: string; context: Evidence['context']; answer: string; stimulus: Evidence['stimulus']; retention_eligible: number|null }>();
       if (!row) continue;
       byId.set(a.attemptId, {
         id: a.attemptId,
@@ -57,6 +58,7 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
         status: 'graded',
         context: row.context,
         stage: a.stage,
+        ...(row.retention_eligible ? {} : {retentionEligible:false}),
         errors: g.errors
           .filter((e) => e.skillId === id && row.answer.includes(e.evidence))
           .map((e) => ({ label: e.label, category: e.category })),

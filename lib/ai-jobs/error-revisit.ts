@@ -6,7 +6,7 @@ import { sha256Hex } from '../hash.ts';
 import { addDays, normalizeErrorLabel } from '../learner-model/rules.ts';
 import { promptHash } from '../lesson-v2/store.ts';
 import { safeText, type Job } from './context/common.ts';
-import { canonicalRevisitLesson, compatibleRevisitCase, reviewedRevisitCase, reviewedRevisitScope, type RevisitScope } from './error-revisit-cases.ts';
+import { canonicalRevisitLesson, compatibleRevisitCase, reviewedRevisitCase, reviewedRevisitScope, revisitPracticeOptions, type RevisitScope } from './error-revisit-cases.ts';
 
 type Target = NonNullable<PlanContext['errorRevisitTarget']>;
 type Modality = Target['modality'];
@@ -35,12 +35,12 @@ const patternsSql = `
             AND a.learner_id=r.learner_id AND a.subject_id=r.subject_id AND a.attempt_no=1
             AND a.status IN ('pending','disputed')
           ) OR (
-            l.completed_at IS NOT NULL AND (st.next_review_day IS NULL OR st.next_review_day>?)
-            AND EXISTS (
+            l.completed_at IS NOT NULL AND EXISTS (
               SELECT 1 FROM attempts a JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id
               WHERE a.lesson_id=r.lesson_id AND a.item_id=r.item_id AND a.learner_id=r.learner_id
                 AND a.subject_id=r.subject_id AND a.status='graded' AND a.attempt_no=1 AND a.support='none'
                 AND g.result='correct' AND g.superseded_by IS NULL AND a.created_at>=p.last_seen_at
+                AND ((?=1 AND a.day>?) OR st.next_review_day IS NULL OR st.next_review_day>?)
             )
           )
         ))
@@ -94,7 +94,10 @@ export function supportsRevisitProtocol(job: Job, modality: Modality) {
 }
 
 function patternParams(job: Job) {
-  return [job.learner_id, job.subject_id, job.learning_day, job.learning_day, addDays(job.learning_day, -3), job.learning_day];
+  // A correct first attempt on a revisit can seed a later check on a different case.
+  // Keep the normal review schedule and allow at least five distinct Berlin days between those attempts.
+  return [job.learner_id, job.subject_id, job.learning_day, job.learning_day,
+    addDays(job.learning_day, -3), Number(supportsRevisitProtocol(job, 'domain')), addDays(job.learning_day, -5), job.learning_day];
 }
 
 function evidenceParams(job: Job, pattern: Pattern, modality: Modality) {
@@ -187,10 +190,33 @@ function canonicalInput(result: PlanResult, context: PlanContext, target: Target
   return {family,lesson,matches};
 }
 
-export function ordinaryRevisitDraft(result: PlanResult, context: PlanContext, target: Target) {
+export async function ordinaryRevisitDraft(db: EvidenceDb, job: Job, result: PlanResult, context: PlanContext, target: Target) {
   const input = canonicalInput(result,context,target);
   if (!input) return;
-  return replaceLesson(result,context,target,canonicalRevisitLesson(input.family,input.lesson));
+  // Match the writer's 90-day duplicate window even when the planner's recent
+  // lesson context has already dropped an older practice question.
+  const {standard,transfer,reserve} = revisitPracticeOptions(input.family,input.lesson.items.length);
+  if (!transfer) return {draft:replaceLesson(result,context,target,canonicalRevisitLesson(input.family,input.lesson,standard)),practice:standard};
+  const prompts = new Set([...standard,...transfer,...reserve].map(([prompt])=>prompt));
+  const options = new Map(await Promise.all([...prompts].map(async prompt=>[prompt,await promptHash(prompt)] as const)));
+  const hashOf = ([prompt]: (typeof standard)[number]) => options.get(prompt)!;
+  const {results = []} = await db.prepare(`SELECT DISTINCT prompt_hash FROM lesson_items
+    WHERE learner_id=? AND subject_id=? AND created_at>=? AND prompt_hash IN (SELECT value FROM json_each(?))`)
+    .bind(job.learner_id,target.subjectId,addDays(job.learning_day,-89),
+      JSON.stringify([...options.values()])).all<{prompt_hash:string}>();
+  const used = new Set(results.map(row=>row.prompt_hash));
+  const preferred = standard.some(item=>used.has(hashOf(item))) ? transfer : standard;
+  const practice = preferred.map(item=>{
+    const hash=hashOf(item);
+    if (used.has(hash)) return undefined;
+    used.add(hash);
+    return item;
+  });
+  const spare = reserve.filter(item=>!used.has(hashOf(item)));
+  const selected = practice.map(item=>item ?? spare.shift());
+  if (!selected.every(item=>item!==undefined)) return;
+  const draft = replaceLesson(result,context,target,canonicalRevisitLesson(input.family,input.lesson,selected));
+  return {draft,practice:selected};
 }
 
 function repeatsPrompt(a: string, b: string) {
@@ -214,11 +240,12 @@ function repeatsPrompt(a: string, b: string) {
   return distances.some(distance => distance <= 2);
 }
 
-export async function errorRevisitVariantFor(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult) {
+export async function errorRevisitVariantFor(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult,
+  practice: NonNullable<Awaited<ReturnType<typeof ordinaryRevisitDraft>>>['practice']) {
   const target = context.errorRevisitTarget;
   const variant = errorRevisitVariant.safeParse(result.errorRevisit);
   if (!target || !variant.success || !context.subjects.some(s=>s.subjectId===target.subjectId && s.slot.eligibleForPrimary)) return;
-  const {itemId,prompt} = variant.data;
+  const {itemId} = variant.data;
   const input = canonicalInput(result,context,target);
   if (!input) return;
   const {family,lesson,matches} = input;
@@ -238,18 +265,39 @@ export async function errorRevisitVariantFor(db: EvidenceDb, job: Job, context: 
   if (!lesson.stages.slice(0,lesson.stages.indexOf(last)).some(stage=>stage.stage==='sheet')) return;
   const current = await readRevisitProof(db,job,target);
   if (!current) return;
-  const promptDigest = await promptHash(prompt);
+  const proposed = {candidate:variant.data,digest:await promptHash(variant.data.prompt)};
+  const domain = target.modality === 'domain';
   const {results: history = []} = await db.prepare(`SELECT json_extract(i.payload,'$.prompt') AS prompt,
-      (i.prompt_hash=? OR (i.lesson_id,i.item_id) IN (
+      (coalesce(i.prompt_hash=?,0) OR (i.lesson_id,i.item_id) IN (
         SELECT a.lesson_id,a.item_id FROM attempts a WHERE a.id IN (SELECT value FROM json_each(?)))) AS required
     FROM lesson_items i WHERE i.learner_id=? AND i.subject_id=? AND (required OR i.created_at>=?)
     ORDER BY required DESC,i.created_at DESC LIMIT 180`)
-    .bind(promptDigest,JSON.stringify(current.rows.map(row=>row.id)),job.learner_id,target.subjectId,
-      addDays(job.learning_day,-89)).all<{prompt:string}>();
-  if ([...lesson.items.map(i=>i.prompt),...history.map(i=>i.prompt)].some(old=>old && repeatsPrompt(prompt,old))) return;
-  const replacement = canonicalRevisitLesson(family,lesson,{itemId,variant:variant.data,rubric});
-  const draft = replaceLesson(result,context,target,replacement);
-  return {draft,target,itemId,promptDigest,current};
+    .bind(domain ? null : proposed.digest,JSON.stringify(current.rows.map(row=>row.id)),job.learner_id,
+      target.subjectId,addDays(job.learning_day,-89)).all<{prompt:string}>();
+  const oldPrompts = [...lesson.items.map(i=>i.prompt),...history.map(i=>i.prompt)];
+  let options: {candidate: (typeof family.cases)[number] | typeof variant.data; digest: string}[] = [proposed];
+  const seen = new Set<string>();
+  if (domain) {
+    const alternatives = await Promise.all(family.cases.map(async candidate=>({
+      candidate, digest:await promptHash(candidate.prompt),
+    })));
+    const {results: duplicates = []} = await db.prepare(`SELECT DISTINCT prompt_hash FROM lesson_items
+      WHERE learner_id=? AND subject_id=? AND prompt_hash IN (SELECT value FROM json_each(?))`)
+      .bind(job.learner_id,target.subjectId,JSON.stringify([proposed,...alternatives].map(entry=>entry.digest)))
+      .all<{prompt_hash:string}>();
+    for (const row of duplicates) seen.add(row.prompt_hash);
+    // Only retry a compatible proposal that exactly matches a previously used
+    // prompt. Keep rejecting unreviewed and near-copy proposals as before.
+    if (seen.has(proposed.digest)) options = alternatives;
+    oldPrompts.push(...practice.slice(0,-1).map(([prompt])=>prompt));
+  }
+  for (const {candidate,digest} of options) {
+    if (seen.has(digest) || oldPrompts.some(old=>old && repeatsPrompt(candidate.prompt,old))) continue;
+    const candidateRubric = candidate===variant.data ? rubric : compatibleRevisitCase(target,lesson,item,candidate,matches);
+    if (!candidateRubric) continue;
+    const replacement = canonicalRevisitLesson(family,lesson,practice,{itemId,variant:candidate,rubric:candidateRubric});
+    return {draft:replaceLesson(result,context,target,replacement),target,itemId,promptDigest:digest,current};
+  }
 }
 
 function replaceLesson(original: PlanResult, context: PlanContext, target: Target, lesson: LessonPackageV3) {

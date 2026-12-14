@@ -101,10 +101,10 @@ export async function applyResult(
   let revisitWrites: ReturnType<typeof errorRevisitWrites> | undefined;
   let revisitReason = 'omitted';
   if (planContext?.errorRevisitTarget && parsed.success && 'subjects' in parsed.data && prepared && !prepared.errors.length) {
-    const ordinary = ordinaryRevisitDraft(parsed.data,planContext,planContext.errorRevisitTarget);
+    const ordinary = await ordinaryRevisitDraft(db,job,parsed.data,planContext,planContext.errorRevisitTarget);
     // The entire draft was authored with the reviewed prompts and answers in
     // scope. A draft we cannot render safely may not become ordinary content.
-    if (ordinary) prepared = await prepareAssignment(ordinary);
+    if (ordinary) prepared = await prepareAssignment(ordinary.draft);
     if (!ordinary || prepared.errors.length) {
       prepared.errors.push({path:'/errorRevisit',code:'revisit_fallback',
         message:'Lượt hỏi lại cần bài kỹ năng văn bản phù hợp với mẫu đã kiểm tra.'});
@@ -113,7 +113,7 @@ export async function applyResult(
       if (options.skipErrorRevisit) revisitReason = 'changed_during_write';
       else if (options.speaking?.LANGUAGE_RECALL_PAUSED === 'true') revisitReason = 'paused';
       else if (parsed.data.errorRevisit) {
-        const revisit = await errorRevisitVariantFor(db,job,planContext,parsed.data);
+        const revisit = await errorRevisitVariantFor(db,job,planContext,parsed.data,ordinary.practice);
         if (revisit) {
           const variant = await prepareAssignment(revisit.draft);
           if (!variant.errors.length) {
@@ -356,6 +356,9 @@ export async function applyResult(
       (SELECT json_object('status','saved','patternId',pattern_id,'lessonId',lesson_id,'itemId',item_id)
        FROM lesson_error_revisits WHERE job_id=ai_jobs.id AND learner_id=ai_jobs.learner_id AND subject_id=ai_jobs.subject_id),
       json_object('status','skipped','reason',?))))`;
+    if (planContext.errorRevisitTarget.reviewedCase === 'domain') {
+      outcomeSql = `json_set(${outcomeSql},'$.errorRevisit.retentionPolicy','revisit_item')`;
+    }
     outcomeParams.push(revisitWrites ? 'not_delivered' : revisitReason);
   }
   const finalStatus = languageOutcome ? (hasLanguageAssignments ? "'succeeded'" : "'cancelled'") : isDaily ? `CASE WHEN ${goalAssignment ? `EXISTS(${goalDelivery})` : savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END`

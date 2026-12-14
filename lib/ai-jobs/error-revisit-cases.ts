@@ -3,6 +3,8 @@ import type { PlanContext } from '../contracts/ai-common.ts';
 import { normalizeErrorLabel } from '../learner-model/rules.ts';
 import type { LessonPackageV3 } from '../contracts/lesson-package-v3.ts';
 
+type Practice = readonly [prompt: string, solution: string];
+
 // Each family keeps the full grading requirements fixed across its cases.
 // The concrete facts and model answer travel together.
 const families = {
@@ -16,7 +18,7 @@ const families = {
       ['Bedanke dich für die schnelle Rückmeldung zu deiner Anfrage.', 'Vielen Dank für Ihre schnelle Rückmeldung.'],
       ['Bestätige deiner Kursleiterin kurz, dass du zum vereinbarten Gespräch kommen kannst.', 'Vielen Dank für die Einladung. Ich komme gern zum vereinbarten Gespräch.'],
       ['Bitte um einen Gesprächstermin und nenne zwei selbst gewählte Zeiten.', 'Hätten Sie am Montagvormittag oder am Mittwochnachmittag Zeit für ein Gespräch?'],
-    ],
+    ] satisfies Practice[],
     extraPractice: [
       ['Frage schriftlich nach der Adresse für ein vereinbartes Gespräch.', 'Könnten Sie mir bitte die Adresse für unser Gespräch schicken?'],
       ['Frage, wie lange ein vereinbartes Gespräch ungefähr dauert.', 'Wie viel Zeit soll ich für unser Gespräch einplanen?'],
@@ -24,7 +26,7 @@ const families = {
       ['Frage vor einem Beratungsgespräch, welche Unterlagen du mitbringen sollst.', 'Welche Unterlagen soll ich bitte zum Beratungsgespräch mitbringen?'],
       ['Frage, ob du zum vereinbarten Gespräch etwas vorbereiten sollst.', 'Soll ich für unser Gespräch etwas vorbereiten?'],
       ['Verabschiede dich höflich am Ende einer Nachricht zu einem vereinbarten Gespräch.', 'Ich freue mich auf unser Gespräch. Mit freundlichen Grüßen'],
-    ],
+    ] satisfies Practice[],
     label: 'Hủy hẹn mà không đề xuất giờ thay thế',
     category: 'application',
     criteria: [
@@ -59,8 +61,15 @@ const families = {
       ['Vị trí A có 80 lượt đọc và vị trí B có 90 lượt đọc. So sánh hai số liệu.', 'Vị trí B có nhiều hơn vị trí A 10 lượt đọc.'],
       ['Đặt một câu hỏi để làm rõ cách lưu kết quả kiểm tra trên phiếu giả lập.', 'Phiếu lưu kết quả đối chứng ở mục nào?'],
       ['Tự đặt một ví dụ về một dữ kiện QC và viết nhận xét có căn cứ từ dữ kiện đó.', 'Ví dụ: mẫu đối chứng nằm trong khoảng dự kiến. Phiếu ghi nhận đối chứng phù hợp với khoảng này.'],
-    ],
+    ] satisfies Practice[],
     extraPractice: null,
+    transferPractice: [
+      ['Một phiếu có ngưỡng tối thiểu 100 lượt đọc. Hai vị trí có 95 và 105 lượt. Vị trí nào đạt ngưỡng?', 'Vị trí có 105 lượt đọc đạt ngưỡng.'],
+      ['Kết quả đối chứng được ghi ở phiếu riêng. Viết một câu đề nghị đối chiếu hai phiếu trước khi ký báo cáo.', 'Đề nghị đối chiếu với phiếu đối chứng trước khi ký báo cáo.'],
+      ['Hai phiếu dùng hai mã khác nhau cho cùng vị trí trên khay. Cần xác nhận thông tin gì trước khi ghép dữ liệu?', 'Cần xác nhận hai mã thực sự chỉ cùng một mẫu.'],
+      ['Một kết quả kiểm tra được ghi là chưa có. Viết cách báo cáo chính xác về kết quả đó.', 'Kết quả kiểm tra chưa có và đang chờ cập nhật.'],
+      ['Nêu một ví dụ về việc ghi rõ ngưỡng tối thiểu khi báo cáo số lượt đọc trên phiếu giả lập.', 'Ví dụ: vị trí B có 90 lượt đọc, thấp hơn ngưỡng 100 lượt.'],
+    ] satisfies Practice[],
     label: 'Suy từ độ sâu sang đã xác minh danh tính và đạt toàn bộ QC',
     category: 'knowledge',
     criteria: [
@@ -82,11 +91,20 @@ const families = {
         prompt: 'Kiểm toán mô phỏng bàn C: độ sâu vượt ngưỡng, hai mã kiểm danh tính không khớp, cột đối chứng để trống. Ghi riêng kết luận về độ sâu, danh tính mẫu và QC toàn bộ.',
         solution: 'Độ sâu đạt ngưỡng. Danh tính chưa xác minh vì mã không khớp. Chưa thể kết luận đạt QC toàn bộ vì còn vướng danh tính và thiếu đối chứng.',
       },
+      {
+        prompt: 'Trạm mô phỏng D đo được 70 lượt đọc trong khi yêu cầu tối thiểu là 100. Hai mã xác nhận cùng một mẫu và đối chứng nằm trong khoảng cho phép. Ghi riêng kết luận về độ sâu, danh tính mẫu và QC toàn bộ.',
+        solution: 'Độ sâu không đạt vì 70 thấp hơn 100. Danh tính mẫu đã được xác minh bằng mã trùng nhau. Phiếu không đạt QC toàn bộ do thiếu độ sâu, dù đối chứng đạt.',
+        grading: [
+          'Xác định độ sâu không đạt và đối chiếu 70 lượt đọc với ngưỡng 100.',
+          'Xác định danh tính mẫu đã được xác minh bằng hai mã trùng nhau.',
+          'Kết luận QC toàn bộ không đạt do độ sâu, dù đối chứng đạt.',
+        ],
+      },
     ],
   },
 };
 
-type Case = { prompt: string; solution: string };
+type Case = { prompt: string; solution: string; grading?: readonly string[] };
 function sameCase(a: Case, b: Case) {
   return a.prompt === b.prompt && a.solution === b.solution;
 }
@@ -139,20 +157,41 @@ export function compatibleRevisitCase(target: Target, lesson: LessonPackageV3, i
   if (item.instructions || item.explanation || !rubric || rubric.length !== family.criteria.length ||
       !family.criteria.every(({criterion}) => rubric.some(row => row.criterion === criterion &&
         !row.description && (!row.skill || matchesSkill(row.skill))))) return;
-  const baseline = family.cases.find(entry => sameCase(entry, item));
-  if (!baseline || !family.cases.some(entry => entry !== baseline && sameCase(entry, variant))) return;
-  return rubric.map(row => ({...row, description:family.criteria.find(rule => rule.criterion === row.criterion)!.description}));
+  const cases: readonly Case[] = family.cases;
+  const baseline = cases.find(entry => sameCase(entry, item));
+  const changed = cases.find(entry => entry !== baseline && sameCase(entry, variant));
+  if (!baseline || !changed) return;
+  return rubric.map(row => {
+    const index = family.criteria.findIndex(rule => rule.criterion === row.criterion);
+    return {...row, description:changed.grading?.[index] ?? family.criteria[index].description};
+  });
+}
+
+export function revisitPracticeOptions(family: NonNullable<ReturnType<typeof reviewedRevisitCase>>, count: number) {
+  const practice = family.practice;
+  const transfer = 'transferPractice' in family ? family.transferPractice : [];
+  const extras = family.extraPractice;
+  const fit = (bank: Practice[]) => [
+    ...bank.slice(0, Math.min(count - 1, bank.length - 1)),
+    ...Array.from({length:Math.max(0,count-bank.length)}, (_, index)=>extras?.[index] ?? ordinaryPractice(index)),
+    bank[bank.length - 1],
+  ];
+  return {
+    standard: fit(practice),
+    transfer: transfer.length ? fit(transfer) : undefined,
+    reserve: transfer.length ? [...practice,...transfer,...Array.from({length:count+25}, (_, index)=>ordinaryPractice(index))] : [],
+  };
 }
 
 export function canonicalRevisitLesson(family: NonNullable<ReturnType<typeof reviewedRevisitCase>>,
-  lesson: LessonPackageV3, revisit?: {itemId: string; variant: Case; rubric: typeof rubricCriterion._output[]}): LessonPackageV3 {
+  lesson: LessonPackageV3, practice: readonly Practice[],
+  revisit?: {itemId: string; variant: Case; rubric: typeof rubricCriterion._output[]}): LessonPackageV3 {
   // Only structural fields needed for assignment and evidence may come from
   // the plan. Every field that can carry prose comes from the fixed family.
   const ordinaryRubric = [
     {criterion:'Đáp ứng yêu cầu', points:1, description:'Trả lời đúng nhiệm vụ được giao.'},
     {criterion:'Diễn đạt rõ', points:1, description:'Ghi câu trả lời rõ ràng, có đủ chi tiết cần thiết.'},
   ];
-  const lastPractice = family.practice.length - 1;
   return {
     contract:'lesson-package/3', kind:lesson.kind, template:'skill', gradingMode:lesson.gradingMode,
     title:family.title, objective:family.objective,
@@ -163,9 +202,7 @@ export function canonicalRevisitLesson(family: NonNullable<ReturnType<typeof rev
     stages:lesson.stages.map(({stage,itemIds})=>({stage,itemIds})),
     items:lesson.items.map((item,index)=>{
       const isRevisit = item.id === revisit?.itemId;
-      const [prompt,solution] = index === lesson.items.length - 1
-        ? family.practice[lastPractice]
-        : ordinaryPractice(family,index,lastPractice);
+      const [prompt,solution] = practice[index];
       return {
         id:item.id, skills:item.skills, difficulty:item.difficulty, estMinutes:item.estMinutes,
         activity:item.activity, input:item.input === 'short' ? 'short' : 'long', attachment:'none',
@@ -178,10 +215,7 @@ export function canonicalRevisitLesson(family: NonNullable<ReturnType<typeof rev
   };
 }
 
-function ordinaryPractice(family: NonNullable<ReturnType<typeof reviewedRevisitCase>>, index: number, lastPractice: number) {
-  if (index < lastPractice) return family.practice[index];
-  const extra = index - lastPractice;
-  if (family.extraPractice) return family.extraPractice[extra];
+function ordinaryPractice(extra: number): Practice {
   // The text exercise compares two observations without drawing a QC conclusion.
   const first = 60 + extra;
   const difference = 4 + extra;
@@ -200,10 +234,10 @@ export function revisitCaseInstructions(target: Target) {
   const family = reviewedRevisitCase(target);
   if (!family) return '';
   const {cases, criteria, sheet} = family;
-  return ' Chỉ gửi errorRevisit nếu tình huống của bài phù hợp với cặp câu đã kiểm tra dưới đây. '
-    + 'Dùng nguyên văn prompt và solution của một câu trong lesson và của câu còn lại trong errorRevisit. '
+  return ' Chỉ gửi errorRevisit nếu tình huống của bài phù hợp với các câu đã kiểm tra dưới đây. '
+    + 'Dùng nguyên văn prompt và solution của một câu trong lesson, và một câu khác chưa giao trong errorRevisit. '
     + 'Dùng nguyên văn sheet và đủ tên criterion. Giữ knowledge và sections rỗng, output và diagram là null. Không thêm description hoặc đáp án vào phần người học thấy. '
     + 'Giữ nguyên số câu, thời lượng, phạm vi nguồn và các yêu cầu của bài chính. '
-    + 'Nếu cặp câu không phù hợp, soạn bài thường và bỏ errorRevisit. Cặp câu: '
-    + JSON.stringify({cases, criteria:criteria.map(rule=>rule.criterion), sheet});
+    + 'Nếu không có hai câu phù hợp, soạn bài thường và bỏ errorRevisit. Các câu: '
+    + JSON.stringify({cases:cases.map(({prompt,solution})=>({prompt,solution})), criteria:criteria.map(rule=>rule.criterion), sheet});
 }

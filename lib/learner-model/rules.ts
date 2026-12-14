@@ -15,6 +15,7 @@ export type Evidence = {
   stimulus?: 'audio' | 'text';
   status: 'graded' | 'pending' | 'disputed' | 'void';
   itemVoid?: boolean;
+  retentionEligible?: false;
   context: 'lesson' | 'review' | 'check';
   stage: string;
   errors?: { label: string; category: ErrorCategory }[];
@@ -97,6 +98,9 @@ function dimensions(rows: Evidence[], day: string): Dimensions {
   const delayed: Evidence[] = [];
   // A previous answer from the same sitting/day cannot manufacture a delayed check.
   for (const e of rows) {
+    // Ordinary practice from a targeted revisit plan still counts toward its
+    // skill dimensions. Only the recorded revisit item measures retention.
+    if (e.retentionEligible === false) continue;
     if (previousStrongDay && gap(dayOf(e), previousStrongDay) >= 5) delayed.push(e);
     if (evidenceStrength(e)! >= 2) previousStrongDay = dayOf(e);
   }
@@ -316,6 +320,7 @@ export function evidenceFingerprint(input: readonly Evidence[]): string {
         context: e.context,
         stage: e.stage,
         itemVoid: !!e.itemVoid,
+        retentionEligible: e.retentionEligible,
         errors: e.errors ?? [],
       })),
   );
