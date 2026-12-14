@@ -148,7 +148,7 @@
 .speaking-reading button { min-width: 44px; min-height: 44px; border-radius: 7px; }
 .speaking-dismiss { display: grid; place-items: center; }
 .speaking-hint-body, .speaking-captions ol { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-color: #977e68 transparent; overflow-wrap: anywhere; }
-.speaking-hint-body { padding: 0 .75rem .35rem; }
+.speaking-hint-body { overscroll-behavior: auto; padding: 0 .75rem .35rem; }
 .speaking-goal { margin-bottom: .45rem; color: #e4d4c6; font-size: .8rem; }
 .speaking-goal strong { margin-right: .25rem; }
 .speaking-starters { font-size: .82rem; display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .55rem; }
@@ -162,6 +162,8 @@
 .speaking-reading:has(.speaking-hints) { height: 13.5rem; }
 .speaking-reading:has(.speaking-captions):has(.speaking-hints) { height: 18.5rem; }
 .speaking-reading:has(.speaking-captions):has(.speaking-hints) .speaking-hints { flex-basis: 0; }
+/* Keep live text readable when the reading area has to scroll to the hints. */
+.speaking-captions ol:not(:empty) { min-height: calc(1lh + 1px); }
 .speaking-captions ol { max-height: 4.4em; padding-inline: .75rem; margin-bottom: .4rem; }
 .speaking-captions strong { margin-right: .35rem; color: var(--call-honey); }
 .speaking-captions p { padding: 0 .75rem .5rem; }
@@ -191,7 +193,6 @@
   .speaking-frame[data-reading] .speaking-reading {
     grid-area: reading;
     position: relative;
-    container-type: size;
     height: auto;
     max-height: none;
     margin-bottom: 7px;
@@ -200,13 +201,8 @@
   .speaking-frame[data-reading] .speaking-controls { grid-area: controls; }
   .speaking-frame .speaking-controls { width: min(100%, 28rem); align-self: center; justify-self: center; }
 }
-@media (min-width: 30rem) and (orientation: landscape) {
-  @container (height < calc(7rem + min(7rem, 120px) + 6px)) {
-    .speaking-reading:has(.speaking-hints) .speaking-captions { flex: 0 1 43%; min-height: 44px; }
-    .speaking-reading:has(.speaking-captions):has(.speaking-hints) .speaking-hints { flex: 1 1 0; min-height: 5rem; }
-  }
-}
 @media (max-height: 25rem) {
+  .speaking-captions ol { max-height: min(4.4em, 12dvh); }
   .speaking-screen { padding-block: max(5px,var(--call-safe-top)) max(5px,var(--call-safe-bottom)); }
   .speaking-controls { min-height: 56px; }
   .speaking-controls button { min-height: 48px; gap: 0; }
@@ -340,10 +336,8 @@
 .speaking-reading { flex-shrink: 0; }
 @media (max-height: 38rem) and (orientation: portrait) {
   .speaking-stage { min-height: min(100px, 24dvh); }
+  .speaking-frame:has(.speaking-captions + .speaking-hints) .speaking-stage { min-height: 64px; }
   .speaking-reading { flex-shrink: 1; }
-  .speaking-reading:has(.speaking-captions):has(.speaking-hints) { max-height: 38%; }
-  .speaking-reading:has(.speaking-hints) .speaking-captions { flex: 0 1 43%; min-height: 44px; }
-  .speaking-reading:has(.speaking-captions):has(.speaking-hints) .speaking-hints { flex: 1 1 0; min-height: 5rem; }
 }
 @media (hover: hover) {
   .speaking-controls button:hover:enabled, .speaking-reading button:hover:enabled { background: #eadbd2; }

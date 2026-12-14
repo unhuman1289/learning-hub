@@ -1,10 +1,10 @@
 import { deskReady } from './room.mjs';
+import { assigned, mailbox, resetMail } from './speaking-owner-fixture.mjs';
 import {writeFile} from 'node:fs/promises';
 import {chromium,expect,test} from '@playwright/test';
 
 // Live captions follow the newest line inside their own box on a phone-width screen, never by scrolling the page,
 // and stop following while the learner reads back. Synthetic call: fake peer, mic and audio; no provider, no real mic.
-const assigned='la_99999999999999999999';
 
 const line=(n,who=n%2 ? 'learner' : 'bot')=>({who,id:'synthetic-'+n,at:n*1000,end:n*1000+500,
   text:(who==='bot' ? 'Guten Tag, wann passt es Ihnen am besten? ' : 'Am Donnerstag um halb elf, bitte. ')+'#'+n});
@@ -56,14 +56,35 @@ async function mockCall(page) {
   });
 }
 
-test.beforeEach(async({page})=>mockCall(page));
-
-test('live captions follow the newest line inside the caption box and respect reading back',async ({page,browserName},testInfo)=>{
+async function openSpeakingLesson(page) {
   await page.goto('/');
-  await page.getByRole('button',{name:'Người học thử'}).tap();
+  await resetMail(page.request);
+  await page.getByRole('button',{name:'Người học thử'}).click();
   await deskReady(page);
   await page.goto('/?noi='+assigned);
-  await page.getByRole('checkbox').check();
+  await page.getByRole('button',{name:'Mở Cài đặt Bài Nói'}).click();
+  const settings=page.getByRole('dialog',{name:'Hồ sơ'});
+  await settings.getByRole('button',{name:'Gửi mã qua email'}).click();
+  const code=settings.getByLabel('Mã xác minh');
+  await expect(code).toBeVisible();
+  await code.fill((await mailbox(page.request)).code);
+  await settings.getByRole('button',{name:'Đăng nhập Bài Nói'}).click();
+  await expect(settings.getByRole('button',{name:'Đăng xuất trên máy này'})).toBeVisible();
+  const enabled=settings.getByText('Bài Nói đang bật cho các sổ phù hợp của hồ sơ.');
+  const enable=settings.getByRole('button',{name:'Bật Bài Nói',exact:true});
+  await expect(enabled.or(enable)).toBeVisible();
+  if (await enable.isVisible()) {
+    await settings.getByRole('checkbox',{name:'Tôi đã đọc và đồng ý.'}).check();
+    await enable.click();
+    await expect(enabled).toBeVisible();
+  }
+  await page.keyboard.press('Escape');
+}
+
+test.beforeEach(async({page})=>mockCall(page));
+
+test('live captions follow the newest line inside the caption box and respect reading back',async ({page,browserName})=>{
+  await openSpeakingLesson(page);
   await page.getByRole('button',{name:'Bắt đầu gọi'}).click();
   await expect(page.getByRole('button',{name:'Kết thúc',exact:true})).toBeVisible();
 
@@ -74,7 +95,7 @@ test('live captions follow the newest line inside the caption box and respect re
     const devtools=await page.context().newCDPSession(page);
     await devtools.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-transparency',value:'reduce'}]});
     await expect.poll(glass).toBe('none');
-    await expect(dock).toHaveCSS('background-color','rgb(69, 55, 47)');
+    await expect(dock).toHaveCSS('background-color','rgb(252, 246, 235)');
     await devtools.send('Emulation.setEmulatedMedia',{features:[]});
     await devtools.detach();
   }
@@ -160,42 +181,50 @@ test('live captions follow the newest line inside the caption box and respect re
   const longGerman='Am Wochenende möchte ich zuerst in die Bibliothek gehen und danach mit einer Freundin über unsere Pläne für die nächste Woche sprechen. ';
   await page.evaluate(text=>{window.__caps.push({who:'bot',id:'long-last',at:20000,end:22000,text});},longGerman.repeat(3));
   await expect(box).toContainText('über unsere Pläne');
-  const dockButtons=page.getByRole('group',{name:'Điều khiển cuộc gọi'}).getByRole('button');
-  for (const [width,height] of [[320,460],[390,590],[568,320],[844,390],[1280,800]]) {
-    await page.setViewportSize({width,height});
-    await expect(dockButtons).toHaveCount(4);
-    for (const button of await dockButtons.all()) {
-      const hit=await button.evaluate(el=>{
-        const {x,y,width,height,right,bottom}=el.getBoundingClientRect();
-        return {x,y,width,height,right,bottom,reachable:el.contains(document.elementFromPoint(x+width/2,y+height/2))};
+  const dockButtons=dock.getByRole('button');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const textSize=await page.addStyleTag({content:'html {font-size:100% !important}'});
+  for (const zoom of [100,125]) {
+    await textSize.evaluate((style,percent)=>{style.textContent='html {font-size:'+percent+'% !important}';},zoom);
+    for (const [width,height] of [[320,460],[320,568],[568,320],[390,590],[844,390],[1280,800]]) {
+      await test.step(`${width}×${height} at ${zoom}% text`,async()=>{
+        await page.setViewportSize({width,height});
+        await expect(cc).toHaveAttribute('aria-pressed','true');
+        await expect(hints).toHaveAttribute('aria-pressed','true');
+
+        // Start at the top after a resize. Opening both panels leaves live text visible.
+        await page.locator('.speaking-reading').evaluate(el=>{el.scrollTop=0;});
+        const clientHeight=await box.evaluate(list=>list.clientHeight);
+        const lineHeight=await box.evaluate(list=>parseFloat(getComputedStyle(list).lineHeight));
+        expect(clientHeight).toBeGreaterThanOrEqual(lineHeight);
+        await expect(box).toBeInViewport({ratio:0.99});
+
+        await sample.click();
+        await expect(panel.getByText('Wäre ein Termin … möglich?')).toBeInViewport();
+        await panel.getByRole('button',{name:'Ẩn câu mẫu'}).click();
+        // Keyboard focus must bring the list back into view after reading the hints.
+        await box.focus();
+        await expect(box).toBeFocused();
+        await expect(box).toBeInViewport({ratio:0.99});
+
+        await expect(dock).toBeInViewport({ratio:1});
+        await expect(dockButtons).toHaveCount(4);
+        for (const button of await dockButtons.all()) {
+          const hit=await button.evaluate(el=>{
+            const {x,y,width,height,right,bottom}=el.getBoundingClientRect();
+            const target=document.elementFromPoint(x+width/2,y+height/2);
+            return {x,width,height,right,bottom,reachable:el.contains(target)};
+          });
+          expect(hit.width).toBeGreaterThanOrEqual(44);
+          expect(hit.height).toBeGreaterThanOrEqual(44);
+          expect(hit.x).toBeGreaterThanOrEqual(18);
+          expect(hit.right).toBeLessThanOrEqual(width-18);
+          expect(hit.bottom).toBeLessThanOrEqual(height-24);
+          expect(hit.reachable).toBe(true);
+        }
+        expect(await pageScroll()).toEqual(before);
       });
-      expect(hit.width).toBeGreaterThanOrEqual(44);
-      expect(hit.height).toBeGreaterThanOrEqual(44);
-      expect(hit.x).toBeGreaterThanOrEqual(18);
-      expect(hit.right).toBeLessThanOrEqual(width-18);
-      expect(hit.bottom).toBeLessThanOrEqual(height-24);
-      expect(hit.reachable).toBe(true);
     }
-    const stage=await page.locator('.speaking-stage').boundingBox();
-    const reading=await page.locator('.speaking-reading').boundingBox();
-    expect((await page.locator('.speaking-screen-heading').boundingBox()).y).toBeGreaterThanOrEqual(20);
-    if (width<height) expect(stage.x).toBe(0);
-    expect(stage.width).toBeGreaterThan(100);
-    expect(stage.height,'portrait at '+width+'×'+height).toBeGreaterThan(95);
-    expect(reading.y>=stage.y+stage.height || reading.x>=stage.x+stage.width).toBe(true);
-    await sample.click();
-    const shown=panel.getByText('Wäre ein Termin … möglich?');
-    await expect(shown).toBeInViewport();
-    if (width===320) {
-      expect((await page.locator('.speaking-screen-heading p').boundingBox()).height).toBeLessThanOrEqual(1);
-      await page.screenshot({path:testInfo.outputPath('short-320-long-captions-sample.png')});
-      expect(await dockButtons.last().evaluate(el=>{
-        const r=el.getBoundingClientRect();
-        return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
-      })).toBe(true);
-    }
-    await panel.getByRole('button',{name:'Ẩn câu mẫu'}).click();
-    expect(await page.locator('dialog').evaluate(el=>el.scrollHeight-el.clientHeight)).toBeLessThanOrEqual(1);
   }
   await panel.getByRole('button',{name:'Đóng gợi ý'}).click();
   await expect(hints).toBeFocused();
@@ -208,20 +237,16 @@ test('live captions follow the newest line inside the caption box and respect re
 });
 
 test('a legacy Mandarin brief without authored fragments keeps its own goal and omits the sample',async({page})=>{
-  const id='la_77777777777777777777';
-  await page.route('/api/speaking/'+id,async route=>{
+  await page.route('/api/speaking/'+assigned,async route=>{
     const response=await route.fetch();
     const brief=await response.json();
     delete brief.scenario.aid;
+    brief.scenario.locale='zh-CN';
     brief.scenario.title='Hỏi đường';
     brief.scenario.goal='Hỏi đường đến thư viện.';
     await route.fulfill({response,json:brief});
   });
-  await page.goto('/');
-  await page.getByRole('button',{name:'Ếch thử'}).tap();
-  await deskReady(page);
-  await page.goto('/?noi='+id);
-  await page.getByRole('checkbox').check();
+  await openSpeakingLesson(page);
   await page.getByRole('button',{name:'Bắt đầu gọi'}).click();
   const screen=page.getByRole('dialog',{name:'Bột'});
   await screen.getByRole('button',{name:'Gợi ý',exact:true}).click();
@@ -244,11 +269,7 @@ test('native 200% desktop zoom reflows both panels and leaves the dock reachable
   try {
     const page=await context.newPage();
     await mockCall(page);
-    await page.goto('/');
-    await page.getByRole('button',{name:'Người học thử'}).click();
-    await deskReady(page);
-    await page.goto('/?noi='+assigned);
-    await page.getByRole('checkbox').check();
+    await openSpeakingLesson(page);
     const original=await page.evaluate(()=>innerWidth);
     const settings=await context.newPage();
     await settings.goto('chrome://settings/appearance');

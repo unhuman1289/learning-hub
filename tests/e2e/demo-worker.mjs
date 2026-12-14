@@ -147,7 +147,7 @@ if (process.env.E2E_SPEAKING_OWNER === '1') {
         '${JSON.stringify(discussionTopic('de-DE'))}',5,'t');
   `]);
 }
-if (process.env.E2E_SPEAKING_AUDIO_FEEDBACK === '1') {
+if (process.env.E2E_SPEAKING_AUDIO_FEEDBACK === '1' || process.env.E2E_SPEAKING_CAPTIONS === '1') {
   runLocalD1(['execute','learning-hub','--command',`
     UPDATE user SET email='demo-speaking@example.test',email_verified=1 WHERE id='demo-adult';
     INSERT INTO speaking_profile_verifications(learner_id,account_id,verified_at)
