@@ -1,4 +1,4 @@
-import { backupColumns } from './backup-contract.mjs';
+import { backupColumns, nonRestorableProfileTables } from './backup-contract.mjs';
 
 type Statement = {
   bind(...values: unknown[]): Statement;
@@ -31,9 +31,9 @@ async function snapshotQueries(db: BackupDb) {
     'mcp_event_subscriptions', 'mcp_event_deliveries',
   ]);
   return tableNames.map(table =>
-    !present.has(table) && retired.has(table)
+    nonRestorableProfileTables.includes(table) || (!present.has(table) && retired.has(table))
       ? db.prepare('SELECT 1 WHERE 0')
-      : db.prepare(`SELECT * FROM ${table} ORDER BY rowid`),
+      : db.prepare(`SELECT ${table === 'learner_requests' ? backupColumns.learner_requests.join(',') : '*'} FROM ${table} ORDER BY rowid`),
   );
 }
 

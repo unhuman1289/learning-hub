@@ -1,3 +1,5 @@
+import { learnProfileAuthorGuard } from './learn-profile-author.ts';
+import type { BriefBindings } from '../subjects/learn-profile-scope.ts';
 import { isClassifiedOpening } from '../subjects/intent.ts';
 import { latestPendingAttemptSql } from './assessment-status.ts';
 import { berlinDay } from '../daily-policy.ts';
@@ -36,7 +38,7 @@ export async function applyResult(
   priceTable?: string,
   audioBucket?: Pick<R2Bucket, 'head'>,
   ttsSubjectIds: readonly string[] = [],
-  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: SpeakingBindings & { LANGUAGE_RECALL_PAUSED?: string }; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean } = {},
+  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: SpeakingBindings & { LANGUAGE_RECALL_PAUSED?: string }; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings } = {},
 ) {
   const { internalPreparedJob } = options;
   const job = internalPreparedJob ?? await leasedJob(db, client, id, leaseToken, now, true),
@@ -52,6 +54,11 @@ export async function applyResult(
   }
   await assertJobKnowledgeScope(db,job);
   const preparingDaily = !internalPreparedJob && job.kind === 'plan' && job.purpose === 'daily' && (job.ref_id || job.journey_version===1) && job.learning_day > berlinDay(now);
+  const profileGuard = learnProfileAuthorGuard(job, options.profileAuthor);
+  if (profileGuard.sql !== '1' && (internalPreparedJob || preparingDaily ||
+      !await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND ${profileGuard.sql}`)
+        .bind(id, ...profileGuard.bindings).first()))
+    throw new ApiError(409, 'Quyền dùng đề xuất cách luyện hoặc bước học vừa thay đổi.');
   const checkDailyContext = job.kind === 'plan' && job.purpose === 'daily' &&
     (preparingDaily || internalPreparedJob || options.checkDailyContext || job.language_plan === 1 || goalAssignment);
   if (checkDailyContext) {
@@ -280,8 +287,8 @@ export async function applyResult(
       .bind(token, id, now.toISOString(), hash, ...dailyGuard.bindings, ...listenGuard.bindings)
     : db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>? AND apply_token IS NULL
         AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id) AND ${job.kind==='plan' ? planSourcesAllowedSql : jobKnowledgeAllowedSql}
-        ${guardDailyClaim ? 'AND ' + dailyGuard.sql : ''} AND ${listenGuard.sql}`)
-      .bind(token, id, job.lease_token_sha256, now.toISOString(), now.toISOString(), ...(guardDailyClaim ? dailyGuard.bindings : []), ...listenGuard.bindings);
+        ${guardDailyClaim ? 'AND ' + dailyGuard.sql : ''} AND ${listenGuard.sql} AND ${profileGuard.sql}`)
+      .bind(token, id, job.lease_token_sha256, now.toISOString(), now.toISOString(), ...(guardDailyClaim ? dailyGuard.bindings : []), ...listenGuard.bindings, ...profileGuard.bindings);
   let outcomeSql: string, outcomeParams: unknown[];
   const languageOutcome = 'languageOutcome' in prepared ? prepared.languageOutcome : null;
   const hasLanguageAssignments = languageOutcome?.lanes.some(lane=>lane.status==='saved') ?? false;
@@ -361,10 +368,14 @@ export async function applyResult(
     }
     outcomeParams.push(revisitWrites ? 'not_delivered' : revisitReason);
   }
-  const finalStatus = languageOutcome ? (hasLanguageAssignments ? "'succeeded'" : "'cancelled'") : isDaily ? `CASE WHEN ${goalAssignment ? `EXISTS(${goalDelivery})` : savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END`
+  const guidedIntroSaved = `EXISTS(SELECT 1 FROM learning_lessons l
+    WHERE l.origin_job_id=ai_jobs.id AND l.user_id=ai_jobs.learner_id AND l.subject_id=ai_jobs.subject_id
+      AND l.slot='extra' AND l.step_role='intro'
+      AND l.roadmap_step_id=json_extract(ai_jobs.context_snapshot,'$.adaptive.step.id'))`;
+  const finalStatus = profileGuard.sql !== '1' ? `CASE WHEN ${guidedIntroSaved} THEN 'succeeded' ELSE 'failed' END` : languageOutcome ? (hasLanguageAssignments ? "'succeeded'" : "'cancelled'") : isDaily ? `CASE WHEN ${goalAssignment ? `EXISTS(${goalDelivery})` : savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END`
     : goalAssignment && job.purpose==='initial' ? `CASE WHEN EXISTS(${goalDelivery}) THEN 'succeeded' ELSE 'failed' END`
     : classifiedOpening ? `CASE WHEN ${savedOpening} THEN 'succeeded' ELSE 'failed' END` : "'succeeded'";
-  const finalError = languageOutcome ? 'NULL' : isDaily ? `CASE WHEN ${savedDailyLesson} OR ${committedNoop} THEN NULL ELSE 'Không lưu được bài theo lịch.' END`
+  const finalError = profileGuard.sql !== '1' ? `CASE WHEN ${guidedIntroSaved} THEN NULL ELSE 'Chưa lưu được bài Học mới.' END` : languageOutcome ? 'NULL' : isDaily ? `CASE WHEN ${savedDailyLesson} OR ${committedNoop} THEN NULL ELSE 'Không lưu được bài theo lịch.' END`
     : goalAssignment && job.purpose==='initial' ? `CASE WHEN EXISTS(${goalDelivery}) THEN NULL ELSE 'Chưa lưu được bài đầu tiên.' END`
     : classifiedOpening ? `CASE WHEN ${savedOpening} THEN NULL ELSE 'Chưa lưu được bài đầu tiên.' END` : 'NULL';
   const finish = (params: unknown[]) => db
@@ -376,7 +387,7 @@ export async function applyResult(
   let claimed = false;
   try {
     // Gap descriptions can also carry prose from the reviewed cases.
-    const gaps = await jobGapStatements(db, job, planContext?.errorRevisitTarget ? [] : parsed.data.knowledgeGaps ?? [], token);
+    const gaps = await jobGapStatements(db, job, planContext?.errorRevisitTarget || profileGuard.sql !== '1' ? [] : parsed.data.knowledgeGaps ?? [], token);
     const results = await db.batch([claim, ...guards, ...(revisitWrites ? [revisitWrites.guard] : []), ...prepared.statements, ...(revisitWrites ? [revisitWrites.receipt, revisitWrites.verify] : []), ...gaps, finish(outcomeParams), ...(internalPreparedJob ? [db.prepare('DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)').bind(id,id,token)] : []), cleanup]) as {meta:{changes?:number}}[];
     claimed = !!results[0]?.meta.changes;
   } catch (error) {

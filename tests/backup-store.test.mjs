@@ -113,3 +113,52 @@ test('R2 retention keeps the newest 30 app backups and leaves unrelated objects 
   assert.equal(result.retentionWarning, false);
   db.sqlite.close();
 });
+
+test('notebook source policies round-trip exactly and pre-scope exports restore restricted', async t => {
+  const db = memoryDb({through:'0088'});
+  const restored = memoryDb({through:'0088'});
+  const legacy = memoryDb({through:'0088'});
+  for (const fixture of [db, restored, legacy]) t.after(() => fixture.sqlite.close());
+
+  const insert = db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,created_by,created_at,updated_at,source_scope,source_scope_review_pending)
+    VALUES(?,'demo','Notebook ' || ?,'skill','demo','t','t',?,?)`);
+  for (const [id, scope, pending] of [
+    ['nb', 'notebook', 0], ['supplemental', 'supplemental', 0],
+    ['pending', null, 1], ['unset', null, 0],
+  ]) insert.run(id, id, scope, pending);
+
+  db.sqlite.exec(`INSERT INTO knowledge_versions(seq,id,status,created_by,reason,created_at)
+    VALUES(1,'fixture-version','active','demo','Synthetic round trip','t');
+    INSERT INTO knowledge_sources(id,url,title,publisher,source_type,read_scope,retrieved_at,language,added_seq,created_by)
+    VALUES('fixture-src','https://fixture.example.test/book','Reference','Demo','official_doc','full','2026-03-20T08:00:00Z','vi',1,'demo');
+    INSERT INTO knowledge_notes(id,source_id,heading,body,added_seq)
+    VALUES('fixture-note','fixture-src','Title','Synthetic source excerpt',1);
+    INSERT INTO knowledge_links(note_id,subject_id,added_seq) VALUES('fixture-note','nb',1);`);
+
+  const bucket = memoryBucket();
+  const stored = await createStoredBackup(db, bucket, {environment:'local', createdBy:'demo'});
+  const snapshot = JSON.parse(bucket.objects.get(stored.key).value);
+  restored.sqlite.exec(buildRestoreSql(snapshot));
+  const select = fixture => fixture.sqlite.prepare(
+    'SELECT id,source_scope,source_scope_review_pending FROM subjects ORDER BY id',
+  ).all().map(row => Object.values(row));
+  assert.deepEqual(select(restored), [
+    ['nb', 'notebook', 0], ['pending', null, 1], ['supplemental', 'supplemental', 0], ['unset', null, 0],
+  ]);
+
+  const linked = restored.sqlite.prepare(`SELECT src.id,src.url,n.body,s.source_scope
+    FROM subjects s JOIN knowledge_links l ON l.subject_id=s.id
+    JOIN knowledge_notes n ON n.id=l.note_id JOIN knowledge_sources src ON src.id=n.source_id`).get();
+  assert.deepEqual({...linked}, {
+    id:'fixture-src', url:'https://fixture.example.test/book', body:'Synthetic source excerpt', source_scope:'notebook',
+  });
+
+  for (const row of snapshot.tables.subjects) {
+    delete row.source_scope;
+    delete row.source_scope_review_pending;
+  }
+  legacy.sqlite.exec(buildRestoreSql(snapshot));
+  assert.deepEqual(select(legacy), [
+    ['nb', 'notebook', 1], ['pending', 'notebook', 1], ['supplemental', 'notebook', 1], ['unset', 'notebook', 1],
+  ]);
+});

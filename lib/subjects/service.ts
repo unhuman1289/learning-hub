@@ -15,6 +15,7 @@ type Stmt = { bind(...values: unknown[]): Stmt; first<T = Record<string, unknown
 export type Db = { prepare(sql: string): Stmt };
 
 export type SubjectView = {
+  learnProfile?: boolean;
   id: string; title: string; template: SubjectRow['template']; sensitivity: SubjectRow['sensitivity']; goal: string; level: string;
   curriculum: string; instructions: string; openingBrief: string | null; limits: SubjectLimits; weight: number; status: SubjectRow['status']; systemKind: SubjectRow['system_kind']; aiEnabled: boolean;
   legacyTrack: SubjectRow['legacy_track']; progressSummary: string; progressUpdatedAt: string | null; revision: number;

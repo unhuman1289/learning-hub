@@ -1,0 +1,138 @@
+import { expect, test } from '@playwright/test';
+import { deskReady } from './room.mjs';
+
+const id = 'sub_77777777777777777777';
+const subject = '/api/subjects/' + id;
+const profile = subject + '/learn-profile';
+const owner = 'demo-adult';
+
+test.use({ serviceWorkers: 'block' });
+
+for (const width of [390, 1280]) {
+  test(`Hồ sơ học edits, reloads and respects scope at ${width}px`, async ({ page, baseURL }, info) => {
+    // Desktop coverage uses Chromium; the existing phone projects run both engines.
+    test.skip(width > 390 && info.project.name === 'iphone-13', 'Desktop viewport uses Chromium.');
+    await page.setViewportSize({ width, height: width > 390 ? 960 : 844 });
+    const origin = new URL(baseURL).origin;
+    let retiredRead = false;
+    await page.context().route('**/*', async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin) return route.abort();
+      if (retiredRead && url.pathname + url.search === profile) {
+        if (request.method() === 'GET') {
+          const response = await route.fetch();
+          return route.fulfill({ response, json: { ...await response.json(), formKey: 'retired-browser-fixture' } });
+        }
+        if (request.method() === 'PATCH') {
+          expect(request.postDataJSON().formKey).toBe('retired-browser-fixture');
+          retiredRead = false;
+        }
+      }
+      return route.continue();
+    });
+    const headers = { origin, 'X-LH-Profile': owner };
+    const select = id => page.request.post('/api/profiles', { headers: { origin }, data: { action: 'select', id } });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Người học thử' }).click();
+    await deskReady(page);
+
+    const get = () => page.request.get(profile, { headers });
+    const baseline = await get();
+    expect(baseline.ok(), await baseline.text()).toBe(true);
+    expect(baseline.headers()['cache-control']).toBe('private, no-store');
+    let before = await baseline.json();
+    if (before.optedIn) {
+      const reset = await page.request.patch(profile, { headers, data: {
+        revision: before.revision, epoch: before.epoch, formKey: before.formKey, optedIn: false, weekly: false,
+      } });
+      expect(reset.ok(), await reset.text()).toBe(true);
+      before = await reset.json();
+    }
+    expect(before.optedIn).toBe(false);
+    expect((await page.request.get(profile)).status()).toBe(404);
+    expect((await page.request.patch(profile, { headers, data: {
+      revision: before.revision, epoch: before.epoch, optedIn: true, weekly: false,
+    } })).status()).toBe(409);
+    expect(await (await get()).json()).toEqual(before);
+
+    await page.goto('/?sach=' + id);
+    await page.getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Cài đặt sổ' });
+    const card = dialog.getByRole('region', { name: 'Hồ sơ học' });
+    const goal = card.getByRole('textbox', { name: 'Mục tiêu', exact: true });
+    await expect(dialog.getByRole('textbox', { name: 'Mục tiêu', exact: true })).toHaveCount(1);
+    const save = card.getByRole('button', { name: 'Lưu', exact: true });
+    const optIn = card.getByRole('checkbox', { name: 'Cho phép rà soát cách luyện' });
+    const weekly = card.getByRole('checkbox', { name: 'Rà soát mỗi Chủ nhật' });
+    const manual = card.getByRole('button', { name: 'Cập nhật giáo án ngay' });
+    const guidance = card.getByText('Xem một ví dụ có hướng dẫn, sau đó tự làm một bài tương tự và đối chiếu kết quả.');
+    const newGoal = (await goal.inputValue()).endsWith('ví dụ minh họa.')
+      ? 'Giải thích hệ thống qua một ví dụ kiểm tra.'
+      : 'Giải thích hệ thống qua một ví dụ minh họa.';
+    await expect(card.getByText('1 lượt có điểm lần đầu · Trung bình 50%')).toBeVisible();
+    await expect(card.getByText('Giải thích một hệ thống')).toBeVisible();
+    await expect(manual).toBeDisabled();
+    await expect(weekly).toBeDisabled();
+    await card.getByText('Nội dung lúc mở sổ').click();
+    await expect(card.getByText('Nội dung gốc lúc mở sổ.')).toBeVisible();
+
+    await goal.fill(newGoal);
+    await card.getByRole('textbox', { name: 'Trình độ hiện tại' }).fill('Nhập môn');
+    await card.getByRole('textbox', { name: 'Lời dặn' }).fill('Giải thích từng bước.');
+    await expect(optIn).toBeDisabled();
+    retiredRead = true;
+    await save.click();
+    await expect(optIn).toBeEnabled();
+
+    const update = (method, act) => {
+      const response = page.waitForResponse(item => item.url().endsWith(profile) && item.request().method() === method);
+      return act().then(() => response);
+    };
+    expect((await update('PATCH', () => optIn.click())).status()).toBe(409);
+    await expect(card.getByRole('status').last()).toHaveText('Sổ vừa thay đổi. Tải lại Hồ sơ học rồi thử lại.');
+    await expect(optIn).toBeEnabled();
+    await expect(optIn).not.toBeChecked();
+    expect((await update('PATCH', () => optIn.click())).ok()).toBe(true);
+    await expect(optIn).toBeChecked();
+    await expect(weekly).toBeEnabled();
+    expect((await update('PATCH', () => weekly.click())).ok()).toBe(true);
+    await expect(weekly).toBeChecked();
+    await expect(manual).toBeEnabled();
+    const reviewed = await update('POST', () => manual.click());
+    expect(reviewed.ok(), await reviewed.text()).toBe(true);
+    expect((await reviewed.json()).status).toBe('updated');
+    await expect(guidance).toBeVisible();
+    await expect(card.getByRole('status').last()).toHaveText('Đã lưu cách luyện cho bước chưa giao tiếp theo.');
+    expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await manual.scrollIntoViewIfNeeded();
+    await manual.focus();
+    await expect(manual).toBeFocused();
+    await expect(manual).toBeInViewport();
+    await page.screenshot({ path: info.outputPath('learn-profile-' + width + '.png') });
+
+    const current = await (await get()).json();
+    const stale = await page.request.post(profile, { headers, data: {
+      revision: before.revision, epoch: current.epoch, formKey: current.formKey,
+    } });
+    expect(stale.status()).toBe(409);
+    expect((await page.request.post(profile, { headers: { ...headers, origin: 'https://other.invalid' }, data: {
+      revision: current.revision,
+    } })).status()).toBe(403);
+    await page.reload();
+    await expect(goal).toHaveValue(newGoal);
+    await expect(weekly).toBeChecked();
+    await expect(guidance).toBeVisible();
+    expect((await update('PATCH', () => optIn.click())).ok()).toBe(true);
+    await expect(optIn).not.toBeChecked();
+    await expect(guidance).toHaveCount(0);
+
+    expect((await (await get()).json()).assessment).toEqual(before.assessment);
+
+    expect((await page.request.post('/api/profiles', { headers: { origin }, data: { action: 'manage' } })).ok()).toBe(true);
+    expect((await get()).status()).toBe(404);
+    expect((await select('demo-ech')).ok()).toBe(true);
+    expect((await get()).status()).toBe(403);
+    expect((await page.request.get(profile, { headers: { ...headers, 'X-LH-Profile': 'demo-ech' } })).status()).toBe(404);
+  });
+}

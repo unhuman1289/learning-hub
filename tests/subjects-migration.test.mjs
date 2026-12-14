@@ -101,7 +101,7 @@ test('backups carry the new tables and older format-3 snapshots still restore', 
   }
   const restored = memoryDb({ through: "0025" }).sqlite;
   restored.exec(read('0032_tutor.sql') + read('0041_tutor_address.sql') + read('0045_notebook_intent.sql') + read('0046_language_assignments.sql'));
-  restored.exec(buildRestoreSql({ format: 3, tables }));
+  restored.exec(buildRestoreSql({ format: 3, tables }, {legacyTargetWithoutSourceScope:true}));
   for (const [table, rows] of Object.entries(tables)) {
     const expected = table === 'subjects' ? rows.map(row => ({
       ...row, opening_title:null, setup_protocol:1, learning_purpose:null, target_language:null,

@@ -1,3 +1,4 @@
+import type { GuidedPlanSnapshot } from '../learn-profile-author.ts';
 import { bindPlanLessonSources } from './source-citation.ts';
 import { skillIdForKey } from '../../hash.ts';
 import { openAiGermanVoices } from '../../audio/openai-voices.ts';
@@ -63,6 +64,18 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     issue('/subjects', 'notebook_intent', 'Lượt này cần một sổ đang chờ mở.');
   if (ids.length !== new Set(ids).size || ids.length !== expected.length || expected.some((id) => !ids.includes(id)))
     issue('/subjects', 'unknown_reference', 'Mỗi sổ trong ngữ cảnh phải xuất hiện đúng một lần.');
+  const guidedProfile = Boolean((context as GuidedPlanSnapshot).learnProfileReceipt);
+  const extendRoadmap = context.adaptive?.roadmapTask === 'extend';
+  if (guidedProfile &&
+      (result.subjects.some(s => s.action !== 'no_action' || s.primaryLesson || s.reviewSet || s.roadmap ||
+        s.roadmapChanges?.some(change => !extendRoadmap || change.op !== 'append') || s.openingSteps || s.notebookSetup ||
+        s.skillChanges.some(change => !extendRoadmap || change.op !== 'add') ||
+        s.masteryProposals.length || s.requestsHandled.length) ||
+       result.explorations.length !== 1 || result.explorations[0].requestId !== job.ref_id ||
+       result.explorations[0].action !== 'assign')) {
+    issue('/subjects', 'profile_scope', 'Chỉ xử lý yêu cầu Học mới của bước này.');
+    return { errors, statements, guards:applyGuards, outcomes, savedIds:[] };
+  }
   const extra = await prepareExplorations(db, job, context, result, token, now, issue, audioBucket, goalListen);
   const savedIds: string[] = [...extra.savedIds];
   statements.push(...extra.statements);
@@ -251,11 +264,10 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     statements.push(
       db
         .prepare(
-          `UPDATE subjects SET revision=revision+1,progress_summary=?,progress_updated_at=?,updated_at=?,status=${classifiedOpening || goalOpening ? "'setup'" : "CASE WHEN status='setup' THEN 'active' ELSE status END"} WHERE id=? AND learner_id=? AND revision=? ${context.adaptive && s.primaryLesson ? "AND status='active' AND system_kind IS NOT 'explore'" : ''} ${goalOpening ? "AND status='setup' AND EXISTS(SELECT 1 FROM user WHERE id=subjects.learner_id AND status='active')" : ''} AND coalesce((${snapshotSql}),'')=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?) ${sqlEligibility}`,
+          `UPDATE subjects SET revision=revision+1,${guidedProfile ? '' : 'progress_summary=?,progress_updated_at=?,'}updated_at=?,status=${classifiedOpening || goalOpening ? "'setup'" : "CASE WHEN status='setup' THEN 'active' ELSE status END"} WHERE id=? AND learner_id=? AND revision=? ${context.adaptive && s.primaryLesson ? "AND status='active' AND system_kind IS NOT 'explore'" : ''} ${goalOpening ? "AND status='setup' AND EXISTS(SELECT 1 FROM user WHERE id=subjects.learner_id AND status='active')" : ''} AND coalesce((${snapshotSql}),'')=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?) ${sqlEligibility}`,
         )
         .bind(
-          s.progressSummary,
-          now.toISOString(),
+          ...(guidedProfile ? [] : [s.progressSummary, now.toISOString()]),
           now.toISOString(),
           s.subjectId,
           job.learner_id,

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { backupColumns, columnsForSnapshotTable, restoreTargetTable } from '../lib/backup-contract.mjs';
+import { backupColumns, columnsForSnapshotTable, nonRestorableProfileTables, restoreTargetTable } from '../lib/backup-contract.mjs';
 
 const wrangler = 'node_modules/wrangler/bin/wrangler.js';
 const authTables = ['user', 'account', 'session', 'verification', 'rate_limit'];
@@ -141,8 +141,9 @@ function canonicalRow(columns, table, row, legacyOwnerId) {
 
 export function compareSnapshotTables(snapshot, actualByTable, { legacyOwnerId } = {}) {
   const results = [];
-  for (const [table, expectedRows] of Object.entries(snapshot.tables)) {
+  for (const [table, rows] of Object.entries(snapshot.tables)) {
     const targetTable = restoreTargetTable(snapshot, table);
+    const expectedRows = nonRestorableProfileTables.includes(targetTable) && Array.isArray(rows) ? [] : rows;
     const columns = columnsForSnapshotTable(snapshot, table);
     if (!columns || !Array.isArray(expectedRows)) {
       results.push({ table, ok: false, reason: 'invalid snapshot table' });

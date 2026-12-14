@@ -174,7 +174,9 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
     }
     if (action === 'context' && req.method === 'GET') {
       await assertJobKnowledgeScope(db,job);
-      return Response.json(JSON.parse(job.context_snapshot!), { headers });
+      const context = JSON.parse(job.context_snapshot!);
+      if (Object.hasOwn(context, 'learnProfileReceipt')) throw new ApiError(403, 'Lượt này chỉ dùng hàng đợi nội bộ.');
+      return Response.json(context, { headers });
     }
     if (action === 'fail' && req.method === 'POST') {
       const input = z

@@ -1,0 +1,350 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { build } from 'esbuild';
+import { Miniflare } from 'miniflare';
+import { memoryDb } from './d1-adapter.mjs';
+import { createRequest, parseRequest } from '../lib/requests/service.ts';
+import { readJob } from '../lib/ai-jobs/lease.ts';
+import { readLearnProfile, reviewLearnProfile, reviewWeeklyLearnProfile, saveLearnProfile } from '../lib/subjects/learn-profile.ts';
+import { learnProfileAuthorPin, visibleLearnProfile } from '../lib/subjects/learn-profile-scope.ts';
+import { createBackup } from '../lib/backup-store.ts';
+import { buildRestoreSql, nonRestorableProfileTables } from '../lib/backup-contract.mjs';
+
+const subject = 'sub_77777777777777777777';
+const owner = 'synthetic-owner';
+const prior = 'les_00000000000000000007';
+const skill = 'sk_00000000000000000007';
+const step = 'rs_fixture_1';
+const commit = 'a'.repeat(40);
+const env = {
+  ENVIRONMENT:'local', DEPLOYMENT_ID:'learning-hub-local', APP_COMMIT:commit, OPENAI_ENABLED:'true',
+  NOTEBOOK_LEARN_PROFILE_AUTHOR:`learning-hub-local:${commit}:${owner}:${subject}:fixture-a`,
+  NOTEBOOK_LEARN_PROFILE_ACTIVATION: 'a'.repeat(32),
+  OPENAI_API_KEY:'synthetic-no-egress',
+};
+const nextCommit = 'b'.repeat(40);
+const nextEnv = {...env, APP_COMMIT:nextCommit, NOTEBOOK_LEARN_PROFILE_ACTIVATION:'b'.repeat(32),
+  NOTEBOOK_LEARN_PROFILE_AUTHOR:env.NOTEBOOK_LEARN_PROFILE_AUTHOR.replace(commit,nextCommit)};
+const rollbackEnv = {...env, NOTEBOOK_LEARN_PROFILE_ACTIVATION:'c'.repeat(32)};
+
+const disable = (db, id, previous) => db.prepare(`INSERT INTO notebook_learn_activations
+  (deployment_id,activation_id,previous_id) VALUES(?,?,?)`).bind(env.DEPLOYMENT_ID,id,previous).run();
+const enable = (db, bindings, previous) => db.prepare(`INSERT INTO notebook_learn_activations
+  (deployment_id,activation_id,previous_id,app_commit,learner_id,subject_id,epoch) VALUES(?,?,?,?,?,?,?)`)
+  .bind(bindings.DEPLOYMENT_ID,bindings.NOTEBOOK_LEARN_PROFILE_ACTIVATION,previous,bindings.APP_COMMIT,owner,subject,'fixture-a').run();
+const activate = async (db, bindings, previous = null) => {
+  const disabledId = crypto.randomUUID().replaceAll('-','');
+  await disable(db,disabledId,previous);
+  await enable(db,bindings,disabledId);
+  return disabledId;
+};
+
+const bundled = build({
+  entryPoints:[fileURLToPath(new URL('./fixtures/learn-profile-author-worker.ts',import.meta.url))],
+  bundle:true, write:false, platform:'node', format:'esm', external:['cloudflare:*'],
+});
+
+async function setup(t, mode) {
+  const local = memoryDb({through:'0089'});
+  const definitions = local.sqlite.prepare(`SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL
+    ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,rowid`).all();
+  local.sqlite.close();
+  const bindings = {...(mode === 'delayed-rollback' ? rollbackEnv : env), FIXTURE_MUTATION:mode};
+  if (mode === 'switch-off') delete bindings.NOTEBOOK_LEARN_PROFILE_AUTHOR;
+  const unexpectedEgress = [];
+  const mf = new Miniflare({modules:true, script:(await bundled).outputFiles[0].text,
+    r2Buckets:{UPLOADS:'profile-author-test'}, compatibilityDate:'2026-05-15', compatibilityFlags:['nodejs_compat'],
+    d1Databases:{DB:'synthetic-learn-profile-author'}, bindings, queueProducers:{AI_QUEUE:'synthetic-plans'},
+    outboundService:request=>{
+      unexpectedEgress.push(new URL(request.url).hostname);
+      return new Response('Outbound disabled in this fixture',{status:502});
+    }, queueConsumers:{'synthetic-plans':{maxBatchSize:1,maxBatchTimeout:0,maxRetries:0}}});
+  t.after(async()=>{ await mf.dispose(); assert.deepEqual(unexpectedEgress,[]); });
+  const db = await mf.getD1Database('DB');
+  await db.batch(definitions.map(row=>db.prepare(row.sql)));
+  await db.batch([
+    db.prepare(`CREATE TABLE mock_provider(wire TEXT NOT NULL)`),
+    db.prepare(`INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'PRIVATE_NAME','owner@example.test','learner','active',1)`).bind(owner),
+    db.prepare(`INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,personal_prompt)
+      VALUES(?,60,'t','adult','PRIVATE_PERSONAL_PROMPT')`).bind(owner),
+    db.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,instructions,source_scope,created_by,created_at,updated_at)
+      VALUES(?,?,'Đếm đồ vật','skill','active','Đếm đồ vật theo nhóm','PRIVATE_INSTRUCTIONS','supplemental',?,'t','t')`).bind(subject,owner,owner),
+    db.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,description,status,origin,created_at,updated_at)
+      VALUES(?,?,?,'grouping','Đếm theo nhóm','Tính tổng số đồ vật','active','user','t','t')`).bind(skill,subject,owner),
+    ...Array.from({length:mode==='extend' ? 1 : 4},(_,i)=>db.prepare(`INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,skill_ids,band,status,origin,created_at,updated_at)
+      VALUES(?,?,?,?,'Đếm theo nhóm','Tính tổng',json_array(?),1,'planned','user','t','t')`).bind('rs_fixture_'+(i+1),owner,subject,i+1,skill)),
+    db.prepare(`INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,completed_at,slot,kind,package_version)
+      VALUES(?,?,?,json_object('title','PRIVATE_OLD_LESSON'),date('now','-2 days'),'t',NULL,'primary','review','3')`).bind(prior,owner,subject),
+    db.prepare(`INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at)
+      VALUES(?,'i1',?,?,'independent','recall','short','[]',1,1,'seed','plan','{}','t')`).bind(prior,owner,subject),
+    db.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,client_submission_id,request_hash,status,created_at,graded_at)
+      VALUES('subm_fixture',?,?,'fixture','fixture','graded','t','t')`).bind(owner,prior),
+    db.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,answer,support,context,status,current_grade_id,day,created_at)
+      VALUES('att_fixture','subm_fixture',?,?,'i1',?,'[]','recall',1,'PRIVATE_ANSWER','none','lesson','graded','grade_fixture','2026-10-10','t')`).bind(owner,prior,subject),
+    db.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+      VALUES('grade_fixture','att_fixture','ai','partial',.5,'PRIVATE_FEEDBACK','t')`),
+  ]);
+  assert.equal(await visibleLearnProfile(db,env,{id:owner,role:'admin'},{id:subject,learner_id:owner}),false);
+  assert.equal(await visibleLearnProfile(db,env,{id:'different-owner',role:'learner'},{id:subject,learner_id:owner}),false);
+  const scope = [db,env,owner,subject];
+  await assert.rejects(readLearnProfile(...scope),{status:409});
+  await activate(db,env);
+  const initial = await readLearnProfile(...scope);
+  let enrolled = await saveLearnProfile(...scope,{...initial, optedIn:true});
+  assert.equal(enrolled.authorAllowed,false);
+  if (mode!=='review-only') enrolled = await saveLearnProfile(...scope,{...enrolled, authorAllowed:true});
+  assert.equal(enrolled.authorAllowed,mode!=='review-only');
+  assert.equal((await reviewLearnProfile(...scope,{})).status,'updated');
+  return {db,queue:await mf.getQueueProducer('AI_QUEUE'),bindings};
+}
+
+const beforeFetch = new Map([
+  ['changed-grade', "UPDATE grades SET score=.9 WHERE id='grade_fixture';"],
+  ['assigned-step', "UPDATE learning_lessons SET roadmap_step_id='rs_fixture_1' WHERE id='les_00000000000000000007';"],
+  ['changed-book', "UPDATE subjects SET revision=revision+1;"],
+  ['admin-profile', "UPDATE user SET role='admin' WHERE id='synthetic-owner';"],
+  ['clinical-book', "UPDATE subjects SET sensitivity='clinical';"],
+  ['reinstated-epoch', "UPDATE notebook_learn_epochs SET form_nonce=lower(hex(randomblob(16)));"],
+  ['activation-before-fetch', `INSERT INTO notebook_learn_activations (deployment_id,activation_id,previous_id)
+    VALUES('learning-hub-local','${'d'.repeat(32)}','${env.NOTEBOOK_LEARN_PROFILE_ACTIVATION}');`],
+]);
+const afterFetch = new Set(['revoke','epoch','save-race','switch-off-at-save','activation-after-fetch']);
+const flags = { guided:true, extend:true, 'review-only':false, 'switch-off':false, 'other-requester':false,
+  'delayed-revoke':false, 'delayed-rollback':false };
+for (const mode of [...Object.keys(flags), ...beforeFetch.keys(), ...afterFetch]) test('native Queue learn profile: '+mode, async t => {
+  const {db,queue,bindings} = await setup(t,mode);
+  if (beforeFetch.has(mode)) await db.prepare(`CREATE TRIGGER mutate_after_lease AFTER UPDATE OF context_snapshot ON ai_jobs
+    WHEN json_extract(NEW.context_snapshot,'$.learnProfileReceipt') IS NOT NULL
+    BEGIN ${beforeFetch.get(mode)} END`).run();
+  const readPrior = () => db.prepare('SELECT * FROM learning_lessons WHERE id=?').bind(prior).first();
+  const original = await readPrior();
+  const input = parseRequest({subjectId:subject,mode:'learn',clientRequestId:crypto.randomUUID()});
+  const request = await createRequest(db,mode==='delayed-rollback' ? env : bindings,owner,
+    mode==='other-requester' ? 'different-owner' : owner,input);
+  assert.equal(request.status,'in_job');
+  if (mode === 'delayed-rollback' || mode === 'delayed-revoke') {
+    assert.match((await db.prepare('SELECT learn_profile_receipt AS receipt FROM learner_requests WHERE id=?')
+      .bind(request.id).first()).receipt,/^learn-profile:/);
+    if (mode === 'delayed-rollback') {
+      await activate(db,nextEnv,env.NOTEBOOK_LEARN_PROFILE_ACTIVATION);
+      await activate(db,rollbackEnv,nextEnv.NOTEBOOK_LEARN_PROFILE_ACTIVATION);
+    } else {
+      const current = await readLearnProfile(db,env,owner,subject);
+      await saveLearnProfile(db,env,owner,subject,{...current,optedIn:false,authorAllowed:false});
+    }
+    const scope = [db,bindings,owner,subject];
+    const fresh = await readLearnProfile(...scope);
+    assert.equal(fresh.authorAllowed,false);
+    const review = await saveLearnProfile(...scope,{...fresh,optedIn:true});
+    await saveLearnProfile(...scope,{...review,authorAllowed:true});
+    await reviewLearnProfile(...scope,{});
+    assert.equal((await createRequest(db,bindings,owner,owner,input)).id,request.id);
+  }
+  const {job_id:jobId} = await db.prepare('SELECT job_id FROM learner_requests WHERE id=?').bind(request.id).first();
+  await queue.send({jobId});
+  let job;
+  for (let attempt=0;attempt<240;attempt++) {
+    job = await readJob(db,jobId);
+    if (['succeeded','failed','cancelled'].includes(job.status)) break;
+    await delay(50);
+  }
+  const wireRows = async () => (await db.prepare('SELECT wire FROM mock_provider').all()).results;
+  const rows = await wireRows();
+  assert.ok(job.context_snapshot, JSON.stringify({status:job.status,error:job.error}));
+  const snapshot = JSON.parse(job.context_snapshot);
+  assert.equal(snapshot.adaptive.step.id,step);
+  if (beforeFetch.has(mode) || afterFetch.has(mode)) {
+    assert.equal(job.status,'failed',job.error);
+    assert.ok(snapshot.learnProfileReceipt);
+    assert.equal(rows.length,beforeFetch.has(mode)?0:1);
+    assert.equal(await db.prepare('SELECT id FROM learning_lessons WHERE origin_job_id=?').bind(jobId).first(),null);
+  } else {
+    assert.equal(job.status,'succeeded',JSON.stringify({error:job.error,outcome:job.outcome,calls:rows.length}));
+    assert.equal(rows.length,1);
+    assert.equal(Boolean(snapshot.learnProfileReceipt),flags[mode]);
+    const lessonId = JSON.parse(job.outcome).extraLessonIds[0];
+    const lesson = await db.prepare('SELECT payload,roadmap_step_id,step_role FROM learning_lessons WHERE id=?').bind(lessonId).first();
+    assert.equal(lesson.roadmap_step_id,step);
+    assert.equal(lesson.step_role,'intro');
+    assert.equal(JSON.parse(lesson.payload).items[0].prompt.startsWith('Đọc ví dụ'),flags[mode]);
+    assert.deepEqual(JSON.parse(lesson.payload).sources,[]);
+    await queue.send({jobId});
+    await delay(250);
+    assert.equal((await wireRows()).length,1);
+    assert.deepEqual(JSON.parse((await readJob(db,jobId)).outcome).extraLessonIds,[lessonId]);
+  }
+  for (const {wire} of rows) {
+    const input = JSON.parse(wire).input;
+    assert.doesNotMatch(wire,/PRIVATE_(NAME|ANSWER|FEEDBACK)|learnProfileReceipt|profile-v[23]:|fixture-a|learn-profile:/);
+    if (snapshot.learnProfileReceipt) assert.doesNotMatch(input,/les_00000000000000000007|PRIVATE_|"gradingQuality14d"|"learnerReflections"|"studyMinutes14d"/);
+  }
+  assert.deepEqual(await readPrior(),mode==='assigned-step' ? {...original,roadmap_step_id:step} : original);
+  if (mode==='save-race') assert.equal(await db.prepare("SELECT revision FROM roadmap_steps WHERE id=?").bind(step).first('revision'),2);
+  assert.equal(await db.prepare('SELECT score FROM grades').first('score'),mode==='changed-grade'?.9:.5);
+  if (mode==='extend') assert.equal(await db.prepare("SELECT count(*) n FROM roadmap_steps WHERE origin_job_id=?").bind(jobId).first('n'),3);
+  assert.deepEqual(await db.prepare('SELECT source_scope,source_scope_review_pending FROM subjects').first(),
+    {source_scope:'supplemental',source_scope_review_pending:0});
+});
+
+test('pre-revocation backup restores evidence and rights without reinstating consent or old forms', async t => {
+  const {db} = await setup(t,'guided');
+  const weeklyEnv = {...env, NOTEBOOK_LEARN_PROFILE_WEEKLY:'1'};
+  const scope = [db,weeklyEnv,owner,subject];
+  const enrolled = await saveLearnProfile(...scope,{...await readLearnProfile(...scope), weekly:true});
+  const form = await reviewLearnProfile(...scope,{});
+  assert.equal(form.authorAllowed,true);
+  assert.ok(form.guidance);
+  const request = await createRequest(db,env,owner,owner,
+    parseRequest({subjectId:subject,mode:'learn',clientRequestId:crypto.randomUUID()}));
+  const admission = await db.prepare('SELECT learn_profile_receipt FROM learner_requests WHERE id=?').bind(request.id).first();
+  assert.match(admission.learn_profile_receipt,/^learn-profile:/);
+  await db.prepare("UPDATE subjects SET source_scope='notebook',source_scope_review_pending=1").run();
+
+  const backup = await createBackup(db,owner);
+  assert.equal(Object.hasOwn(backup.tables.learner_requests[0],'learn_profile_receipt'),false);
+  backup.tables.learner_requests[0].learn_profile_receipt = admission.learn_profile_receipt;
+  for (const table of nonRestorableProfileTables) {
+    assert.deepEqual(backup.tables[table],[]);
+    // Older exporters recorded live approvals. Simulate such a snapshot while
+    // using the current consent format, so restore cannot rely on its version.
+    backup.tables[table] = (await db.prepare(`SELECT * FROM ${table}`).all()).results;
+    assert.ok(backup.tables[table].length>0);
+  }
+  const revoked = await saveLearnProfile(...scope,{...form, optedIn:false, weekly:false, authorAllowed:false});
+  assert.equal(revoked.authorAllowed,false);
+  assert.equal(revoked.guidance,null);
+  assert.equal(enrolled.weekly,true);
+
+  const restore = () => {
+    const restored = memoryDb({through:'0089'});
+    t.after(() => restored.sqlite.close());
+    restored.sqlite.prepare(`INSERT INTO user(id,name,email,role,status,updated_at)
+      VALUES(?,'Demo','owner@example.test','learner','active',1)`).run(owner);
+    restored.sqlite.exec(buildRestoreSql(backup));
+    return restored;
+  };
+  const restored = restore();
+  for (const table of nonRestorableProfileTables)
+    assert.equal(restored.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get().n,0);
+  assert.equal(restored.sqlite.prepare('SELECT learn_profile_receipt FROM learner_requests').get().learn_profile_receipt,null);
+  for (const table of ['learning_lessons','lesson_items','attempts','submissions','grades']) {
+    const {results} = await restored.prepare(`SELECT * FROM ${table}`).all();
+    assert.deepEqual(results.map(row => ({...row})),backup.tables[table]);
+  }
+  assert.deepEqual({...await restored.prepare('SELECT source_scope,source_scope_review_pending FROM subjects').first()},
+    {source_scope:'notebook',source_scope_review_pending:1});
+  assert.deepEqual(restored.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+
+  const restoredScope = [restored,weeklyEnv,owner,subject];
+  await reviewWeeklyLearnProfile(restored,weeklyEnv,new Date('2026-12-13T04:00:00Z'));
+  await assert.rejects(readLearnProfile(...restoredScope),{status:409});
+  const restoredEnv = {...weeklyEnv,NOTEBOOK_LEARN_PROFILE_ACTIVATION:'e'.repeat(32)};
+  restoredScope[1] = restoredEnv;
+  await activate(restored,restoredEnv);
+  const fresh = await readLearnProfile(...restoredScope);
+  assert.equal(fresh.epoch,form.epoch);
+  assert.equal(fresh.revision,form.revision);
+  assert.notEqual(fresh.formKey,form.formKey);
+  assert.equal(fresh.optedIn,false);
+  assert.equal(fresh.weekly,false);
+  assert.equal(fresh.authorAllowed,false);
+  assert.equal(fresh.guidance,null);
+  assert.deepEqual(fresh.assessment,form.assessment);
+  await assert.rejects(saveLearnProfile(...restoredScope,form),{status:409});
+  await assert.rejects(saveLearnProfile(...restoredScope,{...fresh, optedIn:true, authorAllowed:true}),{status:400});
+  await assert.rejects(reviewLearnProfile(...restoredScope,{
+    expectedRevision:form.revision, expectedEpoch:form.epoch, expectedFormKey:form.formKey,
+  }),{status:409});
+
+  const review = await saveLearnProfile(...restoredScope,{...fresh, optedIn:true});
+  assert.equal(review.authorAllowed,false);
+  assert.equal(review.weekly,false);
+  const allowed = await saveLearnProfile(...restoredScope,{...review, authorAllowed:true});
+  assert.equal(allowed.authorAllowed,true);
+  assert.equal(allowed.guidance,null);
+  assert.equal((await reviewLearnProfile(...restoredScope,{})).status,'updated');
+  const restoredAgainDb = restore();
+  await activate(restoredAgainDb,restoredEnv);
+  const restoredAgain = await readLearnProfile(restoredAgainDb,restoredEnv,owner,subject);
+  assert.notEqual(restoredAgain.formKey,fresh.formKey);
+  assert.equal(restoredAgain.authorAllowed,false);
+});
+
+test('same epoch A → B → A requires a fresh activation and fresh owner consent', async t => {
+  const {db} = await setup(t,'guided');
+  const read = bindings => readLearnProfile(db,bindings,owner,subject);
+  const old = await read(env);
+  assert.equal(old.authorAllowed,true);
+  assert.ok(old.guidance);
+  // Neither a second active head nor an append from a stale head can win.
+  await assert.rejects(enable(db,nextEnv,env.NOTEBOOK_LEARN_PROFILE_ACTIVATION),/current inactive/);
+  await assert.rejects(disable(db,'f'.repeat(32),null),/current inactive/);
+  const stoppedB = await activate(db,nextEnv,env.NOTEBOOK_LEARN_PROFILE_ACTIVATION);
+  await assert.rejects(read(env),{status:409});
+  const next = await read(nextEnv);
+  assert.equal(next.revision,old.revision);
+  assert.equal(next.epoch,old.epoch);
+  assert.equal(next.authorAllowed,false);
+  assert.equal(next.guidance,null);
+  await assert.rejects(saveLearnProfile(db,nextEnv,owner,subject,old),{status:409});
+  await saveLearnProfile(db,nextEnv,owner,subject,{...next,optedIn:false,authorAllowed:false});
+  const stoppedA = await activate(db,rollbackEnv,nextEnv.NOTEBOOK_LEARN_PROFILE_ACTIVATION);
+  await assert.rejects(enable(db,env,stoppedA),/already used/);
+  await assert.rejects(disable(db,stoppedB,nextEnv.NOTEBOOK_LEARN_PROFILE_ACTIVATION),/already used/);
+  await assert.rejects(read(env),{status:409});
+  const rolledBack = await read(rollbackEnv);
+  assert.equal(rolledBack.epoch,old.epoch);
+  assert.equal(rolledBack.revision,old.revision);
+  assert.notEqual(rolledBack.formKey,old.formKey);
+  assert.equal(rolledBack.optedIn,false);
+  assert.equal(rolledBack.authorAllowed,false);
+  assert.equal(rolledBack.guidance,null);
+  const scope = [db,rollbackEnv,owner,subject];
+  await assert.rejects(saveLearnProfile(...scope,old),{status:409});
+  await assert.rejects(reviewLearnProfile(...scope,{
+    expectedRevision:old.revision, expectedEpoch:old.epoch, expectedFormKey:old.formKey,
+  }),{status:409});
+  await assert.rejects(saveLearnProfile(...scope,{...rolledBack,optedIn:true,authorAllowed:true}),{status:400});
+});
+
+test('populated upgrade retains old rows while making pre-activation grants inert', async t => {
+  const {db} = await setup(t,'guided');
+  const {sqlite, ...dest} = memoryDb({through:'0088'});
+  t.after(() => sqlite.close());
+  for (const name of ['user','learner_settings','subjects','skills','roadmap_steps','notebook_learn_epochs',
+    'notebook_learn_profiles','notebook_learn_guidance']) {
+    for (const row of (await db.prepare('SELECT * FROM '+name).all()).results) {
+      delete row.form_nonce;
+      sqlite.prepare(`INSERT INTO ${name}(${Object.keys(row)}) VALUES (${Object.keys(row).map(()=>'?')})`).run(...Object.values(row));
+    }
+  }
+  const rows = table => sqlite.prepare('SELECT * FROM '+table).all();
+  const profiles = rows('notebook_learn_profiles');
+  const guidance = rows('notebook_learn_guidance');
+  sqlite.exec((await import('node:fs')).readFileSync(new URL('../drizzle/0089_learn_profile_consent_boundary.sql',import.meta.url),'utf8'));
+  assert.deepEqual(rows('notebook_learn_profiles'),profiles);
+  assert.deepEqual(rows('notebook_learn_guidance'),guidance);
+  assert.equal(rows('notebook_learn_epochs')[0].form_nonce.length,32);
+  assert.deepEqual(rows('notebook_learn_activations'),[]);
+  await assert.rejects(readLearnProfile(dest,env,owner,subject),{status:409});
+  await activate(dest,rollbackEnv);
+  const state = await readLearnProfile(dest,rollbackEnv,owner,subject);
+  assert.equal(state.optedIn,false);
+  assert.equal(state.authorAllowed,false);
+  assert.equal(state.guidance,null);
+  assert.deepEqual(sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('author pin requires the actual deployment and commit', () => {
+  assert.ok(learnProfileAuthorPin(env));
+  for (const environment of ['staging','production']) {
+    const deployment = 'learning-hub-'+environment;
+    assert.ok(learnProfileAuthorPin({...env,ENVIRONMENT:environment,DEPLOYMENT_ID:deployment,
+      NOTEBOOK_LEARN_PROFILE_AUTHOR:env.NOTEBOOK_LEARN_PROFILE_AUTHOR.replace('learning-hub-local',deployment)}));
+  }
+  for (const overrides of [{APP_COMMIT:'b'.repeat(40)}, {ENVIRONMENT:'production'}, {DEPLOYMENT_ID:'learning-hub-production'},
+    {OPENAI_ENABLED:'false'}, {NOTEBOOK_LEARN_PROFILE_AUTHOR:undefined}, {NOTEBOOK_LEARN_PROFILE_ACTIVATION:undefined}])
+    assert.equal(learnProfileAuthorPin({...env,...overrides}),null);
+});

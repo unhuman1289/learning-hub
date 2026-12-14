@@ -1,3 +1,5 @@
+import { guidedPlanSnapshot } from './learn-profile-author.ts';
+import type { BriefBindings } from '../subjects/learn-profile-scope.ts';
 import { fixedGoalListenFocuses } from './fixed-goal-listen.ts';
 import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { LegacyDailySourceSplit, groupedCapacityAvailableSql, splitLegacyDaily } from './legacy-daily-sources.ts';
@@ -67,8 +69,8 @@ export async function leaseJobs(
   input: { kinds: string[]; subjectIds?: string[]; excludeSubjectIds?: string[]; jobId?: string; textOnly?: boolean; purposes?: string[]; triggers?: string[]; max: number; runner: { name: string; version: string; model: string }; capabilities?: string[]; ttsVoices?: TtsVoices },
   environment: string,
   now = new Date(),
-  bindings: GoalListenBindings & QueueBindings & { LANGUAGE_RECALL_PAUSED?: string } = {},
-  internal: { goalListenGrant?: VerifiedGoalListenGrant; retrySourceHold?: boolean } = {},
+  bindings: GoalListenBindings & QueueBindings & BriefBindings & { LANGUAGE_RECALL_PAUSED?: string } = {},
+  internal: { goalListenGrant?: VerifiedGoalListenGrant; retrySourceHold?: boolean; nativeProfileAuthor?: boolean } = {},
 ): Promise<LeaseReceipt[]> {
   if(input.subjectIds && !input.subjectIds.length) return [];
   await maintainJobs(db, now);
@@ -156,10 +158,12 @@ export async function leaseJobs(
       .first<Job>();
     if (!job) break;
     try {
-      const context = job.kind === 'plan'
+      const base = job.kind === 'plan'
         ? await buildPlanContext(db, job, environment, roadmapV2, tts, supportsLanguageScenario, bindings,
           bindings.LANGUAGE_RECALL_PAUSED !== 'true', supportsGoalAssignment && !input.textOnly ? internal.goalListenGrant : undefined)
         : await buildAssessContext(db, job, environment, now);
+      const context = internal.nativeProfileAuthor && client.id === openAiLeaseClientId && 'subjects' in base
+        ? await guidedPlanSnapshot(db, bindings, job, base) : base;
       // Scope may have changed between the atomic lease and context construction.
       if (!supportsSourceScope && 'ownedSourceIds' in context) {
         await db.prepare(`UPDATE ai_jobs SET status='queued',lease_count=lease_count-1,lease_token_sha256=NULL,lease_expires_at=NULL

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { accessSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import '../../scripts/wrangler-env.mjs';
@@ -25,6 +26,10 @@ if (process.env.E2E_NOTEBOOK_VISUAL === '1') {
       ('sub_92000000000000000005','demo-adult','Sổ kiểu cũ Chrome','skill','active','Deutsch','demo-adult','t','t'),
       ('sub_92000000000000000006','demo-adult','Sổ kiểu cũ WebKit','skill','active','AI','demo-adult','t','t');
   `]);
+}
+if (process.env.E2E_LEARN_PROFILE === '1') {
+  runLocalD1(['execute', 'learning-hub', '--file',
+    fileURLToPath(new URL('../fixtures/learn-profile-demo.sql', import.meta.url))]);
 }
 if (process.env.E2E_GOAL_ASSIGNMENT === '1') {
   // Isolated reader fixture for source labels and the notebook's saved citations.
