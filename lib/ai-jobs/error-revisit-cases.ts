@@ -17,6 +17,14 @@ const families = {
       ['Bestätige deiner Kursleiterin kurz, dass du zum vereinbarten Gespräch kommen kannst.', 'Vielen Dank für die Einladung. Ich komme gern zum vereinbarten Gespräch.'],
       ['Bitte um einen Gesprächstermin und nenne zwei selbst gewählte Zeiten.', 'Hätten Sie am Montagvormittag oder am Mittwochnachmittag Zeit für ein Gespräch?'],
     ],
+    extraPractice: [
+      ['Frage schriftlich nach der Adresse für ein vereinbartes Gespräch.', 'Könnten Sie mir bitte die Adresse für unser Gespräch schicken?'],
+      ['Frage, wie lange ein vereinbartes Gespräch ungefähr dauert.', 'Wie viel Zeit soll ich für unser Gespräch einplanen?'],
+      ['Bitte um eine kurze Bestätigung für einen vereinbarten Termin.', 'Könnten Sie mir den Termin bitte kurz bestätigen?'],
+      ['Frage vor einem Beratungsgespräch, welche Unterlagen du mitbringen sollst.', 'Welche Unterlagen soll ich bitte zum Beratungsgespräch mitbringen?'],
+      ['Frage, ob du zum vereinbarten Gespräch etwas vorbereiten sollst.', 'Soll ich für unser Gespräch etwas vorbereiten?'],
+      ['Verabschiede dich höflich am Ende einer Nachricht zu einem vereinbarten Gespräch.', 'Ich freue mich auf unser Gespräch. Mit freundlichen Grüßen'],
+    ],
     label: 'Hủy hẹn mà không đề xuất giờ thay thế',
     category: 'application',
     criteria: [
@@ -52,6 +60,7 @@ const families = {
       ['Đặt một câu hỏi để làm rõ cách lưu kết quả kiểm tra trên phiếu giả lập.', 'Phiếu lưu kết quả đối chứng ở mục nào?'],
       ['Tự đặt một ví dụ về một dữ kiện QC và viết nhận xét có căn cứ từ dữ kiện đó.', 'Ví dụ: mẫu đối chứng nằm trong khoảng dự kiến. Phiếu ghi nhận đối chứng phù hợp với khoảng này.'],
     ],
+    extraPractice: null,
     label: 'Suy từ độ sâu sang đã xác minh danh tính và đạt toàn bộ QC',
     category: 'knowledge',
     criteria: [
@@ -143,6 +152,7 @@ export function canonicalRevisitLesson(family: NonNullable<ReturnType<typeof rev
     {criterion:'Đáp ứng yêu cầu', points:1, description:'Trả lời đúng nhiệm vụ được giao.'},
     {criterion:'Diễn đạt rõ', points:1, description:'Ghi câu trả lời rõ ràng, có đủ chi tiết cần thiết.'},
   ];
+  const lastPractice = family.practice.length - 1;
   return {
     contract:'lesson-package/3', kind:lesson.kind, template:'skill', gradingMode:lesson.gradingMode,
     title:family.title, objective:family.objective,
@@ -153,7 +163,9 @@ export function canonicalRevisitLesson(family: NonNullable<ReturnType<typeof rev
     stages:lesson.stages.map(({stage,itemIds})=>({stage,itemIds})),
     items:lesson.items.map((item,index)=>{
       const isRevisit = item.id === revisit?.itemId;
-      const [prompt,solution] = family.practice[index === lesson.items.length - 1 ? family.practice.length - 1 : index];
+      const [prompt,solution] = index === lesson.items.length - 1
+        ? family.practice[lastPractice]
+        : ordinaryPractice(family,index,lastPractice);
       return {
         id:item.id, skills:item.skills, difficulty:item.difficulty, estMinutes:item.estMinutes,
         activity:item.activity, input:item.input === 'short' ? 'short' : 'long', attachment:'none',
@@ -164,6 +176,19 @@ export function canonicalRevisitLesson(family: NonNullable<ReturnType<typeof rev
       };
     }),
   };
+}
+
+function ordinaryPractice(family: NonNullable<ReturnType<typeof reviewedRevisitCase>>, index: number, lastPractice: number) {
+  if (index < lastPractice) return family.practice[index];
+  const extra = index - lastPractice;
+  if (family.extraPractice) return family.extraPractice[extra];
+  // The text exercise compares two observations without drawing a QC conclusion.
+  const first = 60 + extra;
+  const difference = 4 + extra;
+  return [
+    `Phiếu giả lập ghi ${first} lượt đọc ở mẫu A và ${first + difference} lượt ở mẫu B. Ghi rõ mẫu nào có nhiều lượt đọc hơn và chênh lệch bao nhiêu.`,
+    `Mẫu B có nhiều hơn mẫu A ${difference} lượt đọc.`,
+  ];
 }
 
 /** Reviewed prompts may arrive from older prepared jobs, whose criterion titles contain answers. */

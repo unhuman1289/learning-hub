@@ -104,11 +104,11 @@ export async function applyResult(
     const ordinary = ordinaryRevisitDraft(parsed.data,planContext,planContext.errorRevisitTarget);
     // The entire draft was authored with the reviewed prompts and answers in
     // scope. A draft we cannot render safely may not become ordinary content.
-    if (!ordinary) {
+    if (ordinary) prepared = await prepareAssignment(ordinary);
+    if (!ordinary || prepared.errors.length) {
       prepared.errors.push({path:'/errorRevisit',code:'revisit_fallback',
         message:'Lượt hỏi lại cần bài kỹ năng văn bản phù hợp với mẫu đã kiểm tra.'});
     } else {
-      prepared = await prepareAssignment(ordinary);
       revisitReason = parsed.data.errorRevisit ? 'incompatible_or_stale' : 'omitted';
       if (options.skipErrorRevisit) revisitReason = 'changed_during_write';
       else if (options.speaking?.LANGUAGE_RECALL_PAUSED === 'true') revisitReason = 'paused';

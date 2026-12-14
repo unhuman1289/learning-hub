@@ -178,7 +178,8 @@ function canonicalInput(result: PlanResult, context: PlanContext, target: Target
   const lesson = compatible(result,context,target);
   const subject = context.subjects.find(subject => subject.subjectId === target.subjectId);
   if (!family || !lesson || lesson.template !== 'skill' || lesson.sources.length ||
-      subject?.level.trim() !== family.level || lesson.items.length > family.practice.length) return;
+      subject?.level.trim() !== family.level ||
+      (family.extraPractice && lesson.items.length > family.practice.length + family.extraPractice.length)) return;
   const skill = subject.skills.find(skill => skill.skillId === target.skillId);
   const matches = (ref: string) => ref === target.skillId || (!!skill && ref === 'key:' + skill.key);
   if (!lesson.targetSkills.every(matches) || lesson.items.some(item =>

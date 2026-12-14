@@ -903,7 +903,7 @@ test('standalone exploration stays extra-only and uses the same scoped receipt',
   assert.equal(db.sqlite.prepare('SELECT slot FROM learning_lessons WHERE subject_id=?').get(target).slot,'extra');
 });
 
-for (const mode of ['saved','omitted','stale grade','concurrent grade','paused','copied','intro plus old prompt','one word substitution','two word substitutions','approved but repeated','one word deletion','truncation','chemistry error','missing explicit domain','supported grade','unaided grade','partial grade']) test(`synthetic MTB error revisit preserves the ordinary goal lesson (${mode})`,async t=>{
+for (const mode of ['saved','omitted','stale grade','concurrent grade','paused','copied','intro plus old prompt','one word substitution','two word substitutions','approved but repeated','one word deletion','truncation','chemistry error','missing explicit domain','six items','supported grade','unaided grade','partial grade']) test(`synthetic MTB error revisit preserves the ordinary goal lesson (${mode})`,async t=>{
   const db=memoryDb(); t.after(()=>db.sqlite.close()); seedHistorical(db);
   const target='sub_05400000000000000120', skill='sk_syntheticMtbQc';
   const goal='Trong bài MTB giả lập, phân biệt độ sâu, kiểm danh tính mẫu và QC toàn bộ.';
@@ -979,6 +979,15 @@ for (const mode of ['saved','omitted','stale grade','concurrent grade','paused',
   }
   for(const entry of scenario.steps.flatMap(step=>step.items)) { entry.modality='domain'; delete entry.competency; }
   const last=lesson.items.at(-1);
+  if (mode==='six items') {
+    lesson.items.splice(-1,0,{...last,id:'i6',prompt:'Ghi lại số lượt đọc trên phiếu C.'});
+    lesson.estMinutes+=last.estMinutes;
+    const stage = lesson.stages.find(stage=>stage.itemIds.includes(last.id));
+    stage.itemIds.splice(stage.itemIds.indexOf(last.id),0,'i6');
+    const step = scenario.steps.find(step=>step.items.some(item=>item.id===last.id));
+    const index = step.items.findIndex(item=>item.id===last.id);
+    step.items.splice(index,0,{...step.items[index],id:'i6'});
+  }
   last.solution='Độ sâu đạt ngưỡng. Danh tính mẫu chưa được xác minh vì thiếu kết quả kiểm mã. Chưa đủ căn cứ xác nhận đạt QC toàn bộ vì thiếu kiểm mã và đối chứng.';
   const paraphrase='Lượt đọc đủ, mẫu chưa đối chiếu được, phiếu chưa chứng minh chất lượng chung.';
   Object.assign(lesson,{title:acceptedSolution,why:paraphrase,objective:acceptedSolution,nextTopic:paraphrase});
@@ -1045,6 +1054,12 @@ for (const mode of ['saved','omitted','stale grade','concurrent grade','paused',
     }
   }
   assert.equal(saved.outcome.errorRevisit?.status,scoped ? accepted?'saved':'skipped' : undefined);
+  if (mode==='six items') {
+    assert.deepEqual(delivered.itemIds,lesson.items.map(item=>item.id));
+    const savedLesson = JSON.parse(db.sqlite.prepare('SELECT payload FROM learning_lessons WHERE id=?').get(delivered.lessonId).payload);
+    assert.deepEqual([savedLesson.level,savedLesson.estMinutes, savedLesson.targetSkills],['Nhập môn',lesson.estMinutes,[skill]]);
+    noSpill(savedLesson);
+  }
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_error_revisits').get().n,Number(accepted));
   if(mode==='concurrent grade') assert.equal(saved.outcome.errorRevisit.reason,'changed_during_write');
   else assert.deepEqual(db.sqlite.prepare('SELECT * FROM grades ORDER BY id').all(),gradesBefore);

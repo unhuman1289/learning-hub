@@ -1232,7 +1232,7 @@ for (const change of ['notebook scope','active version','owned link']) {
   });
 }
 
-for (const stage of ['immediate','immediate en-US','prepared','prepared stale','prepared scope changed','prepared level changed','prepared sheet conflict','prepared en-US','Tuesday against Friday rubric','intro plus old prompt','conflicting rubric description','wrong solution','four items','punctuation drift','incompatible shape','A1','C2','unknown level','other curriculum','language protocol 2']) test(`confirmed appointment error saves at most one scheduled item (${stage})`,async t=>{
+for (const stage of ['immediate','immediate en-US','prepared','prepared stale','prepared scope changed','prepared level changed','prepared sheet conflict','prepared en-US','Tuesday against Friday rubric','intro plus old prompt','conflicting rubric description','wrong solution','four items','punctuation drift','incompatible shape','ten items','ordinary fallback rejected','A1','C2','unknown level','other curriculum','language protocol 2']) test(`confirmed appointment error saves at most one scheduled item (${stage})`,async t=>{
   const offscope = stage.endsWith('en-US');
   const db = setup(t, offscope ? 'en-US' : 'de-DE');
   const level = {A1:'A1', C2:'C2', 'unknown level':''}[stage] ?? 'B1';
@@ -1358,14 +1358,15 @@ for (const stage of ['immediate','immediate en-US','prepared','prepared stale','
   writingLesson.items[0].solution=acceptedAnswer;
   writingLesson.items[0].instructions=paraphrase;
   writingLesson.items[0].rubric[0].description=acceptedAnswer;
-  if (stage==='four items' || stage==='incompatible shape') {
-    const extra = stage==='four items' ? ['i4'] : ['i4','i5'];
+  const extraCount = {'four items':1,'incompatible shape':2,'ten items':7,'ordinary fallback rejected':2}[stage] ?? 0;
+  if (extraCount) {
+    const extra = Array.from({length:extraCount},(_,index)=>'i'+(index+4));
     writingLesson.items.splice(2,0,...extra.map(id=>({...baseline,id,prompt:'Schreibe eine kurze Nachricht für die Gruppe '+id+'.'})));
     writingLesson.stages[1].itemIds=writingLesson.items.map(item=>item.id);
     writingLesson.estMinutes+=extra.length*2;
   }
   if (stage==='punctuation drift') baseline.prompt=baseline.prompt.replace(/\.$/,'!');
-  if (['four items','punctuation drift','incompatible shape'].includes(stage)) {
+  if (extraCount || stage==='punctuation drift') {
     writingLesson.title=baseline.solution;
     writingLesson.items[0].hints=[baseline.solution];
     body.languagePlan.reason=baseline.solution;
@@ -1446,18 +1447,23 @@ for (const stage of ['immediate','immediate en-US','prepared','prepared stale','
     await checkView(restored,claim[0],stage==='prepared');
     return;
   }
+  const rejectFallback = stage==='ordinary fallback rejected';
+  if (rejectFallback) {
+    // The safe draft itself conflicts with recent history. The supplied draft
+    // must not be used as a fallback for that conflict.
+    const prior = appointmentStep('write',{skill}).lesson;
+    prior.kind='exploration';
+    prior.items[0].prompt='Begrüße eine neue Kursleiterin in einer kurzen Nachricht.';
+    await insertLessonV2(db,{learnerId:learner,subjectId:subject,day:'2026-03-26',lesson:prior});
+  }
   const dry = await applyResult(db,client,job.id,lease.leaseToken,body,true,now);
-  if (stage==='incompatible shape') {
+  if (rejectFallback) {
     assert.equal(dry.status,422,JSON.stringify(dry));
     assert.ok(dry.errors.some(issue=>issue.code==='revisit_fallback'));
-    const rejected=await applyResult(db,client,job.id,lease.leaseToken,body,false,now);
-    assert.equal(rejected.status,422);
-    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(job.id).n,0);
-    return;
-  }
-  assert.equal(dry.status,200,JSON.stringify(dry));
+  } else assert.equal(dry.status,200,JSON.stringify(dry));
   let calls = 0;
   let committed;
+  let failure;
   const processed = await processJob({
     context:async()=>context, heartbeat:async()=>({}),
     state:async()=>{const saved=await readJob(db,job.id);return {status:saved.status,outcome:JSON.parse(saved.outcome??'null')};},
@@ -1466,7 +1472,7 @@ for (const stage of ['immediate','immediate en-US','prepared','prepared stale','
       if (!dryRun) committed=value;
       return {status:applied.status,body:applied};
     },
-    fail:async(_lease,reason)=>assert.fail(reason),
+    fail:async(_lease,reason,retryable)=>{ failure={reason,retryable}; },
   },lease,{name:'openai',async run({user,system,schema}) {
     calls++;
     assert.doesNotMatch(user,/evidenceHash/);
@@ -1476,6 +1482,16 @@ for (const stage of ['immediate','immediate en-US','prepared','prepared stale','
     return {json:body,usage:body.usage};
   }});
   assert.equal(calls,1);
+  if (rejectFallback) {
+    assert.equal(processed.status,'failed');
+    assert.equal(failure.retryable,false);
+    assert.match(failure.reason,/revisit_fallback/);
+    assert.equal(committed,undefined);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(job.id).n,0);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_error_revisits').get().n,0);
+    assert.deepEqual(db.sqlite.prepare('SELECT * FROM grades ORDER BY id').all(),before);
+    return;
+  }
   assert.equal(processed.status,'succeeded',JSON.stringify(processed));
   const saved = await applyResult(db,client,job.id,lease.leaseToken,committed,false,now);
   assert.equal(saved.replayed,true);
@@ -1489,8 +1505,16 @@ for (const stage of ['immediate','immediate en-US','prepared','prepared stale','
   if (!accepted) {
     if (!offscope) assert.equal(receipt.reason,'incompatible_or_stale');
     assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_error_revisits').get().n,0);
-    if (stage==='four items' || stage==='punctuation drift') {
+    if (extraCount || stage==='punctuation drift') {
       const lessonId=delivered[0].id;
+      const {user_id,subject_id,payload}=db.sqlite.prepare('SELECT user_id,subject_id,payload FROM learning_lessons WHERE id=?').get(lessonId);
+      const lesson=JSON.parse(payload);
+      assert.deepEqual([user_id,subject_id,lesson.level,lesson.estMinutes],[learner,subject,'B1',writingLesson.estMinutes]);
+      assert.deepEqual(lesson.items.map(item=>[item.id,item.skills,item.estMinutes]),
+        writingLesson.items.map(item=>[item.id,item.skills,item.estMinutes]));
+      assert.equal(new Set(lesson.items.map(item=>item.prompt)).size,writingLesson.items.length);
+      assert.ok(lesson.items.every(item=>item.rubric?.length===2 && item.rubric.every(row=>row.description)));
+      assert.doesNotMatch(JSON.stringify(lesson),/Stadtbibliothek|Chorprobe|Frag den Chorleiter|Freitag/);
       const sibling=await reveal(db,learner,lessonId,'i1','hint1');
       const answer=await reveal(db,learner,lessonId,'i3','solution');
       const turn=await openTutorTurn(db,learner,{lessonId,itemId:'i1',question:'Hỏi về bài viết'},false,now);
