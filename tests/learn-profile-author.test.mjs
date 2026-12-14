@@ -148,7 +148,7 @@ for (const mode of [...Object.keys(flags), ...beforeFetch.keys(), ...afterFetch]
     assert.match(await db.prepare('SELECT learn_profile_receipt FROM learner_requests WHERE id=?')
       .bind(request.id).first('learn_profile_receipt'),/^learn-profile:/);
     // Same aggregate and valid consent, but the guidance came from the old policy.
-    await db.prepare("UPDATE notebook_learn_guidance SET assessment='[1,0.5]'").run();
+    await db.prepare(`UPDATE notebook_learn_guidance SET assessment='["independent-v1",1,0.5]'`).run();
     const profile = await readLearnProfile(db,env,owner,subject);
     assert.deepEqual(profile.assessment,{scoredAttempts:1,meanPercent:50});
     assert.equal(profile.guidance,null);
