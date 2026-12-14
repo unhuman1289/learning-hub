@@ -110,7 +110,6 @@ export function Desk({ name, ownerId, go, shelf, shelfOnly, viewing, canOpenNote
             <LubeckWindow clock={clock} waitingForDesk={!data && !shelf.error} />
             <DeskPet key={viewing.id ?? ownerId} enabled={data?.tutor?.enabled === true} />
           </div>
-          <figcaption>Lübeck</figcaption>
         </figure>
         {shelf.error && <p role="status" className="lh-desk-notice">
           {shelf.error} <button className="lh-text-button" onClick={() => void reload()}>Thử lại</button>

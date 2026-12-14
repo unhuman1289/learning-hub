@@ -429,16 +429,6 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 .lh-desk-home, .lh-desk-charts, .lh-desk-insights { display: grid; min-width: 0; }
 .lh-desk-home { gap: 18px; }
 .lh-desk-home .lh-window-figure { width: min(100%, 560px); margin: 0 auto; position: relative; }
-.lh-desk-home figcaption {
-  position: absolute;
-  inset: auto auto 11px 12px;
-  padding: 3px 9px;
-  border-radius: 20px;
-  color: #fff4e5;
-  background: #3d2c25e9;
-  font-size: .73rem;
-  font-weight: 650;
-}
 .lh-desk-charts, .lh-desk-insights { gap: 10px; }
 .lh-desk-charts { container-type: inline-size; }
 .lh-desk-charts h2 {
