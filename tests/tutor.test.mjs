@@ -15,7 +15,9 @@ import { memoryDb } from './d1-adapter.mjs';
 const origin='http://localhost', learner={id:'child',name:'Private Name',email:'private@example.test'}, guardian={id:'guardian'}, stranger={id:'stranger'};
 const subjectId='sub_aaaaaaaaaaaaaaaaaaaa';
 const fixture=JSON.parse(readFileSync(new URL('../fixtures/contracts/lesson-v2/deutsch-modalverb.json',import.meta.url)));
-const tutorMessage=(kind,text)=>JSON.stringify({kind,text})+'\n';
+const tutorMessage=(kind,text,step)=>JSON.stringify({kind,text,step})+'\n';
+const selectedClue=fixture.items[1].hints[0];
+const selectedStep={itemId:'i2',lessonHint:1};
 async function setup(t, db = memoryDb()) {
   if (db.sqlite) t.after(()=>db.sqlite.close());
   const seed = `INSERT INTO user(id,name,email,email_verified,created_at,updated_at,role,status) VALUES('child','Private Name','private@example.test',1,1,1,'learner','active');
@@ -144,7 +146,7 @@ for (const mode of ['untyped refusal', 'no-help interrupted', 'provider refusal'
       assert.equal(signal.aborted,true);
       sendHeaders(new Response(new ReadableStream({
         start(controller){
-          controller.enqueue(new TextEncoder().encode(encode(delta('CLUE\n'+tutorMessage('hint','Tìm động từ chính trước.')))+encode(failure)));
+          controller.enqueue(new TextEncoder().encode(encode(delta('CLUE\n'+tutorMessage('hint',selectedClue,selectedStep)))+encode(failure)));
         },
         cancel(){cancelUpstream();},
       })));
@@ -240,7 +242,7 @@ test('workerd/D1 fences committed tutor clues to the submitted item slot', async
   const encoder=new TextEncoder();
   const push=entry=>upstream.enqueue(encoder.encode('data: '+JSON.stringify(entry)+'\n\n'));
   const live=await ask({itemId:'i2',fetcher:async()=>new Response(new ReadableStream({
-    start(controller) { upstream=controller; push(delta('CL')); push(delta('UE\n'+tutorMessage('hint','Xác định động từ chính trước.'))); },
+    start(controller) { upstream=controller; push(delta('CL')); push(delta('UE\n'+tutorMessage('hint',selectedClue,selectedStep))); },
   }))});
   const reader=live.body.getReader();
   const decoder=new TextDecoder();
@@ -251,14 +253,14 @@ test('workerd/D1 fences committed tutor clues to the submitted item slot', async
   const sibling=parseSubmission({itemIds:['i1'],draftRevision:4,clientSubmissionId:crypto.randomUUID(),answers:{i1:{answer:'b'}}});
   assert.deepEqual(state(await post(sibling)),[1,'correct','none','E3',false]);
   push(done); upstream.close();
-  assert.match(decoder.decode((await reader.read()).value),/Xác định động từ chính trước/);
+  assert.ok(decoder.decode((await reader.read()).value).includes(selectedClue));
   const assisted=input(5,answer);
   assert.deepEqual(state(await post(assisted)),[5,'correct','hint1','E1',false]);
   assert.match(decoder.decode((await reader.read()).value),/event: done/);
   assert.equal((await reader.read()).done,true);
   const {turns}=await (await history()).json();
   assert.equal(turns.at(-1).status,'answered');
-  assert.equal(turns.at(-1).answer,'Xác định động từ chính trước.');
+  assert.equal(turns.at(-1).answer,selectedClue);
   assert.equal((await history(stranger,'?learner=child')).status,404);
   const replay=await post(assisted);
   assert.equal(replay.replayed,true);
@@ -267,10 +269,51 @@ test('workerd/D1 fences committed tutor clues to the submitted item slot', async
   assert.deepEqual(state(await post(input(6,answer))),[6,'correct','none','E2',false]);
 });
 
+test('only a delivered step verified against the selected lesson item counts on a retry',async t=>{
+  const lessonHint=selectedClue;
+  const germanHint='Setze den Infinitiv ans Satzende.';
+  const validStep=selectedStep;
+  for (const [label,text,step,help,kind='hint'] of [
+    ...['Tìm','Tìm.','Hãy tìm','Cố lên nhé!','Đáp án thì con xin giữ kín nha.',
+      'Con chưa thể nói đáp án nha.','Keep trying, you can do it!','Ich verrate die Antwort nicht.']
+      .map(text=>[text,text,validStep,0]),
+    ['missing evidence',lessonHint,undefined,0],
+    ['wrong item',lessonHint,{...validStep,itemId:'i3'},0],
+    ['wrong source',lessonHint,{...validStep,lessonHint:2},0],
+    ['quoted in a refusal',`Con chưa giúp thêm về “${lessonHint}” nha.`,validStep,0],
+    ['unverified teaching text','Tìm động từ chính trước.',validStep,0],
+    ['authored text labelled note',lessonHint,validStep,0,'note'],
+    ['Vietnamese clue',lessonHint,validStep,1],
+    ['German rule',germanHint,{...validStep,lessonHint:2},1],
+  ]) await t.test(label,async t=>{
+    const {db,ask,history,lessonId}=await setup(t);
+    db.sqlite.prepare("UPDATE lesson_items SET payload=json_set(payload,'$.hints',json(?)) WHERE lesson_id=? AND item_id='i2'")
+      .run(JSON.stringify([lessonHint,germanHint]),lessonId);
+    const submit=(draftRevision,answer)=>submitLesson(db,learner.id,lessonId,parseSubmission({
+      itemIds:['i2'],draftRevision,clientSubmissionId:crypto.randomUUID(),answers:{i2:{answer}},
+    }));
+    const miss=await submit(0,'miss');
+    const entries=[
+      {type:'response.output_text.delta',delta:'CLUE\n'+JSON.stringify({kind,text,step})+'\n'},
+      {type:'response.completed',response:{status:'completed',usage:{input_tokens:1,output_tokens:1}}},
+    ];
+    const fetcher=async()=>new Response(entries.map(entry=>'data: '+JSON.stringify(entry)+'\n\n').join(''));
+    const stream=await (await ask({itemId:'i2',fetcher})).text();
+    assert.match(stream,/event: done/);
+    const {turns:[turn]}=await (await history()).json();
+    assert.equal(turn.answer,text);
+    const [attempt]=(await submit(1,fixture.items[1].solution)).attempts;
+    const {help_delivered}=db.sqlite.prepare('SELECT help_delivered FROM tutor_turns').get();
+    assert.deepEqual([help_delivered,attempt.result,attempt.score,attempt.support,attempt.strength],
+      [help,'correct',1,help?'hint1':'none',help?'E1':'E2']);
+    assert.deepEqual((await readSubmission(db,learner.id,miss.id)).attempts,miss.attempts);
+  });
+});
+
 test('a complete-looking clue from a failed response is never published or counted',async t=>{
   const {db,ask,history,lessonId}=await setup(t);
   const entries=[
-    {type:'response.output_text.delta',delta:'CLUE\n'+tutorMessage('hint','Tìm động từ chính trước.')},
+    {type:'response.output_text.delta',delta:'CLUE\n'+tutorMessage('hint',selectedClue,selectedStep)},
     {type:'response.failed'},
   ];
   const response=await ask({itemId:'i2',fetcher:async()=>new Response(entries.map(entry=>'data: '+JSON.stringify(entry)+'\n\n').join(''))});
@@ -289,15 +332,15 @@ test('reopening after interruption of the client stream recovers the committed c
     itemIds:['i2'],draftRevision:revision,clientSubmissionId:crypto.randomUUID(),answers:{i2:{answer}},
   }));
   const miss=await submit(0,'miss');
-  const clue='Tìm động từ chính trước.';
+  const clue=selectedClue;
   const entries=[
-    {type:'response.output_text.delta',delta:'CLUE\n'+tutorMessage('hint',clue)},
+    {type:'response.output_text.delta',delta:'CLUE\n'+tutorMessage('hint',clue,selectedStep)},
     {type:'response.completed',response:{status:'completed',usage:{input_tokens:1,output_tokens:1}}},
   ];
   const response=await ask({itemId:'i2',fetcher:async()=>new Response(entries.map(entry=>'data: '+JSON.stringify(entry)+'\n\n').join(''))});
   const reader=response.body.getReader();
   await reader.read();
-  assert.match(new TextDecoder().decode((await reader.read()).value),/Tìm động từ chính trước/);
+  assert.ok(new TextDecoder().decode((await reader.read()).value).includes(clue));
   await reader.cancel();
   const {turns:[turn]}=await (await history()).json();
   assert.deepEqual([turn.status,turn.answer],['answered',clue]);

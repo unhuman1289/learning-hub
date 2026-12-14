@@ -41,11 +41,11 @@ test('Hỏi Bột marks a correct retry as assisted after reload', async ({ page
   await panel.getByRole('button', { name: /^Câu 2(?: · đang mở)?$/ }).tap();
   await panel.getByRole('textbox', { name: 'Câu hỏi cho Bột' }).fill('Nên bắt đầu thế nào?');
   await panel.getByRole('button', { name: 'Gửi' }).tap();
-  await expect(panel.getByText(/gợi ý tìm từ khóa/)).toBeVisible();
+  await expect(panel.getByText(/Sau Modalverb, động từ cuối câu ở dạng nào/)).toBeVisible();
   await expect(panel.getByRole('button', { name: 'Gửi' })).toBeVisible();
   await openQuestion();
   await page.getByRole('button', { name: 'Hỏi Bột' }).tap();
-  await expect(panel.getByText(/gợi ý tìm từ khóa/)).toBeVisible();
+  await expect(panel.getByText(/Sau Modalverb, động từ cuối câu ở dạng nào/)).toBeVisible();
   await panel.getByRole('button', { name: /Đóng/ }).tap();
   await answer.fill('Lena kann heute Suppe kochen.');
   const retry = await submit();

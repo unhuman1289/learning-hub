@@ -10,16 +10,6 @@ type Bindings = { ENVIRONMENT?:string; APP_ENV?:string; OPENAI_ENABLED?:string; 
 type Emit = (event:string, data:object) => void;
 type Fetcher = typeof fetch;
 
-// A provider can label a refusal as a hint. Check each filtered sentence before
-// it can count as help, including refusals expressed in the usual tutor voices.
-function isUsefulHint(text: string) {
-  const sentence = text.normalize('NFC')
-    .replace(/^[\s"'«“(]*(?:(?:con|em|cháu|mình|tôi|gia sư)\s+)?/iu, '');
-  const social = /^(?:xin lỗi|cảm ơn|chào)(?![\p{L}\p{M}])/iu;
-  const refusal = /^(?:(?:chưa(?: thể)?|không(?: thể| được)?|sẽ không)\s+(?:nói|cho|đưa|tiết lộ|bật mí|cung cấp|trả lời)|giữ lại)(?![\p{L}\p{M}])/iu;
-  return /[\p{L}\p{N}]/u.test(sentence) && !social.test(sentence) && !refusal.test(sentence);
-}
-
 /** Permission is checked at creation and again immediately before every model call. */
 export async function tutorEligible(db:EvidenceDb, id:string, env:Bindings) {
   if (env.OPENAI_ENABLED !== 'true') return false;
@@ -109,7 +99,7 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
   const signal=clientSignal ? AbortSignal.any([clientSignal,abort.signal]) : abort.signal;
   let firstMs:number|undefined, answer='', rawLength=0, leakBlocked=false, inputTokens:number|undefined, outputTokens:number|undefined, cachedTokens:number|undefined, completed=false;
   let classification = '', offTopic: boolean | undefined, useful = false;
-  let messages = '', hint = false;
+  let messages = '';
   const question=data.context.question.toLocaleLowerCase('vi');
   const nameQuestion=/(?:tôi|mình|tên)\s+(?:là\s+ai|tên\s+gì|gì)|tên\s+(?:tôi|mình)\s+(?:là\s+)?gì/u.test(question);
   const itemQuestion=/\bcâu\s*(?:\d+|này|đó|kia)\b/iu.test(question);
@@ -142,7 +132,6 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
     answer += personalized;
     if (blocked) leakBlocked=true;
     if (personalized) pending.push({text:personalized,blocked});
-    useful ||= hint && !blocked && isUsefulHint(text);
   });
   const readMessages = (chunk: string, final = false) => {
     messages += chunk;
@@ -150,15 +139,23 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
     messages = final ? '' : lines.pop()!;
     for (const line of lines) {
       if (!line.trim()) continue;
-      const message = JSON.parse(line) as {kind?: unknown; text?: unknown} | null;
+      const message = JSON.parse(line) as {kind?: unknown; text?: unknown; step?: {itemId?: unknown; lessonHint?: unknown}} | null;
       if (!message || (message.kind !== 'hint' && message.kind !== 'note') ||
           typeof message.text !== 'string' || !message.text.trim() || /[\r\n\0]/u.test(message.text)) {
         throw new Error('Invalid tutor message');
       }
-      hint = message.kind === 'hint';
-      filter.push((answer ? ' ' : '') + message.text.trim());
+      const text = message.text.trim();
+      const start = answer.length;
+      filter.push((answer ? ' ' : '') + text);
       filter.finish();
-      hint = false;
+      // A model's label alone is insufficient. Verify the step's item and
+      // lesson source, then require the entire clue to survive output filtering.
+      const step = message.step;
+      const source = step?.lessonHint;
+      if (message.kind === 'hint' && step?.itemId === data.context.selectedItem &&
+          typeof source === 'number' && Number.isInteger(source) &&
+          data.context.selectedHints[source - 1] === text &&
+          answer.slice(start).trim() === text.replaceAll('{ten}', () => call)) useful = true;
     }
   };
   const blockedTurn = async () => {

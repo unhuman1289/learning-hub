@@ -181,16 +181,16 @@ test('eligibility uses one read and respects the global switch with a disabled l
   statements=0;assert.equal(await tutorEligible(tracked,turn.id,{...env,OPENAI_ENABLED:'false'}),false);assert.equal(statements,0);
 });
 
-const tutorMessage=(kind,text)=>JSON.stringify({kind,text})+'\n';
+const tutorMessage=(kind,text,step)=>JSON.stringify({kind,text,step})+'\n';
 
 test('a teaching reply explains the rule while filtering the hidden answer before SSE and persistence', async t => {
   const {db,env,create}=await setup(t); const turn=await create();
   db.sqlite.prepare('UPDATE tutor_turns SET question=? WHERE id=?').run('Giải thích quy tắc chào hỏi.',turn.id);
   const item=JSON.parse(db.sqlite.prepare("SELECT payload FROM lesson_items WHERE item_id='i1'").get().payload);
-  item.key={type:'text',accepted:['Guten Tag'],caseSensitive:false}; item.solution='Guten Tag';
-  db.sqlite.prepare("UPDATE lesson_items SET payload=? WHERE item_id='i1'").run(JSON.stringify(item));
   const rule='Trong tiếng Đức, khi chào hỏi hãy chọn lời chào theo thời điểm trong ngày.';
-  const entries=[{type:'response.output_text.delta',delta:'CLUE\n'+tutorMessage('hint',rule)+'{"kind":"hint","text":"GUTEN, '},
+  item.key={type:'text',accepted:['Guten Tag'],caseSensitive:false}; item.solution='Guten Tag'; item.hints=[rule,'Guten Tag!'];
+  db.sqlite.prepare("UPDATE lesson_items SET payload=? WHERE item_id='i1'").run(JSON.stringify(item));
+  const entries=[{type:'response.output_text.delta',delta:'CLUE\n'+tutorMessage('hint',rule,{itemId:'i1',lessonHint:1})+'{"kind":"hint","text":"GUTEN, '},
     {type:'response.output_text.delta',delta:'tag!"}\n'},{type:'response.completed',response:{status:'completed',usage:{input_tokens:1,output_tokens:2}}}];
   const fetcher=async(_url,options)=>{
     assert.doesNotMatch(options.body,/Guten Tag|guten tag/i);

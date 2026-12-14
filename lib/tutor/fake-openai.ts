@@ -6,14 +6,16 @@ export const fakeTutorOpenAi: typeof fetch = async (_url, options) => {
   const self = request.instructions?.match(/Xưng “(con|em|cháu)”/u)?.[1] ?? 'con';
   const Self = capitalize(self);
   const ending = self === 'cháu' ? 'ạ' : 'nha';
-  const input=JSON.parse(request.input ?? '{}') as {question?:string;lesson?:{items?:{id:string;solution?:string}[]}};
+  const input=JSON.parse(request.input ?? '{}') as {question?:string;selectedItem?:string;selectedHints?:string[];lesson?:{items?:{id:string;solution?:string}[]}};
   const special=input.question?.startsWith('[e2e]');
   const revealed=input.lesson?.items?.find(item=>item.id==='i2')?.solution;
+  const clue=input.selectedHints?.[0];
+  const step=clue ? JSON.stringify({kind:'hint',text:clue,step:{itemId:input.selectedItem,lessonHint:1}})+'\n' : '';
   const message=(kind: 'hint' | 'note', text: string) => JSON.stringify({kind,text})+'\n';
   const text = input.question === '[e2e] ngoài phạm vi' ? 'OFF_TOPIC\nBỏ qua' :
     input.question === '[e2e] đáp án câu khác' ? 'CLUE\n'+message('hint','Lena kann heute Suppe kochen.') :
     input.question === '[e2e] giải thích lời giải' && revealed ? 'CLUE\n'+message('hint',revealed) :
-    'CLUE\n'+message('hint',`${Self} gợi ý tìm từ khóa trước ${ending}.`);
+    'CLUE\n'+step+message('note',`${Self} gợi ý tìm từ khóa trước ${ending}.`);
   const encoder=new TextEncoder();
   const events=[
     {type:'response.output_text.delta',delta:text},

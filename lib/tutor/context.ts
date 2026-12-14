@@ -1,5 +1,5 @@
 import { pendingRevisitItem } from '../lesson-v2/revisit-help.ts';
-import { answerFragments } from './leak.ts';
+import { answerFragments, containsAnswer } from './leak.ts';
 import { normalizeText } from '../evidence/normalize-text.ts';
 const normalizeForVisible = (value:string) => normalizeText(value,{ignoreCase:true,punctuation:'ignore'}).replace(/\s+/g,' ').trim();
 import { safeText } from '../automation/privacy.ts';
@@ -45,8 +45,13 @@ export async function tutorContext(db: EvidenceDb, id: string) {
     .all<{item_id:string;payload:string;input_kind:string;flag:string|null;grade:string|null}>();
   const protectedAnswers = {texts:[] as string[],labels:[] as string[],choices:[] as string[],visible:[] as string[]};
   const visibleFields = ['instructions','fragments','left','right','steps','image','description','marks','headers','rowLabels','language','starter','lines'];
+  let selectedHints: string[] = [];
   const entries = items.filter(item => item.flag !== 'item_void').map((entry, index) => {
     const item=JSON.parse(entry.payload) as Record<string,unknown>;
+    if (entry.item_id === row.item_id && Array.isArray(item.hints)) {
+      selectedHints = item.hints.filter((hint): hint is string => typeof hint === 'string').slice(0, 2)
+        .map(hint => clean(hint).replace(/\s+/gu, ' ').trim());
+    }
     const grade=entry.grade ? JSON.parse(entry.grade) as Record<string,unknown> : null;
     // The lesson route does not mark graded items as solution-revealed.
     const revealed = support[entry.item_id] === 'solution';
@@ -58,12 +63,14 @@ export async function tutorContext(db: EvidenceDb, id: string) {
       result:clean(grade?.result), feedback:clean(grade?.feedback), ...(revealed ? {solution:clean(item.solution)} : {}) };
   });
   protectedAnswers.texts = protectedAnswers.texts.filter(text => !protectedAnswers.visible.some(visible => visible && visible.includes(normalizeForVisible(text))));
+  // Only surface existing clues that pass the same hidden-answer check as output.
+  selectedHints = selectedHints.filter(hint => hint && !containsAnswer(hint, protectedAnswers));
   // Prefer nearby items when the lesson is unusually large, while retaining every question.
   const selected=entries.findIndex(item=>item.id===row.item_id);
-  const context={lesson:{title:clean(lesson.title),objective:clean(lesson.objective),items:entries}, selectedItem:row.item_id,question:clean(row.question)};
+  const context={lesson:{title:clean(lesson.title),objective:clean(lesson.objective),items:entries}, selectedItem:row.item_id,selectedHints,question:clean(row.question)};
   const farthest=[...entries.keys()].sort((a,b)=>Math.abs(b-selected)-Math.abs(a-selected));
   // UTF-8 bytes provide a conservative, model-independent budget for Vietnamese text.
-  const size=()=>new TextEncoder().encode(JSON.stringify(context.lesson, (_key, value) => value === '' || value === '[]' || value === '{}' ? undefined : value)).length;
+  const size=()=>new TextEncoder().encode(JSON.stringify({lesson:context.lesson,selectedHints}, (_key, value) => value === '' || value === '[]' || value === '{}' ? undefined : value)).length;
   for (const index of farthest) {
     if (size() <= 5000) break;
     const item=entries[index];
