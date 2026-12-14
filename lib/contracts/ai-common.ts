@@ -89,11 +89,28 @@ const knowledge = z.object({
 
 const citationSourceIds = z.array(z.string().min(1).max(128)).max(8).optional();
 
+const errorRevisitTarget = z.strictObject({
+  subjectId: z.string(),
+  patternId: z.string(),
+  skillId: ref,
+  category: z.enum(['knowledge','application']),
+  label: text(120),
+  modality: z.enum(['write','domain']),
+  reviewedCase: z.enum(['write','domain']).optional(),
+  evidenceHash: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export const errorRevisitVariant = z.strictObject({
+  itemId: z.string().regex(/^i\d{1,2}$/),
+  prompt: text(2000),
+  solution: text(3000),
+});
+
 export const planResult = z
   .object({
     contract: z.literal('plan-result/1'),
     contextHash: hash,
     languagePlan: languagePlanResult.optional(),
+    errorRevisit: errorRevisitVariant.optional(),
     goalAssignment: goalAssignmentResult.optional(),
     knowledgeGaps,
     summary: text(3000),
@@ -330,6 +347,7 @@ export const planContext = z
     adaptive: adaptiveDecision.optional(),
     roadmapProtocol: z.literal(2).optional(),
     languagePlan: languagePlanContext.optional(),
+    errorRevisitTarget: errorRevisitTarget.optional(),
     goalAssignment: goalAssignmentContext.optional(),
     speechSourceVersion: z.number().int().positive().nullable().optional(),
     tts: z.object({ languages: z.array(audioLanguage).min(1).max(4), voices: ttsVoices }).strict().optional(),

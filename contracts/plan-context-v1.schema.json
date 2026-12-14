@@ -953,6 +953,60 @@
         }
       ]
     },
+    "errorRevisitTarget": {
+      "type": "object",
+      "properties": {
+        "subjectId": {
+          "type": "string"
+        },
+        "patternId": {
+          "type": "string"
+        },
+        "skillId": {
+          "type": "string",
+          "pattern": "^(sk_|key:)[a-zA-Z0-9_-]{1,80}$"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "knowledge",
+            "application"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "modality": {
+          "type": "string",
+          "enum": [
+            "write",
+            "domain"
+          ]
+        },
+        "reviewedCase": {
+          "type": "string",
+          "enum": [
+            "write",
+            "domain"
+          ]
+        },
+        "evidenceHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "subjectId",
+        "patternId",
+        "skillId",
+        "category",
+        "label",
+        "modality",
+        "evidenceHash"
+      ],
+      "additionalProperties": false
+    },
     "goalAssignment": {
       "type": "object",
       "properties": {

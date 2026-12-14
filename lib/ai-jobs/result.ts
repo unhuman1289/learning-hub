@@ -12,6 +12,7 @@ import { sha256Hex, type AutomationClient } from '../auth/automation.ts';
 import { canonical } from './context/common.ts';
 import { failLeasedJob, leasedJob, readJob, recheckEscalation } from './lease.ts';
 import { prepareLanguagePlan } from './apply/language-plan.ts';
+import { errorRevisitVariantFor, errorRevisitWrites, ordinaryRevisitDraft } from './error-revisit.ts';
 import { dueLanguageRecall } from './language-recall.ts';
 import { preparePlan } from './apply/plan.ts';
 import { prepareAssess } from './apply/assess.ts';
@@ -35,7 +36,7 @@ export async function applyResult(
   priceTable?: string,
   audioBucket?: Pick<R2Bucket, 'head'>,
   ttsSubjectIds: readonly string[] = [],
-  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: SpeakingBindings; goalListen?: GoalListenBindings } = {},
+  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: SpeakingBindings & { LANGUAGE_RECALL_PAUSED?: string }; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean } = {},
 ) {
   const { internalPreparedJob } = options;
   const job = internalPreparedJob ?? await leasedJob(db, client, id, leaseToken, now, true),
@@ -86,15 +87,43 @@ export async function applyResult(
   if (wrongContract) issues = [{path:'/goalAssignment',code:'goal_protocol',message:'Kết quả không khớp hợp đồng của lượt soạn.'}];
   if (goalListen.issue) issues = [goalListen.issue];
   const token = (goalAssignment ? 'goal-v1:' : '') + crypto.randomUUID();
+  const planContext = job.kind==='plan' ? JSON.parse(job.context_snapshot!) as PlanContext : null;
+  const prepareAssignment = (result: typeof planResult._output) => job.language_plan === 1
+    ? prepareLanguagePlan(db,job,planContext!,result,token,now,audioBucket,options.speaking ?? {})
+    : preparePlan(db,job,planContext!,result,token,now,false,audioBucket,ttsSubjectIds,goalListen.proof?.reference,options.speaking ?? {});
   let prepared = parsed.success && !wrongContract && !goalListen.issue
-    ? job.kind === 'plan'
-      ? job.language_plan === 1
-        ? await prepareLanguagePlan(db, job, JSON.parse(job.context_snapshot!) as PlanContext, parsed.data as typeof planResult._output, token, now, audioBucket, options.speaking ?? {})
-        : await preparePlan(db, job, JSON.parse(job.context_snapshot!) as PlanContext, parsed.data as typeof planResult._output, token, now, false, audioBucket, ttsSubjectIds, goalListen.proof?.reference, options.speaking ?? {})
+    ? 'subjects' in parsed.data
+      ? await prepareAssignment(parsed.data)
       : job.purpose === 'recheck'
-        ? await prepareRecheck(db, job, JSON.parse(job.context_snapshot!) as AssessContext, parsed.data as typeof assessResult._output, token, now)
-        : await prepareAssess(db, job, JSON.parse(job.context_snapshot!) as AssessContext, parsed.data as typeof assessResult._output, token, now)
+        ? await prepareRecheck(db, job, JSON.parse(job.context_snapshot!) as AssessContext, parsed.data, token, now)
+        : await prepareAssess(db, job, JSON.parse(job.context_snapshot!) as AssessContext, parsed.data, token, now)
     : null;
+  let revisitWrites: ReturnType<typeof errorRevisitWrites> | undefined;
+  let revisitReason = 'omitted';
+  if (planContext?.errorRevisitTarget && parsed.success && 'subjects' in parsed.data && prepared && !prepared.errors.length) {
+    const ordinary = ordinaryRevisitDraft(parsed.data,planContext,planContext.errorRevisitTarget);
+    // The entire draft was authored with the reviewed prompts and answers in
+    // scope. A draft we cannot render safely may not become ordinary content.
+    if (!ordinary) {
+      prepared.errors.push({path:'/errorRevisit',code:'revisit_fallback',
+        message:'Lượt hỏi lại cần bài kỹ năng văn bản phù hợp với mẫu đã kiểm tra.'});
+    } else {
+      prepared = await prepareAssignment(ordinary);
+      revisitReason = parsed.data.errorRevisit ? 'incompatible_or_stale' : 'omitted';
+      if (options.skipErrorRevisit) revisitReason = 'changed_during_write';
+      else if (options.speaking?.LANGUAGE_RECALL_PAUSED === 'true') revisitReason = 'paused';
+      else if (parsed.data.errorRevisit) {
+        const revisit = await errorRevisitVariantFor(db,job,planContext,parsed.data);
+        if (revisit) {
+          const variant = await prepareAssignment(revisit.draft);
+          if (!variant.errors.length) {
+            prepared = variant;
+            revisitWrites = errorRevisitWrites(db,job,token,revisit);
+          }
+        }
+      }
+    }
+  }
   let skippedRoadmap = false;
   if(!goalAssignment&&parsed.success&&job.kind==='plan'&&job.purpose==='request'&&prepared&&'outcomes' in prepared){
     const context=JSON.parse(job.context_snapshot!) as PlanContext;
@@ -322,6 +351,13 @@ export async function applyResult(
       'mode',(SELECT coalesce(json_extract(a.scenario,'$.mode'),'roleplay') FROM language_assignments a WHERE a.job_id=ai_jobs.id AND a.skill='speak')))`;
     outcomeParams.push(goalSpeaking.planned);
   }
+  if (planContext?.errorRevisitTarget) {
+    outcomeSql = `json_set(${outcomeSql},'$.errorRevisit',json(coalesce(
+      (SELECT json_object('status','saved','patternId',pattern_id,'lessonId',lesson_id,'itemId',item_id)
+       FROM lesson_error_revisits WHERE job_id=ai_jobs.id AND learner_id=ai_jobs.learner_id AND subject_id=ai_jobs.subject_id),
+      json_object('status','skipped','reason',?))))`;
+    outcomeParams.push(revisitWrites ? 'not_delivered' : revisitReason);
+  }
   const finalStatus = languageOutcome ? (hasLanguageAssignments ? "'succeeded'" : "'cancelled'") : isDaily ? `CASE WHEN ${goalAssignment ? `EXISTS(${goalDelivery})` : savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END`
     : goalAssignment && job.purpose==='initial' ? `CASE WHEN EXISTS(${goalDelivery}) THEN 'succeeded' ELSE 'failed' END`
     : classifiedOpening ? `CASE WHEN ${savedOpening} THEN 'succeeded' ELSE 'failed' END` : "'succeeded'";
@@ -336,13 +372,18 @@ export async function applyResult(
   const cleanup = db.prepare('DELETE FROM ai_apply_guards WHERE token LIKE ?').bind(token + ':%');
   let claimed = false;
   try {
-    const gaps = await jobGapStatements(db, job, parsed.data.knowledgeGaps ?? [], token);
-    const results = await db.batch([claim, ...guards, ...prepared.statements, ...gaps, finish(outcomeParams), ...(internalPreparedJob ? [db.prepare('DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)').bind(id,id,token)] : []), cleanup]) as {meta:{changes?:number}}[];
+    // Gap descriptions can also carry prose from the reviewed cases.
+    const gaps = await jobGapStatements(db, job, planContext?.errorRevisitTarget ? [] : parsed.data.knowledgeGaps ?? [], token);
+    const results = await db.batch([claim, ...guards, ...(revisitWrites ? [revisitWrites.guard] : []), ...prepared.statements, ...(revisitWrites ? [revisitWrites.receipt, revisitWrites.verify] : []), ...gaps, finish(outcomeParams), ...(internalPreparedJob ? [db.prepare('DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)').bind(id,id,token)] : []), cleanup]) as {meta:{changes?:number}}[];
     claimed = !!results[0]?.meta.changes;
   } catch (error) {
     const replay = await rereadGoalAudioCommit();
     if (replay) return replay;
     if (!String(error).includes('CHECK') && !String(error).includes('UNIQUE')) throw error;
+    // The failed D1 batch rolled back, including the claim. Retry the original
+    // prepared input once through the same lease and daily guards.
+    if (revisitWrites) return applyResult(db,client,id,leaseToken,input,dryRun,now,priceTable,audioBucket,ttsSubjectIds,
+      {...options,skipErrorRevisit:true});
     if (job.language_plan === 1 && 'languagePlan' in parsed.data &&
       parsed.data.languagePlan?.assignments.some(entry => entry.type === 'reader' && !!entry.recallItemId)) {
       const target = (JSON.parse(job.context_snapshot!) as PlanContext).languagePlan?.recallTarget;
@@ -397,7 +438,7 @@ export async function applyResult(
 }
 
 /** Apply stored plans once on their learning day; no runner or model call is involved. */
-export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], speaking: SpeakingBindings = {}, options: { goalListen?: GoalListenBindings } = {}) {
+export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], speaking: SpeakingBindings & { LANGUAGE_RECALL_PAUSED?: string } = {}, options: { goalListen?: GoalListenBindings } = {}) {
   const day = berlinDay(now), stamp = now.toISOString();
   let failed=0;
   await db.batch([

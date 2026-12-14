@@ -1,0 +1,184 @@
+import type { rubricCriterion } from '../contracts/lesson-items.ts';
+import type { PlanContext } from '../contracts/ai-common.ts';
+import { normalizeErrorLabel } from '../learner-model/rules.ts';
+import type { LessonPackageV3 } from '../contracts/lesson-package-v3.ts';
+
+// Each family keeps the full grading requirements fixed across its cases.
+// The concrete facts and model answer travel together.
+const families = {
+  write: {
+    level: 'B1',
+    maxRevisitItems: 3,
+    title: 'Viết lời nhắn về lịch hẹn',
+    objective: 'Viết lời nhắn ngắn, lịch sự cho các tình huống đặt hẹn.',
+    practice: [
+      ['Begrüße eine neue Kursleiterin in einer kurzen Nachricht.', 'Guten Tag, Frau Berger!'],
+      ['Bedanke dich für die schnelle Rückmeldung zu deiner Anfrage.', 'Vielen Dank für Ihre schnelle Rückmeldung.'],
+      ['Bestätige deiner Kursleiterin kurz, dass du zum vereinbarten Gespräch kommen kannst.', 'Vielen Dank für die Einladung. Ich komme gern zum vereinbarten Gespräch.'],
+      ['Bitte um einen Gesprächstermin und nenne zwei selbst gewählte Zeiten.', 'Hätten Sie am Montagvormittag oder am Mittwochnachmittag Zeit für ein Gespräch?'],
+    ],
+    label: 'Hủy hẹn mà không đề xuất giờ thay thế',
+    category: 'application',
+    criteria: [
+      { criterion: 'Bitte um Terminänderung', description: 'Bewertet, ob die Antwort höflich um eine Verschiebung bittet.' },
+      { criterion: 'Ersatztermin', description: 'Bewertet, ob die Antwort Freitag als Ersatz vorschlägt.' },
+    ],
+    sheet: {
+      rules: ['Formuliere die Bitte höflich und nenne einen Ersatztermin.'],
+      explanation: 'Eine höfliche Frage mit „könnten wir“ eignet sich für eine Terminänderung.',
+      examples: [],
+      mistakes: [], tips: [], checklist: [],
+    },
+    cases: [
+      {
+        prompt: 'Dein Termin in der Stadtbibliothek am Donnerstag fällt aus. Bitte höflich um eine Verschiebung und schlage Freitag vor.',
+        solution: 'Guten Tag, könnten wir den Termin in der Stadtbibliothek bitte auf Freitag verschieben?',
+      },
+      {
+        prompt: 'Am Mittwoch kannst du nicht zur Chorprobe kommen. Schreibe dem Chorleiter eine höfliche Bitte um Verschiebung und biete Freitag als Ersatz an.',
+        solution: 'Hallo, könnten wir die Chorprobe bitte auf Freitag verschieben?',
+      },
+    ],
+  },
+  domain: {
+    level: 'Nhập môn',
+    maxRevisitItems: 5,
+    title: 'Đọc phiếu kiểm tra mẫu giả lập',
+    objective: 'Ghi rõ căn cứ và giới hạn của từng nhận xét trên phiếu QC.',
+    practice: [
+      ['Trên phiếu giả lập, hai mã kiểm danh tính trùng nhau. Viết một câu ghi nhận dữ kiện này.', 'Hai mã kiểm danh tính trên phiếu trùng nhau.'],
+      ['Một mẫu đối chứng cho kết quả ngoài khoảng dự kiến. Ghi rõ dữ kiện cần kiểm tra lại.', 'Kiểm tra lại kết quả của mẫu đối chứng nằm ngoài khoảng dự kiến.'],
+      ['Vị trí A có 80 lượt đọc và vị trí B có 90 lượt đọc. So sánh hai số liệu.', 'Vị trí B có nhiều hơn vị trí A 10 lượt đọc.'],
+      ['Đặt một câu hỏi để làm rõ cách lưu kết quả kiểm tra trên phiếu giả lập.', 'Phiếu lưu kết quả đối chứng ở mục nào?'],
+      ['Tự đặt một ví dụ về một dữ kiện QC và viết nhận xét có căn cứ từ dữ kiện đó.', 'Ví dụ: mẫu đối chứng nằm trong khoảng dự kiến. Phiếu ghi nhận đối chứng phù hợp với khoảng này.'],
+    ],
+    label: 'Suy từ độ sâu sang đã xác minh danh tính và đạt toàn bộ QC',
+    category: 'knowledge',
+    criteria: [
+      { criterion: 'Độ sâu đọc', description: 'Xác định riêng độ sâu đạt ngưỡng.' },
+      { criterion: 'Danh tính mẫu', description: 'Xác định riêng danh tính mẫu chưa được xác minh.' },
+      { criterion: 'QC toàn bộ', description: 'Kết luận chưa đủ căn cứ xác nhận đạt QC toàn bộ.' },
+    ],
+    sheet: {
+      rules: ['Đánh giá riêng độ sâu, danh tính mẫu và QC toàn bộ theo dữ kiện của từng tình huống.'],
+      explanation: 'Mỗi kết luận cần căn cứ riêng trong phiếu kiểm tra.',
+      examples: [], mistakes: [], tips: [], checklist: [],
+    },
+    cases: [
+      {
+        prompt: 'Phiếu QC giả lập ghi 120 lượt đọc ở vị trí cần tối thiểu 100 lượt. Phiếu thiếu kết quả kiểm mã mẫu và đối chứng. Ghi riêng kết luận về độ sâu, danh tính mẫu và QC toàn bộ.',
+        solution: 'Độ sâu đạt ngưỡng. Danh tính mẫu chưa được xác minh vì thiếu kết quả kiểm mã. Chưa đủ căn cứ xác nhận đạt QC toàn bộ vì thiếu kiểm mã và đối chứng.',
+      },
+      {
+        prompt: 'Kiểm toán mô phỏng bàn C: độ sâu vượt ngưỡng, hai mã kiểm danh tính không khớp, cột đối chứng để trống. Ghi riêng kết luận về độ sâu, danh tính mẫu và QC toàn bộ.',
+        solution: 'Độ sâu đạt ngưỡng. Danh tính chưa xác minh vì mã không khớp. Chưa thể kết luận đạt QC toàn bộ vì còn vướng danh tính và thiếu đối chứng.',
+      },
+    ],
+  },
+};
+
+type Case = { prompt: string; solution: string };
+function sameCase(a: Case, b: Case) {
+  return a.prompt === b.prompt && a.solution === b.solution;
+}
+
+type CaseId = keyof typeof families;
+type Target = NonNullable<PlanContext['errorRevisitTarget']>;
+export type RevisitScope = {
+  learning_purpose: string | null;
+  target_language: string | null;
+  framework: string | null;
+  instructions: string | null;
+  level: string;
+  curriculum: string;
+};
+
+export function reviewedRevisitScope(scope: RevisitScope, modality: Target['modality']) {
+  if (scope.instructions?.trim() || (modality !== 'write' && modality !== 'domain') ||
+      scope.level.trim() !== families[modality].level) return;
+  let framework: {key?: string; custom?: string} | null = null;
+  try {
+    if (scope.framework) framework = JSON.parse(scope.framework);
+  } catch {
+    return;
+  }
+  if (modality === 'write') {
+    if (scope.learning_purpose === 'language' && ['de', 'de-DE'].includes(scope.target_language ?? '') &&
+        (!framework || framework.key === 'de-cefr' || framework.key === 'milestones') &&
+        ['', 'CEFR'].includes(scope.curriculum.trim())) return modality;
+  }
+  if (modality === 'domain' && scope.learning_purpose === 'knowledge' && scope.target_language === null &&
+      framework?.key === 'custom' && framework.custom === 'MTB QC' &&
+      ['', 'MTB QC'].includes(scope.curriculum.trim())) return modality;
+}
+
+export function reviewedRevisitCase(target: Target, caseId: CaseId | undefined = target.reviewedCase) {
+  if (!caseId || caseId !== target.modality) return;
+  const family = families[caseId];
+  if (target.category === family.category && normalizeErrorLabel(target.label) === normalizeErrorLabel(family.label))
+    return family;
+}
+
+export function compatibleRevisitCase(target: Target, lesson: LessonPackageV3, item: LessonPackageV3['items'][number],
+  variant: Case, matchesSkill: (ref: string) => boolean) {
+  const family = reviewedRevisitCase(target);
+  if (!family || lesson.template !== 'skill' || lesson.knowledge.length || lesson.sections.length ||
+      lesson.output || lesson.diagram || !lesson.sheet ||
+      Object.entries(family.sheet).some(([field, value]) =>
+        field !== 'examples' && JSON.stringify(lesson.sheet![field as keyof typeof family.sheet]) !== JSON.stringify(value))) return;
+  const rubric = 'rubric' in item ? item.rubric : undefined;
+  if (item.instructions || item.explanation || !rubric || rubric.length !== family.criteria.length ||
+      !family.criteria.every(({criterion}) => rubric.some(row => row.criterion === criterion &&
+        !row.description && (!row.skill || matchesSkill(row.skill))))) return;
+  const baseline = family.cases.find(entry => sameCase(entry, item));
+  if (!baseline || !family.cases.some(entry => entry !== baseline && sameCase(entry, variant))) return;
+  return rubric.map(row => ({...row, description:family.criteria.find(rule => rule.criterion === row.criterion)!.description}));
+}
+
+export function canonicalRevisitLesson(family: NonNullable<ReturnType<typeof reviewedRevisitCase>>,
+  lesson: LessonPackageV3, revisit?: {itemId: string; variant: Case; rubric: typeof rubricCriterion._output[]}): LessonPackageV3 {
+  // Only structural fields needed for assignment and evidence may come from
+  // the plan. Every field that can carry prose comes from the fixed family.
+  const ordinaryRubric = [
+    {criterion:'Đáp ứng yêu cầu', points:1, description:'Trả lời đúng nhiệm vụ được giao.'},
+    {criterion:'Diễn đạt rõ', points:1, description:'Ghi câu trả lời rõ ràng, có đủ chi tiết cần thiết.'},
+  ];
+  return {
+    contract:'lesson-package/3', kind:lesson.kind, template:'skill', gradingMode:lesson.gradingMode,
+    title:family.title, objective:family.objective,
+    why:revisit ? 'Có một câu tự làm để thử lại kỹ năng từng gặp khó.' : 'Luyện kỹ năng qua các tình huống ngắn.',
+    estMinutes:lesson.estMinutes, level:family.level, reasonRefs:[], targetSkills:lesson.targetSkills,
+    sheet:family.sheet, sections:[], diagram:null, knowledge:[], output:null, sources:[],
+    nextTopic:family.objective,
+    stages:lesson.stages.map(({stage,itemIds})=>({stage,itemIds})),
+    items:lesson.items.map((item,index)=>{
+      const isRevisit = item.id === revisit?.itemId;
+      const [prompt,solution] = family.practice[index === lesson.items.length - 1 ? family.practice.length - 1 : index];
+      return {
+        id:item.id, skills:item.skills, difficulty:item.difficulty, estMinutes:item.estMinutes,
+        activity:item.activity, input:item.input === 'short' ? 'short' : 'long', attachment:'none',
+        prompt:isRevisit ? revisit.variant.prompt : prompt,
+        solution:isRevisit ? revisit.variant.solution : solution,
+        rubric:isRevisit ? revisit.rubric : ordinaryRubric,
+        hints:!isRevisit && index === 0 ? [family.sheet.rules[0]] : [],
+      };
+    }),
+  };
+}
+
+/** Reviewed prompts may arrive from older prepared jobs, whose criterion titles contain answers. */
+export function isReviewedRevisitPrompt(prompt: string) {
+  return Object.values(families).some(family => family.cases.some(entry => entry.prompt === prompt));
+}
+
+export function revisitCaseInstructions(target: Target) {
+  const family = reviewedRevisitCase(target);
+  if (!family) return '';
+  const {cases, criteria, sheet} = family;
+  return ' Chỉ gửi errorRevisit nếu tình huống của bài phù hợp với cặp câu đã kiểm tra dưới đây. '
+    + 'Dùng nguyên văn prompt và solution của một câu trong lesson và của câu còn lại trong errorRevisit. '
+    + 'Dùng nguyên văn sheet và đủ tên criterion. Giữ knowledge và sections rỗng, output và diagram là null. Không thêm description hoặc đáp án vào phần người học thấy. '
+    + 'Giữ nguyên số câu, thời lượng, phạm vi nguồn và các yêu cầu của bài chính. '
+    + 'Nếu cặp câu không phù hợp, soạn bài thường và bỏ errorRevisit. Cặp câu: '
+    + JSON.stringify({cases, criteria:criteria.map(rule=>rule.criterion), sheet});
+}

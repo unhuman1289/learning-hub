@@ -26,6 +26,15 @@ export const pendingPrimaryAssessmentSql = `ai_jobs.ref_id IS NOT NULL AND EXIST
     AND ${assessmentActiveSql('sub')}
 )`;
 
+const revisitCurriculumMatchesSql = `(json_type(ai_jobs.context_snapshot,'$.errorRevisitTarget') IS NULL OR (
+  s.level IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].level')
+  AND s.curriculum IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].curriculum')
+  AND ai_jobs.journey_version=0
+  AND CASE json_extract(ai_jobs.context_snapshot,'$.errorRevisitTarget.modality')
+    WHEN 'write' THEN ai_jobs.language_plan=1 AND ai_jobs.assignment_protocol=0
+    WHEN 'domain' THEN ai_jobs.language_plan=0 AND ai_jobs.assignment_protocol=1
+    ELSE 0 END))`;
+
 // Checks the lease's stored snapshot. Reuse this predicate when storing a prepared result.
 const dailyContextMatchesSql = `ai_jobs.context_snapshot IS NOT NULL
   AND (ai_jobs.language_plan=1 OR NOT (${pendingPrimaryAssessmentSql}))
@@ -35,6 +44,7 @@ const dailyContextMatchesSql = `ai_jobs.context_snapshot IS NOT NULL
     LEFT JOIN subjects s ON s.id=json_extract(c.value,'$.subjectId') AND s.learner_id=ai_jobs.learner_id
     WHERE s.id IS NULL OR s.status<>'active' OR s.system_kind='explore'
       OR s.revision<>json_extract(c.value,'$.revision')
+      OR NOT ${revisitCurriculumMatchesSql}
       OR (ai_jobs.language_plan=1 AND (s.learning_purpose IS NOT 'language'
           OR s.target_language IS NOT json_extract(ai_jobs.context_snapshot,'$.languagePlan.targetLanguage')
           OR NOT EXISTS(SELECT 1 FROM user u WHERE u.id=s.learner_id AND u.status='active')
@@ -108,6 +118,7 @@ export function dailyContextGuard(job: Job) {
         WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.status='active' AND u.status='active'
           AND s.system_kind IS NOT 'explore' AND (s.legacy_track IS NULL OR s.ai_enabled=1)
           AND s.revision=json_extract(ai_jobs.context_snapshot,'$.subjects[0].revision')
+          AND ${revisitCurriculumMatchesSql}
           AND (CASE WHEN ${submission} THEN (${snapshot(true)}) ELSE (${snapshot(false)}) END)
             IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].slot.openPrimaryLessonId')
           AND (${goalPrimaryAvailableSql('s.learner_id','s.id','cfg.day','cfg.cutoff',submission)})

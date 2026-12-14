@@ -1,3 +1,4 @@
+import { pendingRevisitItem } from '../lesson-v2/revisit-help.ts';
 import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
 import { ApiError } from '../api-error.ts';
@@ -19,13 +20,15 @@ export async function openTutorTurn(db: EvidenceDb, learnerId: string, input: Tu
   const scope = [input.lessonId, input.itemId, learnerId];
   const item = await db.prepare(`SELECT l.completed_at, i.payload, s.display_name,
     COALESCE(s.tutor_enabled,1) AS tutor_enabled,
+    EXISTS(${pendingRevisitItem}) AS tutor_locked,
     (SELECT sensitivity FROM subjects WHERE id=l.subject_id AND learner_id=l.user_id) AS sensitivity
     ${eligibleItem}`).bind(...scope).first<{
       completed_at: string | null; payload: string; display_name: string | null;
-      tutor_enabled: number; sensitivity: SubjectSensitivity | null;
+      tutor_enabled: number; tutor_locked:number; sensitivity: SubjectSensitivity | null;
     }>();
   if (!item) throw new ApiError(404, 'Không tìm thấy câu trong bài.');
   if (!item.tutor_enabled) throw new ApiError(403, 'Gia sư đã được tắt cho hồ sơ này.');
+  if (item.tutor_locked) throw new ApiError(409, 'Có thể hỏi gia sư sau khi câu tự làm được chấm.');
   if (item.completed_at !== null) throw new ApiError(409, 'Bài đã hoàn thành.');
 
   const sensitivity = item.sensitivity ?? 'normal';
@@ -37,7 +40,7 @@ export async function openTutorTurn(db: EvidenceDb, learnerId: string, input: Tu
   // The write rechecks eligibility and both limits in a single SQLite statement.
   const insert = db.prepare(`INSERT INTO tutor_turns (id, lesson_id, item_id, learner_id, question, status, created_at)
     SELECT ?, l.id, i.item_id, l.user_id, ?, ?, ? ${eligibleItem}
-      AND l.completed_at IS NULL AND COALESCE(s.tutor_enabled,1)=1
+      AND l.completed_at IS NULL AND COALESCE(s.tutor_enabled,1)=1 AND NOT EXISTS(${pendingRevisitItem})
       AND (SELECT count(*) FROM tutor_turns WHERE learner_id=l.user_id AND status IN ('queued','streaming')) < ?
       AND (SELECT count(*) FROM tutor_turns WHERE learner_id=l.user_id AND created_at>=? AND created_at<?) < ?`)
     .bind(id, question, status, createdAt, ...scope, TUTOR_OPEN_TURN_LIMIT, start, end, TUTOR_DAY_LIMIT);

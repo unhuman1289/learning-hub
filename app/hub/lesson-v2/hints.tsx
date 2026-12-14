@@ -54,7 +54,7 @@ export function HintNote({ item, disabled, onReveal, active = true, formatText =
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [active, open]);
 
-  if (!item.hintCount && item.revealed.solution) return null;
+  if (item.helpLocked || !item.hintCount && item.revealed.solution) return null;
   return <div ref={note} className="relative shrink-0"
     onKeyDown={event => {
       if (event.key !== "Escape" || !open) return;

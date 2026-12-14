@@ -1,3 +1,4 @@
+import { pendingRevisitItem } from './revisit-help.ts';
 import type {EvidenceDb} from '../evidence/submit.ts';
 import {roadmapProgressWrite} from '../roadmap/progress.ts';
 import {addDays} from '../learner-model/rules.ts';
@@ -71,6 +72,9 @@ export async function reveal(db: Db, learnerId: string, lessonId: string, itemId
   if (!levels.includes(level as RevealLevel)) throw bad('Mức gợi ý không hợp lệ.');
   const item = await readItem(db, learnerId, lessonId, itemId);
   const wanted = level as RevealLevel;
+  if (await db.prepare(`SELECT 1 FROM learning_lessons l WHERE l.id=? AND l.user_id=?
+      AND (${pendingRevisitItem})=?`).bind(lessonId,learnerId,itemId).first())
+    throw new ApiError(409, 'Lời giải sẽ có sau khi câu tự làm được chấm.');
   if (wanted === 'hint1' && item.hints.length < 1) throw bad('Câu này không có gợi ý.');
   if (wanted === 'hint2' && item.hints.length < 2) throw bad('Câu này không có gợi ý thứ hai.');
   const next = (await writeSupport(db, learnerId, lessonId, itemId, wanted))!;

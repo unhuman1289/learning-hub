@@ -1,3 +1,10 @@
+import { reveal } from '../lib/lesson-v2/actions.ts';
+import { openTutorTurn } from '../lib/tutor/service.ts';
+import { tutorContext } from '../lib/tutor/context.ts';
+import { seedErrorEvidence, appointmentError } from './fixtures/error-revisit.mjs';
+import { recomputeSkill } from '../lib/learner-model/recompute.ts';
+import { dueErrorRevisit } from '../lib/ai-jobs/error-revisit.ts';
+import { languageJourneyCapability } from '../lib/contracts/language-plan.ts';
 import { grantVerifiedPlannerSpeaking, verifiedSpeakingPlanner } from './speaking-owner-consent-fixture.mjs';
 import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { test } from 'node:test';
@@ -7,7 +14,7 @@ import { memoryDb } from './d1-adapter.mjs';
 import { enqueue, queueDaily, queuePreparedDaily } from '../lib/ai-jobs/queue.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { applyPreparedDaily, applyResult } from '../lib/ai-jobs/result.ts';
-import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
+import { insertLessonV2, readLessonV2 } from '../lib/lesson-v2/store.ts';
 import { submitLesson } from '../lib/evidence/submit.ts';
 import { beginDailyCron, finishDailyCron, reconcileDailyCron } from '../lib/ai-jobs/daily-journal.ts';
 import { collectAlerts, sendPendingNightlyAlertDigest } from '../lib/alerts.ts';
@@ -1224,3 +1231,305 @@ for (const change of ['notebook scope','active version','owned link']) {
     assert.equal(db.sqlite.prepare('SELECT count(*) n FROM language_assignments WHERE job_id=?').get(id).n,0);
   });
 }
+
+for (const stage of ['immediate','immediate en-US','prepared','prepared stale','prepared scope changed','prepared level changed','prepared sheet conflict','prepared en-US','Tuesday against Friday rubric','intro plus old prompt','conflicting rubric description','wrong solution','four items','punctuation drift','incompatible shape','A1','C2','unknown level','other curriculum','language protocol 2']) test(`confirmed appointment error saves at most one scheduled item (${stage})`,async t=>{
+  const offscope = stage.endsWith('en-US');
+  const db = setup(t, offscope ? 'en-US' : 'de-DE');
+  const level = {A1:'A1', C2:'C2', 'unknown level':''}[stage] ?? 'B1';
+  db.sqlite.prepare('UPDATE subjects SET level=?,curriculum=? WHERE id=?')
+    .run(level,stage==='other curriculum' ? 'Deutsch für die Pflege' : 'CEFR',subject);
+  const old = [];
+  const priorPrompt = 'Schreibe der Zahnarztpraxis, dass du den Termin am Montag absagen musst und biete Dienstag an.';
+  for (const priorDay of ['2026-03-26','2026-03-27']) {
+    const lesson = appointmentStep('write',{skill}).lesson;
+    lesson.items[0].prompt = priorPrompt;
+    const lessonId = await insertLessonV2(db,{learnerId:learner,subjectId:subject,day:priorDay,lesson});
+    db.sqlite.prepare("UPDATE learning_lessons SET language_skill='write' WHERE id=?").run(lessonId);
+    seedErrorEvidence(db,{learner,subject,skill,lessonId,itemId:'i1',day:priorDay});
+    old.push(lessonId);
+  }
+  await recomputeSkill(db,learner,skill,now);
+  const targetJob = {kind:'plan',purpose:'daily',trigger:'scheduled',learner_id:learner,subject_id:subject,learning_day:day,
+    language_plan:1,assignment_protocol:0,journey_version:0};
+  const subjectContext = {subjectId:subject,sensitivity:'normal',slot:{eligibleForPrimary:true}};
+  assert.equal(await dueErrorRevisit(db,{...targetJob,learner_id:'other-profile'},subjectContext,['write'],[]),undefined);
+  assert.equal(await dueErrorRevisit(db,{...targetJob,subject_id:'other-book'},subjectContext,['write'],[]),undefined);
+  assert.equal(await dueErrorRevisit(db,{...targetJob,learning_day:'2026-03-27'},subjectContext,['write'],[]),undefined);
+  assert.equal(await dueErrorRevisit(db,targetJob,{...subjectContext,slot:{eligibleForPrimary:false}},['write'],[]),undefined);
+  for (const [change,restore] of [
+    ["status='pending'","status='graded'"],
+    ["status='disputed'","status='graded'"],
+    ["status='void'","status='graded'"],
+    ["support='hint1'","support='none'"],
+    ["attempt_no=2","attempt_no=1"],
+    ["day='2026-03-26'","day='2026-03-27'"],
+  ]) {
+    db.sqlite.prepare('UPDATE attempts SET '+change+' WHERE lesson_id=?').run(old[1]);
+    assert.equal(await dueErrorRevisit(db,targetJob,subjectContext,['write'],[]),undefined,change);
+    db.sqlite.prepare('UPDATE attempts SET '+restore+' WHERE lesson_id=?').run(old[1]);
+  }
+  const gradeId = 'grade:'+old[1];
+  const errors = db.sqlite.prepare('SELECT errors FROM grades WHERE id=?').get(gradeId).errors;
+  db.sqlite.prepare("UPDATE grades SET errors=json_set(errors,'$[0].unverified',json('true')) WHERE id=?").run(gradeId);
+  assert.equal(await dueErrorRevisit(db,targetJob,subjectContext,['write'],[]),undefined);
+  db.sqlite.prepare('UPDATE grades SET errors=?,superseded_by=? WHERE id=?').run(errors,'grade:'+old[0],gradeId);
+  assert.equal(await dueErrorRevisit(db,targetJob,subjectContext,['write'],[]),undefined);
+  db.sqlite.prepare('UPDATE grades SET superseded_by=NULL WHERE id=?').run(gradeId);
+  const preNight = stage.startsWith('prepared');
+  const at = !preNight ? now : new Date('2026-03-28T17:00:00Z');
+  const {job,lease,context} = !preNight && stage!=='language protocol 2' ? await start(db) : await (async()=>{
+    if (stage==='language protocol 2') {
+      await queueDaily(db,{},now);
+      const job=db.sqlite.prepare('SELECT * FROM ai_jobs WHERE subject_id=? AND learning_day=?').get(subject,day);
+      db.sqlite.prepare('UPDATE ai_jobs SET journey_version=1 WHERE id=?').run(job.id);
+      const [lease]=await leaseJobs(db,client,{...request,capabilities:[...request.capabilities,languageJourneyCapability]},'test',now);
+      assert.equal(lease?.jobId,job.id);
+      return {job,lease,context:JSON.parse((await readJob(db,job.id)).context_snapshot)};
+    }
+    const job=await queuePreparedDaily(db,{},learner,old[1],at);
+    assert.ok(job.id);
+    const [lease]=await leaseJobs(db,client,request,'test',at);
+    return {job,lease,context:JSON.parse((await readJob(db,job.id)).context_snapshot)};
+  })();
+  if (stage==='language protocol 2') {
+    assert.equal(context.languagePlan.protocol,2);
+    assert.equal(context.errorRevisitTarget,undefined);
+    return;
+  }
+  if (level!=='B1' || stage==='other curriculum') {
+    assert.equal(context.errorRevisitTarget,undefined);
+    const ordinary = appointmentStep('write',{skill}).lesson;
+    ordinary.title = 'Eine kurze Nachricht schreiben';
+    ordinary.level=level;
+    ordinary.estMinutes=6;
+    ordinary.items=['die Abholung','die Ankunft','die Rückfahrt'].map((topic,index)=>({
+      ...ordinary.items[0],id:'i'+(index+1),estMinutes:2,prompt:'Schreibe eine kurze Nachricht über '+topic+'.',
+    }));
+    ordinary.stages[1].itemIds=ordinary.items.map(item=>item.id);
+    const saved = await applyResult(db,client,job.id,lease.leaseToken,result(context,[{type:'reader',skill:'write',lesson:ordinary}]),false,now);
+    assert.equal(saved.status,200,JSON.stringify(saved));
+    assert.equal(saved.outcome.errorRevisit,undefined);
+    const [lessonId] = saved.outcome.subjects[0].lessonIds;
+    assert.equal((await readLessonV2(db,learner,lessonId)).title,ordinary.title);
+    return;
+  }
+  assert.equal(context.errorRevisitTarget?.label, offscope ? undefined : appointmentError);
+  const writingLesson = appointmentStep('write',{skill}).lesson;
+  writingLesson.items = ['i1','i2','i3'].map((id,index)=>({
+    ...writingLesson.items[0],id,hints:[],estMinutes:2,activity:'apply',
+    prompt:[
+      'Formuliere eine höfliche Anrede für die Stadtbibliothek.',
+      'Erkläre in einem kurzen Satz, dass du am Donnerstag verhindert bist.',
+      'Dein Termin in der Stadtbibliothek am Donnerstag fällt aus. Bitte höflich um eine Verschiebung und schlage Freitag vor.',
+    ][index],
+    solution:index===2 ? 'Guten Tag, könnten wir den Termin in der Stadtbibliothek bitte auf Freitag verschieben?' : writingLesson.items[0].solution,
+    rubric:[{criterion:'Bitte um Terminänderung',points:1,skill},{criterion:'Ersatztermin',points:1,skill}],
+  }));
+  writingLesson.sheet={
+    rules:['Formuliere die Bitte höflich und nenne einen Ersatztermin.'],
+    explanation:'Eine höfliche Frage mit „könnten wir“ eignet sich für eine Terminänderung.',
+    examples:[{text:'Könnten wir den Termin bitte auf Montag verschieben?',correct:true}],
+    mistakes:[],tips:[],checklist:[],
+  };
+  if(stage==='prepared sheet conflict') {
+    writingLesson.sheet.checklist=['Schlage Dienstag statt Freitag vor.'];
+    writingLesson.sheet.examples=[{text:'Schlage Dienstag statt Freitag vor.',correct:true}];
+  }
+  writingLesson.estMinutes=6;
+  writingLesson.stages[1].itemIds=['i1','i2','i3'];
+  const body = {...result(context,[{type:'reader',skill:'write',lesson:writingLesson}]),errorRevisit:{
+    itemId:'i3',prompt:'Am Mittwoch kannst du nicht zur Chorprobe kommen. Schreibe dem Chorleiter eine höfliche Bitte um Verschiebung und biete Freitag als Ersatz an.',
+    solution:'Hallo, könnten wir die Chorprobe bitte auf Freitag verschieben?',
+  }};
+  const baseline = writingLesson.items.at(-1);
+  if (stage==='Tuesday against Friday rubric') {
+    body.errorRevisit.prompt = 'Die Musikschule hat deinen Termin am Montag abgesagt. Bitte um einen Ersatztermin und schlage Dienstag vor.';
+    body.errorRevisit.solution = 'Könnten wir den Termin bitte auf Dienstag verschieben?';
+  }
+  if (stage==='intro plus old prompt') body.errorRevisit.prompt = 'Stell dir diese Situation vor. ' + priorPrompt;
+  if (stage==='conflicting rubric description') baseline.rubric[0].description = 'Muss die Stadtbibliothek ausdrücklich nennen.';
+  if (stage==='wrong solution') body.errorRevisit.solution = 'Könnten wir die Chorprobe bitte auf Dienstag verschieben?';
+  const acceptedAnswer = 'Hallo, könnten wir die Chorprobe bitte auf Freitag verschieben?';
+  const paraphrase = 'Frag den Chorleiter, ob die Probe am Freitag stattfinden kann.';
+  Object.assign(writingLesson,{title:acceptedAnswer,objective:paraphrase,why:acceptedAnswer,level:paraphrase,nextTopic:acceptedAnswer});
+  writingLesson.stages[0].title=paraphrase;
+  writingLesson.items[0].prompt=acceptedAnswer;
+  writingLesson.items[0].hints=[paraphrase];
+  writingLesson.items[0].solution=acceptedAnswer;
+  writingLesson.items[0].instructions=paraphrase;
+  writingLesson.items[0].rubric[0].description=acceptedAnswer;
+  if (stage==='four items' || stage==='incompatible shape') {
+    const extra = stage==='four items' ? ['i4'] : ['i4','i5'];
+    writingLesson.items.splice(2,0,...extra.map(id=>({...baseline,id,prompt:'Schreibe eine kurze Nachricht für die Gruppe '+id+'.'})));
+    writingLesson.stages[1].itemIds=writingLesson.items.map(item=>item.id);
+    writingLesson.estMinutes+=extra.length*2;
+  }
+  if (stage==='punctuation drift') baseline.prompt=baseline.prompt.replace(/\.$/,'!');
+  if (['four items','punctuation drift','incompatible shape'].includes(stage)) {
+    writingLesson.title=baseline.solution;
+    writingLesson.items[0].hints=[baseline.solution];
+    body.languagePlan.reason=baseline.solution;
+  }
+  const checkItem = (item, accepted) => {
+    if (!accepted && !offscope) {
+      assert.match(item.prompt,/zwei selbst gewählte Zeiten/);
+      assert.doesNotMatch(JSON.stringify(item),/Chorprobe|Stadtbibliothek|Dienstag/);
+      return;
+    }
+    const expected = accepted ? body.errorRevisit : baseline;
+    assert.equal(item.prompt,expected.prompt);
+    assert.equal(item.solution,expected.solution);
+    assert.deepEqual(item.rubric.map(({criterion,points,skill})=>({criterion,points,skill})),
+      baseline.rubric.map(({criterion,points,skill})=>({criterion,points,skill})));
+    if (accepted) assert.ok(item.rubric.every(row=>row.description));
+  };
+  const checkView = async (storage,lessonId,accepted) => {
+    const view=await readLessonV2(storage,learner,lessonId);
+    if (!offscope) {
+      assert.equal(Boolean(view.tutorLocked),accepted);
+      assert.equal(Boolean(view.items.at(-1).helpLocked),accepted);
+      assert.doesNotMatch(JSON.stringify(view),/Hallo, könnten wir die Chorprobe|Frag den Chorleiter|Schlage Dienstag|Stadtbibliothek/);
+      if (accepted) {
+        const sibling=await reveal(storage,learner,lessonId,'i1','hint1');
+        assert.doesNotMatch(JSON.stringify(sibling),/Probe|Freitag/);
+        await assert.rejects(reveal(storage,learner,lessonId,'i3','solution'),/sau khi/);
+        await assert.rejects(openTutorTurn(storage,learner,{lessonId,itemId:'i1',question:'Hỏi về câu cuối'},false,now),/sau khi/);
+        const updated=await readLessonV2(storage,learner,lessonId);
+        assert.doesNotMatch(JSON.stringify(updated),/Hallo, könnten wir die Chorprobe|Frag den Chorleiter/);
+        assert.equal(updated.items.at(-1).rubric,undefined);
+      }
+    }
+    assert.deepEqual(view.items.at(-1).revealed,{hints:[],solutionSeen:false});
+  };
+  const before = db.sqlite.prepare('SELECT * FROM grades ORDER BY id').all();
+  if(preNight){
+    const prepared=await applyResult(db,client,job.id,lease.leaseToken,body,false,at);
+    assert.deepEqual(prepared.outcome,{prepared:true});
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_error_revisits').get().n,0);
+    const {Miniflare}=await import('miniflare');
+    const workerd=new Miniflare({modules:true,script:'export default {fetch:()=>new Response()}',
+      d1Databases:{DB:'synthetic-error-revisit'},compatibilityDate:'2026-05-15'});
+    t.after(()=>workerd.dispose());
+    const restored=await workerd.getD1Database('DB');
+    const definitions=db.sqlite.prepare(`SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL
+      ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,rowid`).all();
+    await restored.batch(definitions.map(row=>restored.prepare(row.sql)));
+    await restored.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").bind(learner).run();
+    const snapshot=await createBackup(db,learner,at);
+    await restored.batch(buildRestoreSql(snapshot).split('\n').filter(Boolean).map(sql=>restored.prepare(sql)));
+    assert.deepEqual((await restored.prepare('PRAGMA foreign_key_check').all()).results,[]);
+    const hash=(await readJob(restored,job.id)).prepared_result_hash;
+    assert.ok(hash);
+    if(stage==='prepared stale')
+      await restored.prepare("UPDATE grades SET result='correct' WHERE id=?").bind('grade:'+old[0]).run();
+    if(stage==='prepared scope changed')
+      await restored.prepare("UPDATE subjects SET target_language='en-US' WHERE id=?").bind(subject).run();
+    if(stage==='prepared level changed')
+      await restored.prepare("UPDATE subjects SET level='C2' WHERE id=?").bind(subject).run();
+    assert.deepEqual(await applyPreparedDaily(restored,now),{failed:0});
+    const saved=await readJob(restored,job.id);
+    const outcome=JSON.parse(saved.outcome);
+    if (stage==='prepared scope changed' || stage==='prepared level changed') {
+      assert.equal(saved.status,'queued');
+      assert.equal(outcome.reason,'daily_context_changed');
+      assert.equal((await restored.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').bind(job.id).first()).n,0);
+      assert.equal((await restored.prepare('SELECT count(*) n FROM lesson_error_revisits').first()).n,0);
+      return;
+    }
+    assert.equal(saved.status,'succeeded',JSON.stringify(saved));
+    assert.equal(saved.result_hash,hash);
+    assert.equal(outcome.errorRevisit?.status,offscope ? undefined : stage==='prepared'?'saved':'skipped');
+    const claim=outcome.subjects[0].lessonIds;
+    assert.equal(claim.length,1);
+    const item=await restored.prepare("SELECT payload FROM lesson_items WHERE lesson_id=? AND item_id='i3'").bind(claim[0]).first();
+    checkItem(JSON.parse(item.payload),stage==='prepared');
+    await checkView(restored,claim[0],stage==='prepared');
+    return;
+  }
+  const dry = await applyResult(db,client,job.id,lease.leaseToken,body,true,now);
+  if (stage==='incompatible shape') {
+    assert.equal(dry.status,422,JSON.stringify(dry));
+    assert.ok(dry.errors.some(issue=>issue.code==='revisit_fallback'));
+    const rejected=await applyResult(db,client,job.id,lease.leaseToken,body,false,now);
+    assert.equal(rejected.status,422);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(job.id).n,0);
+    return;
+  }
+  assert.equal(dry.status,200,JSON.stringify(dry));
+  let calls = 0;
+  let committed;
+  const processed = await processJob({
+    context:async()=>context, heartbeat:async()=>({}),
+    state:async()=>{const saved=await readJob(db,job.id);return {status:saved.status,outcome:JSON.parse(saved.outcome??'null')};},
+    async result(entry, value, dryRun) {
+      const applied=await applyResult(db,client,entry.jobId,entry.leaseToken,value,dryRun,now);
+      if (!dryRun) committed=value;
+      return {status:applied.status,body:applied};
+    },
+    fail:async(_lease,reason)=>assert.fail(reason),
+  },lease,{name:'openai',async run({user,system,schema}) {
+    calls++;
+    assert.doesNotMatch(user,/evidenceHash/);
+    if (!offscope) assert.doesNotMatch(user,/SYNTHETIC_ANSWER_DO_NOT_SEND/);
+    assert.equal(Boolean(schema.properties.errorRevisit),!offscope);
+    assert.equal(system.includes('Chorprobe'),!offscope);
+    return {json:body,usage:body.usage};
+  }});
+  assert.equal(calls,1);
+  assert.equal(processed.status,'succeeded',JSON.stringify(processed));
+  const saved = await applyResult(db,client,job.id,lease.leaseToken,committed,false,now);
+  assert.equal(saved.replayed,true);
+  const receipt = saved.outcome.errorRevisit;
+  const accepted = stage==='immediate';
+  assert.equal(receipt?.status,offscope ? undefined : accepted ? 'saved' : 'skipped',JSON.stringify(saved));
+  const delivered = db.sqlite.prepare('SELECT id FROM learning_lessons WHERE origin_job_id=?').all(job.id);
+  assert.equal(delivered.length,1);
+  checkItem(JSON.parse(db.sqlite.prepare("SELECT payload FROM lesson_items WHERE lesson_id=? AND item_id='i3'").get(delivered[0].id).payload),accepted);
+  await checkView(db,delivered[0].id,accepted);
+  if (!accepted) {
+    if (!offscope) assert.equal(receipt.reason,'incompatible_or_stale');
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_error_revisits').get().n,0);
+    if (stage==='four items' || stage==='punctuation drift') {
+      const lessonId=delivered[0].id;
+      const sibling=await reveal(db,learner,lessonId,'i1','hint1');
+      const answer=await reveal(db,learner,lessonId,'i3','solution');
+      const turn=await openTutorTurn(db,learner,{lessonId,itemId:'i1',question:'Hỏi về bài viết'},false,now);
+      const context=await tutorContext(db,turn.id);
+      assert.ok(context);
+      assert.doesNotMatch(JSON.stringify({sibling,answer,context,outcome:saved.outcome}),/Stadtbibliothek|Chorprobe/);
+      assert.deepEqual(db.sqlite.prepare('SELECT * FROM grades ORDER BY id').all(),before);
+    }
+    return;
+  }
+  const {lessonId} = receipt;
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(job.id).n,1);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM lesson_items WHERE lesson_id=?").get(lessonId).n,3);
+  assert.deepEqual(db.sqlite.prepare('SELECT * FROM grades ORDER BY id').all(),before);
+  const snapshot = await createBackup(db,learner,now);
+  const forged = structuredClone(snapshot);
+  forged.tables.lesson_error_revisits[0].learner_id='other-profile';
+  assert.throws(()=>buildRestoreSql(forged),/invalid lesson error revisit/);
+  const missing = structuredClone(snapshot);
+  missing.tables.lesson_error_revisits=[];
+  assert.throws(()=>buildRestoreSql(missing),/missing lesson error revisit/);
+  db.sqlite.prepare("UPDATE lesson_items SET flag='item_void' WHERE lesson_id=? AND item_id='i3'").run(lessonId);
+  assert.equal((await readLessonV2(db,learner,lessonId)).tutorLocked,undefined);
+  const turn=await openTutorTurn(db,learner,{lessonId,itemId:'i1',question:'Hỏi câu đầu'},false,now);
+  const available=await tutorContext(db,turn.id);
+  assert.ok(available);
+  assert.doesNotMatch(JSON.stringify(available),/Chorprobe/);
+  db.sqlite.prepare("DELETE FROM lesson_items WHERE lesson_id=? AND item_id='i3'").run(lessonId);
+  assert.equal((await readLessonV2(db,learner,lessonId)).tutorLocked,undefined);
+  assert.ok(await tutorContext(db,turn.id));
+  const restored = memoryDb();
+  t.after(()=>restored.sqlite.close());
+  restored.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").run(learner);
+  restored.sqlite.exec(buildRestoreSql(snapshot));
+  assert.deepEqual(restored.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+  const due = learning_day => dueErrorRevisit(restored,{...targetJob,learning_day},subjectContext,['write'],[]);
+  assert.equal(await due('2026-04-01'),undefined,'unfinished revisit is held even after cooldown');
+  restored.sqlite.prepare("UPDATE learning_lessons SET completed_at='2026-03-29T15:00:00Z' WHERE id=?").run(lessonId);
+  assert.equal(await due('2026-03-30'),undefined);
+  assert.equal(await due('2026-03-31'),undefined);
+  assert.equal((await due('2026-04-01'))?.patternId,receipt.patternId,'completed, unanswered item consumes its original offer only');
+});

@@ -1,3 +1,5 @@
+import { pendingRevisitItem } from './revisit-help.ts';
+import { isReviewedRevisitPrompt } from '../ai-jobs/error-revisit-cases.ts';
 import { goalAssignmentMetadata } from '../contracts/goal-assignment.ts';
 import { randomId, sha256Hex } from '../hash.ts';
 import type { LessonAudio } from '../audio/lesson.ts';
@@ -67,12 +69,13 @@ type PublicAudio = Omit<AudioSpec, 'lines'> & {
 type PublicItem<T> = T extends LessonItemAny ? Omit<T, 'key' | 'hints' | 'solution' | 'explanation' | 'audio'> : never;
 export type ItemView = PublicItem<LessonItemAny> & {
   audio?: PublicAudio;
-  stage: string; hintCount: number; revealed: { hints: string[]; solution?: string; explanation?: string; solutionSeen: boolean }; flag: string | null;
+  stage: string; helpLocked?: boolean; hintCount: number; revealed: { hints: string[]; solution?: string; explanation?: string; solutionSeen: boolean }; flag: string | null;
 };
 export type Support = Record<string, 'hint1' | 'hint2' | 'solution'>;
 
 export function itemView(item: LessonItemAny & { audio?: AudioSpec & Partial<LessonAudio> }, stage: string, support: Support[string] | undefined, graded: boolean, flag: string | null = null, bakedRate?: PublicAudio['bakedRate']): ItemView {
   const { key, hints, solution, explanation, audio, ...visible } = item;
+  if (!graded && isReviewedRevisitPrompt(item.prompt) && 'rubric' in visible) delete visible.rubric;
   const level = graded && key?.type !== 'dictation' ? 'solution' : support;
   const shownHints = level === 'solution' ? hints : level === 'hint2' ? hints.slice(0, 2) : level === 'hint1' ? hints.slice(0, 1) : [];
   // A distractor's error label tells which choices are wrong; it is shown only once the item is graded.
@@ -126,6 +129,12 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
     LEFT JOIN audio_assets m ON m.hash=i.audio_hash_m
     WHERE i.lesson_id=? ORDER BY i.rowid`).bind(lessonId).all<ItemRow>();
   const lesson = JSON.parse(row.payload) as LessonPackage;
+  // Only reviewed prompts can have receipts. Ordinary and historical lessons
+  // keep their existing read path, including packages from earlier schemas.
+  const pending = lesson.items.some(item => isReviewedRevisitPrompt(item.prompt))
+    ? await db.prepare(`SELECT (${pendingRevisitItem}) AS item_id FROM learning_lessons l
+        WHERE l.id=? AND l.user_id=?`).bind(lessonId,learnerId).first<{item_id: string | null}>()
+    : null;
   const support = JSON.parse(row.support) as Support;
   const scenario = row.assignment_metadata ? goalAssignmentMetadata.safeParse(JSON.parse(row.assignment_metadata)).data : undefined;
   return {
@@ -137,13 +146,17 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
     ...(row.notebook_sources ? {notebookSources:true as const} : {}),
     ...(scenario ? {assignment:{situation:scenario.situation,objective:scenario.objective,output:scenario.output,
       steps:scenario.steps.map(step=>({id:step.id,label:step.label,itemIds:step.items.map(item=>item.id)}))}} : {}),
+    ...(pending?.item_id ? {tutorLocked:true as const} : {}),
     stages: lesson.stages.map((stage) => ({ stage: stage.stage, title: stage.title, itemIds: stage.itemIds })),
     items: items.map((item) => {
       const payload = JSON.parse(item.payload) as LessonItemAny & { audio?: AudioSpec & Partial<LessonAudio> };
       const f = item.baked_hash_f && item.baked_hash_f === payload.audio?.hashF;
       const m = item.baked_hash_m && item.baked_hash_m === payload.audio?.hashM;
       const bakedRate = f || m ? { ...(f && { f: true as const }), ...(m && { m: true as const }) } : undefined;
-      return itemView(payload, item.stage, support[item.item_id], gradedItemIds.has(item.item_id), item.flag, bakedRate);
+      const locked = pending?.item_id === item.item_id;
+      const view = itemView(payload, item.stage, locked ? undefined : support[item.item_id],
+        !locked && gradedItemIds.has(item.item_id), item.flag, bakedRate);
+      return locked ? {...view, helpLocked:true} : view;
     }),
     draft: JSON.parse(row.draft) as Record<string, { answer: string; attachmentIds?: string[] }>,
     draftRevision: row.draft_revision,

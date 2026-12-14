@@ -15,6 +15,7 @@ import { type LanguageSkill } from '../../contracts/language-plan.ts';
 import { readLanguageLanes, skillSplitReference } from '../language-eligibility.ts';
 import { readLanguageCoverage } from '../language-coverage.ts';
 import { practiceTopic } from '../../speaking/contracts.ts';
+import { dueErrorRevisit, scheduledRevisit } from '../error-revisit.ts';
 import { dueGoalRecall, dueLanguageRecall } from '../language-recall.ts';
 import { itemPolicy, listeningLanguage } from "../../subjects/item-kinds.ts";
 import {frameworkFor,frameworks,inferFramework} from '../../roadmap/frameworks.ts';
@@ -384,6 +385,17 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     });
   }
   context.subjects = list;
+  const decision = context.adaptive as PlanContext['adaptive'];
+  const language = context.languagePlan as PlanContext['languagePlan'];
+  const goalAssignmentContext = context.goalAssignment as PlanContext['goalAssignment'];
+  const subject = list.find(entry=>entry.subjectId===job.subject_id) as PlanContext['subjects'][number] | undefined;
+  if (subject && !restricted && allowRecall && scheduledRevisit(job) && !language?.recallTarget && !goalAssignmentContext?.dueRecall &&
+      (!decision || (['learn','practice'].includes(decision.mode) && decision.roadmapTask!=='replan'))) {
+    const modalities = language?.protocol === 1 && language.lanes.some(lane=>lane.skill==='write' && lane.available)
+      ? ['write'] as const : goalAssignmentContext?.protocol === 1 ? ['domain'] as const : [];
+    const target = await dueErrorRevisit(db,job,subject,modalities,decision?.targetSkills ?? []);
+    if (target) context.errorRevisitTarget = target;
+  }
   // A request job carries one "Hỏi thêm" / "Xin thêm bài" request.
   if (request) {
     const fixed = request.kind === 'extra_practice' && requested.mode === 'personal'

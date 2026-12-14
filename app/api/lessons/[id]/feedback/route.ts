@@ -33,6 +33,6 @@ export async function GET(req:Request,context:{params:Promise<{id:string}>}){
    return Response.json({ changed, states: Object.fromEntries(results.map(row => [row.id,row.state])) }, { headers: privateHeaders });
  }
  const lesson=await readLessonV2(db,learner,id);
- return Response.json({submissions:await readLessonSubmissions(db,learner,id),lesson:{items:lesson.items,stages:lesson.stages}},{headers:privateHeaders});
+ return Response.json({submissions:await readLessonSubmissions(db,learner,id),lesson:{items:lesson.items,stages:lesson.stages,tutorLocked:lesson.tutorLocked}},{headers:privateHeaders});
  }catch(e){return apiFailure(e,'Chưa tải được lời phê đã lưu.',privateHeaders);}
 }

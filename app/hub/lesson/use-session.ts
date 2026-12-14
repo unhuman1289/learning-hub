@@ -375,11 +375,11 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     if (verifiedKey.current !== cacheKey) return;
     const version=generation.current;
     try{
-      const value=await json<{submissions:SubmissionView[];lesson:Pick<Lesson,"items"|"stages">}>(url+"/feedback"+suffix);
+      const value=await json<{submissions:SubmissionView[];lesson:Pick<Lesson,"items"|"stages"|"tutorLocked">}>(url+"/feedback"+suffix);
       if(generation.current!==version)return;
       setHistory(value.submissions);setFeedbackError("");
       // Add server-authored check questions without touching draft revision, answers or current page.
-      setLesson(current=>current?{...current,items:value.lesson.items,stages:value.lesson.stages}:current);
+      setLesson(current=>current?{...current,items:value.lesson.items,stages:value.lesson.stages,tutorLocked:value.lesson.tutorLocked}:current);
     }catch(e){if(generation.current===version)setFeedbackError((e as Error).message);}
   },[url,suffix,cacheKey,json]);
   const feedbackStarted = useRef<{ submissionId: string; at: number } | null>(null);

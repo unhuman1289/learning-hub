@@ -425,3 +425,9 @@ Bài 01 có email đổi lịch và đối thoại, củng cố V2/modal, hướ
 Prompt sử dụng ngay: [deutsch-unhuman.md](../../integrations/runner-prompts/archive/deutsch-unhuman.md). Cách chuẩn bị, giao và học: [DEUTSCH-PILOT.md](../automation/DEUTSCH-PILOT.md). Đây là soạn tay và prompt chuẩn bị nội dung, **chưa triển khai H5/H7** hoặc vượt Cổng A.
 
 Lời phê gửi người học không dùng markdown; chỉ dùng « » hoặc ngoặc kép để trích.
+
+### Thử lại một lỗi lặp trong bài chính
+
+Khi hai lần tự làm ở hai ngày khác nhau cho thấy cùng một lỗi đã xác nhận, một bài chính về sau có thể dùng câu tự làm cuối để thử lại kỹ năng đó trong tình huống mới. Ví dụ đổi bối cảnh hẹn nha sĩ sang lịch nhóm đọc ở thư viện, vẫn yêu cầu xin đổi lịch và đề xuất một giờ khác. Với bài MTB mô phỏng, có thể cho bảng minh họa trong đó độ sâu đạt, mã kiểm danh tính lệch và thiếu kết quả đối chứng, rồi chấm riêng ba kết luận. Dùng dữ kiện giả lập trong phạm vi nguồn được phép. Giữ nguyên rubric và số câu của bài.
+
+Lượt giao câu hỏi và lượt làm bài là hai sự kiện riêng. Đọc phiếu hay mở lời giải không chứng minh đã tự làm được. Dùng lượt chấm đầu tiên không trợ giúp để quan sát đúng, sai hoặc đúng một phần. Lượt có trợ giúp và lượt làm lại giữ cách ghi nhận bằng chứng hiện hành.

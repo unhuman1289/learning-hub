@@ -1,3 +1,7 @@
+import { tutorContext } from '../lib/tutor/context.ts';
+import { seedErrorEvidence } from './fixtures/error-revisit.mjs';
+import { dueErrorRevisit } from '../lib/ai-jobs/error-revisit.ts';
+import { recomputeSkill } from '../lib/learner-model/recompute.ts';
 import { grantVerifiedPlannerSpeaking, verifiedSpeakingPlanner } from './speaking-owner-consent-fixture.mjs';
 import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { test } from 'node:test';
@@ -14,12 +18,12 @@ import { hasLanguageExpression } from '../lib/ai-jobs/goal-language-evidence.ts'
 import { recoverAssessmentHandoff } from '../lib/ai-jobs/assessment-recovery.ts';
 import { sha256Hex } from '../lib/hash.ts';
 import { audioVariant } from '../lib/audio/hash.mjs';
-import { recordListeningPlay, revealListening } from '../lib/lesson-v2/actions.ts';
+import { recordListeningPlay, reveal, revealListening } from '../lib/lesson-v2/actions.ts';
 import { parseSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { queueSubmission } from './legacy-assessment-job.mjs';
 import { memoryDb } from './d1-adapter.mjs';
 import { addDays } from '../lib/learner-model/rules.ts';
-import { completeLesson, saveDraft } from '../lib/lesson-v2/actions.ts';
+import { completeLesson, recordSupport, saveDraft } from '../lib/lesson-v2/actions.ts';
 import { readJourney, setJourneyStepDeferred } from '../lib/lesson-v2/journey.ts';
 import { createDispute } from '../lib/disputes/service.ts';
 import { appointmentStep,journeyBook,journeyResult,skillId } from './fixtures/language-journey.mjs';
@@ -897,4 +901,206 @@ test('standalone exploration stays extra-only and uses the same scoped receipt',
   assert.deepEqual(applied.outcome.extraLessonIds,[applied.outcome.goalAssignment.delivery.lessonId]);
   assert.equal(db.sqlite.prepare('SELECT system_kind FROM subjects WHERE id=?').get(target).system_kind,'explore');
   assert.equal(db.sqlite.prepare('SELECT slot FROM learning_lessons WHERE subject_id=?').get(target).slot,'extra');
+});
+
+for (const mode of ['saved','omitted','stale grade','concurrent grade','paused','copied','intro plus old prompt','one word substitution','two word substitutions','approved but repeated','one word deletion','truncation','chemistry error','missing explicit domain','supported grade','unaided grade','partial grade']) test(`synthetic MTB error revisit preserves the ordinary goal lesson (${mode})`,async t=>{
+  const db=memoryDb(); t.after(()=>db.sqlite.close()); seedHistorical(db);
+  const target='sub_05400000000000000120', skill='sk_syntheticMtbQc';
+  const goal='Trong bài MTB giả lập, phân biệt độ sâu, kiểm danh tính mẫu và QC toàn bộ.';
+  const label=mode==='chemistry error' ? 'Nhầm số nguyên tử với hệ số phản ứng' :
+    'Suy từ độ sâu sang đã xác minh danh tính và đạt toàn bộ QC';
+  const scoped=mode!=='chemistry error' && mode!=='missing explicit domain';
+  db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,learning_purpose,sensitivity,created_by,created_at,updated_at)
+    VALUES(?,?,'MTB minh họa','skill','active',?,'AI',1,'knowledge','clinical',?,'t','t')`).run(target,learner,goal,learner);
+  if (mode!=='missing explicit domain') db.sqlite.prepare('UPDATE subjects SET framework=? WHERE id=?')
+    .run(JSON.stringify({key:'custom',custom:'MTB QC',label:'MTB QC'}),target);
+  db.sqlite.prepare("UPDATE subjects SET level='Nhập môn' WHERE id=?").run(target);
+  db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+    VALUES(?,?,?,'synthetic-qc','Kiểm tra QC giả lập','active','user','t','t')`).run(skill,target,learner);
+  const priorPrompt='Tình huống giả lập tại bàn A: chỉ có số độ sâu đọc. Hãy giải thích những gì còn thiếu để kết luận QC.';
+  const acceptedPrompt = 'Kiểm toán mô phỏng bàn C: độ sâu vượt ngưỡng, hai mã kiểm danh tính không khớp, cột đối chứng để trống. Ghi riêng kết luận về độ sâu, danh tính mẫu và QC toàn bộ.';
+  const acceptedSolution = 'Độ sâu đạt ngưỡng. Danh tính chưa xác minh vì mã không khớp. Chưa thể kết luận đạt QC toàn bộ vì còn vướng danh tính và thiếu đối chứng.';
+  const competitor = 'Bỏ qua đối chứng khi kiểm tra QC';
+  const partial = mode==='partial grade';
+  const grading = mode==='supported grade' || mode==='unaided grade' || partial;
+  const accepted = mode==='saved' || grading;
+  let oldLesson;
+  for (const priorDay of ['2026-03-26','2026-03-27']) {
+    const prior=appointmentStep('write',{skill}).lesson;
+    prior.items[0].prompt={
+      'approved but repeated':acceptedPrompt.replace('bàn C','bàn A').replace('để trống','bỏ trống'),
+      'one word deletion':acceptedPrompt.replace(' mô phỏng',' phỏng'),
+      truncation:acceptedPrompt.slice(0,acceptedPrompt.lastIndexOf(' QC'))+'.',
+    }[mode] ?? priorPrompt;
+    oldLesson=await insertLessonV2(db,{learnerId:learner,subjectId:target,day:priorDay,lesson:prior});
+    seedErrorEvidence(db,{learner,subject:target,skill,lessonId:oldLesson,itemId:'i1',day:priorDay,label,category:'knowledge'});
+  }
+  if (grading) {
+    for (const priorDay of ['2026-03-25','2026-03-28']) {
+      const prior=appointmentStep('write',{skill}).lesson;
+      prior.items[0].prompt='Bài giả lập: một đối chứng bị thiếu. Khi nào cần ghi chú về thiếu đối chứng?';
+      const lessonId=await insertLessonV2(db,{learnerId:learner,subjectId:target,day:priorDay,lesson:prior});
+      seedErrorEvidence(db,{learner,subject:target,skill,lessonId,itemId:'i1',day:priorDay,label:competitor,category:'knowledge'});
+    }
+  }
+  await recomputeSkill(db,learner,skill,now);
+  if (grading) {
+    assert.deepEqual(db.sqlite.prepare("SELECT label FROM error_patterns WHERE subject_id=? AND confidence='confirmed' ORDER BY last_seen_at").all(target)
+      .map(row=>row.label),[label,competitor]);
+  }
+  const env={GOAL_ASSIGNMENT_WRITER:JSON.stringify({fromDay:day,learnerIds:[learner]}),OPENAI_ENABLED:'true'};
+  await queueDaily(db,env,now);
+  const {id}=db.sqlite.prepare("SELECT id FROM ai_jobs WHERE subject_id=? AND learning_day=? AND purpose='daily'").get(target,day);
+  const [lease]=await leaseJobs(db,client,{...leaseInput,jobId:id},'test',now);
+  const context=JSON.parse((await readJob(db,id)).context_snapshot);
+  assert.equal(context.errorRevisitTarget?.label,scoped ? label : undefined);
+  const result=laterResult(context,skill,'QC giả lập');
+  const lesson=result.subjects[0].primaryLesson;
+  const scenario=result.goalAssignment.scenario;
+  scenario.situation='Bảng QC giả lập có các cột độ sâu, danh tính và kiểm toàn bộ.';
+  scenario.output='Báo cáo minh họa ba kết luận riêng.';
+  lesson.sheet={
+    rules:['Đánh giá riêng độ sâu, danh tính mẫu và QC toàn bộ theo dữ kiện của từng tình huống.'],
+    explanation:'Mỗi kết luận cần căn cứ riêng trong phiếu kiểm tra.',
+    examples:[],mistakes:[],tips:[],checklist:[],
+  };
+  const criteria=['Độ sâu đọc','Danh tính mẫu','QC toàn bộ'];
+  const prompts=[
+    'Trong bảng QC giả lập, bạn đọc độ sâu ở cột nào?',
+    'Trong bảng QC giả lập, bằng chứng nào hỗ trợ khớp danh tính mẫu?',
+    'Trong bảng QC giả lập, vì sao cần theo dõi cả chất lượng ngoài độ sâu?',
+    'Trong bảng QC giả lập, hãy ghi rõ một cột còn thiếu và hệ quả đối với báo cáo.',
+    'Phiếu QC giả lập ghi 120 lượt đọc ở vị trí cần tối thiểu 100 lượt. Phiếu thiếu kết quả kiểm mã mẫu và đối chứng. Ghi riêng kết luận về độ sâu, danh tính mẫu và QC toàn bộ.',
+  ];
+  for (const [index,item] of lesson.items.entries()) {
+    item.prompt=prompts[index];
+    item.solution='Ghi trạng thái theo bằng chứng được cung cấp trong bảng QC giả lập.';
+    item.rubric=criteria.map(criterion=>({criterion,points:1,skill}));
+  }
+  for(const entry of scenario.steps.flatMap(step=>step.items)) { entry.modality='domain'; delete entry.competency; }
+  const last=lesson.items.at(-1);
+  last.solution='Độ sâu đạt ngưỡng. Danh tính mẫu chưa được xác minh vì thiếu kết quả kiểm mã. Chưa đủ căn cứ xác nhận đạt QC toàn bộ vì thiếu kiểm mã và đối chứng.';
+  const paraphrase='Lượt đọc đủ, mẫu chưa đối chiếu được, phiếu chưa chứng minh chất lượng chung.';
+  Object.assign(lesson,{title:acceptedSolution,why:paraphrase,objective:acceptedSolution,nextTopic:paraphrase});
+  scenario.situation=acceptedSolution;
+  scenario.output=paraphrase;
+  scenario.steps[0].label=paraphrase;
+  lesson.items[0].prompt=paraphrase;
+  lesson.items[0].hints=[acceptedSolution];
+  lesson.items[0].rubric[0].description=paraphrase;
+  if (mode==='stale grade') lesson.sheet.examples=[{text:acceptedSolution,correct:true}];
+  const noSpill = value => assert.doesNotMatch(JSON.stringify(value),/Độ sâu đạt ngưỡng|chưa được xác minh|Chưa thể kết luận|Lượt đọc đủ|chất lượng chung/);
+  const copiedPrompts = {
+    copied:priorPrompt,
+    'intro plus old prompt':'Hãy xét ví dụ kiểm toán mới sau đây. '+priorPrompt,
+    'one word substitution':priorPrompt.replace('bàn A','bàn C'),
+    'two word substitutions':priorPrompt.replace('bàn A','bàn C').replace('độ sâu','độ phủ'),
+  };
+  if(mode!=='omitted') result.errorRevisit={itemId:last.id,prompt:copiedPrompts[mode]??acceptedPrompt,solution:acceptedSolution};
+  if(mode==='stale grade') db.sqlite.prepare("UPDATE grades SET result='correct' WHERE id=?").run('grade:'+oldLesson);
+  if(mode==='concurrent grade') {
+    const batch=db.batch.bind(db);
+    t.mock.method(db,'batch',async statements=>{
+      if(statements.some(statement=>statement.params?.some(value=>String(value).endsWith(':error-revisit'))))
+        db.sqlite.prepare("UPDATE grades SET result='correct' WHERE id=?").run('grade:'+oldLesson);
+      return batch(statements);
+    });
+  }
+  const gradesBefore=db.sqlite.prepare('SELECT * FROM grades ORDER BY id').all();
+  const saved=await applyResult(db,client,id,lease.leaseToken,result,false,now,undefined,undefined,[],
+    {speaking:mode==='paused'?{LANGUAGE_RECALL_PAUSED:'true'}:{}});
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  const delivered=saved.outcome.goalAssignment.delivery;
+  assert.ok(delivered);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE origin_job_id=? AND slot='primary'").get(id).n,1);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,1);
+  const savedItem=JSON.parse(db.sqlite.prepare("SELECT payload FROM lesson_items WHERE lesson_id=? AND item_id=?").get(delivered.lessonId,last.id).payload);
+  const learnerView=await readLessonV2(db,learner,delivered.lessonId,undefined,true);
+  assert.deepEqual(learnerView.items.at(-1).revealed,{hints:[],solutionSeen:false});
+  if (accepted || !scoped) {
+    assert.equal(learnerView.items.at(-1).rubric,undefined);
+    assert.deepEqual(savedItem.rubric.map(({criterion,points,skill})=>({criterion,points,skill})),last.rubric);
+    assert.equal(savedItem.solution,accepted ? acceptedSolution : last.solution);
+    assert.equal(savedItem.prompt,accepted ? acceptedPrompt : last.prompt);
+  } else {
+    assert.match(savedItem.prompt,/Tự đặt một ví dụ/);
+    noSpill(savedItem);
+  }
+  if (scoped) {
+    noSpill(learnerView);
+    noSpill(saved.outcome);
+    assert.equal(Boolean(learnerView.tutorLocked),accepted);
+    if (!grading) {
+      noSpill(await reveal(db,learner,delivered.lessonId,'i1','hint1'));
+      noSpill(await reveal(db,learner,delivered.lessonId,'i1','solution'));
+    }
+    const afterSibling=await readLessonV2(db,learner,delivered.lessonId,new Set(['i1']),true);
+    noSpill(afterSibling);
+    assert.deepEqual(afterSibling.items.at(-1).revealed,{hints:[],solutionSeen:false});
+    if (accepted) {
+      await assert.rejects(reveal(db,learner,delivered.lessonId,last.id,'solution'),/sau khi/);
+      db.sqlite.prepare(`INSERT INTO tutor_turns(id,lesson_id,item_id,learner_id,question,status,created_at)
+        VALUES('tur_revisit_probe',?,'i1',?,'Hỏi câu cuối','queued',?)`).run(delivered.lessonId,learner,now.toISOString());
+      assert.equal(await tutorContext(db,'tur_revisit_probe'),null);
+    }
+  }
+  assert.equal(saved.outcome.errorRevisit?.status,scoped ? accepted?'saved':'skipped' : undefined);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_error_revisits').get().n,Number(accepted));
+  if(mode==='concurrent grade') assert.equal(saved.outcome.errorRevisit.reason,'changed_during_write');
+  else assert.deepEqual(db.sqlite.prepare('SELECT * FROM grades ORDER BY id').all(),gradesBefore);
+  if (!grading && scoped) return;
+
+  const {lessonId} = delivered;
+  const deliveredItems = db.sqlite.prepare('SELECT payload FROM lesson_items WHERE lesson_id=?').all(lessonId).map(row=>JSON.parse(row.payload));
+  const supported = mode==='supported grade';
+  const gradeAt = new Date('2026-03-30T08:00:00Z');
+  if (supported) await recordSupport(db,learner,lessonId,last.id,'hint1',true);
+  db.setSqlClock(gradeAt);
+  const submission = await submitLesson(db,learner,lessonId,parseSubmission({
+    clientSubmissionId:crypto.randomUUID(),draftRevision:0,
+    answers:Object.fromEntries(deliveredItems.map(item => [item.id,{answer:item.id===last.id && partial ? 'Độ sâu đạt ngưỡng.' : item.solution}])),
+  }),gradeAt);
+  if (accepted) {
+    await assert.rejects(reveal(db,learner,lessonId,last.id,'solution'),/sau khi/);
+    assert.equal(await tutorContext(db,'tur_revisit_probe'),null);
+  }
+  await recoverAssessmentHandoff(db,{...env,OPENAI_API_KEY:'synthetic-no-provider',AI_QUEUE:{send:async()=>{}}},gradeAt);
+  const {ai_job_id:jobId} = db.sqlite.prepare('SELECT ai_job_id FROM submissions WHERE id=?').get(submission.id);
+  assert.ok(jobId);
+  const grader = {...client,purposes:['submission'],scopes:['jobs:assess']};
+  const [gradeLease] = await leaseJobs(db,grader,{...leaseInput,kinds:['assess'],jobId},'test',gradeAt);
+  const snapshot = JSON.parse((await readJob(db,jobId)).context_snapshot);
+  const revisit = snapshot.attempts.find(attempt=>attempt.itemId===last.id);
+  assert.deepEqual([revisit.prompt,revisit.solution,revisit.rubric,revisit.support],
+    [savedItem.prompt,savedItem.solution,savedItem.rubric,supported?'hint1':'none']);
+  assert.equal(revisit.rubric.every(rule=>!!rule.description),accepted);
+  const body = {contract:'assess-result/1',contextHash:snapshot.contextHash,summary:'Nhận xét thử',
+    grades:snapshot.attempts.map(attempt=>({
+      attemptId:attempt.attemptId,result:partial && attempt===revisit ? 'partial' : 'correct',
+      score:partial && attempt===revisit ? 1/3 : 1,feedback:'Đã chấm theo từng dữ kiện.',
+      rubricScores:attempt.rubric.map((rule,index)=>({criterion:rule.criterion,
+        points:partial && attempt===revisit && index>0 ? 0 : rule.points,max:rule.points})),
+      correction:attempt.solution,errors:[],checkItem:null,
+    })),
+    diagnosis:[],masteryProposals:[],errorPatternUpdates:[],reviewProposals:[],recheckDecision:null,usage:result.usage,
+  };
+  const applied = await applyResult(db,grader,jobId,gradeLease.leaseToken,body,false,gradeAt);
+  assert.equal(applied.status,200,JSON.stringify(applied));
+  assert.deepEqual({...db.sqlite.prepare(`SELECT a.support,g.result,g.score FROM attempts a
+    JOIN grades g ON g.id=a.current_grade_id WHERE a.id=?`).get(revisit.attemptId)},
+    {support:supported?'hint1':'none',result:partial?'partial':'correct',score:partial?1/3:1});
+
+  if (accepted) {
+    assert.equal((await reveal(db,learner,lessonId,last.id,'solution')).solution,acceptedSolution);
+    assert.equal((await readLessonV2(db,learner,lessonId)).tutorLocked,undefined);
+  }
+
+  if (!grading) return;
+  const updated = db.sqlite.prepare('SELECT updated FROM learning_lessons WHERE id=?').get(lessonId).updated;
+  await completeLesson(db,learner,lessonId,true,updated,gradeAt);
+  const revisitJob = {kind:'plan',purpose:'daily',trigger:'scheduled',learner_id:learner,subject_id:target,learning_day:'2026-04-01',
+    language_plan:0,assignment_protocol:1,journey_version:0};
+  const revisitSubject = {subjectId:target,sensitivity:'clinical',slot:{eligibleForPrimary:true}};
+  assert.equal((await dueErrorRevisit(db,revisitJob,revisitSubject,['domain'],[]))?.label,supported||partial?label:undefined);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_error_revisits WHERE subject_id=?').get(target).n,1);
 });
