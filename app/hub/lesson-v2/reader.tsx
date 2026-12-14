@@ -191,7 +191,7 @@ export function LessonReader({
     <LessonFlow initialItem={initialItem} positions={positions} onPosition={remember} groups={session.hadPrefetch && !grouped ? lesson.items.map((_, i) => [i + 1]) : lessonGroups(lesson.items)} count={lesson.items.length} subject={subject} materials={materials}
       locked={busy || uploadingPhotos.length > 0 || (session.hadPrefetch && !grouped)} status={state} hint={session.pageEdgeHint} onHintSeen={session.pageEdgeHintSeen}
       workError={comparison ? "" : workError}
-      tutor={!frozen && !lesson.tutorLocked && lesson.items.length ? current => <Suspense fallback={null}><Tutor lessonId={id} items={lesson.items.map(item=>item.id)} number={current} /></Suspense> : undefined} page={(index, jump, active) => {
+      tutor={!frozen && !lesson.tutorLocked && lesson.items.length ? current => <Suspense fallback={null}><Tutor lessonId={id} items={lesson.items.map(item=>item.id)} number={current} /></Suspense> : undefined} page={(index, jump, active, activate) => {
         if (index === 0) return <>
           <h1 tabIndex={-1} data-lesson-heading className="font-print text-4xl leading-tight">{lesson.title}</h1>
           {lesson.assignment && <p className="mt-3">{lesson.assignment.situation}</p>}
@@ -257,7 +257,7 @@ export function LessonReader({
           <LessonItem active={active} listening={listening} item={item} number={index} value={value} formatText={formatText}
           germanInput={/\b(?:deutsch|german)\b|tiếng đức/iu.test(subject)}
           disabled={playSaving || busy || pending} readOnly={frozen}
-          onChange={answer => { remember?.(positions[index]); session.change(item.id, answer); }} onReveal={level => void session.reveal(item.id, level)}
+          onChange={answer => { activate(); session.change(item.id, answer); }} onReveal={level => void session.reveal(item.id, level)}
           onUploadState={uploading => setUploadingPhotos(photos => uploading ? [...photos, item.id] : photos.filter(id => id !== item.id))}
           feedbackResult={latest?.result} feedbackSupported={latest?.support === "solution"}
           feedbackPreview={latest?.feedback ? formatText(latest.feedback) :

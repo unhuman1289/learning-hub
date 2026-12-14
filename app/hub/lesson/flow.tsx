@@ -19,7 +19,7 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
   count: number;
   subject: string;
   materials: ReactNode;
-  page: (index: number, jump: (index: number) => void, active: boolean) => ReactNode;
+  page: (index: number, jump: (index: number) => void, active: boolean, activate: () => void) => ReactNode;
   status: string;
   workError?: string;
   locked: boolean;
@@ -30,6 +30,7 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
 }) {
   performance.mark("f3:flow-render-start");
   const [selected, setSelected] = useState(() => positions[initialItem()]);
+  const [activeQuestion, setActiveQuestion] = useState<number>();
   const [direction, setDirection] = useState<"next" | "previous">();
   const root = useRef<HTMLDivElement>(null);
   const paper = useRef<HTMLDivElement>(null);
@@ -85,6 +86,7 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
       if (!paper.current) return;
       setDirection(direction);
       setSelected(nextPosition);
+      setActiveQuestion(undefined);
       onPosition?.(nextPosition);
     };
     if (current.includes(next)) update();
@@ -185,13 +187,23 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
   const nextLabel = index === 0 ? "Bắt đầu bài" : index === pages.length - 2 ? "Sang Tổng kết" :
     nextNumbers ? `Trang sau: Câu ${nextNumbers.length > 1 ? `${nextNumbers[0]}–${nextNumbers.at(-1)}` : nextNumbers[0]}` : "";
   const interactive = "input, textarea, select, button:not([data-turn-edge]), a, summary, [contenteditable], dialog, [role=dialog]";
+  function activate(number: number) {
+    if (!question || !current.includes(number)) return;
+    setActiveQuestion(number);
+    onPosition?.(positions[number]);
+  }
+  function activateFrom(element: Element) {
+    const item = element.closest<HTMLElement>("[data-lesson-item]");
+    if (item) activate(Number(item.dataset.lessonItem));
+  }
+
   return <div ref={root} className="lesson-flow scroll-mt-24" tabIndex={-1}
     aria-label="Các trang bài học"
     onFocus={event => {
-      if (locked || !(event.target instanceof HTMLElement) || !event.target.matches("input, textarea, select, [contenteditable], [role=radio], [role=checkbox]")) return;
-      const heading = event.target.closest("article")?.querySelector<HTMLElement>("[data-question-number]");
-      const number = Number(heading?.dataset.questionNumber);
-      if (current.includes(number)) onPosition?.(positions[number]);
+      if (event.target.matches("input, textarea, select, [contenteditable], [role=radio], [role=checkbox]")) activateFrom(event.target);
+    }}
+    onClickCapture={event => {
+      if (event.target instanceof Element && event.target.closest(interactive + ", label")) activateFrom(event.target);
     }}
     onKeyDown={event => {
       if (locked || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
@@ -227,7 +239,7 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
       if (Math.abs(dx) >= SWIPE && Math.abs(dx) > Math.abs(dy) * 1.5 && pages[index + offset]) turnFrom(offset, start.corner, event.timeStamp);
       else pull(null);
     }}>
-    {tutor?.(question ? target : 1)}
+    {tutor?.(question ? activeQuestion ?? target : 1)}
     <div id={paperId} ref={paper} className="lesson-flow-leaf" onAnimationEnd={event => {
       if (event.animationName === "lesson-leaf-arrive" && paper.current) delete paper.current.dataset.fallbackTurn;
     }}>
@@ -248,7 +260,8 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
           {materials}
         </>}
         <div className="lesson-flow-questions">
-          {numbers.map(number => <div key={positions[number]} className="min-w-0">{page(number, jump, active)}</div>)}
+          {numbers.map(number => <div key={positions[number]} data-lesson-item={pageIsQuestion ? number : undefined}
+            className="min-w-0">{page(number, jump, active, () => activate(number))}</div>)}
         </div>
         {active && !end && workError && <p role="alert" className="mt-2 text-brick">{workError}</p>}
         {hint && !end && <p className="lesson-flow-hint font-hand">Chạm mép giấy để lật</p>}
