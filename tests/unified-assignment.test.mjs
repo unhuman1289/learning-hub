@@ -905,7 +905,7 @@ test('standalone exploration stays extra-only and uses the same scoped receipt',
 });
 
 for (const [familyId,family] of Object.entries(transferPilotCases)) {
-  for (const mode of ['spaced','verified','uncertain','disabled at lease','wrong reason','ordinary fallback','paused before save','no suitable lesson']) {
+  for (const mode of ['spaced','verified','uncertain','disabled at lease','wrong reason','partial then correct','ordinary fallback','paused before save','no suitable lesson']) {
     test(`independent transfer for ${familyId} keeps evidence scoped (${mode})`,async t=>{
       const db=memoryDb({through:'0070'}); t.after(()=>db.sqlite.close()); seedHistorical(db);
       const target='sub_05400000000000000120', skill='sk_syntheticTransfer';
@@ -1026,7 +1026,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
           assert.equal(saved.outcome.errorRevisit.reason,paused?'paused':'omitted');
         }
 
-        const wrong=mode==='wrong reason';
+        const wrong=mode==='wrong reason' || (mode==='partial then correct' && index===0);
         const wrongAnswer=familyId==='agent-verification'
           ? 'Có, vì hệ thống báo đã chạy xong.'
           : 'Nam đi xa hơn vì 7 lớn hơn 5.';
@@ -1067,10 +1067,11 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         assert.equal(evidence.length,fallback || exposed?4:index+4);
         assert.equal(evidence.find(row=>row.id===observed.attemptId)?.result,fallback || exposed?undefined:wrong?'partial':'correct');
         const state=()=>db.sqlite.prepare('SELECT dim_retention,mastery FROM skill_states WHERE skill_id=?').get(skill);
-        assert.equal(state().dim_retention,index && !fallback && !exposed?2:0);
+        const expectedRetention=index && !fallback && !exposed && mode!=='partial then correct'?2:0;
+        assert.equal(state().dim_retention,expectedRetention);
         assert.notEqual(state().mastery,'demonstrated');
         await recomputeSkill(db,learner,skill,at);
-        assert.equal(state().dim_retention,index && !fallback && !exposed?2:0);
+        assert.equal(state().dim_retention,expectedRetention);
         if (!fallback) {
           assert.equal((await reveal(db,learner,lessonId,last.id,'solution')).solution,variant.solution);
           assert.equal((await readLessonV2(db,learner,lessonId)).tutorLocked,undefined);
@@ -1082,7 +1083,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         }
       }
       const receipts=db.sqlite.prepare('SELECT skill_id,prompt_hash FROM lesson_error_revisits WHERE subject_id=?').all(target);
-      assert.equal(new Set(receipts.map(row=>row.prompt_hash)).size,['spaced','verified','uncertain'].includes(mode)?2:['no suitable lesson','disabled at lease'].includes(mode)?0:1);
+      assert.equal(new Set(receipts.map(row=>row.prompt_hash)).size,['spaced','verified','uncertain','partial then correct'].includes(mode)?2:['no suitable lesson','disabled at lease'].includes(mode)?0:1);
       assert.ok(receipts.every(row=>row.skill_id===skill));
     });
   }

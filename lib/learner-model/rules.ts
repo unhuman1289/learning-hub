@@ -100,7 +100,10 @@ function retentionLevel(rows: Evidence[]) {
     // skill dimensions. Only the recorded revisit item measures retention.
     if (e.retentionEligible === false) continue;
     if (previousStrongDay && gap(dayOf(e), previousStrongDay) >= 5) delayed.push(e);
-    if (evidenceStrength(e)! >= 2) previousStrongDay = dayOf(e);
+    // A transfer family needs a fully correct independent baseline. Ordinary
+    // learning evidence still uses the existing E2 threshold.
+    const seedStrength = e.transferFamily ? 3 : 2;
+    if (evidenceStrength(e)! >= seedStrength) previousStrongDay = dayOf(e);
   }
   const independent = delayed.filter((e) => evidenceStrength(e) === 3);
   let retention = delayed.length ? 1 : 0;
