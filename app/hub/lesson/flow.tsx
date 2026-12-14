@@ -184,7 +184,7 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
   const nextNumbers = pages[index + 1];
   const nextLabel = index === 0 ? "Bắt đầu bài" : index === pages.length - 2 ? "Sang Tổng kết" :
     nextNumbers ? `Trang sau: Câu ${nextNumbers.length > 1 ? `${nextNumbers[0]}–${nextNumbers.at(-1)}` : nextNumbers[0]}` : "";
-  const interactive = "input, textarea, select, button:not([data-turn-edge]), a, summary, [contenteditable], [role=dialog]";
+  const interactive = "input, textarea, select, button:not([data-turn-edge]), a, summary, [contenteditable], dialog, [role=dialog]";
   return <div ref={root} className="lesson-flow scroll-mt-24" tabIndex={-1}
     aria-label="Các trang bài học"
     onFocus={event => {
@@ -264,6 +264,8 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
               <span data-curl />
             </span>
           </>}
+          {question && <button type="button" className="lesson-flow-next" disabled={locked}
+            aria-label={"Lật trang · " + nextLabel} onClick={event => turnFrom(1, "bottom", event.timeStamp)}>{nextLabel}</button>}
           {!end && <>
             <button type="button" ref={element => keepEdge("right-bottom", element)} data-turn-edge="right" data-side="right" data-corner="bottom"
               className="lesson-flow-edge" disabled={locked} aria-label={nextLabel} onClick={event => turnFrom(1, "bottom", event.timeStamp)}>

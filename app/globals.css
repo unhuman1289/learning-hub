@@ -900,6 +900,18 @@ html[data-vt="turn"] .lesson-spread { view-transition-name: lesson-page; }
    edge is the button; the top corner is an extra pointer target for the same turn. */
 .lesson-flow-page { padding-right: 2.75rem; }
 @media (min-width: 40rem) { .lesson-flow-page { padding-right: 3.25rem; } }
+.lesson-flow-next {
+  display: block;
+  min-height: 44px;
+  margin: 0.5rem 0 0 auto;
+  padding-inline: 0.5rem;
+  font-family: var(--font-hand), cursive;
+  color: var(--color-accent-paper);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.lesson-flow-next:focus-visible { outline: 2px solid var(--color-accent-paper); outline-offset: 2px; }
+.lesson-flow-next:disabled { opacity: 0.5; }
 .lesson-flow-edge {
   --pull: 0;
   position: absolute;

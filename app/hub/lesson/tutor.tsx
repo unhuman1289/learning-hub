@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { renderEmphasis } from '../inline-emphasis';
 import { TUTOR_DAY_LIMIT } from '../../../lib/contracts/tutor-limits';
 import type { TutorTurn } from '../../../lib/contracts/tutor';
@@ -32,6 +32,8 @@ export default function Tutor({lessonId,items,number}:{lessonId:string;items:str
   const [messages,setMessages]=useState<Message[]>([]), [question,setQuestion]=useState(''), [state,setState]=useState<TutorPetState>('idle');
   const [sending,setSending]=useState(false), [offline,setOffline]=useState(false), [notice,setNotice]=useState('');
   const trigger=useRef<HTMLButtonElement>(null), input=useRef<HTMLTextAreaElement>(null);
+  const dialog=useRef<HTMLDialogElement>(null), dismiss=useRef<HTMLButtonElement>(null);
+  const panelId=useId();
   const load=useCallback(async (fresh=false) => {
     const data=await readTutor(lessonId,fresh);
     setEnabled(data.enabled); setRemaining(data.remaining); setAddress({self:data.self ?? 'con',call:data.call ?? data.displayName ?? ''});
@@ -49,19 +51,36 @@ export default function Tutor({lessonId,items,number}:{lessonId:string;items:str
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load().catch(()=>{});
   },[load]);
-  useEffect(()=>{
-    if (!open) return;
-    input.current?.focus();
-    const escape=(event:KeyboardEvent) => { if(event.key==='Escape') { event.preventDefault(); setOpen(false); setState('idle'); requestAnimationFrame(()=>trigger.current?.focus()); } };
-    window.addEventListener('keydown',escape);
-    return ()=>window.removeEventListener('keydown',escape);
-  },[open]);
+  useLayoutEffect(()=>{
+    const panel=dialog.current;
+    if (!open || !enabled || !panel) return;
+    if (!panel.open) panel.showModal();
+    dismiss.current?.focus({preventScroll:true});
+    const viewport=window.visualViewport;
+    if (!viewport) return;
+    const fit=()=>{
+      panel.style.setProperty('--tutor-viewport-height',`${viewport.height}px`);
+      panel.style.setProperty('--tutor-viewport-bottom',`${Math.max(0,innerHeight-viewport.height-viewport.offsetTop)}px`);
+    };
+    fit();
+    viewport.addEventListener('resize',fit);
+    viewport.addEventListener('scroll',fit);
+    return ()=>{
+      viewport.removeEventListener('resize',fit);
+      viewport.removeEventListener('scroll',fit);
+    };
+  },[open,enabled]);
   useEffect(()=>{
     if (state !== 'greet' && state !== 'point') return;
     const timer=setTimeout(()=>setState(current=>current === 'greet' ? 'point' : current === 'point' ? 'listen' : current), state === 'greet' ? 480 : 720);
     return ()=>clearTimeout(timer);
   },[state]);
-  function close() { setOpen(false); setState('idle'); requestAnimationFrame(()=>trigger.current?.focus()); }
+  function close() {
+    dialog.current?.close();
+    setOpen(false);
+    setState('idle');
+    trigger.current?.focus({preventScroll:true});
+  }
   async function ask() {
     const text=question.trim(); if(!text || sending || remaining<=0) return;
     const id=String(Date.now()); setQuestion(''); setSending(true); setOffline(false); setNotice(''); setState('think');
@@ -95,11 +114,30 @@ export default function Tutor({lessonId,items,number}:{lessonId:string;items:str
   }
   if(!enabled) return null;
   return <div className="tutor-whole">
-    <button hidden={open} ref={trigger} type="button" aria-label="Hỏi Bột" aria-expanded={false} onClick={()=>{setChoice({page:number,value:number});setOpen(true);setState('greet');void load(true).catch(()=>{setOffline(true);setState('offline');});}} className="tutor-trigger">
-      <span>{formal ? 'Hỏi Bột' : 'Hỏi Bột nè!'}</span><TutorPet size="corner" state="idle" />
+    <button ref={trigger} type="button" aria-label="Hỏi Bột" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined}
+      onClick={event=>{
+        event.currentTarget.focus({preventScroll:true});
+        setChoice({page:number,value:number});setOpen(true);setState('greet');
+        void load(true).catch(()=>{setOffline(true);setState('offline');});
+      }} className="tutor-trigger">
+      <TutorPet size="corner" state="idle" /><span>Hỏi Bột</span>
     </button>
-    {open && <section role="dialog" aria-label="Trò chuyện với Bột" className="tutor-sheet">
-      <div className="tutor-chips"><div role="group" aria-label="Hỏi về câu nào">{items.map((id,index)=><button key={id} type="button" aria-pressed={selected===index+1} className="notebook-button notebook-choice" onClick={()=>setChoice({page:number,value:index+1})}>Câu {index+1}{number===index+1?' · đang mở':''}</button>)}</div><button type="button" className="notebook-button" aria-label="Đóng, Bột về chỗ ngồi" onClick={close}>×</button></div>
+    {open && <dialog ref={dialog} id={panelId} aria-label="Trò chuyện với Bột" className="tutor-sheet"
+      onCancel={event=>{event.preventDefault();close();}}
+      onClick={event=>{
+        if(event.target!==event.currentTarget) return;
+        const {left,right,top,bottom}=event.currentTarget.getBoundingClientRect();
+        if(event.clientX<left || event.clientX>right || event.clientY<top || event.clientY>bottom) close();
+      }}
+      onKeyDown={event=>{
+        if (event.key!=='Tab') return;
+        const buttons=event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), textarea');
+        const edge=event.shiftKey ? buttons[0] : buttons[buttons.length-1];
+        if (event.target!==edge) return;
+        event.preventDefault();
+        (event.shiftKey ? buttons[buttons.length-1] : buttons[0])?.focus();
+      }}>
+      <div className="tutor-chips"><div role="group" aria-label="Hỏi về câu nào">{items.map((id,index)=><button key={id} type="button" aria-pressed={selected===index+1} className="notebook-button notebook-choice" onClick={()=>setChoice({page:number,value:index+1})}>Câu {index+1}{number===index+1?' · đang mở':''}</button>)}</div><button ref={dismiss} type="button" className="notebook-button" aria-label="Đóng, Bột về chỗ ngồi" onClick={close}>×</button></div>
       <div className="tutor-messages" aria-live="polite">
         {!messages.length && <div className="tutor-bot"><TutorPet size="panel" state={state}/><p>{tutorGreeting({self,call})} Bài này có {items.length} câu, đang ở câu {number}{formal ? '.' : ' nè.'} Chỗ nào chưa hiểu cứ hỏi {self} nhé. {Self} sẽ gợi ý cách làm.</p></div>}
         {messages.map((m,index)=><div key={m.id} className="tutor-message"><p className="tutor-question">{m.question}</p>{(m.answer || m.status==='queued' || (sending && m.status==='streaming')) && <div className="tutor-bot">{index===messages.length-1 && <TutorPet size="panel" state={remaining===0?'limit':state}/>}<p>{m.answer ? m.answer.split(blockedText).map((part,i)=>i%2 ? <strong key={i}>{part}</strong> : <span key={i}>{renderEmphasis(part)}</span>) : m.status==='queued' ? busyText : `Để ${self} nghĩ ${formal ? 'một chút ạ' : 'xíu nha'}…`}</p></div>}</div>)}
@@ -108,6 +146,6 @@ export default function Tutor({lessonId,items,number}:{lessonId:string;items:str
         {remaining===0 && <p>{`Hôm nay đã đủ ${TUTOR_DAY_LIMIT} lượt hỏi. Mai hỏi ${self} tiếp ${formal ? 'ạ' : 'nhé'}!`}</p>}
       </div>
       {remaining>0 && <div className="tutor-compose"><label htmlFor="tutor-question" className="sr-only">Câu hỏi cho Bột</label><textarea ref={input} id="tutor-question" value={question} onFocus={()=>setState('listen')} onChange={e=>{setState('listen');setQuestion(e.target.value);}} maxLength={500} rows={2}/><button type="button" disabled={sending || !question.trim()} onClick={()=>void ask()} className="notebook-button notebook-primary">{sending?'Chờ chút':'Gửi'}</button><small>Còn {remaining} lượt hỏi hôm nay</small></div>}
-    </section>}
+    </dialog>}
   </div>;
 }
