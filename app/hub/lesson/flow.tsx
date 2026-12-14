@@ -11,11 +11,12 @@ type Corner = "top" | "bottom";
 /** A swipe this far (px) turns the page; shorter pulls spring back. */
 const SWIPE = 64;
 
-export function LessonFlow({ initialItem, positions, onPosition, groups, count, subject, materials, page, status, workError, locked, tutor, hint = false, onHintSeen = () => {} }: {
-  initialItem: () => number;
+export function LessonFlow({ initialItem, positions, onPosition, groups: groupedPages, deferGrouping, count, subject, materials, page, status, workError, locked: blocked, tutor, hint = false, onHintSeen = () => {} }: {
+  initialItem: () => { number: number; resume?: boolean };
   positions: string[];
   onPosition?: (position: string) => void;
   groups: number[][];
+  deferGrouping: boolean;
   count: number;
   subject: string;
   materials: ReactNode;
@@ -29,7 +30,13 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
   onHintSeen?: () => void;
 }) {
   performance.mark("f3:flow-render-start");
-  const [selected, setSelected] = useState(() => positions[initialItem()]);
+  const [initial] = useState(initialItem);
+  const [selected, setSelected] = useState(() => positions[initial.number]);
+  // A resumed question can be below earlier questions on the final sheet.
+  // Mount that sheet immediately so regrouping cannot move the answer after restoration.
+  const preparingGroups = deferGrouping && !initial.resume;
+  const groups = preparingGroups ? positions.slice(1, -1).map((_, index) => [index + 1]) : groupedPages;
+  const locked = blocked || preparingGroups;
   const [activeQuestion, setActiveQuestion] = useState<number>();
   const [direction, setDirection] = useState<"next" | "previous">();
   const root = useRef<HTMLDivElement>(null);
@@ -120,14 +127,35 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
   }
 
   useEffect(() => {
-    if (positioned.current === selected) return;
-    if (!direction && target === first) { positioned.current = selected; return; }
+    if (!initial.resume) return;
+    const container = root.current;
+    const frame = requestAnimationFrame(() => {
+      stop();
+      const item = container?.querySelector<HTMLElement>(`[data-active] [data-lesson-item="${initial.number}"]`);
+      if (item && !document.activeElement?.matches("input, textarea, select, [contenteditable]") &&
+        !document.querySelector("dialog[open]")) showResumedAnswer(item);
+    });
+    function stop() {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("pointerdown", stop, true);
+      document.removeEventListener("wheel", stop, true);
+      document.removeEventListener("keydown", stop, true);
+    }
+    // Yield to input that arrives before the first scroll.
+    document.addEventListener("pointerdown", stop, true);
+    document.addEventListener("wheel", stop, { capture: true, passive: true });
+    document.addEventListener("keydown", stop, true);
+    return stop;
+  }, [initial]);
+
+  useEffect(() => {
+    if (!direction || positioned.current === selected) return;
     const position = () => {
       positioned.current = selected;
       const section = root.current;
       const heading = section?.querySelector<HTMLElement>(`[data-question-number="${target}"]`) ??
         section?.querySelector<HTMLElement>("[data-lesson-heading]");
-      if (direction) heading?.focus({ preventScroll: true });
+      heading?.focus({ preventScroll: true });
       if (target !== first) heading?.scrollIntoView({ block: "start" });
       else if (section && section.getBoundingClientRect().top < 85) section.scrollIntoView({ block: "start" });
     };
@@ -295,4 +323,24 @@ export function LessonFlow({ initialItem, positions, onPosition, groups, count, 
       })}
     </div>
   </div>;
+}
+
+function showResumedAnswer(item: HTMLElement) {
+  const heading = item.querySelector<HTMLElement>("[data-question-number]");
+  if (!heading) return;
+  const answer = item.querySelector<HTMLElement>("textarea, fieldset, table") ?? heading;
+  const headingTop = heading.getBoundingClientRect().top;
+  const field = answer.getBoundingClientRect();
+  const viewportTop = window.visualViewport?.offsetTop ?? 0;
+  const viewportBottom = viewportTop + (window.visualViewport?.height ?? window.innerHeight);
+  const dock = document.querySelector<HTMLElement>(".lh-glass-dock");
+  const top = viewportTop + 16;
+  const bottom = Math.min(viewportBottom, dock?.getClientRects().length ? dock.getBoundingClientRect().top : Infinity) - 16;
+  const available = bottom - top;
+  if (available <= 0) return;
+  // Keep the prompt and answer together when they fit. On very short screens or
+  // with a long prompt, bring the start of the answer itself into view.
+  const answerBottom = Math.min(field.bottom, field.top + available);
+  const start = answerBottom - headingTop <= available ? headingTop : field.top;
+  if (start < top || answerBottom > bottom) window.scrollBy({ top: start - top, behavior: "instant" });
 }

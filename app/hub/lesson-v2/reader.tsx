@@ -131,27 +131,27 @@ export function LessonReader({
   const summaryIndex = lesson.items.length + 1;
   const fromJourney = returnTo?.view==="journey";
   const initialItem = () => {
-    if (lesson.completedAt || pending) return summaryIndex;
+    if (lesson.completedAt || pending) return { number: summaryIndex };
     const correctionOnly = correctionIndex >= 0 && !hasUnsubmittedWork;
     if (lesson.assignment && !correctionOnly && !history.length && Object.keys(lesson.draft).length) {
       const next = lesson.items.findIndex(item =>
         !lesson.draft[item.id]?.answer?.trim() && !lesson.draft[item.id]?.attachmentIds?.length && !item.revealed.solutionSeen);
-      return next>=0 ? next+1 : summaryIndex;
+      return next >= 0 ? { number: next + 1, resume: true } : { number: summaryIndex };
     }
     const restored = readLessonPosition(ownerId, learner, id, positions, correctionOnly);
-    if (restored !== undefined) return restored;
-    if (correctionOnly) return correctionIndex + 1;
+    if (restored !== undefined) return { number: restored, resume: restored > 0 && restored < summaryIndex };
+    if (correctionOnly) return { number: correctionIndex + 1, resume: true };
     const draftIndex = lesson.items.findIndex(item => {
       const previous = feedbackForItems(history, [item.id])[0]?.attempts[0];
       return hasAnswer(item) && (!previous || previous.answer !== (answers[item.id]?.answer ?? "") ||
         JSON.stringify(previous.attachmentIds ?? []) !== JSON.stringify(answers[item.id]?.attachmentIds ?? []));
     });
-    if (draftIndex >= 0) return draftIndex + 1;
+    if (draftIndex >= 0) return { number: draftIndex + 1, resume: true };
     if (answered.size || lesson.items.some(item => item.revealed.solutionSeen)) {
       const firstUnanswered = lesson.items.findIndex(item => !item.revealed.solutionSeen && !answered.has(item.id));
-      return firstUnanswered >= 0 ? firstUnanswered + 1 : summaryIndex;
+      return firstUnanswered >= 0 ? { number: firstUnanswered + 1, resume: true } : { number: summaryIndex };
     }
-    return !fromJourney && session.hadPrefetch && lesson.items.length ? 1 : 0;
+    return { number: !fromJourney && session.hadPrefetch && lesson.items.length ? 1 : 0 };
   };
   const canFinish = !readonly && (lesson.completedAt || (history.length > 0 && !hasUnsubmittedWork && !session.waitingForGrade));
   const reflection = !learner && lesson.completedAt
@@ -188,8 +188,8 @@ export function LessonReader({
       </div>
     </details>}
     {hasListening && <ListeningBrowserNotice />}
-    <LessonFlow initialItem={initialItem} positions={positions} onPosition={remember} groups={session.hadPrefetch && !grouped ? lesson.items.map((_, i) => [i + 1]) : lessonGroups(lesson.items)} count={lesson.items.length} subject={subject} materials={materials}
-      locked={busy || uploadingPhotos.length > 0 || (session.hadPrefetch && !grouped)} status={state} hint={session.pageEdgeHint} onHintSeen={session.pageEdgeHintSeen}
+    <LessonFlow initialItem={initialItem} positions={positions} onPosition={remember} groups={lessonGroups(lesson.items)} deferGrouping={session.hadPrefetch && !grouped} count={lesson.items.length} subject={subject} materials={materials}
+      locked={busy || uploadingPhotos.length > 0} status={state} hint={session.pageEdgeHint} onHintSeen={session.pageEdgeHintSeen}
       workError={comparison ? "" : workError}
       tutor={!frozen && !lesson.tutorLocked && lesson.items.length ? current => <Suspense fallback={null}><Tutor lessonId={id} items={lesson.items.map(item=>item.id)} number={current} /></Suspense> : undefined} page={(index, jump, active, activate) => {
         if (index === 0) return <>
