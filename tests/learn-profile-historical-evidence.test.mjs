@@ -11,6 +11,17 @@ const cases = [
   ['old delivery flag set', { delivered: 1 }, 0],
   ['reply after submission and before grade', { answered: '2026-10-10T00:01:00Z' }, 1],
   ['reply at submission', { answered: '2026-10-10T01:00:00+01:00' }, 1],
+  ['delivered, missing reply time', { delivered: 1, answered: null }, 0],
+  ['delivered, historical slot with missing time', { delivered: 1, answered: null, slot: null }, 0],
+  ['delivered, invalid time', { delivered: 1, answered: 'invalid' }, 0],
+  ['delivered, missing submission time', { delivered: 1, submitted: 'unknown' }, 0],
+  ['delivered, later reply', { delivered: 1, answered: '2026-10-10T00:01:00Z' }, 1],
+  ['delivered, simultaneous reply', { delivered: 1, answered: '2026-10-10T00:00:00Z' }, 1],
+  ['undated delivery for another learner', { delivered: 1, answered: null, learner: 'other' }, 1],
+  ['undated delivery for another item', { delivered: 1, answered: null, item: 'i2' }, 1],
+  ['undated delivery for another lesson', { delivered: 1, answered: null, lesson: 'other' }, 1],
+  ['undated delivery after an attempt', { delivered: 1, answered: null, slot: 'old-attempt' }, 1],
+  ['undated classified none', { delivered: 1, answered: null, evidence: 'none' }, 1],
   ['no reply timestamp', { answered: null }, 1],
   ['invalid reply timestamp', { answered: 'unknown' }, 1],
   ['another attempt slot', { slot: 'old-attempt' }, 1],
@@ -49,6 +60,7 @@ for (const [label, turn, count] of cases) test(`Profile historical evidence: ${l
         .run(lesson, item, learner, answer, status, slot, delivered, answered);
     }
     sqlite.exec(readFileSync(new URL('../drizzle/0079_tutor_evidence.sql', import.meta.url), 'utf8'));
+    if (turn.submitted) sqlite.prepare('UPDATE submissions SET created_at=?').run(turn.submitted);
     if (turn.evidence) sqlite.prepare('UPDATE tutor_turns SET evidence=?').run(turn.evidence);
 
     const snapshot = () => ['submissions', 'attempts', 'grades', 'tutor_turns', 'skill_states'].map(table =>
