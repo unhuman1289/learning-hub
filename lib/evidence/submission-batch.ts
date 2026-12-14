@@ -5,19 +5,21 @@ type Cell = string | number | null;
 const encoder = new TextEncoder();
 const bulkBytes = 96 * 1024;
 
-const attemptColumns = 'id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,retry_of,answer,attachment_ids,support,context,status,current_grade_id,day,created_at,stimulus';
+const attemptColumns = 'id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,retry_of,answer,attachment_ids,support,context,status,current_grade_id,day,created_at,stimulus,tutor_evidence';
 const gradeColumns = 'id,attempt_id,grader,result,score,feedback,correction,errors,created_at';
 
 function bulkWrites(db: EvidenceDb, table: string, columns: string, rows: Cell[][], gate: string, identity: string[]) {
   const values = columns.split(',');
   const selectValues = (value: (index: number) => string) => values.map((column, i) => {
-    if (column !== 'support') return value(i);
-    // Sample tutor help inside the same transaction that consumes this attempt slot.
-    // Only the evidence label changes. Autograding and stimulus depend on stronger support.
-    return `CASE WHEN ${value(i)}='none' AND EXISTS(
-      SELECT 1 FROM tutor_turns t WHERE t.learner_id=${value(2)} AND t.lesson_id=${value(3)}
-        AND t.item_id=${value(4)} AND t.after_attempt_id=coalesce(${value(9)},'') AND t.help_delivered=1
-      ) THEN 'hint1' ELSE ${value(i)} END`;
+    if (column !== 'support' && column !== 'tutor_evidence') return value(i);
+    // Read what was committed before this attempt consumes its slot.
+    const turns = `FROM tutor_turns t WHERE t.learner_id=${value(2)} AND t.lesson_id=${value(3)}
+      AND t.item_id=${value(4)} AND t.after_attempt_id=coalesce(${value(9)},'')`;
+    const verified = `EXISTS(SELECT 1 ${turns} AND t.evidence='verified')`;
+    if (column === 'support') return `CASE WHEN ${value(i)}='none' AND ${verified} THEN 'hint1' ELSE ${value(i)} END`;
+    return `CASE WHEN ${verified} THEN 'verified' WHEN EXISTS(SELECT 1 ${turns}
+      AND (t.evidence='uncertain' OR (t.evidence IS NULL AND t.answer IS NOT NULL)))
+      THEN 'uncertain' ELSE ${value(i)} END`;
   }).join(',');
   const writes = [];
   let chunk: string[] = [];

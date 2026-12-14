@@ -26,7 +26,7 @@ export async function readLanguageCoverage(db: EvidenceDb, learner: string, subj
   ), old AS MATERIALIZED (
     SELECT j.id AS job_id,j.learning_day,json_extract(lane.value,'$.skill') AS skill,
       json_extract(lane.value,'$.available') AS eligible,a.id IS NOT NULL AS offered,
-      EXISTS(${gradedPractice} AND att.lesson_id=a.reader_lesson_id AND att.support='none'
+      EXISTS(${gradedPractice} AND att.lesson_id=a.reader_lesson_id AND att.support='none' AND att.tutor_evidence='none'
         AND (a.skill<>'listen' OR (item.stimulus='audio' AND att.stimulus='audio')) AND st.deferred_at IS NULL) OR
         (st.deferred_at IS NULL AND a.completed_at IS NOT NULL AND coalesce(spoken.level='independent',0)) AS demonstrated,
       EXISTS(${gradedPractice} AND att.lesson_id=a.reader_lesson_id AND att.support<>'none'
@@ -61,7 +61,7 @@ export async function readLanguageCoverage(db: EvidenceDb, learner: string, subj
       AND (?4 IS NULL OR json_extract(link.value,'$.skill') IN (SELECT value FROM json_each(?4)))
   ), tracked AS (
     SELECT job_id,learning_day,skill,1 AS eligible,1 AS offered,
-      max(EXISTS(${gradedPractice} AND att.lesson_id=e.lesson_id AND att.item_id=e.item_id AND att.support='none'
+      max(EXISTS(${gradedPractice} AND att.lesson_id=e.lesson_id AND att.item_id=e.item_id AND att.support='none' AND att.tutor_evidence='none'
         AND (e.skill<>'listen' OR (item.stimulus='audio' AND att.stimulus='audio'))
         AND (e.skill<>'write' OR ${storedWritingEvidenceSql}))) AS demonstrated,
       max(EXISTS(${gradedPractice} AND att.lesson_id=e.lesson_id AND att.item_id=e.item_id AND att.support<>'none'

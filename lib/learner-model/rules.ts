@@ -11,6 +11,7 @@ export type Evidence = {
   activity: Activity;
   result: 'correct' | 'partial' | 'incorrect' | 'ungradable';
   support: 'none' | 'hint1' | 'hint2' | 'solution';
+  tutorExposed?: true;
   attemptNo: number;
   stimulus?: 'audio' | 'text';
   status: 'graded' | 'pending' | 'disputed' | 'void';
@@ -55,7 +56,7 @@ const strengthLevel = { E0: 0, E1: 1, E2: 2, E3: 3 } as const;
 
 /** Invalidated, disputed and unreadable answers contribute no evidence, including no errors. */
 export function evidenceStrength(e: Evidence): 0 | 1 | 2 | 3 | null {
-  if (e.status !== 'graded' || e.itemVoid) return null;
+  if (e.status !== 'graded' || e.itemVoid || e.tutorExposed) return null;
   const strength = gradeStrength(e.result, e.support, e.attemptNo);
   return strength === null ? null : strengthLevel[strength];
 }
@@ -315,6 +316,7 @@ export function evidenceFingerprint(input: readonly Evidence[]): string {
         activity: e.activity,
         result: e.result,
         support: e.support,
+        tutorExposed: e.tutorExposed,
         attemptNo: e.attemptNo,
         status: e.status,
         context: e.context,

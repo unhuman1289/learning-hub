@@ -74,7 +74,7 @@ async function readSubmittedLesson(db: Db, learnerId: string, id: string) {
   if (!row) throw new ApiError(404, 'Không tìm thấy lượt nộp.');
   const { results = [] } = await db
     .prepare(
-      `SELECT a.id,a.item_id,a.answer,a.attachment_ids,a.attempt_no,a.retry_of,a.support,a.status,
+      `SELECT a.id,a.item_id,a.answer,a.attachment_ids,a.attempt_no,a.retry_of,a.support,a.tutor_evidence,a.status,
  g.result,g.score,g.feedback,g.correction,${attemptAssessmentSql('a')} AS assessment_state,coalesce(${assessmentJobActiveSql},0) AS job_active,
  (SELECT json_object('id',d.id,'status',d.status,'note',d.resolution_note) FROM disputes d WHERE d.attempt_id=a.id ORDER BY d.created_at DESC LIMIT 1) AS dispute
  FROM attempts a JOIN submissions s ON s.id=a.submission_id LEFT JOIN grades g ON g.id=a.current_grade_id
@@ -92,7 +92,7 @@ async function readSubmittedLesson(db: Db, learnerId: string, id: string) {
       ...hiddenCorrection(a, support),
       attachmentIds: JSON.parse(a.attachment_ids as string),
       dispute: a.dispute ? (JSON.parse(a.dispute as string) as { id: string; status: string; note: string | null }) : null,
-      strength: a.result ? evidenceStrength(a.result as 'correct', a.support as 'none', a.attempt_no as number) : null,
+      strength: a.result && (a.tutor_evidence !== 'uncertain' || a.support !== 'none') ? evidenceStrength(a.result as 'correct', a.support as 'none', a.attempt_no as number) : null,
     };
   });
   return {
@@ -128,7 +128,7 @@ export async function readLessonSubmissions(db:Db,learnerId:string,lessonId:stri
  const support=JSON.parse(owner.support??'{}') as Record<string,string>;
  const {results:rows=[]}=await db.prepare(`SELECT s.id,nullif(s.stage,'whole-lesson') AS stage,s.status,s.created_at,${assessmentJobStatusSql} AS job_status,CASE WHEN assess_job.status='succeeded' THEN json_extract(assess_job.outcome,'$.summary') END AS summary FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id ${assessmentJoins('s','l.subject_id')} WHERE s.lesson_id=? AND s.learner_id=? AND (s.id IN (SELECT id FROM submissions WHERE lesson_id=s.lesson_id AND learner_id=s.learner_id ORDER BY created_at DESC,rowid DESC LIMIT 30) OR EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND (SELECT count(*) FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id AND b.attempt_no>a.attempt_no)<2) OR EXISTS(SELECT 1 FROM attempts a WHERE a.submission_id=s.id AND a.current_grade_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM attempts b WHERE b.lesson_id=a.lesson_id AND b.item_id=a.item_id AND b.current_grade_id IS NOT NULL AND b.attempt_no>a.attempt_no))) ORDER BY s.created_at DESC,s.rowid DESC`).bind(lessonId,learnerId).all<Record<string,unknown>>();
  if(!rows.length)return [];
- const {results:attempts=[]}=await db.prepare(`SELECT a.submission_id,a.id,a.item_id,a.answer,a.attachment_ids,a.attempt_no,a.support,a.status,g.result,g.score,g.feedback,g.correction,${attemptAssessmentSql('a')} AS assessment_state,
+ const {results:attempts=[]}=await db.prepare(`SELECT a.submission_id,a.id,a.item_id,a.answer,a.attachment_ids,a.attempt_no,a.support,a.tutor_evidence,a.status,g.result,g.score,g.feedback,g.correction,${attemptAssessmentSql('a')} AS assessment_state,
  (SELECT json_object('id',d.id,'status',d.status,'note',d.resolution_note) FROM disputes d WHERE d.attempt_id=a.id ORDER BY d.created_at DESC LIMIT 1) AS dispute
  FROM attempts a JOIN submissions s ON s.id=a.submission_id LEFT JOIN grades g ON g.id=a.current_grade_id ${assessmentJoins('s','a.subject_id')} WHERE a.lesson_id=? AND a.learner_id=? AND a.submission_id IN (SELECT value FROM json_each(?)) ORDER BY a.rowid`).bind(lessonId,learnerId,JSON.stringify(rows.map(r=>r.id))).all<Record<string,unknown>>();
  return rows.map(row=>{
@@ -338,7 +338,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
       attemptId, id, learnerId, lessonId, row.item_id, lesson.subject_id, row.skill_ids, row.activity,
       number, previous?.id ?? null, answer, JSON.stringify(photos), itemSupport,
       lesson.kind === 'review' ? 'review' : 'lesson', grade ? 'graded' : 'pending',
-      grade ? gradeId : null, day, stamp, stimulus,
+      grade ? gradeId : null, day, stamp, stimulus, 'none',
     ]);
     if (grade) {
       const choiceAnswer = item.input === 'choice' ? answer.trim() : '';

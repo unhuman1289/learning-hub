@@ -72,7 +72,7 @@ export async function readNotebookLessons(db: EvidenceDb, learner: string, subje
       FROM submissions s JOIN page l ON l.id=s.lesson_id AND l.user_id=s.learner_id
       GROUP BY s.lesson_id
     ), current_attempts AS (
-      SELECT a.lesson_id,a.item_id,a.attempt_no,a.support,a.status,g.result,
+      SELECT a.lesson_id,a.item_id,a.attempt_no,a.support,a.tutor_evidence,a.status,g.result,
         row_number() OVER (PARTITION BY a.lesson_id,a.item_id ORDER BY a.attempt_no DESC) position
       FROM attempts a JOIN page l ON l.id=a.lesson_id AND l.user_id=a.learner_id
       LEFT JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id
@@ -81,9 +81,9 @@ export async function readNotebookLessons(db: EvidenceDb, learner: string, subje
       SELECT lesson_id,
         count(*) FILTER (WHERE position=1) attempted,
         count(*) FILTER (WHERE position=1 AND result IN ('partial','incorrect')) correction,
-        count(*) FILTER (WHERE attempt_no=1 AND support='none' AND status='graded'
+        count(*) FILTER (WHERE attempt_no=1 AND support='none' AND tutor_evidence='none' AND status='graded'
           AND result IN ('correct','partial','incorrect')) graded,
-        count(*) FILTER (WHERE attempt_no=1 AND support='none' AND status='graded' AND result='correct') correct
+        count(*) FILTER (WHERE attempt_no=1 AND support='none' AND tutor_evidence='none' AND status='graded' AND result='correct') correct
       FROM current_attempts GROUP BY lesson_id
     )
     SELECT l.id,json_extract(l.payload,'$.title') title,l.assigned_date assignedDate,l.completed_at completedAt,

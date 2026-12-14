@@ -6,6 +6,7 @@ import { safeText } from '../automation/privacy.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { tutorAddress, type TutorSelf } from './address.ts';
 import type { SubjectSensitivity } from '../subjects/sql.ts';
+import { vettedTutorCues } from './vetted-cues.ts';
 import { tutorSlotSql } from './attempt-support.ts';
 
 /** Build model input from the lesson, keeping hidden answers exclusively in the Worker. */
@@ -45,9 +46,13 @@ export async function tutorContext(db: EvidenceDb, id: string) {
     .all<{item_id:string;payload:string;input_kind:string;flag:string|null;grade:string|null}>();
   const protectedAnswers = {texts:[] as string[],labels:[] as string[],choices:[] as string[],visible:[] as string[]};
   const visibleFields = ['instructions','fragments','left','right','steps','image','description','marks','headers','rowLabels','language','starter','lines'];
+  let vettedCues: readonly string[] = [];
   let selectedHints: string[] = [];
   const entries = items.filter(item => item.flag !== 'item_void').map((entry, index) => {
     const item=JSON.parse(entry.payload) as Record<string,unknown>;
+    if (entry.item_id === row.item_id) {
+      vettedCues = vettedTutorCues(item.prompt, entry.input_kind);
+    }
     if (entry.item_id === row.item_id && Array.isArray(item.hints)) {
       selectedHints = item.hints.filter((hint): hint is string => typeof hint === 'string').slice(0, 2)
         .map(hint => clean(hint).replace(/\s+/gu, ' ').trim());
@@ -65,12 +70,13 @@ export async function tutorContext(db: EvidenceDb, id: string) {
   protectedAnswers.texts = protectedAnswers.texts.filter(text => !protectedAnswers.visible.some(visible => visible && visible.includes(normalizeForVisible(text))));
   // Only surface existing clues that pass the same hidden-answer check as output.
   selectedHints = selectedHints.filter(hint => hint && !containsAnswer(hint, protectedAnswers));
+  vettedCues = vettedCues.filter(cue => clean(cue) === cue && !containsAnswer(cue, protectedAnswers));
   // Prefer nearby items when the lesson is unusually large, while retaining every question.
   const selected=entries.findIndex(item=>item.id===row.item_id);
-  const context={lesson:{title:clean(lesson.title),objective:clean(lesson.objective),items:entries}, selectedItem:row.item_id,selectedHints,question:clean(row.question)};
+  const context={lesson:{title:clean(lesson.title),objective:clean(lesson.objective),items:entries}, selectedItem:row.item_id,selectedHints,vettedCues,question:clean(row.question)};
   const farthest=[...entries.keys()].sort((a,b)=>Math.abs(b-selected)-Math.abs(a-selected));
   // UTF-8 bytes provide a conservative, model-independent budget for Vietnamese text.
-  const size=()=>new TextEncoder().encode(JSON.stringify({lesson:context.lesson,selectedHints}, (_key, value) => value === '' || value === '[]' || value === '{}' ? undefined : value)).length;
+  const size=()=>new TextEncoder().encode(JSON.stringify({lesson:context.lesson,selectedHints,vettedCues}, (_key, value) => value === '' || value === '[]' || value === '{}' ? undefined : value)).length;
   for (const index of farthest) {
     if (size() <= 5000) break;
     const item=entries[index];
@@ -81,5 +87,5 @@ export async function tutorContext(db: EvidenceDb, id: string) {
   }
   for (const item of entries) for (const [key, value] of Object.entries(item))
     if (value === '' || value === '[]' || value === '{}') delete (item as Record<string, unknown>)[key];
-  return {learnerId:row.learner_id, address, answerFragments:protectedAnswers, context};
+  return {learnerId:row.learner_id, address, answerFragments:protectedAnswers, vettedCues, context};
 }

@@ -38,7 +38,7 @@ const patternsSql = `
             l.completed_at IS NOT NULL AND EXISTS (
               SELECT 1 FROM attempts a JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id
               WHERE a.lesson_id=r.lesson_id AND a.item_id=r.item_id AND a.learner_id=r.learner_id
-                AND a.subject_id=r.subject_id AND a.status='graded' AND a.attempt_no=1 AND a.support='none'
+                AND a.subject_id=r.subject_id AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none'
                 AND g.result='correct' AND g.superseded_by IS NULL AND a.created_at>=p.last_seen_at
                 AND ((?=1 AND a.day>?) OR st.next_review_day IS NULL OR st.next_review_day>?)
             )
@@ -62,7 +62,7 @@ const evidenceSql = `
   LEFT JOIN goal_assignments ga ON ga.lesson_id=l.id AND ga.learner_id=l.user_id
     AND ga.subject_id=l.subject_id AND ga.job_id=l.origin_job_id
   WHERE a.learner_id=? AND a.subject_id=? AND a.day<=?
-    AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND sub.status='graded'
+    AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND sub.status='graded'
     AND l.completed_at IS NOT NULL AND g.result IN ('partial','incorrect')
     AND item.flag IS NULL AND item.stage NOT IN ('guided','retrieval')
     AND a.context='lesson' AND a.stimulus='text' AND item.stimulus='text'

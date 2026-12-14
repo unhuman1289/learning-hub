@@ -17,7 +17,7 @@ export const retentionOutcomeJoin = `JOIN learning_lessons l ON l.id=a.lesson_id
 export async function skillEvidence(db: EvidenceDb, learnerId: string, skillId: string) {
   const { results = [] } = await db
     .prepare(
-      `SELECT a.id,a.submission_id,a.created_at,a.activity,a.support,a.attempt_no,a.status,a.context,a.stimulus,i.stage,i.flag,
+      `SELECT a.id,a.submission_id,a.created_at,a.activity,a.support,a.tutor_evidence,a.attempt_no,a.status,a.context,a.stimulus,i.stage,i.flag,
  ${retentionEligibleSql},
  g.result,g.errors,CASE WHEN g.grader='auto' THEN coalesce((SELECT d.errors FROM attempt_diagnoses d WHERE d.attempt_id=a.id ORDER BY d.created_at DESC LIMIT 1),'[]') ELSE '[]' END AS diagnoses FROM attempts a JOIN grades g ON g.id=a.current_grade_id
  JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id
@@ -33,6 +33,7 @@ export async function skillEvidence(db: EvidenceDb, learnerId: string, skillId: 
     activity: r.activity as Evidence['activity'],
     result: r.result as Evidence['result'],
     support: r.support as Evidence['support'],
+    ...(r.tutor_evidence === 'none' ? {} : {tutorExposed:true}),
     attemptNo: r.attempt_no as number,
     stimulus: r.stimulus as Evidence['stimulus'],
     status: r.status as Evidence['status'],

@@ -41,10 +41,10 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
       const a = context.attempts.find((a) => a.attemptId === g.attemptId);
       if (!a?.skills.includes(id)) continue;
       const row = await db
-        .prepare(`SELECT a.created_at,a.submission_id,a.context,a.answer,a.stimulus,${retentionEligibleSql}
+        .prepare(`SELECT a.created_at,a.submission_id,a.context,a.answer,a.stimulus,a.tutor_evidence,${retentionEligibleSql}
           FROM attempts a ${retentionOutcomeJoin} WHERE a.id=? AND a.learner_id=?`)
         .bind(a.attemptId, job.learner_id)
-        .first<{ created_at: string; submission_id: string; context: Evidence['context']; answer: string; stimulus: Evidence['stimulus']; retention_eligible: number|null }>();
+        .first<{ created_at: string; submission_id: string; context: Evidence['context']; answer: string; stimulus: Evidence['stimulus']; retention_eligible: number|null; tutor_evidence: string }>();
       if (!row) continue;
       byId.set(a.attemptId, {
         id: a.attemptId,
@@ -53,6 +53,7 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
         activity: a.activity as Evidence['activity'],
         result: g.result,
         support: a.support as Evidence['support'],
+        ...(row.tutor_evidence === 'none' ? {} : {tutorExposed:true}),
         attemptNo: a.attemptNo,
         stimulus: row.stimulus,
         status: 'graded',

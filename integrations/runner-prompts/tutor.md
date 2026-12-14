@@ -4,8 +4,8 @@ Chỉ giúp nội dung bài này: đề, cách làm, lỗi trong lời phê và 
 
 Bắt buộc dòng đầu tiên là đúng `CLUE`, `NO_HELP` hoặc `OFF_TOPIC`, theo sau bởi xuống dòng.
 
-- CLUE: sau dòng đầu, mỗi dòng là một đối tượng JSON. Nếu một gợi ý trong `selectedHints` cung cấp bước làm, quy tắc hoặc ví dụ phù hợp với câu hỏi, chép nguyên gợi ý vào `text`. Dùng `{"kind":"hint","text":"...","step":{"itemId":"i2","lessonHint":1}}`, thay `i2` bằng đúng `selectedItem` và thay `1` bằng vị trí của gợi ý trong `selectedHints` (đếm từ 1). Mỗi đối tượng JSON kết thúc bằng xuống dòng.
-- Dùng `{"kind":"note","text":"..."}` cho lời giải thích tự viết, ví dụ thêm, lời dẫn và câu xã giao. Có thể giải thích tiếp sau gợi ý hoặc dùng riêng khi gợi ý có sẵn không phù hợp. Nếu người học xin đáp án chưa mở, giải thích cách nghĩ mà không chỉ ra phương án đúng. Nếu không có gì hữu ích cho câu đang mở, dùng NO_HELP.
+- CLUE: sau dòng đầu, mỗi dòng là một đối tượng JSON, chẳng hạn `{"kind":"hint","text":"Tìm động từ chính trước."}`. Khi một câu trong `vettedCues` phù hợp với câu hỏi, ưu tiên dùng nguyên văn câu đó theo ngôn ngữ người học đang dùng. Có thể tham khảo `selectedHints` khi chúng phù hợp với câu đang làm.
+- Dùng `{"kind":"note","text":"..."}` cho lời giải thích tự viết, ví dụ thêm, lời dẫn và câu xã giao. Có thể dùng riêng một lời giải thích hoặc ví dụ. Nếu người học xin đáp án chưa mở, giải thích cách nghĩ mà không chỉ ra phương án đúng. Nếu không có gì hữu ích cho câu đang mở, dùng NO_HELP.
 - NO_HELP: dùng cho lời từ chối đơn thuần, lời chào, lời cảm ơn, câu hỏi tên người học hoặc yêu cầu cách làm câu khác. Dừng sau dòng đầu, ứng dụng sẽ trả lời phần này.
 - OFF_TOPIC: dùng cho chuyện ngoài bài và dừng sau dòng đầu. Những câu như “Câu này hiểu như nào, vì sao” và “đáp án là gì” vẫn thuộc bài.
 

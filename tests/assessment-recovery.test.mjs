@@ -21,6 +21,7 @@ import { buildRestoreSql } from '../lib/backup-contract.mjs';
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/contracts/lesson-v2/deutsch-modalverb.json', import.meta.url)));
 const rollbackReadiness = readFileSync(new URL('../scripts/assessment-rollback-status.sql', import.meta.url), 'utf8');
 const migration = readFileSync(new URL('../drizzle/0044_assessment_work.sql', import.meta.url), 'utf8');
+const tutorEvidenceMigration = readFileSync(new URL('../drizzle/0079_tutor_evidence.sql', import.meta.url), 'utf8');
 const learner = 'prf_00000000000000000010';
 const subject = 'sub_00000000000000000010';
 const start = new Date('2026-03-28T08:00:00Z');
@@ -364,12 +365,13 @@ test('backup and schema transition preserve legacy records and pause can drain r
   const migrations = new URL('../drizzle/',import.meta.url);
   for(const name of readdirSync(migrations).filter(name=>name.endsWith('.sql') && name.slice(0,4)>'0044').sort())
     db.sqlite.exec(readFileSync(new URL(name,migrations),'utf8'));
-  assert.deepEqual(db.sqlite.prepare("SELECT * FROM attempts WHERE id='att_legacy'").get(), original);
+  const migratedAttempt = {...original,tutor_evidence:'none'};
+  assert.deepEqual({...db.sqlite.prepare("SELECT * FROM attempts WHERE id='att_legacy'").get()}, migratedAttempt);
   assert.equal(n(db, 'assessment_work'), 0);
   const restoredBefore = memoryDb();
   t.after(() => restoredBefore.sqlite.close());
   restoredBefore.sqlite.exec(buildRestoreSql(oldSnapshot));
-  assert.deepEqual(restoredBefore.sqlite.prepare("SELECT * FROM attempts WHERE id='att_legacy'").get(), original);
+  assert.deepEqual({...restoredBefore.sqlite.prepare("SELECT * FROM attempts WHERE id='att_legacy'").get()}, migratedAttempt);
   assert.equal(n(restoredBefore, 'assessment_work'), 0);
 
   const request = input({ i3: { answer: original.answer } });
@@ -397,7 +399,7 @@ test('backup and schema transition preserve legacy records and pause can drain r
   await dispatchLinkedAssessment(restoredAfter, paused);
   assert.deepEqual(sent, [{ jobId: linked.job_id }]);
   assert.equal(jobCount(restoredAfter), 1);
-  assert.deepEqual(restoredAfter.sqlite.prepare("SELECT * FROM attempts WHERE id='att_legacy'").get(), original);
+  assert.deepEqual({...restoredAfter.sqlite.prepare("SELECT * FROM attempts WHERE id='att_legacy'").get()}, migratedAttempt);
   tick(plus(start, 900));
 });
 
@@ -568,7 +570,7 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
   db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
     VALUES('gr_fixture_newer','att_00000000000000000101','auto','incorrect',0,'Bài thử.',?)`).run(start.toISOString());
   db.sqlite.prepare("UPDATE attempts SET current_grade_id='gr_fixture_newer' WHERE id='att_00000000000000000101'").run();
-  db.sqlite.exec(migration + readFileSync(new URL('../drizzle/0045_notebook_intent.sql', import.meta.url), 'utf8') +
+  db.sqlite.exec(tutorEvidenceMigration + migration + readFileSync(new URL('../drizzle/0045_notebook_intent.sql', import.meta.url), 'utf8') +
     readFileSync(new URL('../drizzle/0046_language_assignments.sql', import.meta.url), 'utf8') +
     readFileSync(new URL('../drizzle/0050_language_journeys.sql', import.meta.url), 'utf8') +
     readFileSync(new URL('../drizzle/0051_goal_assignment.sql', import.meta.url), 'utf8') +
@@ -824,7 +826,7 @@ test('bounded recovery tick retries a failed skill from recent saved legacy evid
   db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
     VALUES('gr_graded_legacy','att_graded_legacy','auto','correct',1,'Bài thử.',?)`).run(stamp);
   db.sqlite.prepare("UPDATE attempts SET current_grade_id='gr_graded_legacy' WHERE id='att_graded_legacy'").run();
-  db.sqlite.exec(migration);
+  db.sqlite.exec(migration + tutorEvidenceMigration);
   const preparation = db.prepare;
   const failSecond = t.mock.method(db, 'prepare', sql => {
     const statement = preparation(sql);
@@ -865,7 +867,7 @@ test('explicit replay repairs a saved older skill without enrolling historical s
   db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
     VALUES('gr_old_saved','att_old_saved','auto','correct',1,'Bài thử.',?)`).run(stamp);
   db.sqlite.prepare("UPDATE attempts SET current_grade_id='gr_old_saved' WHERE id='att_old_saved'").run();
-  db.sqlite.exec(migration);
+  db.sqlite.exec(migration + tutorEvidenceMigration);
   assert.deepEqual(await recoverSkillsTick(db, start), { refreshed: 0, failed: 0 });
   assert.equal(n(db, 'skill_states'), 0);
   const newer = plus(start, 60);

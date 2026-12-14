@@ -106,7 +106,7 @@ export async function roadmapSignals(db:Db,learnerId:string,subjectId:string,day
  const [independent, recent]=await Promise.all([
   db.prepare(`SELECT DISTINCT x.value AS skill FROM attempts a JOIN grades g ON g.id=a.current_grade_id
    CROSS JOIN json_each(a.skill_ids) x WHERE a.learner_id=? AND a.subject_id=? AND a.status='graded'
-   AND a.attempt_no=1 AND a.support='none' AND g.result='correct'`).bind(learnerId,subjectId).all<{skill:string}>(),
+   AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND g.result='correct'`).bind(learnerId,subjectId).all<{skill:string}>(),
   db.prepare(`WITH completed AS (
     SELECT id,user_id,subject_id,kind FROM learning_lessons
     WHERE user_id=?1 AND subject_id=?2 AND slot IN ('primary','review')
@@ -132,7 +132,7 @@ export async function roadmapSignals(db:Db,learnerId:string,subjectId:string,day
     JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id
       AND i.learner_id=l.user_id AND i.subject_id=l.subject_id
     WHERE a.lesson_id=l.id AND a.learner_id=l.user_id AND a.subject_id=l.subject_id
-      AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND g.result<>'ungradable'
+      AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND g.result<>'ungradable'
       AND i.stage IN ('independent','analyze','output','check') AND i.flag IS NOT 'item_void'
    ) ELSE -1 END AS practised
    FROM completed l
@@ -166,7 +166,7 @@ export function roadmapProgressWrite(db:EvidenceDb,learnerId:string,lessonId:str
     WHERE r.status IN ('planned','open','practising')
   ), evidence AS (
     SELECT i.item_id,i.skill_ids,i.stage,i.activity,a.status,
-      coalesce(a.support='none' AND a.status='graded' AND g.result='correct',0) AS correct
+      coalesce(a.support='none' AND a.tutor_evidence='none' AND a.status='graded' AND g.result='correct',0) AS correct
     FROM lesson_items i JOIN lesson l ON l.id=i.lesson_id AND l.user_id=i.learner_id AND l.subject_id=i.subject_id
     LEFT JOIN attempts a ON a.lesson_id=i.lesson_id AND a.item_id=i.item_id AND a.learner_id=i.learner_id AND a.attempt_no=1
     LEFT JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id
@@ -210,7 +210,7 @@ export function roadmapProgressWrite(db:EvidenceDb,learnerId:string,lessonId:str
             JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id AND i.learner_id=a.learner_id
             JOIN learning_lessons source ON source.id=a.lesson_id AND source.user_id=a.learner_id AND source.subject_id=a.subject_id
             WHERE a.learner_id=s.learner_id AND a.subject_id=s.subject_id AND a.status='graded' AND g.result='correct'
-              AND a.attempt_no=1 AND a.support='none' AND i.stage='independent'
+              AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND i.stage='independent'
               AND i.activity IN (SELECT value FROM json_each(?))
               AND (source.roadmap_step_id=s.id OR source.step_role IS NULL)
               AND EXISTS (SELECT 1 FROM json_each(a.skill_ids) sk WHERE sk.value IN (SELECT value FROM json_each(s.skill_ids)))

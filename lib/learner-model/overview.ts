@@ -33,7 +33,7 @@ export async function readNotebookOverview(db: EvidenceDb, learner: string, subj
       `SELECT a.day, count(*) AS total, sum(g.result='correct') AS correct
        FROM attempts a JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id
        WHERE a.learner_id=? AND a.subject_id=? AND a.day BETWEEN ? AND ?
-         AND a.attempt_no=1 AND a.support='none' AND a.status='graded'
+         AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND a.status='graded'
          AND g.result IN ('correct','partial','incorrect')
        GROUP BY a.day`,
     ).bind(learner, subject, start, today).all<{ day: string; total: number; correct: number }>(),

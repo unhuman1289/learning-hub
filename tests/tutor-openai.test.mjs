@@ -197,9 +197,9 @@ test('a teaching reply explains the rule while filtering the hidden answer befor
     return new Response(entries.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''));
   };
   const events=[]; assert.equal(await answerTutor(db,env,turn.id,'',(type,data)=>events.push({type,data}),fetcher),'answered');
-  const row=db.sqlite.prepare('SELECT answer,leak_blocked,help_delivered FROM tutor_turns WHERE id=?').get(turn.id);
+  const row=db.sqlite.prepare('SELECT answer,leak_blocked,help_delivered,evidence FROM tutor_turns WHERE id=?').get(turn.id);
   assert.equal(row.leak_blocked,1); assert.doesNotMatch(row.answer,/guten/i); assert.match(row.answer,/Chỗ này lộ đáp án/);
-  assert.equal(row.help_delivered,1);
+  assert.deepEqual([row.help_delivered,row.evidence],[0,'uncertain']);
   assert.ok(row.answer.includes(rule));
   assert.ok(events.some(event=>event.type==='delta' && event.data.text===rule));
   assert.ok(events.some(event=>event.type==='blocked')); assert.doesNotMatch(JSON.stringify(events),/guten/i);

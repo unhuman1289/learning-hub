@@ -98,7 +98,7 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
   const abort=new AbortController();
   const signal=clientSignal ? AbortSignal.any([clientSignal,abort.signal]) : abort.signal;
   let firstMs:number|undefined, answer='', rawLength=0, leakBlocked=false, inputTokens:number|undefined, outputTokens:number|undefined, cachedTokens:number|undefined, completed=false;
-  let classification = '', offTopic: boolean | undefined, useful = false;
+  let classification = '', offTopic: boolean | undefined, verified = false;
   let messages = '';
   const question=data.context.question.toLocaleLowerCase('vi');
   const nameQuestion=/(?:tôi|mình|tên)\s+(?:là\s+ai|tên\s+gì|gì)|tên\s+(?:tôi|mình)\s+(?:là\s+)?gì/u.test(question);
@@ -127,10 +127,12 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
     namePending = namePending.slice(cut);
     return part.replaceAll('{ten}', () => call);
   };
+  let modelTextVisible = false;
   const filter = new SentenceFilter(data.answerFragments, (text, blocked) => {
     const personalized = personalize(blocked ? text.replace(BLOCKED_SENTENCE, BLOCKED_SENTENCE.replace('con giữ lại nha', `${self} giữ lại ${formal ? 'ạ' : 'nha'}`)) : text);
     answer += personalized;
     if (blocked) leakBlocked=true;
+    if (!blocked && personalized.trim()) modelTextVisible = true;
     if (personalized) pending.push({text:personalized,blocked});
   });
   const readMessages = (chunk: string, final = false) => {
@@ -139,7 +141,7 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
     messages = final ? '' : lines.pop()!;
     for (const line of lines) {
       if (!line.trim()) continue;
-      const message = JSON.parse(line) as {kind?: unknown; text?: unknown; step?: {itemId?: unknown; lessonHint?: unknown}} | null;
+      const message = JSON.parse(line) as {kind?: unknown; text?: unknown} | null;
       if (!message || (message.kind !== 'hint' && message.kind !== 'note') ||
           typeof message.text !== 'string' || !message.text.trim() || /[\r\n\0]/u.test(message.text)) {
         throw new Error('Invalid tutor message');
@@ -148,14 +150,7 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
       const start = answer.length;
       filter.push((answer ? ' ' : '') + text);
       filter.finish();
-      // A model's label alone is insufficient. Verify the step's item and
-      // lesson source, then require the entire clue to survive output filtering.
-      const step = message.step;
-      const source = step?.lessonHint;
-      if (message.kind === 'hint' && step?.itemId === data.context.selectedItem &&
-          typeof source === 'number' && Number.isInteger(source) &&
-          data.context.selectedHints[source - 1] === text &&
-          answer.slice(start).trim() === text.replaceAll('{ten}', () => call)) useful = true;
+      if (data.vettedCues.includes(text) && answer.slice(start).trim() === text) verified = true;
     }
   };
   const blockedTurn = async () => {
@@ -227,6 +222,7 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
     signal.throwIfAborted();
     if (!completed || offTopic === undefined) throw new Error('Incomplete response');
     if (!offTopic && !substitute) readMessages('', true);
+    const tutorEvidence = verified ? 'verified' : modelTextVisible ? 'uncertain' : 'none';
     if (substitute) filter.push(substitute);
     if (offTopic) filter.push(formal
       ? `${Self} chỉ giúp trong bài này thôi ạ. Mình quay lại câu đang mở nhé?`
@@ -240,9 +236,9 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
     // private until the provider confirms completion and the attempt-slot write wins.
     const stamp = new Date().toISOString();
     const saved=await db.prepare(`UPDATE tutor_turns SET status='answered',answer=?,off_topic=?,leak_blocked=max(leak_blocked,?),first_token_ms=?,input_tokens=?,output_tokens=?,cached_tokens=?,answered_at=?,attempt_token=NULL,lease_expires_at=NULL,
-      help_delivered=max(help_delivered,?)
+      help_delivered=max(help_delivered,?),evidence=?
       WHERE id=? AND status='streaming' AND attempt_token=? AND lease_expires_at>? AND ?=1 AND ${tutorDeliverySql}`)
-      .bind(parsed.data,Number(offTopic),Number(leakBlocked),firstMs,inputTokens,outputTokens,cachedTokens ?? null,stamp,Number(useful),id,token,stamp,Number(env.OPENAI_ENABLED==='true')).run();
+      .bind(parsed.data,Number(offTopic),Number(leakBlocked),firstMs,inputTokens,outputTokens,cachedTokens ?? null,stamp,Number(verified),tutorEvidence,id,token,stamp,Number(env.OPENAI_ENABLED==='true')).run();
     if (!saved.meta.changes) return await blockedTurn();
     flush();
     emit('done',{id,status:'answered'}); return 'answered' as const;

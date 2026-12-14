@@ -21,7 +21,7 @@ export async function readGreetingFacts(db: EvidenceDb, learner: string, now: Da
       JOIN learning_lessons l ON l.id=a.lesson_id
       JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id
       WHERE a.learner_id=? AND a.day BETWEEN ? AND ? AND s.status='active' AND (? IS NULL OR s.id=?)
-      AND a.attempt_no=1 AND a.support='none' AND a.status='graded'
+      AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND a.status='graded'
       AND g.result IN ('correct','partial','incorrect') GROUP BY recent`)
       .bind(week, learner, fortnight, day, subject, subject).all<{ recent: number; total: number; correct: number }>(),
     db.prepare(`WITH journey_scope AS (

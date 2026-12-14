@@ -4,6 +4,9 @@ import { test } from 'node:test';
 import { setAiControls } from '../lib/ai-controls.ts';
 import { familyAccessError, listFamily, setTutorAddress, setTutorEnabled } from '../lib/admin/family.ts';
 import { backupColumns, buildRestoreSql } from '../lib/backup-contract.mjs';
+import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
+import { evidenceStrength as masteryStrength } from '../lib/learner-model/rules.ts';
+import { skillEvidence } from '../lib/learner-model/recompute.ts';
 import { lessonSummary } from '../lib/lesson-v2/summary.ts';
 import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
 import { getTutor, postTutor } from '../lib/tutor/http.ts';
@@ -18,14 +21,14 @@ const fixture=JSON.parse(readFileSync(new URL('../fixtures/contracts/lesson-v2/d
 const tutorMessage=(kind,text,step)=>JSON.stringify({kind,text,step})+'\n';
 const selectedClue=fixture.items[1].hints[0];
 const selectedStep={itemId:'i2',lessonHint:1};
-async function setup(t, db = memoryDb()) {
+async function setup(t, db = memoryDb(), lesson = fixture) {
   if (db.sqlite) t.after(()=>db.sqlite.close());
   const seed = `INSERT INTO user(id,name,email,email_verified,created_at,updated_at,role,status) VALUES('child','Private Name','private@example.test',1,1,1,'learner','active');
     INSERT INTO learner_settings(user_id,updated,role,display_name) VALUES('child','t','child','Ếch');
     INSERT INTO guardians(guardian_id,learner_id,created_by,created_at) VALUES('guardian','child','admin','t');
     INSERT INTO subjects(id,learner_id,title,template,status,created_by,created_at,updated_at) VALUES('${subjectId}','child','Deutsch','skill','active','child','t','t');`;
   await db.batch(seed.split(';').filter(sql=>sql.trim()).map(sql=>db.prepare(sql)));
-  const lessonId=await insertLessonV2(db,{learnerId:'child',subjectId,day:'2026-11-15',lesson:fixture});
+  const lessonId=await insertLessonV2(db,{learnerId:'child',subjectId,day:'2026-11-15',lesson});
   const queue=[];
   const ask=({user=learner,query='',referer=origin,fetcher=fakeTutorOpenAi,globalEnabled='true',...data}={})=>postTutor(new Request(origin+'/api/tutor'+query,{method:'POST',headers:{Origin:referer},body:JSON.stringify({lessonId,itemId:'i1',question:'Em nên bắt đầu thế nào?',...data})}),user,()=>db,
     {env:{ENVIRONMENT:'local',APP_ENV:'local',OPENAI_ENABLED:globalEnabled,OPENAI_SUBJECT_IDS:subjectId,OPENAI_API_KEY:'fixture',AI_QUEUE:{send:async body=>queue.push(body)}},prompt:'fixture',fetcher});
@@ -83,10 +86,30 @@ test('backup restores tutor turns with usage and older snapshots with defaults',
  const target=memoryDb();t.after(()=>target.sqlite.close());target.sqlite.exec(buildRestoreSql(snapshot));
  assert.deepEqual(target.sqlite.prepare('SELECT * FROM tutor_turns').all(),snapshot.tables.tutor_turns);
  assert.deepEqual(target.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
- for(const row of snapshot.tables.tutor_turns) for(const field of ['input_tokens','output_tokens','cached_tokens','attempt_token','lease_expires_at','after_attempt_id','help_delivered']) delete row[field];
+ for(const row of snapshot.tables.tutor_turns) for(const field of ['input_tokens','output_tokens','cached_tokens','attempt_token','lease_expires_at','after_attempt_id','help_delivered','evidence']) delete row[field];
  const old=memoryDb();t.after(()=>old.sqlite.close());old.sqlite.exec(buildRestoreSql(snapshot));
  assert.equal(old.sqlite.prepare('SELECT input_tokens FROM tutor_turns').get().input_tokens,null);
- assert.equal(old.sqlite.prepare('SELECT help_delivered FROM tutor_turns').get().help_delivered,0);
+ assert.deepEqual({...old.sqlite.prepare('SELECT help_delivered,evidence FROM tutor_turns').get()},{help_delivered:0,evidence:null});
+});
+
+test('0079 preserves existing tutor text and treats legacy exposure in the current slot as uncertain',async t=>{
+  const {db,lessonId,history}=await setup(t,memoryDb({through:'0078'}));
+  const sql=db.sqlite;
+  const legacy=sql.prepare(`INSERT INTO tutor_turns(id,lesson_id,item_id,learner_id,question,answer,status,created_at,after_attempt_id,help_delivered)
+    VALUES(?,?,'i2','child','q',?,'answered','2026-11-15',?,?)`);
+  legacy.run('historical',lessonId,'Old answer',null,0);
+  legacy.run('preview',lessonId,'Cố lên nhé!','',1);
+  const old=sql.prepare('SELECT * FROM tutor_turns ORDER BY id').all();
+  sql.exec(readFileSync(new URL('../drizzle/0079_tutor_evidence.sql',import.meta.url),'utf8'));
+  assert.deepEqual(sql.prepare('SELECT * FROM tutor_turns ORDER BY id').all().map(row=>({...row})),old.map(row=>({...row,evidence:null})));
+  assert.throws(()=>sql.exec("UPDATE tutor_turns SET evidence='invented'"));
+  assert.equal(sql.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+  assert.equal((await (await history()).json()).turns[1].answer,'Cố lên nhé!');
+  const {attempts:[attempt]}=await submitLesson(db,learner.id,lessonId,parseSubmission({
+    itemIds:['i2'],draftRevision:0,clientSubmissionId:crypto.randomUUID(),answers:{i2:{answer:fixture.items[1].solution}},
+  }));
+  assert.deepEqual([attempt.score,attempt.support,attempt.strength,attempt.tutor_evidence],[1,'none',null,'uncertain']);
+  assert.throws(()=>sql.exec("UPDATE attempts SET tutor_evidence='invented'"));
 });
 
 test('tutor timing reports the pre-answer phases without learner content',async t=>{
@@ -226,7 +249,7 @@ test('workerd/D1 fences committed tutor clues to the submitted item slot', async
   }
   const queued=(await ask({itemId:'i2',fetcher:async()=>new Response(null,{status:503})}));
   assert.match(await queued.text(),/event: queued/);
-  assert.deepEqual(state(await post(input(2,answer))),[3,'correct','none','E2',false]);
+  assert.deepEqual(state(await post(input(2,answer))),[3,'correct','none',null,false]);
   const env={OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic'};
   assert.equal(await answerTutor(db,env,queue.at(-1).tutorTurnId,'',undefined,
     ()=>assert.fail('stale queued turn called provider')),'ineligible');
@@ -269,44 +292,64 @@ test('workerd/D1 fences committed tutor clues to the submitted item slot', async
   assert.deepEqual(state(await post(input(6,answer))),[6,'correct','none','E2',false]);
 });
 
-test('only a delivered step verified against the selected lesson item counts on a retry',async t=>{
-  const lessonHint=selectedClue;
-  const germanHint='Setze den Infinitiv ans Satzende.';
-  const validStep=selectedStep;
-  for (const [label,text,step,help,kind='hint'] of [
-    ...['Tìm','Tìm.','Hãy tìm','Cố lên nhé!','Đáp án thì con xin giữ kín nha.',
-      'Con chưa thể nói đáp án nha.','Keep trying, you can do it!','Ich verrate die Antwort nicht.']
-      .map(text=>[text,text,validStep,0]),
-    ['missing evidence',lessonHint,undefined,0],
-    ['wrong item',lessonHint,{...validStep,itemId:'i3'},0],
-    ['wrong source',lessonHint,{...validStep,lessonHint:2},0],
-    ['quoted in a refusal',`Con chưa giúp thêm về “${lessonHint}” nha.`,validStep,0],
-    ['unverified teaching text','Tìm động từ chính trước.',validStep,0],
-    ['authored text labelled note',lessonHint,validStep,0,'note'],
-    ['Vietnamese clue',lessonHint,validStep,1],
-    ['German rule',germanHint,{...validStep,lessonHint:2},1],
-  ]) await t.test(label,async t=>{
-    const {db,ask,history,lessonId}=await setup(t);
-    db.sqlite.prepare("UPDATE lesson_items SET payload=json_set(payload,'$.hints',json(?)) WHERE lesson_id=? AND item_id='i2'")
-      .run(JSON.stringify([lessonHint,germanHint]),lessonId);
+test('classifies the delivered text independently of authored hints and provider labels',async t=>{
+  const rules = [
+    'Put the main verb at the end in its infinitive form.',
+    '把主要动词原形放在句末。',
+    'Setze das Vollverb im Infinitiv ans Ende.',
+    'Đặt động từ chính ở dạng nguyên mẫu cuối câu.',
+  ];
+  const unknown = [
+    'Check which verb the modal governs.',
+    '先找出情态动词，再检查它后面的动词。',
+    'Prüfe, welches Verb vom Modalverb abhängt.',
+    'Tìm động từ chính trước.',
+  ];
+  const pseudo = ['Tìm','Tìm.','Hãy tìm','Cố lên nhé!','Đáp án thì con xin giữ kín nha.',
+    'Keep trying, you can do it!','再试一次，加油！','Ich verrate die Antwort nicht.'];
+  const cases = [
+    ...rules.flatMap(text=>[
+      {text,saved:text,kind:'hint',step:selectedStep,want:'verified'},
+      {text,kind:'note',want:'verified'},
+    ]),
+    ...unknown.map(text=>({text,kind:'note',want:'uncertain'})),
+    ...pseudo.flatMap(text=>[
+      {text,saved:text,kind:'hint',step:selectedStep,want:'uncertain'},
+      {text,kind:'hint',step:selectedStep,want:'uncertain'},
+    ]),
+    {text:selectedClue,kind:'note',want:'verified'},
+    {text:rules[0],kind:'note',prompt:'Sửa câu: Lena kocht heute Suppe.',want:'uncertain'},
+    {text:`Con chưa giúp thêm về “${selectedClue}” nha.`,kind:'hint',step:selectedStep,want:'uncertain'},
+  ];
+  for (const {text,saved,kind,step,want,prompt} of cases) await t.test(`${want} ${kind} ${saved ? 'saved' : 'free'} ${text}`,async t=>{
+    const lesson=structuredClone(fixture);
+    if (saved) lesson.items[1].hints=[saved];
+    if (prompt) lesson.items[1].prompt=prompt;
+    assert.deepEqual(validateLessonPackage(lesson).issues,[]);
+    const {db,ask,history,lessonId}=await setup(t,memoryDb(),lesson);
     const submit=(draftRevision,answer)=>submitLesson(db,learner.id,lessonId,parseSubmission({
       itemIds:['i2'],draftRevision,clientSubmissionId:crypto.randomUUID(),answers:{i2:{answer}},
     }));
     const miss=await submit(0,'miss');
     const entries=[
-      {type:'response.output_text.delta',delta:'CLUE\n'+JSON.stringify({kind,text,step})+'\n'},
+      {type:'response.output_text.delta',delta:'CLUE\n'+tutorMessage(kind,text,step)},
       {type:'response.completed',response:{status:'completed',usage:{input_tokens:1,output_tokens:1}}},
     ];
     const fetcher=async()=>new Response(entries.map(entry=>'data: '+JSON.stringify(entry)+'\n\n').join(''));
     const stream=await (await ask({itemId:'i2',fetcher})).text();
     assert.match(stream,/event: done/);
     const {turns:[turn]}=await (await history()).json();
-    assert.equal(turn.answer,text);
-    const [attempt]=(await submit(1,fixture.items[1].solution)).attempts;
+    assert.deepEqual([turn.answer,turn.evidence],[text,want]);
+    const [attempt]=(await submit(1,lesson.items[1].solution)).attempts;
+    const verified=want==='verified';
     const {help_delivered}=db.sqlite.prepare('SELECT help_delivered FROM tutor_turns').get();
-    assert.deepEqual([help_delivered,attempt.result,attempt.score,attempt.support,attempt.strength],
-      [help,'correct',1,help?'hint1':'none',help?'E1':'E2']);
+    assert.deepEqual([help_delivered,attempt.result,attempt.score,attempt.support,attempt.strength,attempt.tutor_evidence],
+      [Number(verified),'correct',1,verified?'hint1':'none',verified?'E1':null,want]);
     assert.deepEqual((await readSubmission(db,learner.id,miss.id)).attempts,miss.attempts);
+    const [skill]=JSON.parse(db.sqlite.prepare("SELECT skill_ids FROM lesson_items WHERE lesson_id=? AND item_id='i2'").get(lessonId).skill_ids);
+    const row=(await skillEvidence(db,learner.id,skill)).find(row=>row.id===attempt.id);
+    assert.ok(row);
+    assert.equal(masteryStrength(row),null);
   });
 });
 

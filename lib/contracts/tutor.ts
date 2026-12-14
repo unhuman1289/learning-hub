@@ -21,6 +21,7 @@ export type TutorTurn = {
   status: 'queued' | 'streaming' | 'answered' | 'failed' | 'blocked';
   leak_blocked: number;
   off_topic: number;
+  evidence?: 'none' | 'verified' | 'uncertain' | null;
   first_token_ms: number | null;
   created_at: string;
   answered_at: string | null;

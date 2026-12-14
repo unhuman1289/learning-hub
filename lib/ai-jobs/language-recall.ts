@@ -15,7 +15,7 @@ const evidence = `
       AND l.language_skill IN (SELECT value FROM json_each(?))
       AND (l.language_skill<>'listen' OR a.stimulus='audio')
       AND a.day<? AND l.completed_at IS NOT NULL AND i.stage NOT IN ('guided','retrieval') AND i.flag IS NULL
-      AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND g.result='correct'
+      AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND g.result='correct'
       AND EXISTS(SELECT 1 FROM json_each(a.skill_ids) WHERE value=st.skill_id)
     ORDER BY st.next_review_day,a.day DESC,st.skill_id,l.language_skill LIMIT 1`;
 
@@ -50,7 +50,7 @@ const goalRecallEvidence = `WITH candidates AS (
   WHERE st.learner_id=? AND st.subject_id=? AND k.status='active' AND st.next_review_day<=?
     AND st.skill_id IN (SELECT value FROM json_each(?))
     AND a.day<? AND l.completed_at IS NOT NULL AND sub.status='graded' AND item.stage NOT IN ('guided','retrieval')
-    AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND g.result='correct'
+    AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND g.result='correct'
     AND st.skill_id IN (SELECT value FROM json_each(a.skill_ids))
     AND (coalesce(l.language_skill,json_extract(mapping.value,'$.modality'))<>'listen' OR (item.stimulus='audio' AND a.stimulus='audio'))
     AND (l.language_skill IS NOT NULL OR json_extract(mapping.value,'$.modality')<>'write' OR ${storedWritingEvidenceSql})
