@@ -988,7 +988,9 @@
           "type": "string",
           "enum": [
             "write",
-            "domain"
+            "domain",
+            "agent-verification",
+            "fraction-comparison"
           ]
         },
         "evidenceHash": {

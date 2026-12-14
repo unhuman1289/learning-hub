@@ -11,11 +11,12 @@ import {
   type Evidence,
   type Mastery,
 } from './rules.ts';
-import { retentionEligibleSql, retentionOutcomeJoin, skillEvidence } from './recompute.ts';
+import { retentionEligibleSql, retentionOutcomeJoin, skillEvidence, transferEvidenceSql, transferFamilySql } from './recompute.ts';
 import { errorPatternId, sha256Hex } from '../hash.ts';
 import type { Job } from '../ai-jobs/context/common.ts';
 import { berlinDay } from '../daily-policy.ts';
-export async function prepareJobStates(db: EvidenceDb, job: Job, context: AssessContext, result: AssessResult, token: string, now: Date) {
+export async function prepareJobStates(db: EvidenceDb, job: Job, context: AssessContext, result: AssessResult,
+  token: string, now: Date, transferPilot = false) {
   const ids = [
     ...new Set([
       ...result.grades.flatMap((g) => context.attempts.find((a) => a.attemptId === g.attemptId)?.skills ?? []),
@@ -34,18 +35,20 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
       .bind(id, job.learner_id)
       .first<{ revision: number; review_step_day: string | null; next_review_day: string | null;
         review_kind: 'retention' | 'remediation' | null; review_source: string }>();
-    guards.push({ skillId: id, revision: old?.revision ?? -1 });
     const rows = await skillEvidence(db, job.learner_id, id),
       byId = new Map(rows.map((r) => [r.id, r]));
+    let hasGradedEvidence = false;
     for (const g of result.grades) {
       const a = context.attempts.find((a) => a.attemptId === g.attemptId);
       if (!a?.skills.includes(id)) continue;
       const row = await db
-        .prepare(`SELECT a.created_at,a.submission_id,a.context,a.answer,a.stimulus,a.tutor_evidence,${retentionEligibleSql}
-          FROM attempts a ${retentionOutcomeJoin} WHERE a.id=? AND a.learner_id=?`)
+        .prepare(`SELECT a.created_at,a.submission_id,a.context,a.answer,a.stimulus,a.tutor_evidence,${retentionEligibleSql},${transferFamilySql}
+          FROM attempts a ${retentionOutcomeJoin} WHERE a.id=? AND a.learner_id=? AND ${transferEvidenceSql}`)
         .bind(a.attemptId, job.learner_id)
-        .first<{ created_at: string; submission_id: string; context: Evidence['context']; answer: string; stimulus: Evidence['stimulus']; retention_eligible: number|null; tutor_evidence: string }>();
+        .first<{ created_at: string; submission_id: string; context: Evidence['context']; answer: string;
+          stimulus: Evidence['stimulus']; retention_eligible: number|null; tutor_evidence: string; transfer_family: string|null }>();
       if (!row) continue;
+      if (g.result !== 'ungradable') hasGradedEvidence = true;
       byId.set(a.attemptId, {
         id: a.attemptId,
         submissionId: row.submission_id,
@@ -60,11 +63,14 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
         context: row.context,
         stage: a.stage,
         ...(row.retention_eligible ? {} : {retentionEligible:false}),
+        ...(row.transfer_family ? {transferFamily:row.transfer_family} : {}),
         errors: g.errors
           .filter((e) => e.skillId === id && row.answer.includes(e.evidence))
           .map((e) => ({ label: e.label, category: e.category })),
       });
     }
+    if (transferPilot && !hasGradedEvidence) continue;
+    guards.push({ skillId: id, revision: old?.revision ?? -1 });
     for (const d of result.diagnosis) {
       const a = byId.get(d.attemptId);
       if (a) a.errors = [...(a.errors ?? []), ...d.errors.filter((e) => e.skillId === id).map((e) => ({ label: e.label, category: e.category }))];

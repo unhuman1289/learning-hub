@@ -24,10 +24,15 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
   const original = await db
     .prepare(`SELECT payload,EXISTS(SELECT 1 FROM submissions s
       WHERE s.id=?3 AND s.learner_id=?2 AND s.lesson_id=l.id
-        AND (${mustUseLatestAssessmentSql('s','l.subject_id','?1')})) AS legacy_adopted
+        AND (${mustUseLatestAssessmentSql('s','l.subject_id','?1')})) AS legacy_adopted,
+      EXISTS(SELECT 1 FROM ai_jobs j WHERE j.id=l.origin_job_id
+        AND j.learner_id=l.user_id AND j.subject_id=l.subject_id AND json_valid(j.outcome)
+        AND json_extract(j.outcome,'$.errorRevisit.evidencePolicy')='transfer_item') AS transfer_pilot
       FROM learning_lessons l WHERE id=?4 AND user_id=?2`)
     .bind(job.id, job.learner_id, job.ref_id, context.lesson.lessonId)
-    .first<{ payload: string; legacy_adopted: number }>();
+    .first<{ payload: string; legacy_adopted: number; transfer_pilot: number }>();
+  const transferPilot = !!original!.transfer_pilot;
+  if (transferPilot) result = {...result,masteryProposals:[],reviewProposals:[],errorPatternUpdates:[]};
   const appended = JSON.parse(original!.payload), checkIds = new Set<string>();
   const writeItems = await goalWriteItems(db, job.learner_id, context.subject.subjectId, context.lesson.lessonId);
   const latestOnly = !!original!.legacy_adopted;
@@ -261,7 +266,8 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
   const updateSubmission = db.prepare(
     `UPDATE submissions SET status=CASE WHEN EXISTS(SELECT 1 FROM attempts WHERE submission_id=submissions.id AND status='pending') THEN 'deferred' ELSE 'graded' END,graded_at=? WHERE id=? AND learner_id=? AND ${gate}`,
   ).bind(now.toISOString(), job.ref_id, job.learner_id, job.id, token);
-  const state = errors.length ? { statements: [], guards: [], clipped: [] } : await prepareJobStates(db, job, context, result, token, now);
+  const state = errors.length ? { statements: [], guards: [], clipped: [] }
+    : await prepareJobStates(db, job, context, result, token, now, transferPilot);
   return {
     errors,
     statements: [...gradeWrites, ...statements, updateSubmission, ...state.statements, roadmapProgressWrite(db,job.learner_id,context.lesson.lessonId,now,gate,[job.id,token])],
@@ -270,7 +276,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     stateGuards: state.guards,
     clipped: state.clipped,
     lessonGuard: checks ? { id: context.lesson.lessonId, payload: original!.payload } : null,
-    latestOnly, omitStaleSummary: changed, attemptGuards: result.grades.map((g) => g.attemptId),
+    latestOnly, omitStaleSummary: changed || transferPilot, attemptGuards: result.grades.map((g) => g.attemptId),
     lateSupersession: latestOnly && result.grades.length ? {
       attemptIds: result.grades.map(grade => grade.attemptId),
       writes: [...gradeWrites, updateSubmission, db.prepare(`INSERT INTO submission_skill_work

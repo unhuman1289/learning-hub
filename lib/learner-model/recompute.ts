@@ -6,10 +6,18 @@ import { ApiError } from '../api-error.ts';
 import { errorPatternId, sha256Hex } from '../hash.ts';
 import { clampMastery, computeListening, computeSkillState, evidenceFingerprint, type Evidence, type ErrorCategory, type Mastery } from './rules.ts';
 
-export const retentionEligibleSql = `CASE WHEN json_extract(j.outcome,'$.errorRevisit.retentionPolicy') IS NOT 'revisit_item' THEN 1 ELSE
-  (json_extract(j.outcome,'$.errorRevisit.status')='saved'
+const deliveredRevisitItemSql = `(json_extract(j.outcome,'$.errorRevisit.status')='saved'
    AND json_extract(j.outcome,'$.errorRevisit.lessonId')=a.lesson_id
-   AND json_extract(j.outcome,'$.errorRevisit.itemId')=a.item_id) END AS retention_eligible`;
+   AND json_extract(j.outcome,'$.errorRevisit.itemId')=a.item_id)`;
+
+export const retentionEligibleSql = `CASE WHEN json_extract(j.outcome,'$.errorRevisit.retentionPolicy') IS NOT 'revisit_item'
+  THEN 1 ELSE ${deliveredRevisitItemSql} END AS retention_eligible`;
+export const transferFamilySql = "json_extract(j.outcome,'$.errorRevisit.transferFamily') AS transfer_family";
+
+// Ordinary practice remains gradeable. In the transfer pilot only the delivered
+// independent item is evidence for skill state, patterns, or retention.
+export const transferEvidenceSql = `(json_extract(j.outcome,'$.errorRevisit.evidencePolicy') IS NOT 'transfer_item'
+  OR (${deliveredRevisitItemSql} AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none'))`;
 
 export const retentionOutcomeJoin = `JOIN learning_lessons l ON l.id=a.lesson_id
   LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=a.learner_id AND j.subject_id=a.subject_id AND json_valid(j.outcome)`;
@@ -18,11 +26,12 @@ export async function skillEvidence(db: EvidenceDb, learnerId: string, skillId: 
   const { results = [] } = await db
     .prepare(
       `SELECT a.id,a.submission_id,a.created_at,a.activity,a.support,a.tutor_evidence,a.attempt_no,a.status,a.context,a.stimulus,i.stage,i.flag,
- ${retentionEligibleSql},
+ ${retentionEligibleSql},${transferFamilySql},
  g.result,g.errors,CASE WHEN g.grader='auto' THEN coalesce((SELECT d.errors FROM attempt_diagnoses d WHERE d.attempt_id=a.id ORDER BY d.created_at DESC LIMIT 1),'[]') ELSE '[]' END AS diagnoses FROM attempts a JOIN grades g ON g.id=a.current_grade_id
  JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id
  ${retentionOutcomeJoin}
- WHERE a.learner_id=? AND EXISTS(SELECT 1 FROM json_each(a.skill_ids) WHERE value=?) ORDER BY a.created_at,a.id`,
+ WHERE a.learner_id=? AND EXISTS(SELECT 1 FROM json_each(a.skill_ids) WHERE value=?) AND ${transferEvidenceSql}
+ ORDER BY a.created_at,a.id`,
     )
     .bind(learnerId, skillId)
     .all<Record<string, unknown>>();
@@ -41,6 +50,7 @@ export async function skillEvidence(db: EvidenceDb, learnerId: string, skillId: 
     stage: r.stage as string,
     itemVoid: r.flag === 'item_void',
     ...(r.retention_eligible ? {} : {retentionEligible:false}),
+    ...(r.transfer_family ? {transferFamily:r.transfer_family} : {}),
     errors: (
       [...JSON.parse(r.errors as string), ...JSON.parse(String(r.diagnoses ?? '[]'))] as {
         skillId?: string;

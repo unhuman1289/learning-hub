@@ -17,6 +17,7 @@ export type Evidence = {
   status: 'graded' | 'pending' | 'disputed' | 'void';
   itemVoid?: boolean;
   retentionEligible?: false;
+  transferFamily?: string;
   context: 'lesson' | 'review' | 'check';
   stage: string;
   errors?: { label: string; category: ErrorCategory }[];
@@ -90,11 +91,7 @@ function dimension(rows: Evidence[]): number {
   if (independentDays.size || rows.filter((e) => evidenceStrength(e) === 2).length >= 2) return 2;
   return 1;
 }
-function dimensions(rows: Evidence[], day: string): Dimensions {
-  const recent = rows.filter((e) => gap(day, dayOf(e)) < 60);
-  const base = Object.fromEntries(
-    Object.entries(dimensionActivities).map(([key, activities]) => [key, dimension(recent.filter((e) => activities.includes(e.activity)))]),
-  ) as Omit<Dimensions, 'retention'>;
+function retentionLevel(rows: Evidence[]) {
   let previousStrongDay: string | null = null;
   const delayed: Evidence[] = [];
   // A previous answer from the same sitting/day cannot manufacture a delayed check.
@@ -109,6 +106,22 @@ function dimensions(rows: Evidence[], day: string): Dimensions {
   let retention = delayed.length ? 1 : 0;
   if (independent.length) retention = 2;
   if (independent.length >= 2 && gap(dayOf(independent.at(-1)!), dayOf(independent[0])) >= 14) retention = 3;
+  return retention;
+}
+
+function dimensions(rows: Evidence[], day: string): Dimensions {
+  const recent = rows.filter((e) => gap(day, dayOf(e)) < 60);
+  const base = Object.fromEntries(
+    Object.entries(dimensionActivities).map(([key, activities]) => [key, dimension(recent.filter((e) => activities.includes(e.activity)))]),
+  ) as Omit<Dimensions, 'retention'>;
+  // A transfer check only follows prior observed performance in the same family.
+  const byFamily = new Map<string | undefined, Evidence[]>();
+  for (const row of rows) {
+    let family = byFamily.get(row.transferFamily);
+    if (!family) byFamily.set(row.transferFamily, family = []);
+    family.push(row);
+  }
+  const retention = Math.max(0, ...[...byFamily.values()].map(retentionLevel));
   return { ...base, retention };
 }
 
@@ -323,6 +336,7 @@ export function evidenceFingerprint(input: readonly Evidence[]): string {
         stage: e.stage,
         itemVoid: !!e.itemVoid,
         retentionEligible: e.retentionEligible,
+        transferFamily: e.transferFamily,
         errors: e.errors ?? [],
       })),
   );

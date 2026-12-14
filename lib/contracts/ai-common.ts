@@ -96,7 +96,7 @@ const errorRevisitTarget = z.strictObject({
   category: z.enum(['knowledge','application']),
   label: text(120),
   modality: z.enum(['write','domain']),
-  reviewedCase: z.enum(['write','domain']).optional(),
+  reviewedCase: z.enum(['write','domain','agent-verification','fraction-comparison']).optional(),
   evidenceHash: z.string().regex(/^[a-f0-9]{64}$/),
 });
 export const errorRevisitVariant = z.strictObject({

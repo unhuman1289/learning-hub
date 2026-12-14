@@ -34,6 +34,7 @@ import { goalListenCapability, goalListenIssuance } from '../../audio/goal-liste
 const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
 export type GoalListenBindings = SpeakingBindings & FixedGoalListenBindings & DailyListeningBindings & {
+  INDEPENDENT_TRANSFER_PILOT?: string;
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
   OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
@@ -393,7 +394,8 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       (!decision || (['learn','practice'].includes(decision.mode) && decision.roadmapTask!=='replan'))) {
     const modalities = language?.protocol === 1 && language.lanes.some(lane=>lane.skill==='write' && lane.available)
       ? ['write'] as const : goalAssignmentContext?.protocol === 1 ? ['domain'] as const : [];
-    const target = await dueErrorRevisit(db,job,subject,modalities,decision?.targetSkills ?? []);
+    const target = await dueErrorRevisit(db,job,subject,modalities,decision?.targetSkills ?? [],
+      speaking.INDEPENDENT_TRANSFER_PILOT === 'true' && (!decision || decision.roadmapTask === 'none'));
     if (target) context.errorRevisitTarget = target;
   }
   // A request job carries one "Hỏi thêm" / "Xin thêm bài" request.

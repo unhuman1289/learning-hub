@@ -15,6 +15,7 @@ import { canonical } from './context/common.ts';
 import { failLeasedJob, leasedJob, readJob, recheckEscalation } from './lease.ts';
 import { prepareLanguagePlan } from './apply/language-plan.ts';
 import { errorRevisitVariantFor, errorRevisitWrites, ordinaryRevisitDraft } from './error-revisit.ts';
+import { isTransferPilot } from './transfer-pilot-cases.ts';
 import { dueLanguageRecall } from './language-recall.ts';
 import { preparePlan } from './apply/plan.ts';
 import { prepareAssess } from './apply/assess.ts';
@@ -27,6 +28,8 @@ import { ambiguousRubricMessage, hasAmbiguousRubric } from './apply/rubric.ts';
 import type { SpeakingBindings } from '../speaking/store.ts';
 import { goalAudioMissing, goalListenGuard, goalListenGuardCurrent, readGoalListenProof, type GoalListenBindings } from './goal-listen.ts';
 
+type RevisitBindings = SpeakingBindings & { LANGUAGE_RECALL_PAUSED?: string; INDEPENDENT_TRANSFER_PILOT?: string };
+
 export async function applyResult(
   db: EvidenceDb,
   client: AutomationClient,
@@ -38,7 +41,7 @@ export async function applyResult(
   priceTable?: string,
   audioBucket?: Pick<R2Bucket, 'head'>,
   ttsSubjectIds: readonly string[] = [],
-  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: SpeakingBindings & { LANGUAGE_RECALL_PAUSED?: string }; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings } = {},
+  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: RevisitBindings; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings } = {},
 ) {
   const { internalPreparedJob } = options;
   const job = internalPreparedJob ?? await leasedJob(db, client, id, leaseToken, now, true),
@@ -108,7 +111,18 @@ export async function applyResult(
   let revisitWrites: ReturnType<typeof errorRevisitWrites> | undefined;
   let revisitReason = 'omitted';
   if (planContext?.errorRevisitTarget && parsed.success && 'subjects' in parsed.data && prepared && !prepared.errors.length) {
-    const ordinary = await ordinaryRevisitDraft(db,job,parsed.data,planContext,planContext.errorRevisitTarget);
+    const target = planContext.errorRevisitTarget;
+    const pilotNoAction = isTransferPilot(target.reviewedCase) && parsed.data.subjects.length === 1 &&
+      (parsed.data.subjects[0].action === 'no_action' || options.speaking?.INDEPENDENT_TRANSFER_PILOT !== 'true' ||
+        options.speaking?.LANGUAGE_RECALL_PAUSED === 'true');
+    const ordinary = pilotNoAction
+      ? {draft:{...parsed.data, goalAssignment:{protocol:1 as const,scenario:null}, errorRevisit:undefined, subjects:[{
+        ...parsed.data.subjects[0], action:'no_action' as const, primaryLesson:null, primarySourceIds:[], reason:'Chưa có bài phù hợp để giao.',
+        progressSummary:planContext.subjects[0].progressSummary,
+        skillChanges:[],masteryProposals:[],requestsHandled:[],roadmap:undefined,roadmapChanges:undefined,
+        openingSteps:undefined,notebookSetup:undefined,
+      }]}, practice:[]}
+      : await ordinaryRevisitDraft(db,job,parsed.data,planContext,target);
     // The entire draft was authored with the reviewed prompts and answers in
     // scope. A draft we cannot render safely may not become ordinary content.
     if (ordinary) prepared = await prepareAssignment(ordinary.draft);
@@ -119,7 +133,9 @@ export async function applyResult(
       revisitReason = parsed.data.errorRevisit ? 'incompatible_or_stale' : 'omitted';
       if (options.skipErrorRevisit) revisitReason = 'changed_during_write';
       else if (options.speaking?.LANGUAGE_RECALL_PAUSED === 'true') revisitReason = 'paused';
-      else if (parsed.data.errorRevisit) {
+      else if (isTransferPilot(target.reviewedCase) &&
+          options.speaking?.INDEPENDENT_TRANSFER_PILOT !== 'true') revisitReason = 'paused';
+      else if (!pilotNoAction && parsed.data.errorRevisit) {
         const revisit = await errorRevisitVariantFor(db,job,planContext,parsed.data,ordinary.practice);
         if (revisit) {
           const variant = await prepareAssignment(revisit.draft);
@@ -359,14 +375,20 @@ export async function applyResult(
     outcomeParams.push(goalSpeaking.planned);
   }
   if (planContext?.errorRevisitTarget) {
+    const family = planContext.errorRevisitTarget.reviewedCase;
+    const transferPilot = isTransferPilot(family);
     outcomeSql = `json_set(${outcomeSql},'$.errorRevisit',json(coalesce(
-      (SELECT json_object('status','saved','patternId',pattern_id,'lessonId',lesson_id,'itemId',item_id)
+      (SELECT json_object('status','saved','patternId',pattern_id,'lessonId',lesson_id,'itemId',item_id${transferPilot ? ",'transferFamily',?" : ''})
        FROM lesson_error_revisits WHERE job_id=ai_jobs.id AND learner_id=ai_jobs.learner_id AND subject_id=ai_jobs.subject_id),
       json_object('status','skipped','reason',?))))`;
-    if (planContext.errorRevisitTarget.reviewedCase === 'domain') {
+    if (family === 'domain') {
       outcomeSql = `json_set(${outcomeSql},'$.errorRevisit.retentionPolicy','revisit_item')`;
     }
+    if (transferPilot) outcomeParams.push(family);
     outcomeParams.push(revisitWrites ? 'not_delivered' : revisitReason);
+    if (transferPilot) {
+      outcomeSql = `json_set(${outcomeSql},'$.errorRevisit.evidencePolicy','transfer_item')`;
+    }
   }
   const guidedIntroSaved = `EXISTS(SELECT 1 FROM learning_lessons l
     WHERE l.origin_job_id=ai_jobs.id AND l.user_id=ai_jobs.learner_id AND l.subject_id=ai_jobs.subject_id
@@ -452,7 +474,7 @@ export async function applyResult(
 }
 
 /** Apply stored plans once on their learning day; no runner or model call is involved. */
-export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], speaking: SpeakingBindings & { LANGUAGE_RECALL_PAUSED?: string } = {}, options: { goalListen?: GoalListenBindings } = {}) {
+export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], speaking: RevisitBindings = {}, options: { goalListen?: GoalListenBindings } = {}) {
   const day = berlinDay(now), stamp = now.toISOString();
   let failed=0;
   await db.batch([

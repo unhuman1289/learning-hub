@@ -7,6 +7,8 @@ import { addDays, normalizeErrorLabel } from '../learner-model/rules.ts';
 import { promptHash } from '../lesson-v2/store.ts';
 import { safeText, type Job } from './context/common.ts';
 import { canonicalRevisitLesson, compatibleRevisitCase, reviewedRevisitCase, reviewedRevisitScope, revisitPracticeOptions, type RevisitScope } from './error-revisit-cases.ts';
+import { isTransferPilot, transferPilotCases, type TransferPilotId } from './transfer-pilot-cases.ts';
+import { transferEvidenceSql } from '../learner-model/recompute.ts';
 
 type Target = NonNullable<PlanContext['errorRevisitTarget']>;
 type Modality = Target['modality'];
@@ -14,7 +16,7 @@ type Modality = Target['modality'];
 const patternsSql = `
   SELECT p.id,p.skill_id,p.label,p.label_norm,p.category,p.last_seen_at,
          st.revision,st.review_kind,st.next_review_day,
-         s.learning_purpose,s.target_language,s.framework,s.instructions,s.level,s.curriculum
+         s.learning_purpose,s.target_language,s.framework,s.instructions,s.level,s.curriculum,s.sensitivity
   FROM error_patterns p
   JOIN subjects s ON s.id=p.subject_id AND s.learner_id=p.learner_id
   JOIN user u ON u.id=s.learner_id
@@ -59,13 +61,14 @@ const evidenceSql = `
   JOIN learning_lessons l ON l.id=a.lesson_id AND l.user_id=a.learner_id AND l.subject_id=a.subject_id
   JOIN lesson_items item ON item.lesson_id=l.id AND item.item_id=a.item_id
     AND item.learner_id=a.learner_id AND item.subject_id=a.subject_id
+  LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=a.learner_id AND j.subject_id=a.subject_id AND json_valid(j.outcome)
   LEFT JOIN goal_assignments ga ON ga.lesson_id=l.id AND ga.learner_id=l.user_id
     AND ga.subject_id=l.subject_id AND ga.job_id=l.origin_job_id
   WHERE a.learner_id=? AND a.subject_id=? AND a.day<=?
     AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND sub.status='graded'
     AND l.completed_at IS NOT NULL AND g.result IN ('partial','incorrect')
     AND item.flag IS NULL AND item.stage NOT IN ('guided','retrieval')
-    AND a.context='lesson' AND a.stimulus='text' AND item.stimulus='text'
+    AND a.context='lesson' AND a.stimulus='text' AND item.stimulus='text' AND ${transferEvidenceSql}
     AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.attempt_id=a.id AND d.status IN ('open','rechecking','needs_human'))
     AND ? IN (SELECT value FROM json_each(a.skill_ids))
     AND ?=coalesce(l.language_skill,(
@@ -104,7 +107,8 @@ function evidenceParams(job: Job, pattern: Pattern, modality: Modality) {
   return [pattern.label, job.learner_id, job.subject_id, job.learning_day, pattern.skill_id, modality, pattern.skill_id];
 }
 
-async function proof(db: EvidenceDb, job: Job, pattern: Pattern, modality: Modality) {
+async function proof(db: EvidenceDb, job: Job, pattern: Pattern, target: Target) {
+  const {modality, reviewedCase} = target;
   const {results = []} = await db.prepare(`${evidenceSql} ORDER BY a.day DESC,a.created_at DESC,a.id LIMIT 120`)
     .bind(...evidenceParams(job, pattern, modality)).all<ErrorEvidence>();
   if (results.some(row=>row.verbatim)) return null;
@@ -118,11 +122,32 @@ async function proof(db: EvidenceDb, job: Job, pattern: Pattern, modality: Modal
   }
   const rows = [...days.values()];
   if (rows.length !== 2 || rows[0].day >= job.learning_day || berlinDay(new Date(pattern.last_seen_at)) >= job.learning_day) return null;
-  return {pattern, rows, hash: await sha256Hex(JSON.stringify([pattern,rows]))};
+  const {sensitivity, ...legacyFields} = pattern;
+  if (isTransferPilot(reviewedCase) && (rows[0].day > addDays(job.learning_day, -5) ||
+      berlinDay(new Date(pattern.last_seen_at)) > addDays(job.learning_day, -5))) return null;
+  // Keep the fingerprint of already prepared German and MTB jobs stable.
+  return {pattern, rows, hash: await sha256Hex(JSON.stringify([
+    isTransferPilot(reviewedCase) ? {...legacyFields,sensitivity} : legacyFields, rows,
+  ]))};
+}
+
+async function pilotHasFreshMaterial(db: EvidenceDb, job: Job, id: TransferPilotId) {
+  const family = transferPilotCases[id];
+  const [practice, cases] = await Promise.all([
+    Promise.all([...family.practice,...family.extraPractice].map(([prompt]) => promptHash(prompt))),
+    Promise.all(family.cases.map(({prompt}) => promptHash(prompt))),
+  ]);
+  const used = await db.prepare(`SELECT
+    count(DISTINCT CASE WHEN created_at>=? AND prompt_hash IN (SELECT value FROM json_each(?)) THEN prompt_hash END) AS practice,
+    count(DISTINCT CASE WHEN prompt_hash IN (SELECT value FROM json_each(?)) THEN prompt_hash END) AS cases
+    FROM lesson_items WHERE learner_id=? AND subject_id=? AND prompt_hash IN (SELECT value FROM json_each(?))`)
+    .bind(addDays(job.learning_day,-89),JSON.stringify(practice),JSON.stringify(cases),
+      job.learner_id,job.subject_id,JSON.stringify([...practice,...cases])).first<{practice:number;cases:number}>();
+  return !!used && practice.length - used.practice >= family.maxRevisitItems && used.cases < cases.length;
 }
 
 export async function dueErrorRevisit(db: EvidenceDb, job: Job, subject: Pick<PlanContext['subjects'][number], 'subjectId'|'sensitivity'|'slot'>,
-  modalities: readonly Modality[], targets: readonly string[]): Promise<Target | undefined> {
+  modalities: readonly Modality[], targets: readonly string[], allowTransferPilot = false): Promise<Target | undefined> {
   const supported = modalities.filter(modality => supportsRevisitProtocol(job, modality));
   if (!scheduledRevisit(job) || job.subject_id !== subject.subjectId || !subject.slot.eligibleForPrimary || !supported.length) return;
   const {results = []} = await db.prepare(`${patternsSql}
@@ -134,11 +159,13 @@ export async function dueErrorRevisit(db: EvidenceDb, job: Job, subject: Pick<Pl
     if (!label || label !== pattern.label || label.includes(job.learner_id)) continue;
     for (const modality of supported) {
       const reviewedCase = reviewedRevisitScope(pattern, modality);
+      if (isTransferPilot(reviewedCase) && (!allowTransferPilot || targets.length > 1)) continue;
       const target = {subjectId:subject.subjectId,patternId:pattern.id,skillId:pattern.skill_id,
         category:pattern.category,label,modality,reviewedCase,evidenceHash:''};
       if (!reviewedRevisitCase(target)) continue;
-      const current = await proof(db, job, pattern, modality);
-      if (current) return {...target,evidenceHash:current.hash};
+      const current = await proof(db, job, pattern, target);
+      if (current && (!isTransferPilot(reviewedCase) || await pilotHasFreshMaterial(db,job,reviewedCase)))
+        return {...target,evidenceHash:current.hash};
     }
   }
 }
@@ -150,7 +177,7 @@ async function readRevisitProof(db: EvidenceDb, job: Job, target: Target) {
   if (!pattern || pattern.label !== target.label || !target.reviewedCase ||
       target.reviewedCase !== reviewedRevisitScope(pattern, target.modality) ||
       !reviewedRevisitCase(target)) return null;
-  const match = await proof(db,job,pattern,target.modality);
+  const match = await proof(db,job,pattern,target);
   return match?.hash === target.evidenceHash ? match : null;
 }
 
@@ -182,6 +209,7 @@ function canonicalInput(result: PlanResult, context: PlanContext, target: Target
   const subject = context.subjects.find(subject => subject.subjectId === target.subjectId);
   if (!family || !lesson || lesson.template !== 'skill' || lesson.sources.length ||
       subject?.level.trim() !== family.level ||
+      ('framework' in family && lesson.items.length > family.maxRevisitItems) ||
       (family.extraPractice && lesson.items.length > family.practice.length + family.extraPractice.length)) return;
   const skill = subject.skills.find(skill => skill.skillId === target.skillId);
   const matches = (ref: string) => ref === target.skillId || (!!skill && ref === 'key:' + skill.key);
@@ -342,7 +370,8 @@ export function errorRevisitWrites(db: EvidenceDb, job: Job, token: string, revi
       SELECT ?,EXISTS(SELECT 1 FROM (${patternsSql}) p WHERE p.id=? AND p.skill_id=? AND p.category=?
           AND p.label=? AND p.label_norm=? AND p.last_seen_at=? AND p.revision IS ?
           AND p.learning_purpose IS ? AND p.target_language IS ? AND p.framework IS ? AND p.instructions IS ?
-          AND p.level IS ? AND p.curriculum IS ?)
+          AND p.level IS ? AND p.curriculum IS ?
+          ${isTransferPilot(target.reviewedCase) ? 'AND p.sensitivity IS ?' : ''})
         AND 2=(SELECT count(*) FROM (${evidenceSql}) live
           JOIN json_each(?) saved ON live.id=json_extract(saved.value,'$.id') AND live.day=json_extract(saved.value,'$.day')
           AND live.grade=json_extract(saved.value,'$.grade') AND live.result=json_extract(saved.value,'$.result')
@@ -353,6 +382,7 @@ export function errorRevisitWrites(db: EvidenceDb, job: Job, token: string, revi
         current.pattern.label,current.pattern.label_norm,current.pattern.last_seen_at,current.pattern.revision,
         current.pattern.learning_purpose,current.pattern.target_language,current.pattern.framework,current.pattern.instructions,
         current.pattern.level,current.pattern.curriculum,
+        ...(isTransferPilot(target.reviewedCase) ? [current.pattern.sensitivity] : []),
         ...evidenceParams(job,current.pattern,target.modality),
         JSON.stringify(current.rows),job.learner_id,target.subjectId,promptDigest,job.id,token),
     receipt: db.prepare(`INSERT INTO lesson_error_revisits

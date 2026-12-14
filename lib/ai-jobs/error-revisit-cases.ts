@@ -2,8 +2,7 @@ import type { rubricCriterion } from '../contracts/lesson-items.ts';
 import type { PlanContext } from '../contracts/ai-common.ts';
 import { normalizeErrorLabel } from '../learner-model/rules.ts';
 import type { LessonPackageV3 } from '../contracts/lesson-package-v3.ts';
-
-type Practice = readonly [prompt: string, solution: string];
+import { isTransferPilot, transferPilotCases, transferPilotIds, type Practice } from './transfer-pilot-cases.ts';
 
 // Each family keeps the full grading requirements fixed across its cases.
 // The concrete facts and model answer travel together.
@@ -102,6 +101,7 @@ const families = {
       },
     ],
   },
+  ...transferPilotCases,
 };
 
 type Case = { prompt: string; solution: string; grading?: readonly string[] };
@@ -112,6 +112,7 @@ function sameCase(a: Case, b: Case) {
 type CaseId = keyof typeof families;
 type Target = NonNullable<PlanContext['errorRevisitTarget']>;
 export type RevisitScope = {
+  sensitivity: PlanContext['subjects'][number]['sensitivity'];
   learning_purpose: string | null;
   target_language: string | null;
   framework: string | null;
@@ -121,8 +122,7 @@ export type RevisitScope = {
 };
 
 export function reviewedRevisitScope(scope: RevisitScope, modality: Target['modality']) {
-  if (scope.instructions?.trim() || (modality !== 'write' && modality !== 'domain') ||
-      scope.level.trim() !== families[modality].level) return;
+  if (scope.instructions?.trim()) return;
   let framework: {key?: string; custom?: string} | null = null;
   try {
     if (scope.framework) framework = JSON.parse(scope.framework);
@@ -130,17 +130,24 @@ export function reviewedRevisitScope(scope: RevisitScope, modality: Target['moda
     return;
   }
   if (modality === 'write') {
-    if (scope.learning_purpose === 'language' && ['de', 'de-DE'].includes(scope.target_language ?? '') &&
+    if (scope.level.trim() === families.write.level && scope.learning_purpose === 'language' &&
+        ['de', 'de-DE'].includes(scope.target_language ?? '') &&
         (!framework || framework.key === 'de-cefr' || framework.key === 'milestones') &&
         ['', 'CEFR'].includes(scope.curriculum.trim())) return modality;
+    return;
   }
-  if (modality === 'domain' && scope.learning_purpose === 'knowledge' && scope.target_language === null &&
-      framework?.key === 'custom' && framework.custom === 'MTB QC' &&
+  if (scope.learning_purpose !== 'knowledge' || scope.target_language !== null || framework?.key !== 'custom') return;
+  if (scope.level.trim() === families.domain.level && framework.custom === 'MTB QC' &&
       ['', 'MTB QC'].includes(scope.curriculum.trim())) return modality;
+  if (scope.sensitivity === 'normal') return transferPilotIds.find(id => {
+    const family = families[id];
+    return framework.custom === family.framework && scope.level.trim() === family.level &&
+      ['', family.framework].includes(scope.curriculum.trim());
+  });
 }
 
 export function reviewedRevisitCase(target: Target, caseId: CaseId | undefined = target.reviewedCase) {
-  if (!caseId || caseId !== target.modality) return;
+  if (!caseId || (isTransferPilot(caseId) ? target.modality !== 'domain' : caseId !== target.modality)) return;
   const family = families[caseId];
   if (target.category === family.category && normalizeErrorLabel(target.label) === normalizeErrorLabel(family.label))
     return family;
@@ -163,7 +170,8 @@ export function compatibleRevisitCase(target: Target, lesson: LessonPackageV3, i
   if (!baseline || !changed) return;
   return rubric.map(row => {
     const index = family.criteria.findIndex(rule => rule.criterion === row.criterion);
-    return {...row, description:changed.grading?.[index] ?? family.criteria[index].description};
+    return {...row, ...('framework' in family ? {points:1} : {}),
+      description:changed.grading?.[index] ?? family.criteria[index].description};
   });
 }
 
@@ -178,8 +186,9 @@ export function revisitPracticeOptions(family: NonNullable<ReturnType<typeof rev
   ];
   return {
     standard: fit(practice),
-    transfer: transfer.length ? fit(transfer) : undefined,
-    reserve: transfer.length ? [...practice,...transfer,...Array.from({length:count+25}, (_, index)=>ordinaryPractice(index))] : [],
+    transfer: transfer.length ? fit(transfer) : 'framework' in family && extras ? fit(extras) : undefined,
+    reserve: transfer.length ? [...practice,...transfer,...Array.from({length:count+25}, (_, index)=>ordinaryPractice(index))]
+      : 'framework' in family && extras ? [...practice,...extras] : [],
   };
 }
 
@@ -195,7 +204,7 @@ export function canonicalRevisitLesson(family: NonNullable<ReturnType<typeof rev
   return {
     contract:'lesson-package/3', kind:lesson.kind, template:'skill', gradingMode:lesson.gradingMode,
     title:family.title, objective:family.objective,
-    why:revisit ? 'Có một câu tự làm để thử lại kỹ năng từng gặp khó.' : 'Luyện kỹ năng qua các tình huống ngắn.',
+    why:('framework' in family ? 'Ví dụ tự soạn. ' : '') + (revisit ? 'Có một câu tự làm để thử lại kỹ năng từng gặp khó.' : 'Luyện kỹ năng qua các tình huống ngắn.'),
     estMinutes:lesson.estMinutes, level:family.level, reasonRefs:[], targetSkills:lesson.targetSkills,
     sheet:family.sheet, sections:[], diagram:null, knowledge:[], output:null, sources:[],
     nextTopic:family.objective,
