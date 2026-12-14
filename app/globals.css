@@ -898,8 +898,16 @@ html[data-vt="turn"] .lesson-spread { view-transition-name: lesson-page; }
 /* Page edges turn the page. At rest the bottom and top corners curl up a little; hover,
    focus or a swipe lifts them further, and a turn starts from that curl (U6). The bottom
    edge is the button; the top corner is an extra pointer target for the same turn. */
-.lesson-flow-page { padding-right: 2.75rem; }
-@media (min-width: 40rem) { .lesson-flow-page { padding-right: 3.25rem; } }
+.lesson-flow-page {
+  --margin-x: min(2.25rem, 36px);
+  padding-inline: calc(var(--margin-x) + 8px) 44px;
+}
+@media (min-width: 40rem) {
+  .lesson-flow-page {
+    --margin-x: min(3.25rem, 52px);
+    padding-inline: calc(var(--margin-x) + 12px) 52px;
+  }
+}
 .lesson-flow-next {
   display: block;
   min-height: 44px;
@@ -915,7 +923,7 @@ html[data-vt="turn"] .lesson-spread { view-transition-name: lesson-page; }
 .lesson-flow-edge {
   --pull: 0;
   position: absolute;
-  width: 2.75rem;
+  width: 44px;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }

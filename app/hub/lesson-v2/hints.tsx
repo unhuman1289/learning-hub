@@ -66,7 +66,7 @@ export function HintNote({ item, disabled, onReveal, active = true, formatText =
       className={`question-hint grid size-11 place-items-center font-hand text-lg text-postit-ink ${item.revealed.solutionSeen ? "bg-ok-soft" : shown ? "bg-stone" : "bg-postit-yellow"}`}
       onClick={() => setOpen(!open)}>?</button>
     {open && <div ref={overlay} id={panel} role="region" aria-label="Gợi ý cho câu này"
-      className="fixed z-20 max-h-[55dvh] w-[min(20rem,calc(100vw-5rem))] overflow-auto bg-postit-yellow p-3 text-base text-postit-ink shadow-page">
+      className="fixed z-20 max-h-[55dvh] w-[min(20rem,calc(100vw-16px))] overflow-auto bg-postit-yellow p-3 text-base text-postit-ink shadow-page">
       <div aria-live="polite">
         {item.revealed.hints.map((hint, i) => <p key={i}>Gợi ý {i + 1} · {formatText(hint)}</p>)}
       </div>

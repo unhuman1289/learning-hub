@@ -75,9 +75,9 @@ export function LessonItem({
   const locked = readOnly || disabled || uploading;
   return (
     <article className="lesson-item grid gap-3">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
         <h2 data-question-number={number} id={"question-" + item.id} tabIndex={-1}
-          className="min-w-0 scroll-mt-24 whitespace-pre-wrap break-words font-print text-[1.65rem] leading-tight">
+          className="min-w-0 flex-[1_1_7em] scroll-mt-24 whitespace-pre-wrap break-words font-print text-[1.65rem] leading-tight">
           <span className="font-hand text-xl text-accent-paper">{number}.</span> {formatText(item.prompt)}
         </h2>
         <HintNote item={item} disabled={locked} onReveal={onReveal} active={active} formatText={formatText} />
@@ -86,7 +86,7 @@ export function LessonItem({
       {item.audio && (listening ? <LessonAudio audio={item.audio} {...listening} active={active} /> :
         <p role="status" className="text-sm text-muted-paper">Đang mở phần nghe…</p>)}
       {item.input === "choice" ? (
-        <fieldset aria-labelledby={"question-" + item.id}>
+        <fieldset aria-labelledby={"question-" + item.id} className="min-w-0">
           <legend className="sr-only">Chọn đáp án</legend>
           {item.choices?.map((choice) => (
             // Marked the way one does in a notebook: a pen tick in a circle, the chosen line underlined.
@@ -103,7 +103,7 @@ export function LessonItem({
                   })
                 }
               />
-              <span aria-hidden="true" className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full border-2 border-muted/50 font-hand text-lg leading-none text-transparent peer-checked:border-brick peer-checked:text-brick peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent">✓</span>
+              <span aria-hidden="true" className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full border-2 border-muted-paper font-hand text-lg leading-none text-transparent peer-checked:border-brick peer-checked:text-brick peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent-paper">✓</span>
               <span className="decoration-brick decoration-2 underline-offset-4 peer-checked:underline">{formatText(choice.text)}</span>
             </label>
           ))}

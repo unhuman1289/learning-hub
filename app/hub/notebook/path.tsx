@@ -49,7 +49,7 @@ function RoadmapProgressView({ progress, subjectId, learner, canEdit, onChange, 
   }
 
   return <section aria-labelledby="roadmap-heading">
-    <h2 id="roadmap-heading" className="mb-3 font-print text-2xl">Đường học</h2>
+    <h3 id="roadmap-heading" className="mb-3 font-print text-2xl">Các bước học</h3>
     <ol className="ml-1.5 border-l border-rule">
       {progress.done.slice().reverse().map(step => <li key={step.stepId} className="notebook-step text-ok">
         <p className="font-medium text-ink-paper">{step.title}</p>
@@ -96,7 +96,7 @@ export function NotebookPath({ data, roadmap, showProgress, ...actions }: Props)
   ] as const;
   return <div className="grid gap-4">
     {roadmap ? <RoadmapProgressView key={actions.subjectId} progress={roadmap} {...actions} />
-      : <section><h2 className="font-print text-2xl">Đường học</h2>
+      : <section><h3 className="font-print text-2xl">Các bước học</h3>
         {data.report.next.length ? <ol className="mt-3 ml-1.5 border-l border-rule">{data.report.next.map((title, index) =>
           <li key={index} className="notebook-step text-muted-paper"><p className="text-ink-paper">{title}</p><p className="font-hand text-lg">Sắp tới</p></li>)}</ol>
           : <p className={pencil}>Sổ chưa có các bước học.</p>}
@@ -110,11 +110,11 @@ export function NotebookPath({ data, roadmap, showProgress, ...actions }: Props)
       <div className="grid gap-4">
         <section aria-label={words.place.days}>
           <h2 className="font-hand text-2xl">{words.place.days}</h2>
-          <ul className="grid grid-cols-7 gap-1 2xl:grid-cols-14">
+          <ul className="lh-folio-path-days">
             {data.days.map(day => <li key={day.day} aria-label={`${shortDay(day.day)}, ${Math.floor(day.seconds / 60)} phút`}
               title={`${shortDay(day.day)} · ${Math.floor(day.seconds / 60)} phút`}
-              className={`grid min-h-11 min-w-0 place-items-center text-center font-hand text-sm ${day.seconds > 0 ? "border border-transparent bg-ok-soft" : "border border-dashed border-rule"}`}>
-              {shortDay(day.day)}
+              className={`grid min-h-11 min-w-0 place-items-center text-center font-hand text-sm leading-tight ${day.seconds > 0 ? "border border-transparent bg-ok-soft text-ok" : "border border-dashed border-rule"}`}>
+              <time dateTime={day.day}>{shortDay(day.day)}</time>
             </li>)}
           </ul>
         </section>

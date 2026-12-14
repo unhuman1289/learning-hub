@@ -82,10 +82,10 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, 
             const mark = attempt?.result === "correct" ? "ĐÚNG" : attempt?.result === "incorrect" || attempt?.result === "partial" ? "SỬA LẠI" : attempt ? "· · ·" : answered ? "✓" : "–";
             const comment = attempt?.feedback || (attempt ? (attempt.result ? "Đã chấm" :
               assessmentMessage(attempt.assessment_state) ?? "Chờ lời phê") : answered ? "Đã làm" : "Chưa làm");
-            return <li key={item.id}><button type="button" onClick={() => onQuestion?.(item.id)} className="flex min-h-11 w-full items-baseline gap-3 py-1 text-left focus-visible:outline-2 focus-visible:outline-accent-paper">
+            return <li key={item.id}><button type="button" onClick={() => onQuestion?.(item.id)} className="flex min-h-11 w-full flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-left focus-visible:outline-2 focus-visible:outline-accent-paper">
               <span className="shrink-0 font-hand text-xl">Câu {index + 1}</span>
-              <span className={"shrink-0 rounded border px-2 font-hand text-lg " + (mark === "ĐÚNG" ? "border-[#6d8a62] text-[#4f6b45]" : mark === "SỬA LẠI" ? "border-brick text-brick" : "border-rule text-muted-paper")}>{mark}</span>
-              <span className="min-w-0 truncate text-sm">{renderEmphasis(comment)}</span>
+              <span className={"rounded border px-2 font-hand text-lg leading-tight " + (mark === "ĐÚNG" ? "border-[#6d8a62] text-[#4f6b45]" : mark === "SỬA LẠI" ? "border-brick text-brick" : "border-rule text-muted-paper")}>{mark}</span>
+              <span className="basis-full text-sm leading-normal">{renderEmphasis(comment)}</span>
             </button></li>;
           })}
         </ul>
