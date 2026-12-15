@@ -1,4 +1,4 @@
-import { escapeHtml, sendAuthEmail, type ResendBindings } from '../auth/email.ts';
+import { newEmailCode as newOwnerCode, escapeHtml, sendAuthEmail, type ResendBindings } from '../auth/email.ts';
 import { sha256Hex } from '../hash.ts';
 import { householdSessionKey, readCookie, type HouseholdBindings } from '../household.ts';
 import type { OwnerBindings, OwnerPilot } from './owner.ts';
@@ -31,14 +31,7 @@ export type VerifyOutcome = 'verified' | 'rejected';
 
 const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 
-/** Six uniformly random digits from the platform CSPRNG. */
-export function newOwnerCode(random: (values: Uint32Array) => Uint32Array = values => crypto.getRandomValues(values)) {
-  const limit = 4_294_000_000; // largest multiple of 10^6 below 2^32, so every code is equally likely
-  for (;;) {
-    const [value] = random(new Uint32Array(1));
-    if (value < limit) return String(value % 1_000_000).padStart(6, '0');
-  }
-}
+export { newOwnerCode };
 
 async function codeDigest(secret: string, pilot: OwnerPilot, binding: string, code: string, profile=false) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);

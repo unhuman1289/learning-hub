@@ -12,7 +12,7 @@ import { itemPolicy, type ItemKind } from "../../../lib/subjects/item-kinds";
 import { frameworks } from "../../../lib/roadmap/frameworks";
 import { PaperConfirm } from "../paper-confirm";
 
-import { LearnProfile } from "./learn-profile";
+import { LearnProfile, VerifyLearnProfile } from "./learn-profile";
 
 export function NotebookSettings({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -207,9 +207,8 @@ export function SubjectForm({ subject, shelf, viewer, canManage = false, onSaved
         <h3 className="font-semibold">Hồ sơ học</h3>
         {goal}
         {fields}
-        {subject.learnProfile === "verify" ? <p className="text-sm leading-6">
-          Để chọn sổ, hãy đăng nhập bằng mã email trong Cài đặt Bài Nói rồi mở lại sổ. Bạn không cần bật Bài Nói.
-        </p> : <LearnProfile key={subject.id + ":" + viewer} id={subject.id} revision={subject.revision} viewer={viewer}
+        {subject.learnProfile === "verify" ? <VerifyLearnProfile key={subject.id + ":" + viewer}
+          id={subject.id} viewer={viewer} dirty={changed || state === "saving" || reviewRevision !== null} onRefresh={onRefresh} /> : <LearnProfile key={subject.id + ":" + viewer} id={subject.id} revision={subject.revision} viewer={viewer}
           dirty={changed || state === "saving" || reviewRevision !== null} onRefresh={onRefresh} />}
       </section> : <>{goal}{fields}</>}
     </form>
