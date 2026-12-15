@@ -36,7 +36,7 @@ const eligible = `
     AND s.status='active' AND s.legacy_track IS NULL AND s.system_kind IS NULL
     AND s.template='skill' AND s.sensitivity='normal' AND coalesce(s.source_scope,'supplemental')='supplemental'
     AND coalesce(s.source_scope_review_pending,0)=0
-    AND u.status='active' AND u.role='learner' AND cfg.role='adult'`;
+    AND u.status='active' AND u.role IN ('admin','learner') AND cfg.role='adult'`;
 
 async function consentRow(db: Db, pin: Pin) {
   const row = await db.prepare(`SELECT s.learning_purpose,s.target_language,s.framework,s.instructions,s.level,s.curriculum,

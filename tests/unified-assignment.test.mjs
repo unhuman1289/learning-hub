@@ -909,7 +909,7 @@ test('standalone exploration stays extra-only and uses the same scoped receipt',
 });
 
 for (const [familyId,family] of Object.entries(transferPilotCases)) {
-  for (const mode of ['spaced','confirmed','verified unconfirmed','uncertain unconfirmed','disabled at lease','other notebook','wrong owner','no consent','wrong reason',
+  for (const mode of ['spaced','confirmed','verified unconfirmed','uncertain unconfirmed','disabled at lease','other notebook','wrong owner','no consent','admin owner','wrong reason',
     'free form','partial then correct','wrong malformed wrong','ordinary fallback','stale before save','revoked before save','revoked in batch','paused before save','no suitable lesson']) {
     test(`independent transfer for ${familyId} keeps evidence scoped (${mode})`,async t=>{
       const db=memoryDb({through:'0070'}); t.after(()=>db.sqlite.close()); seedHistorical(db);
@@ -944,6 +944,15 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
       assert.deepEqual(transferPilotPin({...env,ENVIRONMENT:'production'},learner,target),pin);
       assert.equal(transferPilotPin({...env,INDEPENDENT_TRANSFER_PILOT:undefined},learner,target),undefined);
       db.sqlite.prepare("INSERT OR IGNORE INTO learner_settings(user_id,daily_target_minutes,updated) VALUES(?,120,'t')").run(learner);
+      if (mode==='admin owner') {
+        // A household adult whose account row carries admin rights still opts in only as the signed-in owner.
+        db.sqlite.prepare("UPDATE user SET role='admin' WHERE id=?").run(learner);
+        const adult=db.sqlite.prepare('SELECT role FROM learner_settings WHERE user_id=?').get(learner).role;
+        db.sqlite.prepare("UPDATE learner_settings SET role='child' WHERE user_id=?").run(learner);
+        assert.equal(await readTransferPilotStatus(db,pin),undefined);
+        db.sqlite.prepare('UPDATE learner_settings SET role=? WHERE user_id=?').run(adult,learner);
+        assert.equal(transferPilotPin(env,otherLearner,target),undefined);
+      }
       assert.equal((await readTransferPilotStatus(db,pin)).enabled,false);
       assert.equal(await readTransferConsent(db,pin),undefined);
       const signedIn = {sql:'1',params:[]};
@@ -1228,7 +1237,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         }
       }
       const receipts=db.sqlite.prepare('SELECT skill_id,prompt_hash FROM lesson_error_revisits WHERE subject_id=?').all(target);
-      assert.equal(new Set(receipts.map(row=>row.prompt_hash)).size,(['spaced','confirmed','verified unconfirmed','uncertain unconfirmed','partial then correct'].includes(mode)?2
+      assert.equal(new Set(receipts.map(row=>row.prompt_hash)).size,(['spaced','admin owner','confirmed','verified unconfirmed','uncertain unconfirmed','partial then correct'].includes(mode)?2
         :['no suitable lesson','disabled at lease','other notebook','wrong owner','no consent'].includes(mode)?0:1));
       assert.ok(receipts.every(row=>row.skill_id===skill));
     });
