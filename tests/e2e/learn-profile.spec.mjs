@@ -7,11 +7,13 @@ const subject = '/api/subjects/' + id;
 const profile = subject + '/learn-profile';
 const manualOnly = process.env.E2E_MANUAL_PROFILE === '1';
 const owner = 'demo-adult';
+const firstStep = process.env.E2E_PROFILE_FIRST_STEP === '1';
 
 test.use({ serviceWorkers: 'block' });
 
 for (const width of [390, 1280]) {
   test(`Hồ sơ học edits, reloads and respects scope at ${width}px`, async ({ page, baseURL }, info) => {
+    test.skip(firstStep, 'The first-step fixture requires email verification.');
     // Desktop coverage uses Chromium; the existing phone projects run both engines.
     test.skip(width > 390 && info.project.name === 'iphone-13', 'Desktop viewport uses Chromium.');
     await page.setViewportSize({ width, height: width > 390 ? 960 : 844 });
@@ -64,7 +66,7 @@ for (const width of [390, 1280]) {
     expect(await (await get()).json()).toEqual(before);
 
     const dialog = page.getByRole('dialog', { name: 'Cài đặt sổ' });
-    const settings = page.getByRole('link', { name: 'Cài đặt sổ', exact: true });
+    const settings = page.getByRole('link', { name: 'Sửa mục tiêu trong Cài đặt sổ', exact: true });
     const enterSettings = async title => {
       await openBook(page, title);
       const tabs = page.getByRole('navigation', { name: 'Trang trong sổ' });
@@ -178,3 +180,27 @@ for (const width of [390, 1280]) {
     expect((await page.request.get(profile, { headers: { ...headers, 'X-LH-Profile': 'demo-ech' } })).status()).toBe(404);
   });
 }
+
+test('Hồ sơ học offers standalone email verification before showing review', async ({page, baseURL}) => {
+  test.skip(!firstStep, 'Requires the standalone Profile verification fixture.');
+  const origin = new URL(baseURL).origin;
+  await page.context().route('**/*', route =>
+    new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  await page.goto('/');
+  await page.getByRole('button', {name:'Người học thử'}).click();
+  await deskReady(page);
+  await openBook(page,'Đọc về hệ thống');
+  await page.getByRole('navigation',{name:'Trang trong sổ'}).getByRole('link',{name:'Đường học'}).click();
+  await page.getByRole('link',{name:'Sửa mục tiêu trong Cài đặt sổ',exact:true}).click();
+  const card = page.getByRole('region',{name:'Hồ sơ học'});
+  const verification = card.getByRole('group',{name:'Xác minh riêng cho Hồ sơ học'});
+  await expect(verification).toBeVisible();
+  await expect(card.getByRole('checkbox',{name:'Cho phép rà soát cách luyện'})).toHaveCount(0);
+  const send = verification.getByRole('button',{name:'Gửi mã xác minh'});
+  await expect(send).toBeDisabled();
+  await verification.getByRole('checkbox',{name:/Tôi muốn nhận mã Hồ sơ học/}).check();
+  await expect(send).toBeEnabled();
+  await verification.getByRole('button',{name:'Tôi đã có mã'}).click();
+  await expect(verification.getByRole('textbox',{name:'Mã xác minh 6 chữ số'})).toBeVisible();
+  expect((await page.request.get(profile,{headers:{'X-LH-Profile':owner}})).status()).toBe(404);
+});

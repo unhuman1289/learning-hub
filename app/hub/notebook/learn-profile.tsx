@@ -155,11 +155,11 @@ export function VerifyLearnProfile({ id, viewer, dirty, onRefresh }: {
 
   return <fieldset className="grid min-w-0 gap-3 text-sm leading-6" disabled={dirty || pending}>
     <legend className="font-semibold">Xác minh riêng cho Hồ sơ học</legend>
-    <p>Chỉ tiếp tục trên thiết bị riêng. Dịch vụ Resend sẽ gửi mã đến email đã liên kết. Thư không chứa tên sổ hay bài làm.
+    <p>Chỉ tiếp tục trên thiết bị riêng. Mã sẽ được gửi đến email đã xác minh của tài khoản này. Thư không chứa tên sổ hay bài làm.
       Xác minh có hiệu lực 15 phút trên trình duyệt này. Bạn sẽ chọn sổ và cho phép rà soát ở bước sau.</p>
     <label className="flex items-start gap-2">
       <input type="checkbox" className="mt-1" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
-      Tôi muốn dùng email đã liên kết để nhận một mã cho Hồ sơ học.
+      Tôi muốn nhận mã Hồ sơ học qua email của tài khoản này.
     </label>
     <button type="button" className={pencilLink + " min-h-11 justify-self-start disabled:opacity-50"}
       disabled={!confirmed} onClick={() => void submit(true)}>{entry ? "Gửi mã mới" : "Gửi mã xác minh"}</button>

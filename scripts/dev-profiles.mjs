@@ -255,7 +255,13 @@ if (process.env.E2E_AI_CONTROLS === '1' && !testAssessment) args.push('--var', '
 if (testLearnProfile) {
   if (!state.startsWith('.wrangler/e2e-') || testAssessment || testSpeaking || testGoal)
     throw new Error('Learn profile fixtures require isolated local state.');
-  if (process.env.E2E_MANUAL_PROFILE === '1') {
+  if (process.env.E2E_PROFILE_FIRST_STEP === '1') {
+    const sha = process.env.E2E_PROFILE_SHA;
+    if (!/^[0-9a-f]{40}$/.test(sha ?? '')) throw new Error('Missing local Profile fixture SHA.');
+    args.push('--var', 'APP_COMMIT:' + sha, '--var', 'OPENAI_ENABLED:false',
+      '--var', 'NOTEBOOK_LEARN_PROFILE_ACTIVATION:' + 'b'.repeat(32),
+      '--var', 'NOTEBOOK_LEARN_PROFILE_CHOICE:learning-hub-local:' + sha + ':demo-adult:demo-adult:self-v1:' + 'd'.repeat(32) + ':' + 'e'.repeat(32));
+  } else if (process.env.E2E_MANUAL_PROFILE === '1') {
     const sha = process.env.E2E_PROFILE_SHA;
     if (!/^[0-9a-f]{40}$/.test(sha ?? '')) throw new Error('Missing local Profile fixture SHA.');
     args.push('--var', 'APP_COMMIT:' + sha, '--var', 'OPENAI_ENABLED:false',
