@@ -180,7 +180,7 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   await expect(article.locator('p[lang="de-DE"]').filter({ hasText: TRANSCRIPT })).toBeVisible();
   await article.getByRole('textbox', { name: 'Bài làm của bạn' }).fill(TRANSCRIPT);
   const second = page.waitForResponse(response => response.url().endsWith(lessonUrl + '/submissions') && response.request().method() === 'POST' && response.ok());
-  await (await openLessonSummary(page)).getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+  await (await openLessonSummary(page)).getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   expect((await (await second).json()).submission.attempts).toEqual([
     expect.objectContaining({ item_id: 'i1', support: 'hint2' }),
     expect.objectContaining({ item_id: 'i2', support: 'hint2' }),
@@ -278,7 +278,7 @@ test('dictation gives a hint in the summary and shows the fix only after a retry
     const summary = await openLessonSummary(page);
     const saved = page.waitForResponse(response => response.url().endsWith(DICTATION_RETRY_LESSON + '/submissions') &&
       response.request().method() === 'POST' && response.ok());
-    await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+    await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
     return { summary, attempt: (await (await saved).json()).submission.attempts[0] };
   };
   const first = await submit('Guten Abend.');
@@ -362,7 +362,7 @@ for (const { id, mode, level } of ASSISTED_LESSONS) {
 
     const summary = await openLessonSummary(page);
     const saved = page.waitForResponse(response => response.url().endsWith(url + '/submissions') && response.request().method() === 'POST');
-    await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+    await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
     const response = await saved;
     const result = await response.json();
     expect(response.status(), result.error).toBe(200);

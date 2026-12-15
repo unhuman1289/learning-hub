@@ -236,7 +236,7 @@ for (const code of ['revision_conflict', 'submission_conflict', 'lesson_complete
       server.onPost = null;
       page.once('dialog', dialog => dialog.accept());
       await page.getByRole('button', { name: 'Dùng bản trên máy này' }).tap();
-      await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+      await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
       await expect.poll(() => server.history.length).toBe(1);
       const writes = server.requests.filter(r => r.method !== 'GET');
       expect(writes[1].data.revision ?? writes[1].data.draftRevision).toBe(8);
@@ -292,7 +292,7 @@ for (const status of [400, 413, 422]) {
     await expect(field(page)).toBeEditable();
     await expect(field(page)).toHaveValue('1.000');
     await field(page).fill('1000');
-    await (await openLessonSummary(page)).getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+    await (await openLessonSummary(page)).getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
     await expect.poll(() => server.history.length).toBe(1);
     const posts = server.requests.filter(r => r.method === 'POST' && r.endpoint === '/submissions');
     expect(posts[1].data.clientSubmissionId).not.toBe(posts[0].data.clientSubmissionId);
@@ -443,19 +443,23 @@ test('A1 an in-flight reply stays scoped to the original learner', async ({ page
   await expect.poll(() => server.requests.filter(r => r.method === 'POST').length).toBe(1);
 
   const switcher = await context.newPage();
+  const selectProfile = async (label, profile) => {
+    await switcher.getByRole('button', { name: 'Đổi người' }).tap();
+    await Promise.all([
+      switcher.waitForEvent('framenavigated', frame => frame === switcher.mainFrame()),
+      switcher.getByRole('button', { name: label }).tap(),
+    ]);
+    await expect.poll(() => switcher.evaluate(() => localStorage.getItem('lh-offline-profile'))).toBe(profile);
+  };
   await switcher.goto('/');
-  await switcher.getByRole('button', { name: 'Đổi người' }).tap();
-  await switcher.getByRole('button', { name: /Người học thử/ }).tap();
-  await expect.poll(() => switcher.evaluate(() => localStorage.getItem('lh-offline-profile'))).toBe('demo-adult');
+  await selectProfile(/Người học thử/, 'demo-adult');
   await switcher.goto(path);
   await expect(switcher.getByRole('button', { name: 'Bắt đầu bài' })).toBeVisible();
   await expect(switcher.getByText(saved.answers.i1.answer, { exact: true })).toHaveCount(0);
   await expect(switcher.getByRole('button', { name: 'Thử nộp lại' })).toHaveCount(0);
   release();
 
-  await switcher.getByRole('button', { name: 'Đổi người' }).tap();
-  await switcher.getByRole('button', { name: /Ếch thử/ }).tap();
-  await expect.poll(() => switcher.evaluate(() => localStorage.getItem('lh-offline-profile'))).toBe('demo-ech');
+  await selectProfile(/Ếch thử/, 'demo-ech');
   await switcher.goto(path);
   await expect(switcher.getByRole('button', { name: 'Thử nộp lại' })).toBeVisible();
   expect(server.requests.filter(r => r.method === 'POST')).toHaveLength(1);
@@ -557,7 +561,7 @@ test('A1 a confirmed correction survives reload when rejected-envelope writes fa
   expect(rejection.request().postDataJSON()).toEqual(rejected);
   expect(await rejection.json()).toEqual({ error: 'Hãy sửa bài làm.' });
   await expect(summary.getByRole('alert').filter({ hasText: 'Hãy sửa bài làm.' })).toBeVisible();
-  await expect(summary.getByRole('button', { name: 'Nộp bài', exact: true })).toBeEnabled();
+  await expect(summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ })).toBeEnabled();
   expect(server.history).toEqual([]);
   expect(server.state.draftRevision).toBe(7);
   await summary.getByRole('button', { name: /^Câu 1/ }).tap();

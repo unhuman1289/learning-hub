@@ -121,5 +121,78 @@ test('cảnh báo khi cả nháp trên máy và autosave đều thất bại', a
   await expect(field).toHaveValue('Nháp kiểm thử');
   const summary = await openLessonSummary(page);
   await expect(summary.locator('.notebook-primary')).toHaveCount(1);
-  await expect(summary.getByRole('button', { name: 'Nộp bài', exact: true })).toBeEnabled();
+  await expect(summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ })).toBeEnabled();
+});
+
+test('rà bài trống, giữ nháp và sửa sau khi nộp thiếu bằng đúng mã', async ({ page }) => {
+  await page.context().route('**/*', route => {
+    const url = new URL(route.request().url());
+    return url.hostname === '127.0.0.1' ? route.continue() : route.abort();
+  });
+  await openDemoDesk(page);
+  const id = 'les_00000000000000000004';
+  const api = '/api/lessons/' + id;
+  const { lesson } = await (await page.request.get(api)).json();
+  const total = lesson.items.length;
+  const requests = [];
+  await page.route('**' + api + '/submissions', async route => {
+    if (route.request().method() === 'POST') {
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 1) return route.abort();
+    }
+    await route.continue();
+  });
+
+  await page.goto('/?bai2=' + id);
+  await page.getByRole('button', { name: 'Bắt đầu bài', exact: true }).press('Enter');
+  const review = page.getByRole('region', { name: 'Tổng kết bài' });
+  await activePage(page).getByRole('button', { name: 'Xem tổng kết', exact: true }).press('Enter');
+  await expect(review.getByText('Đã làm 0/' + total + ' câu.')).toBeVisible();
+  await expect(review.getByRole('button', { name: /^Nộp bài/ })).toHaveCount(0);
+  await review.getByRole('button', { name: 'Làm câu 1' }).press('Enter');
+  await expect(activePage(page).locator('[data-question-number="1"]')).toBeFocused();
+  expect(requests).toEqual([]);
+
+  await activePage(page).getByRole('button', { name: 'Trang sau: Câu 2', exact: true }).press('Enter');
+  await expect(activePage(page).locator('[data-question-number="2"]')).toBeFocused();
+  await expect(activePage(page).locator('[data-question-number]')).toHaveCount(1);
+  const field = activePage(page).locator('#answer-i2');
+  await field.fill('Lena kochen.');
+  await field.press('End');
+  await field.press('ArrowLeft');
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('Lena kochen.');
+  await page.setViewportSize({ width: 320, height: 440 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await expect.poll(async () => (await (await page.request.get(api)).json()).lesson.draft.i2?.answer).toBe('Lena kochen.');
+
+  await page.reload();
+  await expect(field).toHaveValue('Lena kochen.');
+  await activePage(page).getByRole('button', { name: 'Xem tổng kết', exact: true }).tap();
+  expect(requests).toEqual([]);
+  const partial = review.getByRole('button', { name: 'Nộp bài · còn ' + (total - 1) + ' câu trống', exact: true });
+  await expect(review.getByText('Đã làm 1/' + total + ' câu.')).toBeVisible();
+  await partial.tap();
+  await review.getByRole('button', { name: 'Thử nộp lại', exact: true }).tap();
+  await expect(review.getByText('Đã có kết quả bài làm.')).toBeVisible();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toEqual(requests[0]);
+  const first = (await (await page.request.get(api + '/feedback')).json()).submissions;
+  expect(first).toHaveLength(1);
+  expect(first[0].attempts).toEqual([expect.objectContaining({ item_id: 'i2', answer: 'Lena kochen.', result: 'incorrect' })]);
+
+  await review.getByRole('button', { name: /^Sửa bài/ }).tap();
+  await expect(field).toHaveValue('Lena kochen.');
+  await field.fill('Lena kann heute Suppe kochen.');
+  await expect(activePage(page).getByText('Lời phê lần nộp trước')).toBeVisible();
+  await activePage(page).getByRole('button', { name: 'Xem tổng kết', exact: true }).tap();
+  await expect(review.getByText('Có bản sửa chưa nộp', { exact: true })).toBeVisible();
+  await partial.tap();
+  await expect(review.getByText('ĐÚNG', { exact: true })).toBeVisible();
+  expect(requests).toHaveLength(3);
+  expect(requests[2].clientSubmissionId).not.toBe(requests[0].clientSubmissionId);
+  const final = (await (await page.request.get(api + '/feedback')).json()).submissions;
+  expect(final[0].attempts).toEqual([expect.objectContaining({ item_id: 'i2', answer: 'Lena kann heute Suppe kochen.', result: 'correct' })]);
+  expect(final[1].id).toBe(first[0].id);
+  expect(final[1].attempts[0]).toMatchObject({ result: 'incorrect' });
 });

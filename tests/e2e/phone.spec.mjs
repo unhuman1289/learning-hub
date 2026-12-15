@@ -213,7 +213,7 @@ test('PHONE-CHECK', async ({ browser, browserName, baseURL }, info) => {
       await expect(visiblePage(page).getByRole('button', { name: /^Kiểm tra/ })).toHaveCount(0);
       const summary = page.getByRole('region', { name: 'Tổng kết bài' });
       await turnUntil(page, summary);
-      const elapsed = await timeFromTap(summary.getByRole('button', { name: 'Nộp bài', exact: true }),
+      const elapsed = await timeFromTap(summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }),
         summary.getByText('Đã có kết quả bài làm.', { exact: true }));
       const times = measurements[5] = [elapsed];
       return { times };
@@ -241,7 +241,7 @@ test('PHONE-CHECK', async ({ browser, browserName, baseURL }, info) => {
       try {
         await field.fill('Test offline');
         await turnUntil(page, summary);
-        await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+        await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
         await expect(summary.getByText(/Mất mạng nên chưa xác nhận được lượt nộp/)).toBeVisible();
         if (dir) await page.screenshot({ path: join(dir, '06-offline.png') });
       } finally {

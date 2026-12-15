@@ -12,12 +12,14 @@ test('câu có đáp án và câu mở được chấm trong cùng lượt nộp
   await page.goto('/?bai2=les_00000000000000000004');
   await page.getByRole('button', { name: 'Bắt đầu bài', exact: true }).tap();
   const active = page.locator('.lesson-flow-window-page[data-active]');
+  await page.getByRole('button', { name: 'Trang sau: Câu 2', exact: true }).tap();
   await active.locator('#answer-i2').fill('Lena kann heute Suppe kochen.');
+  await page.getByRole('button', { name: 'Trang sau: Câu 3', exact: true }).tap();
   await active.locator('#answer-i3').fill('Paul möchte einen Kuchen kaufen.');
 
   const summary = await openLessonSummary(page);
   const submitted = page.waitForResponse(r => r.url().endsWith('/submissions') && r.request().method() === 'POST');
-  await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+  await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   const response = await submitted;
   expect(response.ok()).toBe(true);
   const { submission, assessmentState, aiPending } = await response.json();
@@ -132,7 +134,7 @@ test('mất phản hồi sau khi lưu: đọc lại trước khi thử, không t
   });
   await page.goto('/?bai2=' + id);
   await expect(page.locator(`[data-question-number="${lesson.items.findIndex(i => i.id === item.id) + 1}"]:visible`)).toBeVisible();
-  await (await openLessonSummary(page)).getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+  await (await openLessonSummary(page)).getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   await expect.poll(() => posts).toBe(1);
   await expect(page.getByText(/kiểm tra lại khi có mạng/)).toBeVisible();
   await context.setOffline(true);
@@ -165,7 +167,7 @@ test('mất mạng trước POST: tự gửi một lần khi có mạng', async 
   await expect(question).toBeVisible();
   const summary = await openLessonSummary(page);
   await context.setOffline(true);
-  await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+  await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   await expect(summary.getByText(/Mất mạng nên chưa xác nhận được lượt nộp/)).toBeVisible();
   expect(posts).toHaveLength(0);
   await context.setOffline(false);
@@ -192,7 +194,7 @@ test('nháp đổi trên máy khác: giữ bài và không ghi đè khi nối m�
   await context.setOffline(true);
   await question.getByRole('textbox', { name: 'Bài làm của bạn' }).fill('Bài trên máy này');
   const summary = await openLessonSummary(page);
-  await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+  await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   await expect(summary.getByText(/Mất mạng nên chưa xác nhận được lượt nộp/)).toBeVisible();
   const other = await page.request.put(api + '/draft', { headers: { origin: new URL(page.url()).origin }, data: { revision, answers: { [item.id]: { answer: 'Bản từ máy khác' } } } });
   expect(other.ok()).toBeTruthy();
@@ -228,7 +230,7 @@ test('bài đã nhận, nháp đổi sau đó: không khôi phục lượt đã 
   await expect(question).toBeVisible();
   await question.getByRole('textbox',{name:'Bài làm của bạn'}).fill('Câu trên máy này');
   const summary = await openLessonSummary(page);
-  await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+  await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   await expect.poll(()=>savedRevision).toBeTruthy();
   const other=await page.request.put(api+'/draft',{headers:{origin:new URL(page.url()).origin},data:{revision:savedRevision,answers:{[item.id]:{answer:'Bản đến sau'}}}});
   expect(other.ok()).toBeTruthy();
@@ -260,7 +262,7 @@ test('Tổng kết giữ mốc nộp đầu và góp ý khi nộp sửa lại', 
   const saved = reflection.getByRole('button', {name:'Đã lưu',exact:true});
   async function submit() {
     const response = page.waitForResponse(r => r.url().endsWith(api + '/submissions') && r.request().method() === 'POST');
-    await summary.getByRole('button', {name:'Nộp bài',exact:true}).tap();
+    await summary.getByRole('button', {name:/^Nộp bài(?: · còn \d+ câu trống)?$/}).tap();
     const posted = await response;
     expect(posted.ok()).toBeTruthy();
     return (await posted.json()).submission;

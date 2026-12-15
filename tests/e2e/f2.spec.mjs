@@ -343,7 +343,7 @@ test('bàn học offline và đổi hồ sơ trên hai tab', async ({ page, cont
   await choice.press('Space');
   const summary = await openLessonSummary(page);
   const request = page.waitForResponse(r => r.url().endsWith('/submissions') && r.request().method() === 'POST');
-  await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+  await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   const response = await request;
   expect(response.ok()).toBe(true);
   expect(response.request().postDataJSON()).toMatchObject({ itemIds: null, stage: null });

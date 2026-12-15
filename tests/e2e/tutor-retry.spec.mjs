@@ -24,7 +24,7 @@ test('Hỏi Bột marks a correct retry as assisted after reload', async ({ page
   const submit = async () => {
     const summary = await openLessonSummary(page);
     const posted = page.waitForResponse(r => r.url().endsWith(api + '/submissions') && r.request().method() === 'POST');
-    await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+    await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
     const response = await posted;
     expect(response.ok()).toBe(true);
     return { ...(await response.json()).submission, key: response.request().postDataJSON().clientSubmissionId };

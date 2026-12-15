@@ -4,6 +4,7 @@ import { startTransition, useEffect, useId, useLayoutEffect, useRef, useState, t
 import { RuledPage } from "../../../components/notebook/paper";
 import { rumAfterPaint, rumNavigationStart } from "../rum";
 import { lessonPageWindow } from "./page-window";
+import { buttonClass } from "../ui";
 
 type Side = "left" | "right";
 type Corner = "top" | "bottom";
@@ -294,10 +295,17 @@ export function LessonFlow({ initialItem, positions, onPosition, groups: grouped
         {active && !end && workError && <p role="alert" className="mt-2 text-brick">{workError}</p>}
         {hint && !end && <p className="lesson-flow-hint font-hand">Chạm mép giấy để lật</p>}
         {status && <p role="status" className="mt-5 border-t border-rule pt-2 text-sm text-muted-paper">{status}</p>}
-        {active && <nav aria-label="Lật trang bài học">
+        {active && <nav aria-label="Lật trang bài học" className="mt-4 flex flex-wrap items-center gap-2">
+          {index > 0 && <button type="button" className={buttonClass("secondary")} disabled={locked}
+            onClick={event => turnFrom(-1, "bottom", event.timeStamp)}>Trang trước</button>}
+          {!end && <button type="button" className={buttonClass(question ? "secondary" : "primary")} disabled={locked}
+            onClick={event => turnFrom(1, "bottom", event.timeStamp)}>{nextLabel}</button>}
+          {question && nextNumbers?.[0] !== count + 1 && <button type="button" className={buttonClass("ghost")}
+            disabled={locked} onClick={() => jump(count + 1)}>Xem tổng kết</button>}
+
           {index > 0 && <>
             <button type="button" ref={element => keepEdge("left-bottom", element)} data-turn-edge="left" data-side="left" data-corner="bottom"
-              className="lesson-flow-edge" disabled={locked} aria-label="Trang trước" onClick={event => turnFrom(-1, "bottom", event.timeStamp)}>
+              className="lesson-flow-edge" disabled={locked} aria-hidden="true" tabIndex={-1} aria-label="Trang trước" onClick={event => turnFrom(-1, "bottom", event.timeStamp)}>
               <span data-curl aria-hidden="true" />
             </button>
             <span ref={element => keepEdge("left-top", element)} data-turn-corner="left" data-side="left" data-corner="top" aria-hidden="true"
@@ -305,11 +313,9 @@ export function LessonFlow({ initialItem, positions, onPosition, groups: grouped
               <span data-curl />
             </span>
           </>}
-          {question && <button type="button" className="lesson-flow-next" disabled={locked}
-            aria-label={"Lật trang · " + nextLabel} onClick={event => turnFrom(1, "bottom", event.timeStamp)}>{nextLabel}</button>}
           {!end && <>
             <button type="button" ref={element => keepEdge("right-bottom", element)} data-turn-edge="right" data-side="right" data-corner="bottom"
-              className="lesson-flow-edge" disabled={locked} aria-label={nextLabel} onClick={event => turnFrom(1, "bottom", event.timeStamp)}>
+              className="lesson-flow-edge" disabled={locked} aria-hidden="true" tabIndex={-1} aria-label={nextLabel} onClick={event => turnFrom(1, "bottom", event.timeStamp)}>
               <span data-curl aria-hidden="true" />
             </button>
             <span ref={element => keepEdge("right-top", element)} data-turn-corner="right" data-side="right" data-corner="top" aria-hidden="true"

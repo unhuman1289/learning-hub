@@ -33,7 +33,7 @@ test('iPhone canvas photo uploads and appears attached', async ({ page, context 
   await expect(summary.getByText('Quyền riêng tư của ảnh')).toHaveCount(0);
   await expect(summary.getByRole('link', { name: 'Về bàn' })).toHaveCount(0);
   const submitted = page.waitForResponse(r => r.url().endsWith(url + '/submissions') && r.request().method() === 'POST');
-  await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+  await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   const result = await submitted;
   expect(result.ok()).toBe(true);
   expect((await result.json()).submission.attempts).toEqual([

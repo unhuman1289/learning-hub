@@ -21,6 +21,7 @@ export function LessonItem({
   feedbackPreview,
   feedbackResult,
   feedbackSupported,
+  feedbackFromEarlier,
   onUploadState,
   value,
   disabled,
@@ -39,6 +40,7 @@ export function LessonItem({
   feedbackPreview?: string;
   feedbackResult?: string | null;
   feedbackSupported?: boolean;
+  feedbackFromEarlier?: boolean;
   onUploadState: (uploading: boolean) => void;
   value: DraftAnswers[string];
   disabled: boolean;
@@ -190,9 +192,10 @@ export function LessonItem({
       )}
       {(item.input === "short" || item.input === "long") && value.answer && formatText(value.answer)!==value.answer && <p className={pencil}>Công thức: {formatText(value.answer)}</p>}
       {(feedback || item.revealed.solution) && <div className="min-w-0 border-y border-rule py-2">
+        {feedbackFromEarlier && <p className={pencil}>Lời phê lần nộp trước</p>}
         <div ref={result} role="status" className="scroll-mt-24 flex flex-wrap items-baseline gap-x-2 font-hand text-lg">
           {feedbackResult && <ResultStamp result={feedbackResult} className={feedbackSupported ? "opacity-60" : undefined} />}
-          <span>{feedbackSupported && feedbackResult === "correct"
+          <span className="min-w-0 [overflow-wrap:anywhere]">{feedbackSupported && feedbackResult === "correct"
             ? "Đã xem lời giải, không tính điểm."
             : renderEmphasis(feedbackPreview ?? "")}</span>
         </div>

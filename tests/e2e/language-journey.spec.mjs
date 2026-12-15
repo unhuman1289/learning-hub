@@ -8,8 +8,8 @@ const activePage = page => page.locator('.lesson-flow-window-page[data-active]')
 
 async function signIn(page,name='Người học thử') {
   await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
-  await page.goto('/');
-  await page.getByRole('button',{name}).tap();
+  await page.goto('/', { waitUntil: 'domcontentloaded', timeout: 9000 });
+  await page.getByRole('button',{name}).click({ timeout: 9000 });
   await deskReady(page);
 }
 
@@ -52,7 +52,7 @@ test('opens a single scenario from the desk, saves work and resumes the next ste
   await page.getByRole('button',{name:'Bắt đầu bài'}).tap();
   await activePage(page).getByText('Thứ Sáu',{exact:true}).tap();
   const readSummary = await openLessonSummary(page);
-  await readSummary.getByRole('button',{name:'Nộp bài',exact:true}).tap();
+  await readSummary.getByRole('button',{name:/^Nộp bài(?: · còn \d+ câu trống)?$/}).tap();
   await expect(readSummary.getByText('ĐÚNG',{exact:true})).toBeVisible();
   await readSummary.getByRole('button',{name:'Xong bài',exact:true}).tap();
   await expect(readSummary.getByText('Giỏi lắm!',{exact:true})).toBeVisible();
@@ -82,14 +82,15 @@ test('opens a single scenario from the desk, saves work and resumes the next ste
   try {
     const other=await second.newPage();
     await signIn(other);
-    await other.getByRole('listitem').filter({hasText:'Tiếng Đức mỗi ngày'}).getByRole('link',{name:'Học tiếp'}).click();
+    await openBook(other, 'Tiếng Đức mỗi ngày');
+    await other.getByRole('region',{name:'Bài cần học'}).getByRole('link',{name:'Học tiếp'}).click();
     await expect(other.getByText('Bước 2/2')).toBeVisible();
     await other.getByRole('link',{name:'Học tiếp'}).click();
     await expect(activePage(other).locator('#answer-i1')).toHaveValue('Kann ich meinen Termin auf Freitag verschieben?');
   } finally { await second.close(); }
 
   const writeSummary = await openLessonSummary(page);
-  await writeSummary.getByRole('button',{name:'Nộp bài',exact:true}).tap();
+  await writeSummary.getByRole('button',{name:/^Nộp bài(?: · còn \d+ câu trống)?$/}).tap();
   await expect.poll(async()=> (await (await page.request.get(api)).json()).steps[1].state).toBe('submitted');
   await page.getByRole('link',{name:'Về tình huống'}).tap();
   await expect(page.getByText('Đã nộp · đang chờ lời phê')).toBeVisible();

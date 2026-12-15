@@ -37,7 +37,7 @@ test('một Bột cho cả bài, chọn câu khác và giữ hội thoại khi l
   await panel.getByRole('button', { name: /Đóng/ }).tap();
   const summary = await openLessonSummary(page);
   const submitted = page.waitForResponse(r => r.url().endsWith('/submissions') && r.request().method() === 'POST');
-  await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+  await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   const response = await submitted;
   expect(response.ok()).toBe(true);
   const { submission } = await response.json();

@@ -132,7 +132,7 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   await expect(card.getByRole('button', { name: /^Kiểm tra/ })).toHaveCount(0);
   const summary = await openLessonSummary(page);
   await expect(summary.getByRole('button', { name: /^Câu 2 .*Đã làm/ })).toBeVisible();
-  await summary.getByRole('button', { name: 'Nộp bài', exact: true }).tap();
+  await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   const retry = summary.getByRole('button', { name: 'Thử nộp lại', exact: true });
   await expect(retry).toBeEnabled();
   failSubmission = false;
@@ -344,7 +344,7 @@ test('lật trang bằng mép giấy, vuốt và bàn phím', async ({ page, con
   await expect(previousEdge(page)).toHaveCount(0);
   const start = flow(page).getByRole('button', { name: 'Bắt đầu bài', exact: true });
   const sheet = await flow(page).locator('.lesson-flow-page').boundingBox();
-  const edge = await start.boundingBox();
+  const edge = await flow(page).locator('[data-turn-edge="right"]').boundingBox();
   expect(edge.width).toBeGreaterThanOrEqual(44);
   expect(Math.abs(edge.y - (sheet.y + sheet.height / 2))).toBeLessThanOrEqual(1);
   expect(Math.abs(edge.y + edge.height - (sheet.y + sheet.height))).toBeLessThanOrEqual(1);
@@ -405,7 +405,7 @@ test('lật trang bằng mép giấy, vuốt và bàn phím', async ({ page, con
   await expect(questionHeading(page)).toBeVisible();
   await turnSettled(page);
 
-  // Keyboard: the edge takes visible focus, curls further, and Enter turns the page.
+  // Keyboard: the visible control takes focus and Enter turns the page.
   const draftField = flow(page).getByRole('textbox', { name: 'Bài làm của bạn' }).first();
   await draftField.fill('Bản nháp được giữ lại.');
   const forward = nextEdge(page);
@@ -415,7 +415,6 @@ test('lật trang bằng mép giấy, vuốt và bàn phím', async ({ page, con
     await page.keyboard.press('Tab');
     await expect(forward).toBeFocused();
     expect(await forward.evaluate(node => node.matches(':focus-visible'))).toBe(true);
-    await expect.poll(() => forward.locator('[data-curl]').evaluate(node => node.getBoundingClientRect().width)).toBeGreaterThan(30);
   }
   const before = await questionHeading(page).getAttribute('data-question-number');
   const preparedPage = flow(page).locator('[data-question-page]:not([data-active])').first();
