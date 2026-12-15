@@ -54,6 +54,9 @@ test("paper, ribbon and existing controls fit both tabs at 320–1366 and 200 pe
     await page.getByRole("link",{name:"Đường học",exact:true}).click();
     await expect(page.getByRole("heading",{name:/Viết lời hẹn và trao đổi/})).toBeVisible();
     await expect(ribbon).toBeVisible();
+    const pathRibbon = await ribbon.boundingBox();
+    const goal = await page.getByRole("heading",{name:/Viết lời hẹn và trao đổi/}).boundingBox();
+    expect(goal.y).toBeGreaterThanOrEqual(pathRibbon.y + pathRibbon.height);
     await expect(paper.getByText("Lübeck",{exact:true})).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   }
@@ -89,7 +92,10 @@ test("old legacy request keeps its original body and paper contrast in OS light 
   const response = await posted;
   expect(response.status()).toBe(201);
   expect(response.request().postDataJSON()).toEqual({subjectId:subject, kind:"extra_practice", urgency:"now", text:"Ôn cách đặt lịch"});
-  await expect(page.getByText(/Đang soạn|chờ xếp lượt/).first()).toBeVisible();
+  const {request} = await response.json();
+  await expect(page.locator(".lh-folio-requests").getByRole("status")).toHaveText(
+    request.deferred ? /sáng mai/ : /Đang soạn|chờ xếp lượt/,
+  );
 });
 
 test("a saved ordinary Bài Nói keeps its route and is offered when available", async ({page}) => {
