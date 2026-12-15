@@ -16,7 +16,10 @@ export async function changeOfflineProfile(id: string) {
 export function OfflineClient() {
   const [update, setUpdate] = useState<ServiceWorker | null>(null);
   useEffect(() => {
-    try { sessionStorage.removeItem('lh:verified-lesson-view'); } catch { /* Storage is unavailable. */ }
+    try {
+      sessionStorage.removeItem('lh:reconnecting');
+      sessionStorage.removeItem('lh:verified-lesson-view');
+    } catch { /* Storage is unavailable. */ }
     if (!('serviceWorker' in navigator)) return;
     let alive = true;
     const channel = 'BroadcastChannel' in window ? new BroadcastChannel('lh-profile') : null;

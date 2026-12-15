@@ -76,3 +76,48 @@ test('the worker relays scope invalidation without a private cache or offline ro
   }
   assert.equal(stores.size, 0);
 });
+
+test('a reconnect that returns the fallback gets one network-verified reload and retains manual retry', async () => {
+  const values = new Map([['lh:lesson-reconnect-scope', 'v2:demo:lesson']]);
+  let reloads = 0, probes = 0, healthy = true;
+  async function fallback() {
+    const handlers = new Map();
+    const listen = (name, fn) => handlers.set(name, fn);
+    runInNewContext(file('offline.js'), {
+      navigator: { onLine: true }, URLSearchParams,
+      location: { pathname: '/', search: '?bai2=lesson', reload() { reloads++; } },
+      sessionStorage: {
+        getItem: key => values.get(key), setItem: (key, value) => values.set(key, value),
+        removeItem: key => values.delete(key),
+      },
+      addEventListener: listen,
+      document: { addEventListener: listen, querySelector: () => ({ addEventListener: listen }) },
+      fetch: async (url, options) => {
+        probes++;
+        assert.equal(url, '/api/health');
+        assert.equal(options.cache, 'no-store');
+        return { ok: healthy };
+      },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    return handlers;
+  }
+  const first = await fallback();
+  assert.equal(probes, 0);
+  first.get('online')();
+  assert.equal(reloads, 1);
+  await fallback();
+  assert.equal(reloads, 2);
+  const retry = await fallback();
+  assert.equal(probes, 1);
+  assert.equal(reloads, 2);
+  healthy = false;
+  retry.get('click')();
+  const failed = await fallback();
+  assert.equal(probes, 2);
+  assert.equal(reloads, 3);
+  failed.get('click')();
+  assert.equal(reloads, 4);
+  assert.equal(values.get('lh:resume-lesson'), '1');
+  assert.equal(values.get('lh:lesson-reconnect-scope'), 'v2:demo:lesson');
+});
