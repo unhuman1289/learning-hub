@@ -143,7 +143,7 @@ type SavedKey = { id: string; lesson_id: string; request_hash: string };
 type LatestAttempt = {
   item_id: string; id: string; attempt_no: number; answer: string; attachment_ids: string;
   status: string; support: string; result: string | null; has_correction: number | null;
-  current_grade_id: string | null; assessment_state: AssessmentState; gradable_witness: number;
+  current_grade_id: string | null; assessment_state: AssessmentState; prior_gradable_witness: number;
 };
 type ItemKey = { item_id: string; stage: string };
 type ItemPayload = { item_id: string; payload: string; skill_ids: string; activity: string };
@@ -271,11 +271,18 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
   const selectedKeys = JSON.stringify(selected.map(row => row.item_id));
   const { results: latest = [] } = await db.prepare(`SELECT a.item_id,a.id,a.attempt_no,a.answer,a.attachment_ids,a.status,
       a.support,a.current_grade_id,g.result,g.correction<>'' AS has_correction,
-      (g.grader='auto' AND json_array_length(g.rubric_scores)=2) AS gradable_witness,
+      (a.item_id=?4 AND EXISTS(
+        SELECT 1 FROM attempts prior JOIN grades prior_grade ON prior_grade.id=prior.current_grade_id
+          AND prior_grade.attempt_id=prior.id
+        WHERE prior.lesson_id=a.lesson_id AND prior.item_id=a.item_id AND prior.learner_id=a.learner_id
+          AND prior.subject_id=a.subject_id AND prior.status='graded' AND prior_grade.grader='auto'
+          AND prior_grade.superseded_by IS NULL AND prior_grade.result IN ('correct','partial','incorrect')
+          AND json_array_length(prior_grade.rubric_scores)=2
+      )) AS prior_gradable_witness,
       ${attemptAssessmentSql('a')} AS assessment_state
       FROM json_each(?1) keys CROSS JOIN attempts a ON a.id=(${latestAttemptSql('keys.value', '?2', '?3')})
       JOIN submissions s ON s.id=a.submission_id LEFT JOIN grades g ON g.id=a.current_grade_id
-      ${assessmentJoins('s','a.subject_id')}`).bind(selectedKeys, lessonId, learnerId).all<LatestAttempt>();
+      ${assessmentJoins('s','a.subject_id')}`).bind(selectedKeys, lessonId, learnerId, lesson.transfer_item).all<LatestAttempt>();
   const previousByItem = new Map(latest.map(attempt => [attempt.item_id, attempt]));
   const draft = input.answers ?? JSON.parse(lesson.draft) as DraftAnswers;
   const support = JSON.parse(lesson.support) as Record<string, RevealLevel>;
@@ -370,7 +377,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
           : [];
       incorrect += Number(!witness && grade.result === 'incorrect' && item.key?.type !== 'dictation');
       const correction = !transferGrade || (transferGrade.correctionAllowed &&
-        (grade.result === 'correct' || previous?.gradable_witness)) ? item.solution : '';
+        (grade.result === 'correct' || previous?.prior_gradable_witness)) ? item.solution : '';
       grades.push([gradeId, attemptId, 'auto', grade.result, grade.score, grade.feedback, correction,
         JSON.stringify(labels), stamp, JSON.stringify(transferGrade?.rubricScores ?? [])]);
     }

@@ -907,7 +907,7 @@ test('standalone exploration stays extra-only and uses the same scoped receipt',
 
 for (const [familyId,family] of Object.entries(transferPilotCases)) {
   for (const mode of ['spaced','verified','uncertain','disabled at lease','other notebook','wrong reason',
-    'free form','partial then correct','ordinary fallback','paused before save','no suitable lesson']) {
+    'free form','partial then correct','wrong malformed wrong','ordinary fallback','stale before save','paused before save','no suitable lesson']) {
     test(`independent transfer for ${familyId} keeps evidence scoped (${mode})`,async t=>{
       const db=memoryDb({through:'0070'}); t.after(()=>db.sqlite.close()); seedHistorical(db);
       const target='sub_05400000000000000120', skill='sk_syntheticTransfer';
@@ -959,7 +959,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
       if (mode==='other notebook') env.INDEPENDENT_TRANSFER_SUBJECT_ID='sub_other';
 
       for (const [index,lessonDay] of [day,'2026-04-03'].entries()) {
-        if (index && ['wrong reason','free form','no suitable lesson'].includes(mode)) break;
+        if (index && ['wrong reason','free form','wrong malformed wrong','no suitable lesson'].includes(mode)) break;
         const at=new Date(lessonDay+'T08:00:00Z');
         db.setSqlClock(at);
         await queueDaily(db,env,at,[target]);
@@ -996,8 +996,11 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         Object.assign(last,{prompt:baseline.prompt,solution:baseline.solution,
           rubric:family.criteria.map(({criterion})=>({criterion,points:5,skill}))});
         const paused=index===1 && mode==='paused before save';
-        const fallback=index===1 && (mode==='ordinary fallback' || paused);
-        if (!fallback || paused) result.errorRevisit={itemId:last.id,prompt:variant.prompt,solution:variant.solution};
+        const stale=index===1 && mode==='stale before save';
+        const fallback=index===1 && (mode==='ordinary fallback' || paused || stale);
+        if (!fallback || paused || stale) result.errorRevisit={itemId:last.id,prompt:variant.prompt,solution:variant.solution};
+        if (stale) db.sqlite.prepare(`UPDATE grades SET result='correct',score=1,errors='[]'
+          WHERE attempt_id IN (SELECT id FROM attempts WHERE subject_id=? AND day='2026-03-23')`).run(target);
         const saved=await applyResult(db,client,id,lease.leaseToken,result,false,at,undefined,undefined,[],
           {speaking:paused?{}:env});
         assert.equal(saved.status,200,JSON.stringify(saved));
@@ -1028,10 +1031,10 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
           db.sqlite.prepare('DELETE FROM tutor_turns WHERE id=?').run('tur_pilot_'+index);
         } else {
           assert.ok(!view.items.some(item=>family.cases.some(entry=>entry.prompt===item.prompt)));
-          assert.equal(saved.outcome.errorRevisit.reason,paused?'paused':'omitted');
+          assert.equal(saved.outcome.errorRevisit.reason,stale?'incompatible_or_stale':'omitted');
         }
 
-        const wrong=mode==='wrong reason' || (mode==='partial then correct' && index===0);
+        const wrong=['wrong reason','wrong malformed wrong'].includes(mode) || (mode==='partial then correct' && index===0);
         const freeForm=mode==='free form';
         const [decision,basis] = familyId==='agent-verification'
           ? (index ? ['Bản đọc lại cho thấy thiếu mục','G21 2 3'] : ['Đủ căn cứ xác minh','K8 6 6'])
@@ -1041,11 +1044,12 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         const exposed=index===1 && ['verified','uncertain'].includes(mode);
         if (exposed) db.sqlite.prepare(`INSERT INTO tutor_turns(id,lesson_id,item_id,learner_id,question,status,created_at,evidence,after_attempt_id)
           VALUES(?,?,?,?,'Dữ liệu thử', 'queued',?,?,'')`).run('tur_exposed',lessonId,last.id,learner,at.toISOString(),mode);
-        const submission=await submitLesson(db,learner,lessonId,parseSubmission({
+        const input=parseSubmission({
           clientSubmissionId:crypto.randomUUID(),draftRevision:0,
           answers:Object.fromEntries(view.items.map(item=>[item.id,{answer:item.id===last.id && !fallback
             ? answer : 'Câu trả lời thực hành giả lập.'}])),
-        }),at);
+        });
+        const submission=await submitLesson(db,learner,lessonId,input,at);
         const observed=submission.attempts.find(attempt=>attempt.item_id===last.id);
         assert.equal(observed.support,exposed && mode==='verified'?'hint1':'none');
         if (!fallback) {
@@ -1057,6 +1061,10 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
             assert.ok(!observed.correction);
             assert.equal((await readLessonV2(db,learner,lessonId,new Set([last.id]))).items.at(-1).revealed.solution,undefined);
             await assert.rejects(reveal(db,learner,lessonId,last.id,'solution'),/sau khi/);
+            if (wrong) {
+              assert.match(observed.feedback, familyId==='agent-verification' ? /mã lượt và số dòng/ : /hai tích chéo/);
+              assert.ok(!observed.feedback.includes(basis));
+            }
           }
         }
         await recoverAssessmentHandoff(db,{...env,OPENAI_API_KEY:'synthetic-no-provider',AI_QUEUE:{send:async()=>{}}},at);
@@ -1078,12 +1086,34 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         const applied=await applyResult(db,grader,jobId,assessment.leaseToken,body,false,at);
         assert.equal(applied.status,200,JSON.stringify(applied));
         assert.equal(applied.outcome.summary,'');
+        const replay=await submitLesson(db,learner,lessonId,input,at);
+        assert.equal(replay.id,submission.id);
+        assert.deepEqual(replay.attempts.find(attempt=>attempt.item_id===last.id)?.result,
+          fallback?'correct':observed.result);
         const evidence=await skillEvidence(db,learner,skill);
         assert.equal(evidence.length,freeForm?3:fallback || exposed?4:index+4);
         assert.equal(evidence.find(row=>row.id===observed.id)?.result,fallback || exposed || freeForm?undefined:wrong?'partial':'correct');
         const state=()=>db.sqlite.prepare('SELECT dim_retention,mastery FROM skill_states WHERE skill_id=?').get(skill);
         const expectedRetention=index && !fallback && !exposed && mode!=='partial then correct'?2:0;
         assert.equal(state().dim_retention,expectedRetention);
+        if (mode==='wrong malformed wrong') {
+          const savedGrade=()=>db.sqlite.prepare('SELECT * FROM grades WHERE attempt_id=?').get(observed.id);
+          const originalGrade=savedGrade();
+          const submitWitness=(answer,draftRevision)=>submitLesson(db,learner,lessonId,parseSubmission({
+            clientSubmissionId:crypto.randomUUID(),draftRevision,
+            answers:{...view.draft,[last.id]:{answer}},
+          }),at);
+          const malformed=await submitWitness(JSON.stringify([decision,'']),1);
+          assert.equal(malformed.attempts[0].result,'ungradable');
+          await assert.rejects(reveal(db,learner,lessonId,last.id,'solution'),/sau khi/);
+          const nextWrong=await submitWitness(JSON.stringify([decision,familyId==='agent-verification'?'K8 5 6':'5 8']),2);
+          assert.equal(nextWrong.attempts[0].result,'partial');
+          assert.equal(nextWrong.attempts[0].correction,variant.solution);
+          assert.equal((await reveal(db,learner,lessonId,last.id,'solution')).solution,variant.solution);
+          assert.deepEqual(savedGrade(),originalGrade);
+          assert.ok(!(await skillEvidence(db,learner,skill)).some(row=>
+            [malformed.attempts[0].id,nextWrong.attempts[0].id].includes(row.id)));
+        }
         assert.notEqual(state().mastery,'demonstrated');
         await recomputeSkill(db,learner,skill,at);
         assert.equal(state().dim_retention,expectedRetention);
