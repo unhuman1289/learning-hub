@@ -49,7 +49,6 @@ test("paper, ribbon and existing controls fit both tabs at 320–1366 and 200 pe
       const extra = page.getByText(/^Luyện thêm$/);
       await expect(extra).toHaveAccessibleName("Luyện thêm");
       await extra.press("Enter");
-      await page.getByRole("button",{name:"Tự chọn",exact:true}).click();
       await expect(page.getByRole("textbox",{name:/Hôm nay bạn muốn luyện gì/})).toBeVisible();
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     }
@@ -119,4 +118,49 @@ test("a saved ordinary Bài Nói keeps its route and is offered when available",
   });
   await page.goto(url);
   await expect(page.locator("[data-notebook-primary]")).toHaveAttribute("href","/?noi=" + speakingId);
+});
+
+test("one request button sends a personal note or the existing blank daily plan",async ({page,browserName})=>{
+  const id="sub_9200000000000000000"+(browserName==="webkit"?"2":"1");
+  await enter(page);
+  await page.goto("/?sach="+id);
+  const form=page.locator(".lh-folio-daily form");
+  const button=form.getByRole("button");
+  const note=form.getByRole("textbox");
+  await expect(button).toHaveCount(1);
+  await expect(button).toHaveAccessibleName(/Xin bài/);
+  const sent=[];
+  let lost=true;
+  await page.route("**/api/requests",async route=>{
+    if(route.request().method()!=="POST")return route.continue();
+    sent.push(route.request().postDataJSON());
+    if(lost){
+      lost=false;
+      const response=await route.fetch();
+      expect(response.status()).toBe(201);
+      return route.abort();
+    }
+    await route.continue();
+  });
+  await note.fill("Chỉ tóm tắt hai tài liệu của tôi.");
+  await expect(form.getByRole("checkbox")).toBeChecked();
+  await button.click();
+  await expect(form.getByRole("alert")).toContainText("Chưa xác nhận");
+  await expect(note).toHaveValue("Chỉ tóm tắt hai tài liệu của tôi.");
+  await button.click();
+  await expect(note).toHaveValue("");
+  expect(sent).toEqual([{mode:"personal",subjectId:id,note:"Chỉ tóm tắt hai tài liệu của tôi.",sourceScope:"notebook",clientRequestId:expect.any(String)}]);
+  const receipts=await (await page.request.get("/api/requests?subjectId="+id)).json();
+  expect(receipts.requests).toHaveLength(1);
+  await note.fill("   ");
+  const daily=page.waitForResponse(r=>r.url().endsWith("/"+id+"/daily-plan")&&r.request().method()==="POST");
+  await button.click();
+  const response=await daily;
+  expect(response.status()).toBe(200);
+  expect(response.request().postData()).toBeNull();
+  const {plan}=await response.json();
+  expect(plan.id).toBeTruthy();
+  const replay=await page.request.post("/api/subjects/"+id+"/daily-plan",{headers:{origin:new URL(page.url()).origin}});
+  expect((await replay.json()).plan.id).toBe(plan.id);
+  expect(sent).toHaveLength(1);
 });

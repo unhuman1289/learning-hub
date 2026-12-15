@@ -46,7 +46,7 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   expect(reads.filter(url=>url.includes('view=completed')||url.includes('view=overview'))).toEqual([]);
   await expect(page.getByText('Hôm nay đã có bài.',{exact:true})).toBeVisible();
   await page.locator('summary').filter({hasText:/^Luyện thêm$/}).click();
-  await expect(page.getByRole('button',{name:'Tự chọn',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Xin bài mới',exact:true})).toBeVisible();
   await page.locator('summary').filter({hasText:/^Bài khác trong sổ$/}).click();
   const audioPlan=await context.request.get('/api/subjects/'+subject+'?view=book');
   expect(audioPlan.ok()).toBe(true);

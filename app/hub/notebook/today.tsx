@@ -107,21 +107,21 @@ export function NotebookToday({ subject, book, selection, learner, go, refresh, 
   </section>;
 }
 
-export function NotebookRequests({ subject, book, sharedRequest, goalWriter, language, requests, go, refresh, panels }: {
-  subject: ShelfSubject; book: BookLessons; sharedRequest: boolean;
+export function NotebookRequests({ combined, ownerId, subject, book, sharedRequest, goalWriter, language, requests, go, refresh, panels }: {
+  combined: boolean; ownerId: string; subject: ShelfSubject; book: BookLessons; sharedRequest: boolean;
   goalWriter?: boolean; language: boolean; requests: Awaited<ReturnType<typeof listRequests>>;
   go: (route: Route) => void; refresh: () => void; panels: Panels;
 }) {
   const practice = book.speakingAvailable && !language;
   const legacyRequest = !book.adaptive && !sharedRequest && !book.lessons.length;
-  const extras = book.adaptive || legacyRequest || practice;
+  const extras = (book.adaptive && !combined) || legacyRequest || practice;
   const extrasOpen = panels.isOpen("extras");
   return extras ? <details className="lh-extra-practice" open={extrasOpen}>
       <summary className="lh-extra-toggle lh-text-button" aria-label="Luyện thêm" onClick={event => {event.preventDefault();panels.setOpen("extras",!extrasOpen);}}>
         <span aria-hidden="true" className="lh-extra-sign" />Luyện thêm</summary>
       <div className="lh-folio-requests">
         {practice && <RouteLink route={{view:"practice-speaking", id:subject.id}} go={go} className={buttonClass("secondary","lh-cta")}>Luyện nói với Bột</RouteLink>}
-        {book.adaptive ? <AdaptiveRequests initial={requests} subjectId={subject.id} sourceScope={subject.sourceScope} learner={null}
+        {book.adaptive && !combined ? <AdaptiveRequests initial={requests} subjectId={subject.id} sourceScope={subject.sourceScope} ownerId={ownerId}
           go={go} onSaved={refresh} personalOnly={sharedRequest && !goalWriter} />
           : legacyRequest && <NewLessonRequest initial={requests} subjectId={subject.id}
             onOpen={id => { void refresh(); go({view:"lesson", id}); }} />}

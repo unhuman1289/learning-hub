@@ -5,6 +5,7 @@ import type { BookPage, Route } from "./use-route";
 import type { ShelfApi, ShelfSubject } from "./use-shelf";
 import { Book } from "./notebook/book";
 import { notebookActions } from "./notebook/action-adapter";
+import { AdaptiveRequests } from "./notebook/request-icons";
 import { NotebookRequests, NotebookToday } from "./notebook/today";
 import { NotebookPlanRequest } from "./notebook/skill-plan-request";
 import { NotebookPath, PathDisclosure } from "./notebook/path";
@@ -93,10 +94,15 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
   const waitingForJourney = data?.today.some(item => item.journey?.status != null);
   const dailyBlocked = !!waitingForJourney || !!data?.dailyRequestBlocked;
   const sharedRequest = language || !!data?.canRequestDaily || dailyBlocked;
+  const combine = canRequest && book.adaptive && sharedRequest && !plan && !dailyBlocked && !book.sourceHold;
+  const dailyButton = <NotebookPlanRequest subjectId={id} plan={plan} language={language} slow={slow}
+    blocked={dailyBlocked || !!book.sourceHold} primary={!!selection?.requestPrimary} onSaved={acceptPlan} />;
   const daily = canRequest && sharedRequest && (!book.sourceHold || plan)
     ? <div className="lh-folio-daily" aria-label="Bài chính">
-        <NotebookPlanRequest subjectId={id} plan={plan} language={language} slow={slow}
-          blocked={dailyBlocked || !!book.sourceHold} primary={!!selection?.requestPrimary} onSaved={acceptPlan} />
+        {combine ? <div className="lh-folio-requests">
+          <AdaptiveRequests ownerId={ownerId} initial={requests} subjectId={id} sourceScope={subject.sourceScope}
+            blank={dailyButton} primary={!!selection?.requestPrimary} go={go} onSaved={refreshBook} />
+        </div> : dailyButton}
       </div>
     : undefined;
   const changeTab = (next: Route) => {
@@ -152,7 +158,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
               <NotebookHistory subjectId={id} learner={shelf.learner} go={go} panels={panels} revision={data.archiveRevision} />
             </div>}
           </details>
-          {canRequest && <NotebookRequests subject={subject} book={book} sharedRequest={sharedRequest}
+          {canRequest && <NotebookRequests combined={combine} ownerId={ownerId} subject={subject} book={book} sharedRequest={sharedRequest}
             goalWriter={data.goalWriter} language={language} requests={requests} go={go} refresh={refreshBook} panels={panels} />}
         </>}
       </div>

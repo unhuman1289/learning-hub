@@ -160,8 +160,8 @@ test('personal request suggests notebook-only and sends an explicit override whe
   const subject = subjects.find(row=>row.status==='active' && !row.systemKind && !row.legacyTrack);
   expect(subject).toBeDefined();
   await page.goto('/?sach='+subject.id);
-  await page.locator('summary').filter({hasText:/^Luyện thêm$/}).tap();
-  await page.getByRole('button',{name:'Tự chọn',exact:true}).tap();
+  await page.locator('.lh-folio-requests textarea').waitFor({state:'attached'});
+  if (!await page.locator('.lh-folio-daily textarea').count()) await page.locator('summary').filter({hasText:/^Luyện thêm$/}).tap();
   const scope = page.getByRole('checkbox',{name:scopeLabel});
   const note=page.getByRole('textbox',{name:'Hôm nay bạn muốn luyện gì?'});
   await note.fill('Không chỉ dùng tài liệu của tôi, có thể thêm nguồn ngoài.');
@@ -170,7 +170,7 @@ test('personal request suggests notebook-only and sends an explicit override whe
   await expect(scope).toBeChecked();
   await scope.uncheck();
   const saved = page.waitForResponse(response=>response.url().endsWith('/api/requests') && response.request().method()==='POST');
-  await page.getByRole('button',{name:'Gửi',exact:true}).tap();
+  await page.getByRole('button',{name:'Xin bài mới',exact:true}).tap();
   const response = await saved;
   expect(response.status()).toBe(201);
   expect(response.request().postDataJSON().sourceScope).toBe('supplemental');

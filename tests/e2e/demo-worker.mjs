@@ -22,8 +22,12 @@ if (process.env.E2E_NOTEBOOK_VISUAL === '1') {
   runLocalD1(['execute', 'learning-hub', '--command', `
     INSERT INTO subjects(id,learner_id,title,template,status,legacy_track,created_by,created_at,updated_at)
     VALUES
+      ('sub_92000000000000000001','demo-adult','Sổ mới Chrome','skill','active',NULL,'demo-adult','t','t'),
+      ('sub_92000000000000000002','demo-adult','Sổ mới WebKit','skill','active',NULL,'demo-adult','t','t'),
       ('sub_92000000000000000005','demo-adult','Sổ kiểu cũ Chrome','skill','active','Deutsch','demo-adult','t','t'),
       ('sub_92000000000000000006','demo-adult','Sổ kiểu cũ WebKit','skill','active','AI','demo-adult','t','t');
+    INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at)
+      SELECT id,1,0,'e2e-fixture','t' FROM subjects WHERE id IN ('sub_92000000000000000001','sub_92000000000000000002');
   `]);
 }
 if (process.env.E2E_GOAL_ASSIGNMENT === '1') {

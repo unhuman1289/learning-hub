@@ -17,7 +17,7 @@ export default defineConfig({
     command:"npm run dev:setup && npm run dev:seed && node tests/e2e/demo-worker.mjs",
     env:{
       LEARNING_HUB_DEMO_PORT:String(port), LEARNING_HUB_DEMO_STATE:`.wrangler/e2e-notebook-${process.pid}`,
-      E2E_NOTEBOOK_VISUAL:"1", E2E_LANGUAGE_ASSIGNMENTS:"1", E2E_JOURNEY:"1", E2E_OFFLINE_AMBIENT:"1",
+      E2E_AI_CONTROLS:"1", E2E_NOTEBOOK_VISUAL:"1", E2E_LANGUAGE_ASSIGNMENTS:"1", E2E_JOURNEY:"1", E2E_OFFLINE_AMBIENT:"1",
     },
     url:baseURL + "/api/health",
     timeout:180_000,
