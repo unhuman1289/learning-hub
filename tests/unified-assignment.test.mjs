@@ -946,10 +946,14 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
       db.sqlite.prepare("INSERT OR IGNORE INTO learner_settings(user_id,daily_target_minutes,updated) VALUES(?,120,'t')").run(learner);
       assert.equal((await readTransferPilotStatus(db,pin)).enabled,false);
       assert.equal(await readTransferConsent(db,pin),undefined);
+      const signedIn = {sql:'1',params:[]};
       if (mode!=='no consent') {
         const before=await readTransferPilotStatus(db,pin);
-        await saveTransferPilotStatus(db,pin,before.revision,true);
-        await assert.rejects(saveTransferPilotStatus(db,pin,before.revision,false),{status:409});
+        await assert.rejects(saveTransferPilotStatus(db,pin,before.revision,true,{sql:'0',params:[]}),{status:409});
+        await saveTransferPilotStatus(db,pin,before.revision,true,signedIn);
+        await assert.rejects(saveTransferPilotStatus(db,pin,before.revision,false,signedIn),{status:409});
+        const rotated=transferPilotPin({...env,INDEPENDENT_TRANSFER_ACTIVATION:'b'.repeat(32)},learner,target);
+        assert.equal(await readTransferConsent(db,rotated),undefined);
       }
       const consent=await readTransferConsent(db,pin);
       const candidateJob={kind:'plan',purpose:'daily',trigger:'scheduled',learner_id:learner,subject_id:target,
@@ -1026,7 +1030,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
           rubric:family.criteria.map(({criterion})=>({criterion,points:5,skill}))});
         const revoked=index===1 && ['revoked before save','revoked in batch'].includes(mode);
         const paused=index===1 && mode==='paused before save';
-        const revoke=async()=>saveTransferPilotStatus(db,pin,(await readTransferPilotStatus(db,pin)).revision,false);
+        const revoke=async()=>saveTransferPilotStatus(db,pin,(await readTransferPilotStatus(db,pin)).revision,false,signedIn);
         if (revoked && mode==='revoked before save') {
           await revoke();
           await assert.rejects(assertTransferRevisitCurrent(db,await readJob(db,id),env,context.errorRevisitTarget),{status:409});

@@ -14,12 +14,17 @@ export function SubjectSettings({ subject, shelf, viewer, canEdit, canDelete, ca
   return <NotebookSettings title={subject.title} onClose={onClose}>
     {canEdit && subject.status !== "archived"
       ? <SubjectForm subject={subject} shelf={shelf} viewer={viewer} canManage={canManage} onSaved={onSaved} onRefresh={onRefresh} /> : <SubjectFacts subject={subject} />}
-    {transferReview && <TransferReview key={transferReview.revision} subjectId={subject.id} ownerId={ownerId} initial={transferReview} />}
+    {transferReview && ("personalSignInRequired" in transferReview
+      ? <p className="border-t border-rule pt-4 text-sm text-muted-paper">
+          Để bật hoặc tắt ôn tự làm, hãy dùng phiên cá nhân đã xác minh trong Hồ sơ → Cài đặt cá nhân → Bài Nói,
+          rồi mở lại Cài đặt sổ. Bạn chỉ cần xác minh, không cần bật Bài Nói.
+        </p>
+      : <TransferReview key={transferReview.revision} subjectId={subject.id} ownerId={ownerId} initial={transferReview} />)}
     {canDelete && subject.status !== "archived" && <DeleteNotebook subject={subject} shelf={shelf} onDeleted={onDeleted} />}
   </NotebookSettings>;
 }
 
-function TransferReview({subjectId,ownerId,initial}: {subjectId:string; ownerId:string; initial: NonNullable<BookLessons["transferReview"]>}) {
+function TransferReview({subjectId,ownerId,initial}: {subjectId:string; ownerId:string; initial: Extract<BookLessons["transferReview"], { enabled: boolean }>}) {
   const [saved,setSaved] = useState(initial);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
@@ -41,7 +46,8 @@ function TransferReview({subjectId,ownerId,initial}: {subjectId:string; ownerId:
       <input type="checkbox" checked={saved.enabled} disabled={busy} onChange={event => void change(event.target.checked)} />
       Thử câu ôn tự làm trong sổ này
     </label>
-    <p className="text-sm text-muted-paper">Khi có bài phù hợp, sổ có thể thêm một câu ôn tự làm. Bạn có thể tắt bất cứ lúc nào.</p>
+    <p className="text-sm text-muted-paper">Khi có bài phù hợp, sổ có thể thêm một câu ôn tự làm. Câu này tạm ẩn trợ giúp và lời giải.
+      Kết quả tự làm có thể được dùng để theo dõi mức ghi nhớ của kỹ năng. Bạn có thể tắt cho các bài sau.</p>
     {busy && <p role="status">Đang lưu…</p>}
     {error && <p role="alert">{error}</p>}
   </section>;

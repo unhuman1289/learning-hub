@@ -2,6 +2,7 @@ import { sha256Hex } from '../hash.ts';
 import { ApiError } from '../api-error.ts';
 import type { Db } from '../subjects/service.ts';
 import { reviewedRevisitScope, type RevisitScope } from './error-revisit-cases.ts';
+import { profileActorGuard, profileIdentity, type ProfileBindings, type SqlGuard } from '../speaking/profile-access.ts';
 import { isTransferPilot } from './transfer-pilot-cases.ts';
 
 export const transferPreference = 'independentTransferConsent';
@@ -59,6 +60,14 @@ export async function readTransferConsent(db: Db, pin: Pin | undefined): Promise
   if (current?.enabled) return {...pin, revision:current.revision};
 }
 
+/** In household mode, selecting a profile grants navigation only. Reuse an existing verified personal session. */
+export async function transferPersonalActor(db: Db, env: ProfileBindings, ownerId: string, request: Request,
+  profileMode: boolean | undefined): Promise<SqlGuard | null> {
+  if (!profileMode) return {sql:'1',params:[]}; // getHubUser already verified the personal Hub account session.
+  const identity = await profileIdentity(db,env,ownerId,request);
+  return identity?.verifiedAt != null ? profileActorGuard(ownerId,identity,Date.now()) : null;
+}
+
 export const liveTransferConsentSql = `SELECT 1 ${eligible}
   AND json_extract(cfg.preferences,'${path}.subjectId')=s.id
   AND json_extract(cfg.preferences,'${path}.activation')=?
@@ -67,7 +76,7 @@ export const liveTransferConsentSql = `SELECT 1 ${eligible}
 export const consentParams = ({ownerId,subjectId,activation,revision}:TransferConsent) =>
   [ownerId,subjectId,activation,revision];
 
-export async function saveTransferPilotStatus(db: Db, pin: Pin, expected: string, enabled: boolean) {
+export async function saveTransferPilotStatus(db: Db, pin: Pin, expected: string, enabled: boolean, actor: SqlGuard) {
   const current = await consentRow(db,pin);
   if (!current) throw new ApiError(404,'Không tìm thấy sổ.');
   const stale = () => new ApiError(409,'Cài đặt đã đổi. Mở lại sổ rồi thử lại.');
@@ -79,9 +88,9 @@ export async function saveTransferPilotStatus(db: Db, pin: Pin, expected: string
     WHERE user_id=? AND EXISTS(SELECT 1 ${eligible}
       AND cfg.preferences -> '${path}' IS ?
       AND s.learning_purpose IS ? AND s.target_language IS ? AND s.framework IS ?
-      AND s.instructions IS ? AND s.level IS ? AND s.curriculum IS ?)`)
+      AND s.instructions IS ? AND s.level IS ? AND s.curriculum IS ? AND (${actor.sql}))`)
     .bind(JSON.stringify({subjectId:pin.subjectId,activation:pin.activation,revision,enabled}),pin.ownerId,
-      pin.ownerId,pin.subjectId,row.state,row.learning_purpose,row.target_language,row.framework,row.instructions,row.level,row.curriculum).run();
+      pin.ownerId,pin.subjectId,row.state,row.learning_purpose,row.target_language,row.framework,row.instructions,row.level,row.curriculum,...actor.params).run();
   if (!updated.meta.changes) throw stale();
   return {enabled,revision};
 }

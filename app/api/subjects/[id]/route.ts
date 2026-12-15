@@ -1,4 +1,4 @@
-import { readTransferPilotStatus, transferPilotPin } from '../../../../lib/ai-jobs/transfer-consent';
+import { readTransferPilotStatus, transferPersonalActor, transferPilotPin } from '../../../../lib/ai-jobs/transfer-consent';
 import { notebookKnowledgeCoverage } from '../../../../lib/knowledge/service';
 import { readNotebookBook } from '../../../../lib/lesson-v2/notebook-book';
 import { readLanguageDayPlan } from '../../../../lib/ai-jobs/language-receipt';
@@ -77,7 +77,9 @@ export async function GET(req: Request, context: Context) {
       ]);
       const transferPin = user.id===learnerId && user.role==='learner' && !query.has('learner')
         ? transferPilotPin(env,user.id,id) : undefined;
-      const transferReview = transferPin ? await readTransferPilotStatus(db,transferPin) : undefined;
+      const transferStatus = transferPin ? await readTransferPilotStatus(db,transferPin) : undefined;
+      const transferReview = transferStatus && (await transferPersonalActor(db,env,user.id,req,user.profileMode)
+        ? transferStatus : { personalSignInRequired: true });
       const setupAvailable=ownSpeaking && active && !!speakingNotebook && !!profileSpeakingConfig(env) &&
         !!await profileCandidate(db,env,learnerId,req);
       return Response.json({ subject, book: { ...book, knowledgeCoverage, transferReview, week: active ? {
