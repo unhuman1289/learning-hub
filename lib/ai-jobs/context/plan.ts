@@ -16,7 +16,7 @@ import { readLanguageLanes, skillSplitReference } from '../language-eligibility.
 import { readLanguageCoverage } from '../language-coverage.ts';
 import { practiceTopic } from '../../speaking/contracts.ts';
 import { dueErrorRevisit, scheduledRevisit } from '../error-revisit.ts';
-import { transferPilotEnabled } from '../transfer-witness.ts';
+import { transferPilotEnabled, type TransferPilotBindings } from '../transfer-witness.ts';
 import { dueGoalRecall, dueLanguageRecall } from '../language-recall.ts';
 import { itemPolicy, listeningLanguage } from "../../subjects/item-kinds.ts";
 import {frameworkFor,frameworks,inferFramework} from '../../roadmap/frameworks.ts';
@@ -34,9 +34,7 @@ import { goalAssignmentCapability, goalListenDifficulty, goalListenEntry, goalLi
 import { goalListenCapability, goalListenIssuance } from '../../audio/goal-listen-policy.ts';
 const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
-export type GoalListenBindings = SpeakingBindings & FixedGoalListenBindings & DailyListeningBindings & {
-  INDEPENDENT_TRANSFER_PILOT?: string;
-  INDEPENDENT_TRANSFER_SUBJECT_ID?: string;
+export type GoalListenBindings = SpeakingBindings & FixedGoalListenBindings & DailyListeningBindings & TransferPilotBindings & {
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
   OPENAI_GOAL_LISTEN_BOOK_PINS?: string;

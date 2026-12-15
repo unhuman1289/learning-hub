@@ -3,9 +3,12 @@ import { transferPilotCases, type TransferPilotId } from './transfer-pilot-cases
 
 export const transferWitnessVersion = 'decision-evidence/1';
 
-type Bindings = { INDEPENDENT_TRANSFER_PILOT?: string; INDEPENDENT_TRANSFER_SUBJECT_ID?: string };
-export function transferPilotEnabled(env: Bindings | undefined, subjectId: string | null) {
-  return !!subjectId && env?.INDEPENDENT_TRANSFER_PILOT === 'true' &&
+export type TransferPilotBindings = {
+  ENVIRONMENT?: string; INDEPENDENT_TRANSFER_PILOT?: string; INDEPENDENT_TRANSFER_SUBJECT_ID?: string;
+};
+export function transferPilotEnabled(env: TransferPilotBindings | undefined, subjectId: string | null) {
+  return (env?.ENVIRONMENT === 'local' || env?.ENVIRONMENT === 'staging') &&
+    !!subjectId && env.INDEPENDENT_TRANSFER_PILOT === 'true' &&
     env.INDEPENDENT_TRANSFER_SUBJECT_ID === subjectId;
 }
 

@@ -16,7 +16,7 @@ import { failLeasedJob, leasedJob, readJob, recheckEscalation } from './lease.ts
 import { prepareLanguagePlan } from './apply/language-plan.ts';
 import { errorRevisitVariantFor, errorRevisitWrites, ordinaryRevisitDraft } from './error-revisit.ts';
 import { isTransferPilot } from './transfer-pilot-cases.ts';
-import { transferPilotEnabled, transferWitnessVersion } from './transfer-witness.ts';
+import { transferPilotEnabled, transferWitnessVersion, type TransferPilotBindings } from './transfer-witness.ts';
 import { dueLanguageRecall } from './language-recall.ts';
 import { preparePlan } from './apply/plan.ts';
 import { prepareAssess } from './apply/assess.ts';
@@ -29,9 +29,7 @@ import { ambiguousRubricMessage, hasAmbiguousRubric } from './apply/rubric.ts';
 import type { SpeakingBindings } from '../speaking/store.ts';
 import { goalAudioMissing, goalListenGuard, goalListenGuardCurrent, readGoalListenProof, type GoalListenBindings } from './goal-listen.ts';
 
-type RevisitBindings = SpeakingBindings & {
-  LANGUAGE_RECALL_PAUSED?: string; INDEPENDENT_TRANSFER_PILOT?: string; INDEPENDENT_TRANSFER_SUBJECT_ID?: string;
-};
+type RevisitBindings = SpeakingBindings & TransferPilotBindings & { LANGUAGE_RECALL_PAUSED?: string };
 
 export async function applyResult(
   db: EvidenceDb,

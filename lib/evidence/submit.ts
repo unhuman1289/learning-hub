@@ -271,14 +271,14 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
   const selectedKeys = JSON.stringify(selected.map(row => row.item_id));
   const { results: latest = [] } = await db.prepare(`SELECT a.item_id,a.id,a.attempt_no,a.answer,a.attachment_ids,a.status,
       a.support,a.current_grade_id,g.result,g.correction<>'' AS has_correction,
-      (a.item_id=?4 AND EXISTS(
+      CASE WHEN a.item_id=?4 THEN EXISTS(
         SELECT 1 FROM attempts prior JOIN grades prior_grade ON prior_grade.id=prior.current_grade_id
           AND prior_grade.attempt_id=prior.id
         WHERE prior.lesson_id=a.lesson_id AND prior.item_id=a.item_id AND prior.learner_id=a.learner_id
           AND prior.subject_id=a.subject_id AND prior.status='graded' AND prior_grade.grader='auto'
           AND prior_grade.superseded_by IS NULL AND prior_grade.result IN ('correct','partial','incorrect')
           AND json_array_length(prior_grade.rubric_scores)=2
-      )) AS prior_gradable_witness,
+      ) ELSE 0 END AS prior_gradable_witness,
       ${attemptAssessmentSql('a')} AS assessment_state
       FROM json_each(?1) keys CROSS JOIN attempts a ON a.id=(${latestAttemptSql('keys.value', '?2', '?3')})
       JOIN submissions s ON s.id=a.submission_id LEFT JOIN grades g ON g.id=a.current_grade_id

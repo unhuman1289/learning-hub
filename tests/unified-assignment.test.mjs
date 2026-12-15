@@ -1,3 +1,4 @@
+import { confirmTutorHelp, openTutorTurn } from '../lib/tutor/service.ts';
 import { tutorContext } from '../lib/tutor/context.ts';
 import { seedErrorEvidence } from './fixtures/error-revisit.mjs';
 import { dueErrorRevisit } from '../lib/ai-jobs/error-revisit.ts';
@@ -906,11 +907,13 @@ test('standalone exploration stays extra-only and uses the same scoped receipt',
 });
 
 for (const [familyId,family] of Object.entries(transferPilotCases)) {
-  for (const mode of ['spaced','verified','uncertain','disabled at lease','other notebook','wrong reason',
-    'free form','partial then correct','wrong malformed wrong','ordinary fallback','stale before save','paused before save','no suitable lesson']) {
+  for (const mode of ['spaced','confirmed','verified unconfirmed','uncertain unconfirmed','disabled at lease','other notebook','production lease','wrong reason',
+    'free form','partial then correct','wrong malformed wrong','ordinary fallback','stale before save','production before save','paused before save','no suitable lesson']) {
     test(`independent transfer for ${familyId} keeps evidence scoped (${mode})`,async t=>{
       const db=memoryDb({through:'0070'}); t.after(()=>db.sqlite.close()); seedHistorical(db);
-      const target='sub_05400000000000000120', skill='sk_syntheticTransfer';
+      const agent=familyId==='agent-verification';
+      const target=agent?'sub_05400000000000000120':'sub_05400000000000000121';
+      const skill=agent?'sk_agentTransfer':'sk_fractionTransfer';
       db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,
           learning_purpose,sensitivity,framework,level,created_by,created_at,updated_at)
         VALUES(?,?,?,'skill','active',?,'AI',1,'knowledge','normal',?,?,?,'t','t')`)
@@ -929,7 +932,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
       }
       await recomputeSkill(db,learner,skill,now);
       const env={GOAL_ASSIGNMENT_WRITER:JSON.stringify({fromDay:day,learnerIds:[learner]}),OPENAI_ENABLED:'true',
-        INDEPENDENT_TRANSFER_PILOT:'true',INDEPENDENT_TRANSFER_SUBJECT_ID:target};
+        ENVIRONMENT:'local',INDEPENDENT_TRANSFER_PILOT:'true',INDEPENDENT_TRANSFER_SUBJECT_ID:target};
       const candidateJob={kind:'plan',purpose:'daily',trigger:'scheduled',learner_id:learner,subject_id:target,
         language_plan:0,assignment_protocol:1,journey_version:0};
       const candidateSubject={subjectId:target,sensitivity:'normal',slot:{eligibleForPrimary:true}};
@@ -957,6 +960,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
       db.sqlite.prepare("UPDATE attempts SET tutor_evidence='none' WHERE subject_id=?").run(target);
       if (mode==='disabled at lease') env.INDEPENDENT_TRANSFER_PILOT='false';
       if (mode==='other notebook') env.INDEPENDENT_TRANSFER_SUBJECT_ID='sub_other';
+      if (mode==='production lease') env.ENVIRONMENT='production';
 
       for (const [index,lessonDay] of [day,'2026-04-03'].entries()) {
         if (index && ['wrong reason','free form','wrong malformed wrong','no suitable lesson'].includes(mode)) break;
@@ -966,7 +970,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         const {id}=db.sqlite.prepare("SELECT id FROM ai_jobs WHERE subject_id=? AND learning_day=? AND purpose='daily'").get(target,lessonDay);
         const [lease]=await leaseJobs(db,client,{...leaseInput,jobId:id},'test',at,env);
         const context=JSON.parse((await readJob(db,id)).context_snapshot);
-        if (mode==='disabled at lease' || mode==='other notebook') {
+        if (['disabled at lease','other notebook','production lease'].includes(mode)) {
           assert.equal(context.errorRevisitTarget,undefined);
           assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
           break;
@@ -995,14 +999,14 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         const last=lesson.items.at(-1), baseline=family.cases[0], variant=family.cases[index+1];
         Object.assign(last,{prompt:baseline.prompt,solution:baseline.solution,
           rubric:family.criteria.map(({criterion})=>({criterion,points:5,skill}))});
-        const paused=index===1 && mode==='paused before save';
+        const paused=index===1 && ['paused before save','production before save'].includes(mode);
         const stale=index===1 && mode==='stale before save';
         const fallback=index===1 && (mode==='ordinary fallback' || paused || stale);
         if (!fallback || paused || stale) result.errorRevisit={itemId:last.id,prompt:variant.prompt,solution:variant.solution};
         if (stale) db.sqlite.prepare(`UPDATE grades SET result='correct',score=1,errors='[]'
           WHERE attempt_id IN (SELECT id FROM attempts WHERE subject_id=? AND day='2026-03-23')`).run(target);
         const saved=await applyResult(db,client,id,lease.leaseToken,result,false,at,undefined,undefined,[],
-          {speaking:paused?{}:env});
+          {speaking:paused?{...env, ...(mode==='production before save' ? {ENVIRONMENT:'production'} : {INDEPENDENT_TRANSFER_PILOT:'false'})}:env});
         assert.equal(saved.status,200,JSON.stringify(saved));
         if (paused) {
           assert.equal(saved.outcome.errorRevisit.reason,'paused');
@@ -1017,6 +1021,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         const {lessonId}=saved.outcome.goalAssignment.delivery;
         const view=await readLessonV2(db,learner,lessonId,undefined,true);
         assert.equal(view.tutorLocked,fallback?undefined:true);
+        await assert.rejects(readLessonV2(db,'other-learner',lessonId), { status: 404 });
         assert.ok(!JSON.stringify(view).includes(variant.solution));
         if (!fallback) {
           assert.equal(view.items.at(-1).prompt,variant.prompt);
@@ -1041,9 +1046,16 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
           : (index ? ['Thanh X','55 36'] : ['Nam','50 56']);
         const answer = freeForm ? variant.solution : JSON.stringify([decision, wrong
           ? (familyId==='agent-verification' ? 'K8 7 6' : '5 7') : basis]);
-        const exposed=index===1 && ['verified','uncertain'].includes(mode);
-        if (exposed) db.sqlite.prepare(`INSERT INTO tutor_turns(id,lesson_id,item_id,learner_id,question,status,created_at,evidence,after_attempt_id)
-          VALUES(?,?,?,?,'Dữ liệu thử', 'queued',?,?,'')`).run('tur_exposed',lessonId,last.id,learner,at.toISOString(),mode);
+        const exposed=index===1 && mode==='confirmed';
+        if (index===1 && (exposed || mode.endsWith('unconfirmed'))) {
+          // Simulate previously stored help from the exact first-attempt slot.
+          const evidence=mode==='uncertain unconfirmed'?'uncertain':'verified';
+          db.sqlite.prepare(`INSERT INTO tutor_turns
+            (id,lesson_id,item_id,learner_id,question,answer,status,created_at,evidence,after_attempt_id,confirmed_at)
+            VALUES(?,?,?,?,'Dữ liệu thử','Chỉ dẫn đã lưu','answered',?,?,'',?)`)
+            .run('tur_exposed',lessonId,last.id,learner,at.toISOString(),evidence,exposed?at.toISOString():null);
+          if (!exposed) await assert.rejects(confirmTutorHelp(db,learner,lessonId,'tur_exposed'), {status:409});
+        }
         const input=parseSubmission({
           clientSubmissionId:crypto.randomUUID(),draftRevision:0,
           answers:Object.fromEntries(view.items.map(item=>[item.id,{answer:item.id===last.id && !fallback
@@ -1051,7 +1063,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         });
         const submission=await submitLesson(db,learner,lessonId,input,at);
         const observed=submission.attempts.find(attempt=>attempt.item_id===last.id);
-        assert.equal(observed.support,exposed && mode==='verified'?'hint1':'none');
+        assert.equal(observed.support,exposed?'hint1':'none');
         if (!fallback) {
           assert.equal(observed.result,freeForm?'ungradable':wrong?'partial':'correct');
           const grade=db.sqlite.prepare('SELECT grader,rubric_scores FROM grades WHERE attempt_id=?').get(observed.id);
@@ -1103,16 +1115,28 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
             clientSubmissionId:crypto.randomUUID(),draftRevision,
             answers:{...view.draft,[last.id]:{answer}},
           }),at);
-          const malformed=await submitWitness(JSON.stringify([decision,'']),1);
+          const malformedInput=parseSubmission({
+            clientSubmissionId:crypto.randomUUID(),draftRevision:1,
+            answers:{...view.draft,[last.id]:{answer:JSON.stringify([decision,''])}},
+          });
+          const malformed=await submitLesson(db,learner,lessonId,malformedInput,at);
           assert.equal(malformed.attempts[0].result,'ungradable');
+          assert.equal((await submitLesson(db,learner,lessonId,malformedInput,at)).attempts[0].id,malformed.attempts[0].id);
+          await assert.rejects(submitWitness(JSON.stringify([decision,basis]),1), {status:409});
+          await assert.rejects(submitLesson(db,learner,lessonId,{
+            ...malformedInput,answers:{...view.draft,[last.id]:{answer:JSON.stringify([decision,basis])}},
+          },at), {status:409});
           await assert.rejects(reveal(db,learner,lessonId,last.id,'solution'),/sau khi/);
           const nextWrong=await submitWitness(JSON.stringify([decision,familyId==='agent-verification'?'K8 5 6':'5 8']),2);
           assert.equal(nextWrong.attempts[0].result,'partial');
           assert.equal(nextWrong.attempts[0].correction,variant.solution);
+          const malformedAfter=await submitWitness(JSON.stringify([decision,'không đủ dữ kiện']),3);
+          assert.equal(malformedAfter.attempts[0].result,'ungradable');
+          assert.equal((await readLessonV2(db,learner,lessonId)).tutorLocked,undefined);
           assert.equal((await reveal(db,learner,lessonId,last.id,'solution')).solution,variant.solution);
           assert.deepEqual(savedGrade(),originalGrade);
           assert.ok(!(await skillEvidence(db,learner,skill)).some(row=>
-            [malformed.attempts[0].id,nextWrong.attempts[0].id].includes(row.id)));
+            [malformed.attempts[0].id,nextWrong.attempts[0].id,malformedAfter.attempts[0].id].includes(row.id)));
         }
         assert.notEqual(state().mastery,'demonstrated');
         await recomputeSkill(db,learner,skill,at);
@@ -1130,6 +1154,24 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
           assert.ok(!(await skillEvidence(db,learner,skill)).some(row=>row.id===retried.attempts[0].id));
           assert.equal((await reveal(db,learner,lessonId,last.id,'solution')).solution,variant.solution);
         }
+        if (mode==='spaced' && index===1) {
+          const oldGrade=db.sqlite.prepare('SELECT * FROM grades WHERE attempt_id=?').get(observed.id);
+          const turn=await openTutorTurn(db,learner,{lessonId,itemId:last.id,question:'Em nên kiểm tra lại phần nào?'},false,at);
+          db.sqlite.prepare("UPDATE tutor_turns SET status='answered',answer='Đọc lại yêu cầu của câu.',evidence='verified' WHERE id=?")
+            .run(turn.id);
+          const confirmed=await confirmTutorHelp(db,learner,lessonId,turn.id);
+          assert.deepEqual(await confirmTutorHelp(db,learner,lessonId,turn.id),confirmed);
+          const retry=await submitLesson(db,learner,lessonId,parseSubmission({
+            clientSubmissionId:crypto.randomUUID(),draftRevision:1,
+            answers:{...input.answers,[last.id]:{answer:JSON.stringify([decision,agent?'G21 3 3':'36 55'])}},
+          }),at);
+          assert.equal(retry.attempts.length,1);
+          assert.equal(retry.attempts[0].support,'hint1');
+          assert.equal(retry.attempts[0].attempt_no,2);
+          assert.deepEqual(db.sqlite.prepare('SELECT * FROM grades WHERE attempt_id=?').get(observed.id),oldGrade);
+          assert.equal((await skillEvidence(db,learner,skill)).some(row=>row.id===retry.attempts[0].id),false);
+          assert.equal(state().dim_retention,2);
+        }
         if (!fallback && !wrong && !freeForm) {
           assert.equal((await reveal(db,learner,lessonId,last.id,'solution')).solution,variant.solution);
           assert.equal((await readLessonV2(db,learner,lessonId)).tutorLocked,undefined);
@@ -1141,7 +1183,8 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         }
       }
       const receipts=db.sqlite.prepare('SELECT skill_id,prompt_hash FROM lesson_error_revisits WHERE subject_id=?').all(target);
-      assert.equal(new Set(receipts.map(row=>row.prompt_hash)).size,['spaced','verified','uncertain','partial then correct'].includes(mode)?2:['no suitable lesson','disabled at lease','other notebook'].includes(mode)?0:1);
+      assert.equal(new Set(receipts.map(row=>row.prompt_hash)).size,(['spaced','confirmed','verified unconfirmed','uncertain unconfirmed','partial then correct'].includes(mode)?2
+        :['no suitable lesson','disabled at lease','other notebook','production lease'].includes(mode)?0:1));
       assert.ok(receipts.every(row=>row.skill_id===skill));
     });
   }
