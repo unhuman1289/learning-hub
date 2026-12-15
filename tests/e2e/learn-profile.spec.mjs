@@ -1,9 +1,10 @@
 import { expect, test } from '@playwright/test';
-import { deskReady } from './room.mjs';
+import { deskReady, openBook } from './room.mjs';
 
 const id = 'sub_77777777777777777777';
 const subject = '/api/subjects/' + id;
 const profile = subject + '/learn-profile';
+const manualOnly = process.env.E2E_MANUAL_PROFILE === '1';
 const owner = 'demo-adult';
 
 test.use({ serviceWorkers: 'block' });
@@ -56,7 +57,7 @@ for (const width of [390, 1280]) {
     } })).status()).toBe(409);
     expect(await (await get()).json()).toEqual(before);
 
-    await page.goto('/?sach=' + id);
+    await openBook(page, 'Đọc về hệ thống');
     await page.getByRole('link', { name: 'Cài đặt', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Cài đặt sổ' });
     const card = dialog.getByRole('region', { name: 'Hồ sơ học' });
@@ -70,10 +71,16 @@ for (const width of [390, 1280]) {
     const newGoal = (await goal.inputValue()).endsWith('ví dụ minh họa.')
       ? 'Giải thích hệ thống qua một ví dụ kiểm tra.'
       : 'Giải thích hệ thống qua một ví dụ minh họa.';
-    await expect(card.getByText('1 lượt tự làm lần đầu đã chấm · Trung bình 50%')).toBeVisible();
-    await expect(card.getByText('Giải thích một hệ thống')).toBeVisible();
+    const score = card.getByText('1 lượt tự làm lần đầu đã chấm · Trung bình 50%');
+    const step = card.getByText('Giải thích một hệ thống');
+    if (manualOnly) {
+      await expect(card.getByText(/Bật rà soát để xem/)).toBeVisible();
+      await expect(score).toHaveCount(0);
+      await expect(step).toHaveCount(0);
+      await expect(card.getByRole('checkbox', { name: /OpenAI/ })).toHaveCount(0);
+      await expect(weekly).toHaveCount(0);
+    } else await expect(weekly).toBeDisabled();
     await expect(manual).toBeDisabled();
-    await expect(weekly).toBeDisabled();
     await card.getByText('Nội dung lúc mở sổ').click();
     await expect(card.getByText('Nội dung gốc lúc mở sổ.')).toBeVisible();
 
@@ -95,9 +102,13 @@ for (const width of [390, 1280]) {
     await expect(optIn).not.toBeChecked();
     expect((await update('PATCH', () => optIn.click())).ok()).toBe(true);
     await expect(optIn).toBeChecked();
-    await expect(weekly).toBeEnabled();
-    expect((await update('PATCH', () => weekly.click())).ok()).toBe(true);
-    await expect(weekly).toBeChecked();
+    await expect(score).toBeVisible();
+    await expect(step).toBeVisible();
+    if (!manualOnly) {
+      await expect(weekly).toBeEnabled();
+      expect((await update('PATCH', () => weekly.click())).ok()).toBe(true);
+      await expect(weekly).toBeChecked();
+    }
     await expect(manual).toBeEnabled();
     const reviewed = await update('POST', () => manual.click());
     expect(reviewed.ok(), await reviewed.text()).toBe(true);
@@ -121,7 +132,7 @@ for (const width of [390, 1280]) {
     } })).status()).toBe(403);
     await page.reload();
     await expect(goal).toHaveValue(newGoal);
-    await expect(weekly).toBeChecked();
+    if (!manualOnly) await expect(weekly).toBeChecked();
     await expect(guidance).toBeVisible();
     expect((await update('PATCH', () => optIn.click())).ok()).toBe(true);
     await expect(optIn).not.toBeChecked();

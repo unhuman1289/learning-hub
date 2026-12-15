@@ -255,7 +255,12 @@ if (process.env.E2E_AI_CONTROLS === '1' && !testAssessment) args.push('--var', '
 if (testLearnProfile) {
   if (!state.startsWith('.wrangler/e2e-') || testAssessment || testSpeaking || testGoal)
     throw new Error('Learn profile fixtures require isolated local state.');
-  args.push('--var', 'NOTEBOOK_LEARN_PROFILE:demo-adult:sub_77777777777777777777:browser-fixture',
+  if (process.env.E2E_MANUAL_PROFILE === '1') {
+    const sha = 'a'.repeat(40);
+    args.push('--var', 'APP_COMMIT:' + sha, '--var', 'OPENAI_ENABLED:false',
+      '--var', 'NOTEBOOK_LEARN_PROFILE_ACTIVATION:' + 'b'.repeat(32),
+      '--var', 'NOTEBOOK_LEARN_PROFILE_MANUAL:learning-hub-local:' + sha + ':demo-adult:sub_77777777777777777777:browser-fixture');
+  } else args.push('--var', 'NOTEBOOK_LEARN_PROFILE:demo-adult:sub_77777777777777777777:browser-fixture',
     '--var', 'NOTEBOOK_LEARN_PROFILE_WEEKLY:1', '--var', 'OPENAI_ENABLED:false');
 }
 if (testGoal) {

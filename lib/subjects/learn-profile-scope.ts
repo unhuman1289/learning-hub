@@ -4,6 +4,7 @@ import type { SubjectRow } from './sql.ts';
 export type BriefBindings = {
   ENVIRONMENT?: string; DEPLOYMENT_ID?: string; APP_COMMIT?: string; OPENAI_ENABLED?: string;
   NOTEBOOK_LEARN_PROFILE?: string; NOTEBOOK_LEARN_PROFILE_WEEKLY?: string; NOTEBOOK_LEARN_PROFILE_AUTHOR?: string;
+  NOTEBOOK_LEARN_PROFILE_MANUAL?: string;
   NOTEBOOK_LEARN_PROFILE_ACTIVATION?: string;
 };
 const activeAdult = (learner: string) => `EXISTS(SELECT 1 FROM user u JOIN learner_settings l ON l.user_id=u.id
@@ -14,17 +15,23 @@ function parsePin(raw: string | undefined) {
   return match ? { learnerId: match[1], subjectId: match[2], epoch: match[3] } : null;
 }
 
-export function learnProfileAuthorPin(env: BriefBindings) {
+export function deploymentPin(env: BriefBindings) {
+  const manual = env.NOTEBOOK_LEARN_PROFILE_MANUAL !== undefined;
   const { ENVIRONMENT: environment, DEPLOYMENT_ID: deployment, APP_COMMIT: commit,
     NOTEBOOK_LEARN_PROFILE_ACTIVATION: activation } = env;
   if ((environment !== 'production' && environment !== 'staging' && environment !== 'local') ||
       deployment !== `learning-hub-${environment}` || !commit || !/^[a-f0-9]{40}$/.test(commit) ||
       !activation || !/^[a-f0-9]{32}$/.test(activation) ||
-      env.OPENAI_ENABLED !== 'true') return null;
+      (manual ? env.NOTEBOOK_LEARN_PROFILE_AUTHOR !== undefined : env.OPENAI_ENABLED !== 'true')) return null;
   const prefix = `${deployment}:${commit}:`;
-  const value = env.NOTEBOOK_LEARN_PROFILE_AUTHOR;
+  const value = manual ? env.NOTEBOOK_LEARN_PROFILE_MANUAL : env.NOTEBOOK_LEARN_PROFILE_AUTHOR;
   const pin = value?.startsWith(prefix) ? parsePin(value.slice(prefix.length)) : null;
-  return pin && { ...pin, deployment, commit, activation };
+  return pin && { ...pin, deployment, commit, activation, manual };
+}
+
+export function learnProfileAuthorPin(env: BriefBindings) {
+  const pin = deploymentPin(env);
+  return pin?.manual ? null : pin;
 }
 
 export function learnProfileActivationGuard(pin: NonNullable<ReturnType<typeof learnProfileAuthorPin>> | null) {
@@ -38,6 +45,7 @@ export function learnProfileActivationGuard(pin: NonNullable<ReturnType<typeof l
 }
 
 export function learnProfilePin(env: BriefBindings) {
+  if (env.NOTEBOOK_LEARN_PROFILE_MANUAL !== undefined) return deploymentPin(env);
   return learnProfileAuthorPin(env) ??
     (env.ENVIRONMENT === 'local' && env.OPENAI_ENABLED !== 'true' ? parsePin(env.NOTEBOOK_LEARN_PROFILE) : null);
 }
@@ -51,11 +59,14 @@ export function learnProfileBookSql(s: string) {
 export async function visibleLearnProfile(db: Db, env: BriefBindings, viewer: { id: string; role?: string | null },
   subject: Pick<SubjectRow, 'id' | 'learner_id'>) {
   const pin = learnProfilePin(env);
-  const activation = learnProfileActivationGuard(learnProfileAuthorPin(env));
+  const deployed = deploymentPin(env);
+  const activation = learnProfileActivationGuard(deployed);
+  const ready = deployed?.manual ? `AND ?=(SELECT e.epoch FROM notebook_learn_epochs e
+    WHERE e.subject_id=s.id AND e.generation>0 ORDER BY e.generation DESC LIMIT 1)` : '';
   return !!pin && viewer.role === 'learner' && viewer.id === pin.learnerId &&
     subject.learner_id === pin.learnerId && subject.id === pin.subjectId &&
-    !!await db.prepare(`SELECT 1 FROM subjects s WHERE s.id=? AND s.learner_id=? AND ${learnProfileBookSql('s')} AND ${activation.sql}`)
-      .bind(pin.subjectId, pin.learnerId, ...activation.bindings).first();
+    !!await db.prepare(`SELECT 1 FROM subjects s WHERE s.id=? AND s.learner_id=? AND ${learnProfileBookSql('s')} AND ${activation.sql} ${ready}`)
+      .bind(pin.subjectId, pin.learnerId, ...activation.bindings, ...(ready ? [pin.epoch] : [])).first();
 }
 
 export const learnProfileReceiptPrefix = 'learn-profile:';
