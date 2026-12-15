@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 import { deskReady, openBook } from './room.mjs';
 
@@ -51,15 +52,37 @@ for (const width of [390, 1280]) {
       before = await reset.json();
     }
     expect(before.optedIn).toBe(false);
+    if (manualOnly) {
+      const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+      expect(before.formKey).toMatch(new RegExp('^profile-manual-v1:learning-hub-local:' + sha + ':' + 'b'.repeat(32) + ':[0-9a-f]{32}$'));
+      expect(before.assessment).toEqual({ scoredAttempts: 0, meanPercent: null });
+    }
     expect((await page.request.get(profile)).status()).toBe(404);
     expect((await page.request.patch(profile, { headers, data: {
       revision: before.revision, epoch: before.epoch, optedIn: true, weekly: false,
     } })).status()).toBe(409);
     expect(await (await get()).json()).toEqual(before);
 
-    await openBook(page, 'Đọc về hệ thống');
-    await page.getByRole('link', { name: 'Cài đặt', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Cài đặt sổ' });
+    const settings = page.getByRole('link', { name: 'Cài đặt sổ', exact: true });
+    const enterSettings = async title => {
+      await openBook(page, title);
+      const tabs = page.getByRole('navigation', { name: 'Trang trong sổ' });
+      await expect(tabs.getByRole('link', { name: 'Bài học' })).toHaveAttribute('aria-current', 'page');
+      await tabs.getByRole('link', { name: 'Đường học' }).click();
+      await settings.click();
+      await expect(dialog).toBeVisible();
+    };
+    await enterSettings('Sổ Đức thử');
+    await expect(dialog.getByRole('textbox', { name: 'Mục tiêu', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('region', { name: 'Hồ sơ học' })).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Cập nhật giáo án ngay' })).toHaveCount(0);
+    expect((await page.request.get('/api/subjects/sub_88888888888888888888/learn-profile', { headers })).status()).toBe(404);
+    await page.keyboard.press('Escape');
+    await expect(settings).toBeFocused();
+    await page.goto('/');
+    await deskReady(page);
+    await enterSettings('Đọc về hệ thống');
     const card = dialog.getByRole('region', { name: 'Hồ sơ học' });
     const goal = card.getByRole('textbox', { name: 'Mục tiêu', exact: true });
     await expect(dialog.getByRole('textbox', { name: 'Mục tiêu', exact: true })).toHaveCount(1);
