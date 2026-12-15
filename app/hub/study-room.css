@@ -221,6 +221,9 @@
 .lh-study-room .lh-glass-dock [aria-current="page"] { color: #633648; background: #e8d9dd; }
 body:has([role="dialog"], dialog[open]) .lh-study-room .lh-glass-dock,
 body:has(main :is(input:not([type="checkbox"]):not([type="radio"]), textarea, [contenteditable="true"]):focus) .lh-study-room .lh-glass-dock { display: none; }
+/* Keep the waiting update clear of the 56px dock and the phone safe area. */
+body:has(.lh-glass-dock) .lh-update-notice { bottom: calc(max(15px, env(safe-area-inset-bottom)) + 4rem); }
+body:has(.lh-update-notice) .lh-main-with-dock { padding-bottom: calc(9rem + env(safe-area-inset-bottom)); }
 html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
 
 @media (max-width: 740px) {
