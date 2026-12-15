@@ -75,6 +75,7 @@ export function LearnProfile({ id, revision, viewer, dirty, onRefresh }: {
 
   const { assessment, stepTitle, guidance, optedIn, weekly, weeklyAvailable, authorAvailable, authorAllowed } = current;
   return <div className="grid min-w-0 gap-3 text-sm leading-6">
+    {current.choosing && <p>Chỉ chọn được một sổ trong đợt thử này. Đánh dấu bên dưới để chọn sổ đang mở và cho phép rà soát. Bạn có thể tắt rà soát sau đó, nhưng không thể đổi sổ trong đợt này.</p>}
     {!optedIn && !authorAvailable && !weeklyAvailable ? <p>
       Bật rà soát để xem kết quả tự làm trong sổ này. Chọn “Cập nhật giáo án ngay” để lưu gợi ý cho bước tiếp theo.
       Bài đã giao và điểm số vẫn giữ nguyên.

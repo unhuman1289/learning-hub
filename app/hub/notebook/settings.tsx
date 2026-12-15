@@ -207,8 +207,10 @@ export function SubjectForm({ subject, shelf, viewer, canManage = false, onSaved
         <h3 className="font-semibold">Hồ sơ học</h3>
         {goal}
         {fields}
-        <LearnProfile key={subject.id + ":" + viewer} id={subject.id} revision={subject.revision} viewer={viewer}
-          dirty={changed || state === "saving" || reviewRevision !== null} onRefresh={onRefresh} />
+        {subject.learnProfile === "verify" ? <p className="text-sm leading-6">
+          Để chọn sổ, hãy đăng nhập bằng mã email trong Cài đặt Bài Nói rồi mở lại sổ. Bạn không cần bật Bài Nói.
+        </p> : <LearnProfile key={subject.id + ":" + viewer} id={subject.id} revision={subject.revision} viewer={viewer}
+          dirty={changed || state === "saving" || reviewRevision !== null} onRefresh={onRefresh} />}
       </section> : <>{goal}{fields}</>}
     </form>
   );
