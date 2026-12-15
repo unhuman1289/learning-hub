@@ -1,23 +1,22 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { apiJson } from "../api";
 import { words } from "../words";
 import type { ShelfSubject } from "../use-shelf";
 import type { Route } from "../use-route";
-import { NotebookPlanRequest } from "./skill-plan-request";
 import { NewLessonRequest } from "../new-lesson-request";
 import { AdaptiveRequests } from "./request-icons";
 import { SketchIcon } from "../sketch-icons";
 import { buttonClass, RouteLink } from "../ui";
 import type { listRequests } from "../../../lib/requests/service";
 import type { NotebookAction, selectNotebookAction } from "./next-action";
-import type { BookLessons, Plan, PlanStatus } from "./use-book";
+import type { BookLessons, Plan } from "./use-book";
 import type { useFolioPanels } from "./use-folio-panels";
 import { languageSkillLabels } from "../language-labels";
 
 type Panels = ReturnType<typeof useFolioPanels>;
 
-export function NotebookToday({ subject, book, selection, learner, go, refresh, plan, panels, opening, openError, openAction }: {
-  selection?: ReturnType<typeof selectNotebookAction>;
+export function NotebookToday({ subject, book, selection, learner, go, refresh, plan, panels, opening, openError, openAction, daily }: {
+  selection?: ReturnType<typeof selectNotebookAction>; daily?: ReactNode;
   subject: ShelfSubject; book: BookLessons; learner: string | null; plan: Plan | null;
   panels: Panels; opening: boolean; openError: string;
   go: (route: Route) => void; refresh: () => Promise<void>;
@@ -40,6 +39,11 @@ export function NotebookToday({ subject, book, selection, learner, go, refresh, 
   const unavailable = plan && "skills" in plan ? plan.unavailableIds : [];
   const snoozed = book.lessons.filter(row => !row.completedAt && row.snoozedUntil && row.snoozedUntil > book.day && !unavailable.includes(row.id));
   const writing = [book.nightly?.status, book.initial?.status, plan?.status].some(status => status === "queued" || status === "leased");
+  const actionTags = [
+    action?.label === "Học tiếp" && "Đang học",
+    action?.item.category === "review" && action.item.lessonId && "Ôn tập",
+    action?.item.languageSkill && languageSkillLabels[action.item.languageSkill],
+  ].filter(Boolean).join(" · ");
   const otherOpen = panels.isOpen("other");
   return <section aria-label="Bài cần học" className="lh-folio-work" aria-busy={opening || undefined}>
     {!learner && !action && !book.sourceHold && book.knowledgeCoverage === "needs-owned-source" &&
@@ -57,7 +61,7 @@ export function NotebookToday({ subject, book, selection, learner, go, refresh, 
           : "Hôm nay không có bài cần mở."}
       </p>}
     {action?.route && <div className="lh-folio-primary">
-      {action.item.languageSkill && <p className="lh-task-label">{languageSkillLabels[action.item.languageSkill]}</p>}
+      {actionTags && <p className="lh-task-label">{actionTags}</p>}
       <h2>{action.item.title}</h2>
       {action.item.journey && <>
         <p>{action.item.journey.situation}</p>
@@ -66,11 +70,14 @@ export function NotebookToday({ subject, book, selection, learner, go, refresh, 
       {action.detail && <p>{action.detail}</p>}
       <div className="lh-folio-action">
         <RouteLink route={action.route} go={route => void openAction(route, action)} aria-label={action.label + " · " + action.item.title} aria-disabled={opening || undefined}
-          className={buttonClass("primary", "lh-cta")} data-notebook-primary="true">{action.label}</RouteLink>
+          className={buttonClass("primary", "lh-cta")} data-notebook-primary="true">{action.label}
+          <SketchIcon name="chevron" size={16} />
+        </RouteLink>
         {action.snoozeId && <button type="button" className="lh-text-button" disabled={snoozing || opening}
           onClick={() => void snooze(action.snoozeId!)}>{words.action.later}</button>}
       </div>
     </div>}
+    {daily}
     {(openError || snoozeError) && <p role="alert">{openError || snoozeError}</p>}
     {!!(alternatives.length || snoozed.length) && <details className="lh-folio-parent" open={otherOpen}>
       <summary className="lh-editorial-section" onClick={event => {event.preventDefault();panels.setOpen("other",!otherOpen);}}>
@@ -100,23 +107,18 @@ export function NotebookToday({ subject, book, selection, learner, go, refresh, 
   </section>;
 }
 
-export function NotebookRequests({ subject, book, plan, slow, canRequestDaily, requestPrimary, dailyRequestBlocked, goalWriter, language, onPlan, requests, go, refresh, panels }: {
-  subject: ShelfSubject; book: BookLessons; plan: Plan | null; slow: boolean; canRequestDaily: boolean; requestPrimary: boolean;
-  dailyRequestBlocked: boolean; goalWriter?: boolean; language: boolean; onPlan: (status: PlanStatus) => void; requests: Awaited<ReturnType<typeof listRequests>>;
+export function NotebookRequests({ subject, book, sharedRequest, goalWriter, language, requests, go, refresh, panels }: {
+  subject: ShelfSubject; book: BookLessons; sharedRequest: boolean;
+  goalWriter?: boolean; language: boolean; requests: Awaited<ReturnType<typeof listRequests>>;
   go: (route: Route) => void; refresh: () => void; panels: Panels;
 }) {
-  const sharedRequest = language || canRequestDaily || dailyRequestBlocked;
-  const daily = sharedRequest && (!book.sourceHold || plan) && <NotebookPlanRequest subjectId={subject.id} plan={plan} language={language} slow={slow}
-    blocked={dailyRequestBlocked || !!book.sourceHold} primary={requestPrimary} onSaved={onPlan} />;
   const practice = book.speakingAvailable && !language;
   const legacyRequest = !book.adaptive && !sharedRequest && !book.lessons.length;
   const extras = book.adaptive || legacyRequest || practice;
   const extrasOpen = panels.isOpen("extras");
-  return <>
-    {daily && <div className="lh-folio-daily" aria-label="Bài chính">{daily}</div>}
-    {extras && <details className="lh-folio-parent" open={extrasOpen}>
-      <summary className="lh-editorial-section" onClick={event => {event.preventDefault();panels.setOpen("extras",!extrasOpen);}}>
-        Luyện thêm<SketchIcon name="chevron" size={17} /></summary>
+  return extras ? <details className="lh-extra-practice" open={extrasOpen}>
+      <summary className="lh-extra-toggle lh-text-button" onClick={event => {event.preventDefault();panels.setOpen("extras",!extrasOpen);}}>
+        <span aria-hidden="true" className="lh-extra-sign" /> Luyện thêm</summary>
       <div className="lh-folio-requests">
         {practice && <RouteLink route={{view:"practice-speaking", id:subject.id}} go={go} className={buttonClass("secondary","lh-cta")}>Luyện nói với Bột</RouteLink>}
         {book.adaptive ? <AdaptiveRequests initial={requests} subjectId={subject.id} sourceScope={subject.sourceScope} learner={null}
@@ -124,6 +126,5 @@ export function NotebookRequests({ subject, book, plan, slow, canRequestDaily, r
           : legacyRequest && <NewLessonRequest initial={requests} subjectId={subject.id}
             onOpen={id => { void refresh(); go({view:"lesson", id}); }} />}
       </div>
-    </details>}
-  </>;
+    </details> : null;
 }

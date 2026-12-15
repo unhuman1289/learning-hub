@@ -18,6 +18,14 @@ runLocalD1(['execute', 'learning-hub', '--command', `
  SELECT id,1,0,'e2e-fixture','2026-01-01T00:00:00Z' FROM subjects WHERE id='sub_55555555555555555555';
  INSERT OR IGNORE INTO ai_control_initialization(id,initialized_at) VALUES(1,'2026-01-01T00:00:00Z');
 `]);
+if (process.env.E2E_NOTEBOOK_VISUAL === '1') {
+  runLocalD1(['execute', 'learning-hub', '--command', `
+    INSERT INTO subjects(id,learner_id,title,template,status,legacy_track,created_by,created_at,updated_at)
+    VALUES
+      ('sub_92000000000000000005','demo-adult','Sổ kiểu cũ Chrome','skill','active','Deutsch','demo-adult','t','t'),
+      ('sub_92000000000000000006','demo-adult','Sổ kiểu cũ WebKit','skill','active','AI','demo-adult','t','t');
+  `]);
+}
 if (process.env.E2E_GOAL_ASSIGNMENT === '1') {
   // Isolated reader fixture for source labels and the notebook's saved citations.
   runLocalD1(['execute','learning-hub','--command',`

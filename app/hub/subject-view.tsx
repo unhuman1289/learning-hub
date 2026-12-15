@@ -1,11 +1,12 @@
 "use client";
 
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { BookPage, Route } from "./use-route";
 import type { ShelfApi } from "./use-shelf";
 import { Book } from "./notebook/book";
 import { notebookActions } from "./notebook/action-adapter";
 import { NotebookRequests, NotebookToday } from "./notebook/today";
+import { NotebookPlanRequest } from "./notebook/skill-plan-request";
 import { NotebookPath } from "./notebook/path";
 import { NotebookHistory } from "./notebook/history";
 import { useBook } from "./notebook/use-book";
@@ -90,12 +91,20 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
   const language = !data?.goalWriter && subject.learningPurpose === "language";
   const canRequest = !!data && !shelf.learner && subject.status === "active" && !book.setup;
   const waitingForJourney = data?.today.some(item => item.journey?.status != null);
+  const dailyBlocked = !!waitingForJourney || !!data?.dailyRequestBlocked;
+  const sharedRequest = language || !!data?.canRequestDaily || dailyBlocked;
+  const daily = canRequest && sharedRequest && (!book.sourceHold || plan)
+    ? <div className="lh-folio-daily" aria-label="Bài chính">
+        <NotebookPlanRequest subjectId={id} plan={plan} language={language} slow={slow}
+          blocked={dailyBlocked || !!book.sourceHold} primary={!!selection?.requestPrimary} onSaved={acceptPlan} />
+      </div>
+    : undefined;
   const changeTab = (next: Route) => {
     setOpenError("");
     go(next);
   };
   const practice = () => go({view:"book", id, page:"hom-nay"});
-  return <Book id={id} title={subject.title} page={page} go={go} returnTo={returnTo} paged compactNotebook>
+  return <Book id={id} title={subject.title} page={page} go={go} returnTo={returnTo} day={book.day} paged compactNotebook>
     <article className="lh-notebook-page">
       <div className="lh-editorial-cover">
         <header className="lh-notebook-heading">
@@ -105,29 +114,37 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
         {!!book.week?.assigned && <p className="lh-book-glance">Tuần này · {book.week.completed}/{book.week.assigned} bài đã xong</p>}
         <nav className="lh-folio-nav" aria-label="Trang trong sổ">
           <RouteLink route={{view:"book", id, page:"hom-nay"}} go={changeTab} className="lh-text-button"
-            aria-current={!showPath ? "page" : undefined}>Bài học</RouteLink>
+            aria-current={!showPath ? "page" : undefined}>Bài học{!showPath && <SketchIcon name="chevron" size={16} />}</RouteLink>
           <RouteLink route={{view:"book", id, page:"tien-do"}} go={changeTab} className="lh-text-button"
-            aria-current={showPath ? "page" : undefined}>Đường học</RouteLink>
+            aria-current={showPath ? "page" : undefined}>Đường học{showPath && <SketchIcon name="chevron" size={16} />}</RouteLink>
         </nav>
       </div>
       <div className="lh-folio">
+        <i className="lh-folio-ribbon" aria-hidden="true" />
         {showPath ? <>
-          {subject.goal && <section className="mb-4">
-            <h2 className="font-print text-2xl">Mục tiêu</h2>
-            <p className="whitespace-pre-wrap break-words">{subject.goal}</p>
-          </section>}
-          <FolioPath subjectId={id} learner={shelf.learner} onChange={refreshBook} onPractice={practice} />
-          <RouteLink route={{view:"book", id, page:"cai-dat"}} go={route => {
-            if (page !== "tien-do") return;
-            settingsFromPath.current = true;
-            go(route);
-          }} id="folio-settings-link" className="lh-text-button" aria-haspopup="dialog">Cài đặt sổ</RouteLink>
+          <section className="lh-folio-goal">
+            <p className="lh-task-label">Mục tiêu của sổ</p>
+            <h2>{subject.goal || "Chưa đặt mục tiêu"}</h2>
+            <div className="lh-folio-goal-meta">
+              <p>{[subject.level, subject.framework.key !== "milestones" && subject.framework.label].filter(Boolean).join(" · ")}</p>
+              <RouteLink route={{view:"book", id, page:"cai-dat"}} go={route => {
+                if (page !== "tien-do") return;
+                settingsFromPath.current = true;
+                go(route);
+              }} id="folio-settings-link" className="lh-text-button" aria-haspopup="dialog"
+                aria-label="Sửa mục tiêu trong Cài đặt sổ">Sửa mục tiêu</RouteLink>
+            </div>
+          </section>
+          <FolioPath subjectId={id} learner={shelf.learner} onChange={refreshBook} onPractice={practice}>
+            {(subject.curriculum || subject.instructions) && <details className="lh-folio-parent">
+              <summary className="lh-editorial-section">Chương trình và lời dặn<SketchIcon name="chevron" size={17} /></summary>
+              {subject.curriculum && <p className="whitespace-pre-wrap pb-2">{subject.curriculum}</p>}
+              {subject.instructions && <p className="whitespace-pre-wrap pb-2">{subject.instructions}</p>}
+            </details>}
+          </FolioPath>
         </> : <>
           <NotebookToday subject={subject} book={book} selection={selection} learner={shelf.learner} go={go}
-            refresh={refreshBook} plan={plan} panels={panels} opening={opening} openError={openError} openAction={openAction} />
-          {canRequest && <NotebookRequests subject={subject} book={book} plan={plan} slow={slow} canRequestDaily={!!data.canRequestDaily}
-            requestPrimary={!!selection?.requestPrimary} dailyRequestBlocked={!!waitingForJourney || data.dailyRequestBlocked}
-            goalWriter={data.goalWriter} language={language} onPlan={acceptPlan} requests={requests} go={go} refresh={refreshBook} panels={panels} />}
+            refresh={refreshBook} daily={daily} plan={plan} panels={panels} opening={opening} openError={openError} openAction={openAction} />
           <details className="lh-folio-parent" open={historyOpen}>
             <summary className="lh-editorial-section" onClick={event => {event.preventDefault();panels.setOpen("history",!historyOpen);}}>
               Bài cũ<SketchIcon name="chevron" size={17} /></summary>
@@ -135,6 +152,8 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
               <NotebookHistory subjectId={id} learner={shelf.learner} go={go} panels={panels} revision={data.archiveRevision} />
             </div>}
           </details>
+          {canRequest && <NotebookRequests subject={subject} book={book} sharedRequest={sharedRequest}
+            goalWriter={data.goalWriter} language={language} requests={requests} go={go} refresh={refreshBook} panels={panels} />}
         </>}
       </div>
     </article>
@@ -145,9 +164,9 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
   </Book>;
 }
 
-function FolioPath({ subjectId, learner, onChange, onPractice }: {
+function FolioPath({ subjectId, learner, onChange, onPractice, children }: {
   subjectId: string; learner: string | null;
-  onChange: () => Promise<void>; onPractice: () => void;
+  onChange: () => Promise<void>; onPractice: () => void; children: ReactNode;
 }) {
   const [overview, setOverview] = useState<(NotebookOverview & { report: NotebookReport }) | null>(null);
   const [error, setError] = useState(false);
@@ -163,7 +182,7 @@ function FolioPath({ subjectId, learner, onChange, onPractice }: {
   return <section aria-label="Đường học">
     {error && <p role="alert">Chưa tải được đường học. <button className={pencilLink} onClick={() => setRetry(n => n + 1)}>Thử lại</button></p>}
     {overview ? <NotebookPath data={overview} roadmap={overview.report.progress}
-      subjectId={subjectId} learner={learner} canEdit onChange={onChange} onPractice={onPractice} />
+      subjectId={subjectId} learner={learner} canEdit onChange={onChange} onPractice={onPractice}>{children}</NotebookPath>
       : !error && <p role="status">Đang tải đường học…</p>}
   </section>;
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import type { NotebookReport } from "../../../lib/notebook-report";
 import type { NotebookOverview } from "../../../lib/learner-model/overview";
 import { Dots, pencil, pencilLink, shortDay, skillLabel } from "../paper-bits";
@@ -49,38 +49,39 @@ function RoadmapProgressView({ progress, subjectId, learner, canEdit, onChange, 
   }
 
   return <section aria-labelledby="roadmap-heading">
-    <h3 id="roadmap-heading" className="mb-3 font-print text-2xl">Các bước học</h3>
+    <h3 id="roadmap-heading" className="sr-only">Các bước học</h3>
     <ol className="ml-1.5 border-l border-rule">
       {progress.done.slice().reverse().map(step => <li key={step.stepId} className="notebook-step text-ok">
-        <p className="font-medium text-ink-paper">{step.title}</p>
-        <p className="font-hand text-lg">{step.passedVia === "learner" ? "Đã bỏ qua" : "Đã làm được"}</p>
-        {!learner && <button className={pencilLink} disabled={busy} onClick={() => void act("practice", step.stepId)}>Học lại</button>}
+        <p className="font-semibold text-ink-paper">{step.title}</p>
+        <div className="lh-path-step-note">
+          <p>{step.passedVia === "learner" ? "Đã bỏ qua" : "Đã làm được"}</p>
+          {!learner && <button className="lh-text-button" disabled={busy} onClick={() => void act("practice", step.stepId)}>Học lại</button>}
+        </div>
       </li>)}
       {progress.current && <li aria-current="step" className="notebook-step text-accent-paper">
-        <p className="font-medium text-ink-paper">{progress.current.title}</p>
-        <p className="font-hand text-lg">Đang luyện{progress.current.levelLabel && " · " + progress.current.levelLabel}</p>
+        <p className="font-semibold text-ink-paper">{progress.current.title}</p>
+        <p className="text-sm">Đang luyện{progress.current.levelLabel && " · " + progress.current.levelLabel}</p>
         {progress.missingSourceStepIds?.includes(progress.current.stepId) && <p className="text-sm text-warn">Đang chờ bổ sung nguồn</p>}
       </li>}
       {progress.next.map(step => <li key={step.stepId} className="notebook-step text-muted-paper">
         <p className="text-ink-paper">{step.title}</p>
-        <p className="font-hand text-lg">Sắp tới</p>
+        <div className="lh-path-step-note">
+          <p>Sắp tới</p>
+          {canEdit && <button className="lh-text-button" disabled={busy} onClick={() => setSkip(step)}>Bỏ qua bước</button>}
+        </div>
         {progress.missingSourceStepIds?.includes(step.stepId) && <p className="text-sm text-warn">Đang chờ bổ sung nguồn</p>}
-        {canEdit && <button className={pencilLink} disabled={busy} onClick={() => setSkip(step)}>Bỏ qua bước</button>}
       </li>)}
     </ol>
     {progress.whyNext && <p className="mt-3 border-l border-accent pl-3 text-sm text-ink-paper">{progress.whyNext}</p>}
-    {!!progress.sources.length && <details className="mt-2"><summary className={pencilLink + " cursor-pointer"}>Nguồn học</summary>
-      <ul>{progress.sources.map(source => <li key={source.url}><a href={source.url} className={pencilLink}>{source.title}</a></li>)}</ul>
-    </details>}
     {error && <p role="alert" className="text-brick">{error}</p>}
     <PaperConfirm open={!!skip} message={skip ? "Bỏ qua “" + skip.title + "”?" : ""}
       confirmLabel="Bỏ qua" onConfirm={() => { if (skip && !busy) void act("skip", skip.stepId); }} onCancel={() => setSkip(null)} />
   </section>;
 }
 
-type Props = Omit<ComponentProps<typeof RoadmapProgressView>, "progress"> & { data: NotebookOverview & { report: NotebookReport }; roadmap?: ComponentProps<typeof RoadmapProgressView>["progress"] | null };
+type Props = Omit<ComponentProps<typeof RoadmapProgressView>, "progress"> & { children?: ReactNode; data: NotebookOverview & { report: NotebookReport }; roadmap?: ComponentProps<typeof RoadmapProgressView>["progress"] | null };
 
-export function NotebookPath({ data, roadmap, ...actions }: Props) {
+export function NotebookPath({ data, roadmap, children, ...actions }: Props) {
   const correct = data.days.reduce((sum, day) => sum + day.correct, 0);
   const graded = data.days.reduce((sum, day) => sum + day.graded, 0);
   const filled = graded > 0 ? Math.round(correct * 10 / graded) : 0;
@@ -92,9 +93,18 @@ export function NotebookPath({ data, roadmap, ...actions }: Props) {
     {roadmap ? <RoadmapProgressView key={actions.subjectId} progress={roadmap} {...actions} />
       : <section><h3 className="font-print text-2xl">Các bước học</h3>
         {data.report.next.length ? <ol className="mt-3 ml-1.5 border-l border-rule">{data.report.next.map((title, index) =>
-          <li key={index} className="notebook-step text-muted-paper"><p className="text-ink-paper">{title}</p><p className="font-hand text-lg">Sắp tới</p></li>)}</ol>
+          <li key={index} className="notebook-step text-muted-paper"><p className="text-ink-paper">{title}</p><p className="text-sm">Sắp tới</p></li>)}</ol>
           : <p className={pencil}>Sổ chưa có các bước học.</p>}
       </section>}
+    <div>
+      {children}
+      {!!roadmap?.sources.length && <details className="lh-folio-parent">
+        <summary className="lh-editorial-section">Nguồn học</summary>
+        <ul className="pb-2">{roadmap.sources.map(source => <li key={source.url}>
+          <a href={source.url} className={pencilLink}>{source.title}</a>
+        </li>)}</ul>
+      </details>}
+    </div>
     {!!data.report.solid.length && <section>
       <h2 className="font-print text-2xl text-ok">Đã làm được</h2>
       <ul className="mt-1 list-inside list-disc">{data.report.solid.map(skill => <li key={skill}>{skillLabel(skill)}</li>)}</ul>

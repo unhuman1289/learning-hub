@@ -23,8 +23,12 @@ const legacyTabs = [
   { page: "bai", label: "Bài học", color: "bg-postit-mint" },
 ] as const;
 
-export function Book({ title, go, children, paged = false, focusedLesson = false, compactNotebook = false, returnTo, ...current }: {
-  title: string; go: (route: Route) => void; children: ReactNode; paged?: boolean; focusedLesson?: boolean; compactNotebook?: boolean; returnTo?: Route;
+const notebookDate = new Intl.DateTimeFormat("vi-VN", {
+  weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Berlin",
+});
+
+export function Book({ title, go, children, day, paged = false, focusedLesson = false, compactNotebook = false, returnTo, ...current }: {
+  title: string; go: (route: Route) => void; children: ReactNode; paged?: boolean; focusedLesson?: boolean; compactNotebook?: boolean; returnTo?: Route; day?: string;
 } & BookNavigation) {
   const closeDrag = useRef<{ id: number; x: number; y: number } | null>(null);
   const legacy = "track" in current;
@@ -56,6 +60,9 @@ export function Book({ title, go, children, paged = false, focusedLesson = false
       <RouteLink route={close} go={go} className={compactNotebook ? "lh-text-button lh-editorial-back" : flat ? "lh-text-button" : "notebook-button notebook-ghost notebook-wood"}>
         <SketchIcon name={compactNotebook ? "chevron" : "closeBook"} size={compactNotebook ? 16 : 24} />{close.view==="journey" ? "Về tình huống" : compactNotebook ? (close.view==="book" ? "Về sổ" : close.view === "shelf" ? "Tủ sách" : "Bàn học") : words.action.close}
       </RouteLink>
+      {compactNotebook && day && <time className="lh-book-date" dateTime={day}>
+        {notebookDate.format(new Date(day + "T12:00:00Z"))}
+      </time>}
       {!legacy && !flat && <span aria-hidden="true" style={{ viewTransitionName: `cover-${current.id}` }}><MiniCover className="w-8" /></span>}
       {legacy && <h1 className="truncate rounded-sm bg-oak-dark px-2 font-print text-2xl" style={{ viewTransitionName: coverTransition[current.track] }}>{title}</h1>}
       {!compactNotebook && <RouteLink route={settings} go={go} aria-label={words.place.settings}
