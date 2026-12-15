@@ -4,11 +4,12 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import type { BookPage, Route } from "./use-route";
 import type { ShelfApi } from "./use-shelf";
 import { Book } from "./notebook/book";
-import { rankedActions } from "./next-action";
+import { notebookActions } from "./notebook/action-adapter";
 import { NotebookRequests, NotebookToday } from "./notebook/today";
 import { NotebookPath } from "./notebook/path";
 import { NotebookHistory } from "./notebook/history";
 import { useBook } from "./notebook/use-book";
+import { sameNotebookAction, type NotebookAction } from "./notebook/next-action";
 import { pencilLink } from "./paper-bits";
 import { RouteLink } from "./ui";
 import { useFolioPanels } from "./notebook/use-folio-panels";
@@ -21,8 +22,8 @@ import type { NotebookReport } from "../../lib/notebook-report";
 const Settings = lazy(() => import("./notebook/subject-settings").then(module => ({ default: module.SubjectSettings })));
 
 export function SubjectView(props: { id: string; ownerId: string; drafts: Record<string, string>; page?: BookPage; shelf: ShelfApi; canManage: boolean; returnTo?: Route; go: (route: Route) => void }) {
-  const { ownerId, id, page, shelf: { learner } } = props;
-  return <SubjectBook key={JSON.stringify([ownerId, learner, id, learner ? page ?? "hom-nay" : null])} {...props} />;
+  const { ownerId, id, shelf: { learner } } = props;
+  return <SubjectBook key={JSON.stringify([ownerId, learner, id])} {...props} />;
 }
 
 function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, go, returnTo }: Parameters<typeof SubjectView>[0]) {
@@ -30,14 +31,44 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
   const subject = data?.subject;
   const panels = useFolioPanels(JSON.stringify([ownerId, shelf.learner, id]), id);
   const historyOpen = panels.isOpen("history", page === "muc-luc");
-  const workOpen = panels.isOpen("work", true);
-  const closeSettings = useCallback(() => go({ view: "book", id, page: "hom-nay" }), [go, id]);
-  const closePath = () => {
-    closeSettings();
-    requestAnimationFrame(() => document.getElementById("folio-path-link")?.focus({preventScroll:true}));
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState("");
+  const selection = data ? notebookActions(data, ownerId, shelf.learner, drafts, plan) : undefined;
+  const showPath = page === "tien-do" || page === "cai-dat";
+  const nextLesson = !error && !shelf.learner && !showPath && selection?.primary?.route?.view === "lesson"
+    ? selection.primary.route.id : undefined;
+  const refreshBook = useCallback(async () => { await refresh(); }, [refresh]);
+  const settingsFromPath = useRef(false);
+  const previousPage = useRef(page);
+  useEffect(() => {
+    if (previousPage.current === "cai-dat" && page === "tien-do") {
+      document.getElementById("folio-settings-link")?.focus({preventScroll:true});
+    }
+    previousPage.current = page;
+  }, [page]);
+  const closeSettings = () => {
+    if (settingsFromPath.current) window.history.back();
+    else go({ view: "book", id, page: "tien-do" });
   };
-  const nextLesson = data && !error && !shelf.learner && page === "hom-nay"
-    ? rankedActions(data.today, ownerId, null, drafts)[0]?.item.lessonId : undefined;
+  async function openAction(route: Route, chosen: NotebookAction) {
+    if (opening) return;
+    if (route.view === "book") { go(route); return; }
+    const from = location.href;
+    setOpenError("");
+    setOpening(true);
+    try {
+      const confirmed = await refresh();
+      if (!confirmed || location.href !== from) return;
+      const next = notebookActions(confirmed, ownerId, shelf.learner, drafts,
+        confirmed.assignmentPlan ?? confirmed.languagePlan ?? confirmed.book.nightly);
+      const matching = chosen === selection?.primary ? next.primary :
+        next.others.find(action => action.item.id === chosen.item.id) ?? next.primary;
+      if (sameNotebookAction(chosen, matching)) go(route);
+      else setOpenError("Danh sách bài đã thay đổi. Hãy chọn lại.");
+    } finally {
+      setOpening(false);
+    }
+  }
   useEffect(() => {
     if (nextLesson) return prefetchLesson(ownerId, null, nextLesson);
   }, [nextLesson, ownerId]);
@@ -49,14 +80,14 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
     book: { lessons: [], nextOffset: null, adaptive: false, day: "", nightly: null, initial: null, setup: false, setupState: null, week: null },
     requests: [],
   };
-  const items = data?.today ?? [];
-  const languagePlan = plan && "skills" in plan ? plan : null;
-  const actions = rankedActions(items.filter(item=>!languagePlan?.unavailableIds.includes(item.id)), ownerId, shelf.learner, drafts);
-  const practice = () => document.getElementById("notebook-today")?.scrollIntoView({ block: "start" });
   const language = !data?.goalWriter && subject.learningPurpose === "language";
   const canRequest = !!data && !shelf.learner && subject.status === "active" && !book.setup;
-  const waitingForJourney = items.some(item=>item.journey?.status != null);
-  const showPath = page === "tien-do";
+  const waitingForJourney = data?.today.some(item => item.journey?.status != null);
+  const changeTab = (next: Route) => {
+    setOpenError("");
+    go(next);
+  };
+  const practice = () => go({view:"book", id, page:"hom-nay"});
   return <Book id={id} title={subject.title} page={page} go={go} returnTo={returnTo} paged compactNotebook>
     <article className="lh-notebook-page">
       <div className="lh-editorial-cover">
@@ -65,53 +96,55 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
           {subject.level && <p>{subject.level}</p>}
         </header>
         {!!book.week?.assigned && <p className="lh-book-glance">Tuần này · {book.week.completed}/{book.week.assigned} bài đã xong</p>}
-        {data && <RouteLink route={{view:"book",id,page:"tien-do"}} go={go}
-          id="folio-path-link" className="lh-text-button" aria-haspopup="dialog">Đường học</RouteLink>}
+        <nav className="lh-folio-nav" aria-label="Trang trong sổ">
+          <RouteLink route={{view:"book", id, page:"hom-nay"}} go={changeTab} className="lh-text-button"
+            aria-current={!showPath ? "page" : undefined}>Bài học</RouteLink>
+          <RouteLink route={{view:"book", id, page:"tien-do"}} go={changeTab} className="lh-text-button"
+            aria-current={showPath ? "page" : undefined}>Đường học</RouteLink>
+        </nav>
       </div>
       <div className="lh-folio">
-        <details className="lh-folio-parent" open={workOpen}>
-          <summary className="lh-editorial-section" onClick={event => {event.preventDefault();panels.setOpen("work",!workOpen);}}>
-            Bài học<SketchIcon name="chevron" size={17} /></summary>
-          {workOpen && <>
-            <NotebookToday subject={subject} book={book} actions={actions} language={language} showingReview={page === "tien-do"}
-              learner={shelf.learner} go={go} refresh={refresh} languagePlan={languagePlan} offline={!data} />
-            {canRequest && <div className="lh-folio-requests" aria-label="Xin bài và tự chọn">
-              <NotebookRequests subject={subject} book={book} plan={plan} slow={slow} canRequestDaily={!!data?.canRequestDaily}
-                dailyRequestBlocked={waitingForJourney || !!data?.dailyRequestBlocked} goalWriter={data?.goalWriter} onPlan={acceptPlan} requests={requests} go={go} refresh={refresh} />
+        {showPath ? <>
+          {subject.goal && <section className="mb-4">
+            <h2 className="font-print text-2xl">Mục tiêu</h2>
+            <p className="whitespace-pre-wrap break-words">{subject.goal}</p>
+          </section>}
+          <FolioPath subjectId={id} learner={shelf.learner} onChange={refreshBook} onPractice={practice} />
+          <RouteLink route={{view:"book", id, page:"cai-dat"}} go={route => {
+            if (page !== "tien-do") return;
+            settingsFromPath.current = true;
+            go(route);
+          }} id="folio-settings-link" className="lh-text-button" aria-haspopup="dialog">Cài đặt sổ</RouteLink>
+        </> : <>
+          <NotebookToday subject={subject} book={book} selection={selection} learner={shelf.learner} go={go}
+            refresh={refreshBook} plan={plan} panels={panels} opening={opening} openError={openError} openAction={openAction} />
+          {canRequest && <NotebookRequests subject={subject} book={book} plan={plan} slow={slow} canRequestDaily={!!data.canRequestDaily}
+            requestPrimary={!!selection?.requestPrimary} dailyRequestBlocked={!!waitingForJourney || data.dailyRequestBlocked}
+            goalWriter={data.goalWriter} language={language} onPlan={acceptPlan} requests={requests} go={go} refresh={refreshBook} panels={panels} />}
+          <details className="lh-folio-parent" open={historyOpen}>
+            <summary className="lh-editorial-section" onClick={event => {event.preventDefault();panels.setOpen("history",!historyOpen);}}>
+              Bài cũ<SketchIcon name="chevron" size={17} /></summary>
+            {historyOpen && data && <div className="lh-folio-archive">
+              <NotebookHistory subjectId={id} learner={shelf.learner} go={go} panels={panels} revision={data.archiveRevision} />
             </div>}
-          </>}
-        </details>
-        <details className="lh-folio-parent" open={historyOpen}>
-          <summary className="lh-editorial-section" onClick={event => {event.preventDefault();panels.setOpen("history",!historyOpen);}}>
-            Bài cũ<SketchIcon name="chevron" size={17} /></summary>
-          {historyOpen && <div className="lh-folio-archive">
-            {data ? <NotebookHistory subjectId={id} learner={shelf.learner} go={go} panels={panels} revision={data.archiveRevision} /> : <p>Cần kết nối để mở bài cũ.</p>}
-          </div>}
-        </details>
+          </details>
+        </>}
       </div>
     </article>
-    {data && showPath && <FolioPath subjectId={id} learner={shelf.learner} canEdit
-      onClose={closePath} onChange={refresh} onPractice={() => { closeSettings(); requestAnimationFrame(practice); }} />}
     {page === "cai-dat" && <Suspense fallback={<p role="status">Đang mở cài đặt…</p>}>
       <Settings subject={subject} shelf={shelf} canEdit canDelete
-        canManage={canManage} onSaved={acceptSubject} onRefresh={refresh} onClose={() => { void refresh(); closeSettings(); }} onDeleted={() => go({ view: "desk" })} />
+        canManage={canManage} onSaved={acceptSubject} onRefresh={refreshBook} onClose={() => { void refresh(); closeSettings(); }} onDeleted={() => go({ view: "desk" })} />
     </Suspense>}
   </Book>;
 }
 
-function FolioPath({ subjectId, learner, canEdit, onClose, onChange, onPractice }: {
-  subjectId: string; learner: string | null; canEdit: boolean; onClose: () => void;
+function FolioPath({ subjectId, learner, onChange, onPractice }: {
+  subjectId: string; learner: string | null;
   onChange: () => Promise<void>; onPractice: () => void;
 }) {
   const [overview, setOverview] = useState<(NotebookOverview & { report: NotebookReport }) | null>(null);
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const node = dialog.current;
-    node?.showModal();
-    return () => { if (node?.open) node.close(); };
-  },[]);
   useEffect(() => {
     const request = new AbortController();
     const params = new URLSearchParams({ view: "overview", ...(learner ? { learner } : {}) });
@@ -120,15 +153,10 @@ function FolioPath({ subjectId, learner, canEdit, onClose, onChange, onPractice 
       .catch(() => { if (!request.signal.aborted) setError(true); });
     return () => request.abort();
   }, [learner, retry, subjectId]);
-  return <dialog ref={dialog} className="lh-folio-dialog" aria-labelledby="folio-path-title"
-    onCancel={event => {event.preventDefault();onClose();}}>
-    <header className="flex items-center justify-between gap-3">
-      <h2 id="folio-path-title">Đường học</h2>
-      <button className="lh-text-button" type="button" onClick={onClose}>Đóng</button>
-    </header>
+  return <section aria-label="Đường học">
     {error && <p role="alert">Chưa tải được đường học. <button className={pencilLink} onClick={() => setRetry(n => n + 1)}>Thử lại</button></p>}
-    {overview ? <NotebookPath data={overview} showProgress roadmap={overview.report.progress}
-      subjectId={subjectId} learner={learner} canEdit={canEdit} onChange={onChange} onPractice={onPractice} />
+    {overview ? <NotebookPath data={overview} roadmap={overview.report.progress}
+      subjectId={subjectId} learner={learner} canEdit onChange={onChange} onPractice={onPractice} />
       : !error && <p role="status">Đang tải đường học…</p>}
-  </dialog>;
+  </section>;
 }

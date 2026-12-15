@@ -1,4 +1,4 @@
-import { deskReady } from './room.mjs';
+import { deskReady, lessonWork, revealOtherLessons } from './room.mjs';
 import {expect,test} from '@playwright/test';
 import {AUDIO_PACKET_TYPE} from '../../lib/speaking/audio-packet.ts';
 import {classifyFrames} from './clip-frames.mjs';
@@ -97,7 +97,9 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
   await page.getByRole('button',{name:'Người học thử'}).click();
   await deskReady(page);
   await page.goto('/?sach='+ownerBook);
-  await page.getByRole('list',{name:'Bài học hiện có'}).getByRole('link',{name:/Trò chuyện: cuối tuần/}).click();
+  await expect(lessonWork(page)).toBeVisible();
+  await revealOtherLessons(page);
+  await lessonWork(page).getByRole('link',{name:/Trò chuyện: cuối tuần/}).click();
   await page.getByRole('button',{name:'Mở Cài đặt Bài Nói'}).click();
   const dialog=page.getByRole('dialog',{name:'Hồ sơ'});
   await dialog.getByRole('button',{name:'Gửi mã qua email'}).click();

@@ -34,9 +34,10 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   await openBook(page, 'Sổ Đức thử');
   await expect(page).toHaveURL(new RegExp('sach='+subject));
   const parents=page.locator('.lh-folio > details');
-  await expect(parents.locator(':scope > summary')).toHaveText(['Bài học','Bài cũ']);
-  await expect(parents.nth(0)).toHaveAttribute('open','');
-  await expect(parents.nth(1)).not.toHaveAttribute('open','');
+  const tabs=page.getByRole('navigation',{name:'Trang trong sổ'});
+  await expect(tabs.getByRole('link')).toHaveText(['Bài học','Đường học']);
+  const archivePanel=parents.filter({has:page.locator('summary').filter({hasText:/^Bài cũ$/})});
+  await expect(archivePanel).not.toHaveAttribute('open','');
   await expect(page.locator('.lh-glass-dock')).toHaveCount(0);
   const lanes=page.getByRole('list',{name:'Bốn kỹ năng'});
   await expect(lanes).toHaveCount(0);
@@ -44,18 +45,17 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   await expect(page.getByText('Tuần này · 0/2 bài đã xong')).toBeVisible();
   expect(reads.filter(url=>url.includes('view=completed')||url.includes('view=overview'))).toEqual([]);
   await expect(page.getByText('Hôm nay đã có bài.',{exact:true})).toBeVisible();
-  await expect(parents.first().locator('details')).toHaveCount(0);
-  const footer=await page.getByLabel('Xin bài và tự chọn').boundingBox();
-  expect(footer.y+footer.height).toBeLessThanOrEqual(page.viewportSize().height);
+  await page.locator('summary').filter({hasText:/^Luyện thêm$/}).click();
   await expect(page.getByRole('button',{name:'Tự chọn',exact:true})).toBeVisible();
+  await page.locator('summary').filter({hasText:/^Bài khác trong sổ$/}).click();
   const audioPlan=await context.request.get('/api/subjects/'+subject+'?view=book');
   expect(audioPlan.ok()).toBe(true);
   expect(await audioPlan.text()).not.toContain('PRIVATE_PLAN_FIXTURE');
   expect(reads.filter(url=>url.includes('view=book')).length).toBeLessThanOrEqual(2);
   const speakingLink=page.getByRole('link',{name:'Cuộc gọi đang tạm tắt · Đổi giờ hẹn'});
   await expect(speakingLink).toBeVisible();
-  await expect(page.getByRole('link',{name:'Mở bài · Đọc thông báo thư viện'})).toHaveCount(1);
-  await expect(page.getByRole('navigation',{name:'Trang trong sổ'})).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'Bắt đầu · Đọc thông báo thư viện'})).toHaveCount(1);
+  await expect(tabs.getByRole('link',{name:'Bài học'})).toHaveAttribute('aria-current','page');
   await speakingLink.focus();
   await speakingLink.press('Enter');
   await expect(page).toHaveURL(new RegExp('noi='+speaking));
@@ -74,18 +74,18 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   const briefing=await artifact.json();
   expect(briefing).toMatchObject({id:speaking,callAvailable:false,completedAt:null});
   expect(briefing.scenario).not.toHaveProperty('criteria');
-  const readerLink=page.getByRole('link',{name:'Mở bài · Đọc thông báo thư viện'});
+  const readerLink=page.getByRole('link',{name:'Bắt đầu · Đọc thông báo thư viện'});
   await readerLink.focus();
   await readerLink.press('Enter');
   await expect(page).toHaveURL(new RegExp('bai2='+reader));
-  await expect(page.getByRole('heading',{name:'Đọc thông báo thư viện'})).toBeVisible();
+  await expect(page.locator('.lesson-flow')).toBeVisible();
   await page.getByRole('link',{name:'Đóng sổ'}).click();
   await expect(readerLink).toBeFocused();
   await page.setViewportSize(browserName === 'webkit' ? {width:768,height:1024} : {width:1280,height:800});
   await expect(speakingLink).toBeVisible();
   await expect(readerLink).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);
-  await parents.nth(1).locator('summary').first().click();
+  await archivePanel.locator('summary').first().click();
   expect(reads.filter(url=>url.includes('/api/history'))).toEqual([]);
   const answers=page.getByRole('button',{name:'Lịch sử làm bài',exact:true});
   await answers.press('Enter');
@@ -119,7 +119,7 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   await expect(archived).toBeHidden();
   await page.goto('/?trang=tu-sach');
   await page.getByRole('link',{name:'Mở sổ Đọc về hệ thống'}).click();
-  await expect(parents.locator(':scope > summary')).toHaveText(['Bài học','Bài cũ']);
+  await expect(tabs.getByRole('link')).toHaveText(['Bài học','Đường học']);
   await expect(lanes).toHaveCount(0);
   await page.getByRole('link',{name:'Tủ sách',exact:true}).click();
   await expect(page).toHaveURL(/trang=tu-sach/);
@@ -160,7 +160,7 @@ for (const [initialDay,initialCutoff,followingDay,followingCutoff] of [
   let plan={id:'fixture-pending',status:'queued',learningDay:day,skills:[],blocked:[],unavailableIds:[]};
   await page.route(bookUrl, async route=>{
     books++;
-    await route.fulfill({json:{...book,languagePlan:plan,learningDay:day,nextCutoff:cutoff}});
+    await route.fulfill({headers:{'X-LH-Profile':'demo-adult'},json:{...book,languagePlan:plan,learningDay:day,nextCutoff:cutoff}});
   });
   await page.route('/api/subjects/'+subject+'/skill-plan', async route=>{
     polls++;
@@ -195,7 +195,7 @@ test('a legacy Deutsch notebook keeps its speaking locale and uses the ordinary 
   const id='sub_dddddddddddddddddddd';
   await page.goto('/?sach='+id);
   await expect(page.getByRole('heading',{name:'Deutsch',exact:true})).toBeVisible();
-  await expect(page.getByRole('list',{name:'Bài học hiện có'})).toBeVisible();
+  await expect(page.locator('[data-notebook-primary]')).toBeVisible();
   await expect(page.getByRole('list',{name:'Bốn kỹ năng'})).toHaveCount(0);
   const book=await (await page.request.get('/api/subjects/'+id+'?view=book')).json();
   expect(book.subject.learningPurpose).toBeNull();
@@ -217,7 +217,7 @@ test('slow pending plans recheck on return or online and refresh the book once w
   let plan={id:'fixture-slow',status:'queued',learningDay,skills:[],blocked:[],unavailableIds:[]};
   await page.route(bookUrl,route=>{
     books++;
-    return route.fulfill({json:{...live,languagePlan:plan,learningDay,nextCutoff}});
+    return route.fulfill({headers:{'X-LH-Profile':'demo-adult'},json:{...live,languagePlan:plan,learningDay,nextCutoff}});
   });
   await page.route('/api/subjects/'+subject+'/skill-plan',route=>{
     polls++;
@@ -250,7 +250,7 @@ test('slow pending plans recheck on return or online and refresh the book once w
   expect([books,polls]).toEqual([2,2]);
 });
 
-test('the folio fits six viewport sizes with a quiet, keyboard-accessible progress dialog',async ({page,browserName},info)=>{
+test('the folio fits six viewport sizes with a keyboard-accessible progress page',async ({page,browserName},info)=>{
   await page.route('/api/ambient', route=>route.fulfill({status:503,body:''}));
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.goto('/');
@@ -291,12 +291,14 @@ test('the folio fits six viewport sizes with a quiet, keyboard-accessible progre
   const path=page.getByRole('link',{name:'Đường học'});
   await path.focus();
   await path.press('Enter');
-  const dialog=page.getByRole('dialog',{name:'Đường học'});
-  await expect(dialog).toBeVisible();
+  const roadmap=page.getByRole('region',{name:'Đường học'});
+  await expect(roadmap).toBeVisible();
   await expect(page).toHaveURL(/trang=tien-do/);
-  await scanAxe('dialog[open]','roadmap');
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
-  await expect(path).toBeFocused();
+  await scanAxe('.lh-folio','roadmap');
+  await expect(path).toHaveAttribute('aria-current','page');
+  const lessons=page.getByRole('link',{name:'Bài học',exact:true});
+  await lessons.press('Enter');
+  await expect(roadmap).toHaveCount(0);
+  await expect(lessons).toBeFocused();
   await info.attach('folio-server-timing',{body:book.headers()['server-timing']??'',contentType:'text/plain'});
 });

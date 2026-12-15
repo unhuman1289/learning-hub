@@ -23,3 +23,8 @@ export async function openReader(page, title = 'Deutsch') {
   await openBook(page, title);
   await nextReader(page).click();
 }
+
+export async function revealOtherLessons(page) {
+  const panel = lessonWork(page).locator('details').filter({ has: page.locator('summary').filter({ hasText: /^Bài khác trong sổ$/ }) });
+  if (await panel.count() && await panel.getAttribute('open') === null) await panel.locator('summary').click();
+}

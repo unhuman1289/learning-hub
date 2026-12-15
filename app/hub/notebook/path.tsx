@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import type { ComponentProps } from "react";
 import type { NotebookReport } from "../../../lib/notebook-report";
 import type { NotebookOverview } from "../../../lib/learner-model/overview";
@@ -78,15 +78,9 @@ function RoadmapProgressView({ progress, subjectId, learner, canEdit, onChange, 
   </section>;
 }
 
-type Props = Omit<ComponentProps<typeof RoadmapProgressView>, "progress"> & { data: NotebookOverview & { report: NotebookReport }; showProgress?: boolean; roadmap?: ComponentProps<typeof RoadmapProgressView>["progress"] | null };
+type Props = Omit<ComponentProps<typeof RoadmapProgressView>, "progress"> & { data: NotebookOverview & { report: NotebookReport }; roadmap?: ComponentProps<typeof RoadmapProgressView>["progress"] | null };
 
-export function NotebookPath({ data, roadmap, showProgress, ...actions }: Props) {
-  const progressDetails = useCallback((element: HTMLDetailsElement | null) => {
-    if (!element || !showProgress) return;
-    element.open = true;
-    const frame = requestAnimationFrame(() => element.scrollIntoView({ block: "start" }));
-    return () => cancelAnimationFrame(frame);
-  }, [showProgress]);
+export function NotebookPath({ data, roadmap, ...actions }: Props) {
   const correct = data.days.reduce((sum, day) => sum + day.correct, 0);
   const graded = data.days.reduce((sum, day) => sum + day.graded, 0);
   const filled = graded > 0 ? Math.round(correct * 10 / graded) : 0;
@@ -105,7 +99,7 @@ export function NotebookPath({ data, roadmap, showProgress, ...actions }: Props)
       <h2 className="font-print text-2xl text-ok">Đã làm được</h2>
       <ul className="mt-1 list-inside list-disc">{data.report.solid.map(skill => <li key={skill}>{skillLabel(skill)}</li>)}</ul>
     </section>}
-    <details ref={progressDetails} className="scroll-mt-24">
+    <details className="scroll-mt-24">
       <summary className="min-h-11 cursor-pointer content-center font-hand text-xl text-accent-paper">Tiến độ chi tiết</summary>
       <div className="grid gap-4">
         <section aria-label={words.place.days}>

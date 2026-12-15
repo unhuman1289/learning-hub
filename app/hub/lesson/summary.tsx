@@ -2,7 +2,7 @@
 import { renderEmphasis } from "../inline-emphasis";
 import type { TutorTurn } from "../../../lib/contracts/tutor";
 import { Stamp } from "../../../components/notebook/paper";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { LessonSummaryData } from "../../../lib/lesson-v2/summary";
 import { apiJson, learnerQuery } from "../api";
 import { pencil, RedPen, skillLabel } from "../paper-bits";
@@ -16,30 +16,64 @@ import { summaryScore, summaryState } from "../../../lib/lesson-v2/summary-state
 import { feedbackForItems } from "../../../lib/feedback-history";
 import { words } from "../words";
 import { SubmissionDate } from "./submission-date";
-import type { TodayItem } from "../../../lib/today";
+import { notebookActions } from "../notebook/action-adapter";
+import { sameNotebookAction, type NotebookAction } from "../notebook/next-action";
+import { readNotebookActionsData } from "../notebook/use-book";
 
-export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, readOnly, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, history, offlinePending, workError, journeyRoute }: {
-  lessonId: string; learner: string | null; waiting: boolean; pending: boolean; readOnly: boolean; progressKey?: string; onQuestion?: (id: string) => void;
-  items: ItemView[]; answers: DraftAnswers; history: SubmissionView[]; offlinePending: boolean; workError?: string; journeyRoute?: Extract<Route,{view:"journey"}>;
+export function LessonSummary({ lessonId, subjectId, ownerId, drafts, learner, waiting, pending, readOnly, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, history, offlinePending, workError, journeyRoute, notebookOrigin }: {
+  lessonId: string; ownerId: string; drafts: Record<string, string>; learner: string | null; waiting: boolean; pending: boolean; readOnly: boolean; progressKey?: string; onQuestion?: (id: string) => void;
+  items: ItemView[]; answers: DraftAnswers; history: SubmissionView[]; offlinePending: boolean; workError?: string; journeyRoute?: Extract<Route,{view:"journey"}>; notebookOrigin?: Extract<Route,{view:"book"}>;
   completed?: boolean; justCompleted?: boolean; subjectId: string; go: (route: Route) => void; submission: ReactNode; finish: (primary: boolean) => ReactNode; children: ReactNode;
 }) {
   const [data, setData] = useState<LessonSummaryData | null>(null), [error, setError] = useState("");
   const [opening, setOpening] = useState(false);
   const [nextError, setNextError] = useState("");
+  const [next, setNext] = useState<NotebookAction>();
+  const [nextReady, setNextReady] = useState(false);
+  const nextRequest = useRef<AbortController | null>(null);
+  const inJourney = !!journeyRoute;
+  useEffect(() => {
+    if (!completed || inJourney) return;
+    const controller = new AbortController();
+    nextRequest.current = controller;
+    void readNotebookActionsData(subjectId, ownerId, learner, controller.signal).then(book => {
+      if (controller.signal.aborted) return;
+      const plan = book.assignmentPlan ?? book.languagePlan ?? book.book.nightly;
+      setNext(notebookActions(book, ownerId, learner, drafts, plan, lessonId, readOnly).primary);
+      setNextReady(true);
+      setOpening(false);
+      setNextError("");
+    }).catch(() => {
+      if (!controller.signal.aborted) {
+        setOpening(false);
+        setNextError("Chưa tìm được bài tiếp theo.");
+      }
+    });
+    return () => nextRequest.current?.abort();
+  }, [completed, drafts, inJourney, learner, lessonId, ownerId, readOnly, subjectId]);
+
   async function openNext() {
     if (journeyRoute) { go(journeyRoute); return; }
+    nextRequest.current?.abort();
+    const controller = new AbortController();
+    nextRequest.current = controller;
     setOpening(true);
     setNextError("");
     try {
-      const { items } = await apiJson<{ items: TodayItem[] }>("/api/today" + learnerQuery(learner));
-      const next = items.find(item => item.subjectId === subjectId && !item.speakingSuspended && ((item.journey && item.lessonId!==lessonId) || item.speakingId || item.lessonId && item.lessonId !== lessonId));
-      go(next?.journey ? {view:"journey",id:next.id} : next?.speakingId ? {view:"speaking",id:next.speakingId} : next?.lessonId
-        ? { view: "lesson", id: next.lessonId, correction: next.category === "correction" ? true : undefined }
-        : { view: "book", id: subjectId, page: "hom-nay" });
+      const book = await readNotebookActionsData(subjectId, ownerId, learner, controller.signal);
+      const plan = book.assignmentPlan ?? book.languagePlan ?? book.book.nightly;
+      const confirmed = notebookActions(book, ownerId, learner, drafts, plan, lessonId, readOnly).primary;
+      setNext(confirmed);
+      setNextReady(true);
+      if (sameNotebookAction(next, confirmed) && nextReady) {
+        go(confirmed?.route ?? notebookOrigin ?? {view:"book", id:subjectId, page:"hom-nay"});
+      } else {
+        setNextError("Việc tiếp theo đã được cập nhật. Hãy chọn lại.");
+      }
     } catch (cause) {
-      setNextError((cause as Error).message);
+      if (!controller.signal.aborted) setNextError((cause as Error).message);
     } finally {
-      setOpening(false);
+      if (!controller.signal.aborted) setOpening(false);
     }
   }
   const url = `/api/lessons/${lessonId}/summary${learnerQuery(learner)}`;
@@ -108,8 +142,9 @@ export function LessonSummary({ lessonId, subjectId, learner, waiting, pending, 
         {correctNext && <button type="button" className={buttonClass("primary","lh-glass-control")} onClick={() => onQuestion?.(correctNext)}>
           Sửa bài<span className="sr-only"> · Làm lại {corrections.length} câu cần sửa</span>
         </button>}
-        {(completed || !!journeyRoute && !!history.length && !pending) && <button type="button" disabled={opening} className={buttonClass(submission || !completed ? "secondary" : "primary","lh-glass-control")} onClick={() => void openNext()}>
-          {journeyRoute ? "Tiếp tục tình huống" : opening ? "Đang tìm bài…" : "Bài tiếp theo"}
+        {(completed || !!journeyRoute && !!history.length && !pending) && <button type="button" disabled={opening || !inJourney && !nextReady && !nextError} data-notebook-next={!inJourney || undefined} className={buttonClass(submission || !completed ? "secondary" : "primary","lh-glass-control")} onClick={() => void openNext()}>
+          {journeyRoute ? "Tiếp tục tình huống" : opening ? "Đang kiểm tra…" :
+            !nextReady ? "Kiểm tra bài tiếp theo" : next ? next.label + " · " + next.item.title : "Về sổ"}
         </button>}
         {finish(!submission && !correctNext)}
       </div>

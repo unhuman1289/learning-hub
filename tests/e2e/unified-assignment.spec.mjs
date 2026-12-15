@@ -124,7 +124,7 @@ for (const domain of [false,true]) test(`one notebook and saved reader for the $
   if (domain) {
     await page.goto('/?sach=sub_77777777777777777777');
     await page.getByRole('link',{name:'Đường học',exact:true}).tap();
-    const roadmap = page.getByRole('dialog',{name:'Đường học'});
+    const roadmap = page.getByRole('region',{name:'Đường học'});
     await roadmap.getByText('Nguồn học',{exact:true}).tap();
     await expect(roadmap.getByRole('link',{name:'Nguồn tóm tắt thử'})).toHaveAttribute('href','https://fixture.example.test/abstract');
     await expect(roadmap.getByRole('link',{name:'Cloudflare D1 — Overview'})).toBeVisible();

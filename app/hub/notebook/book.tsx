@@ -58,8 +58,8 @@ export function Book({ title, go, children, paged = false, focusedLesson = false
       </RouteLink>
       {!legacy && !flat && <span aria-hidden="true" style={{ viewTransitionName: `cover-${current.id}` }}><MiniCover className="w-8" /></span>}
       {legacy && <h1 className="truncate rounded-sm bg-oak-dark px-2 font-print text-2xl" style={{ viewTransitionName: coverTransition[current.track] }}>{title}</h1>}
-      <RouteLink route={settings} go={go} aria-label={words.place.settings} aria-haspopup={compactNotebook ? "dialog" : undefined}
-        aria-current={active === "cai-dat" || active === "muc-tieu" ? "page" : undefined} className={flat ? "lh-text-button" : "notebook-button notebook-wood"}><SketchIcon name="settings" /></RouteLink>
+      {!compactNotebook && <RouteLink route={settings} go={go} aria-label={words.place.settings}
+        aria-current={active === "cai-dat" || active === "muc-tieu" ? "page" : undefined} className={flat ? "lh-text-button" : "notebook-button notebook-wood"}><SketchIcon name="settings" /></RouteLink>}
     </div>
     <div style={{ viewTransitionName: "book" }} className={`grid min-w-0 items-start gap-y-1 ${focusedLesson || compactNotebook ? "" : "sm:grid-cols-[minmax(0,1fr)_6rem]"}`}>
       {!focusedLesson && !compactNotebook && <nav aria-label="Trang trong sổ" className="flex flex-wrap items-center gap-1 sm:col-start-2 sm:row-start-1 sm:mt-9 sm:flex-col sm:items-stretch">

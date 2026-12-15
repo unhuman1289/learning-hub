@@ -153,7 +153,7 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
     return /^\/api\/lessons\/les_[a-f0-9]{20}$/.test(url.pathname) && url.pathname !== lessonURL &&
       url.searchParams.get('view') === 'reader' && response.ok();
   });
-  await flow(page).getByRole('button', { name: 'Bài tiếp theo', exact: true }).tap();
+  await flow(page).locator('button[data-notebook-next]').tap();
   await expect(page).toHaveURL(url => url.searchParams.has('bai2') && url.searchParams.get('bai2') !== id);
   await next;
   await expect(flow(page)).toBeVisible();
@@ -161,7 +161,7 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
 
   const notebookSnapshot = routeMetrics(page);
   await page.goto('/?sach=sub_dddddddddddddddddddd');
-  await expect(page.locator('.lh-folio-parent > summary').filter({ hasText: 'Bài học' })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Trang trong sổ' }).getByRole('link', { name: 'Bài học' })).toBeVisible();
   await readerCodeReady(page);
   const notebookStats = await notebookSnapshot();
   expect(notebookStats.api).toContain("/api/subjects/sub_dddddddddddddddddddd");
@@ -210,7 +210,7 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
     expect(clip.headers()['content-range']).toMatch(/^bytes 0-15\/\d+$/);
     expect((await clip.body()).toString('ascii', 4, 8)).toBe('ftyp');
   }
-  await expect(page.getByRole('link', { name: /Mở bài|Làm tiếp/ }).first()).toBeVisible();
+  await expect(page.getByRole('link', { name: /Bắt đầu|Học tiếp|Mở bài|Làm tiếp/ }).first()).toBeVisible();
 
   console.log(JSON.stringify({ project: info.project.name, coldMs, warmMs, firstMs, gradeMs, desk: deskStats, lesson: lessonStats, notebook: notebookStats }));
 });

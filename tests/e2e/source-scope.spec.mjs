@@ -74,6 +74,7 @@ test('personal request suggests notebook-only and sends an explicit override whe
   const subject = subjects.find(row=>row.status==='active' && !row.systemKind && !row.legacyTrack);
   expect(subject).toBeDefined();
   await page.goto('/?sach='+subject.id);
+  await page.locator('summary').filter({hasText:/^Luyện thêm$/}).tap();
   await page.getByRole('button',{name:'Tự chọn',exact:true}).tap();
   const scope = page.getByRole('checkbox',{name:scopeLabel});
   const note=page.getByRole('textbox',{name:'Hôm nay bạn muốn luyện gì?'});

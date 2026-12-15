@@ -1,4 +1,4 @@
-import { deskReady } from './room.mjs';
+import { deskReady, lessonWork, revealOtherLessons } from './room.mjs';
 import {expect,test} from '@playwright/test';
 import {OWNER_CONSENT_VERSION,ownerConsentHash} from '../../lib/speaking/owner-consent-notice.ts';
 import {assigned,chooseProfile,consent,fakePeer,mailbox,offer,openSpeakingSettings,ownerBook,resetMail,switchOn} from './speaking-owner-fixture.mjs';
@@ -30,7 +30,9 @@ test('the exercise links once to Settings; sign-in and consent live there; a rea
   await page.getByRole('button',{name:'Người học thử'}).click();
   await deskReady(page);
   await page.goto('/?sach='+ownerBook);
-  await page.getByRole('list',{name:'Bài học hiện có'}).getByRole('link',{name:/^Mở bài Nói · Đổi giờ hẹn/}).click();
+  await expect(lessonWork(page)).toBeVisible();
+  await revealOtherLessons(page);
+  await lessonWork(page).getByRole('link',{name:/^Mở bài Nói · Đổi giờ hẹn/}).click();
   // Not set up: one sentence and one link. No consent boxes, no Start, no microphone.
   await expect(page.getByText('Bài Nói chưa bật trên máy này. Bật trong Hồ sơ → Cài đặt cá nhân → Bài Nói.',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Bắt đầu gọi'})).toHaveCount(0);
@@ -262,7 +264,9 @@ test('the owner opens the Speak exercise from the notebook lesson list and retur
   await page.getByRole('button',{name:'Người học thử'}).click();
   await deskReady(page);
   await page.goto('/?sach='+ownerBook);
-  const lessons=page.getByRole('list',{name:'Bài học hiện có'});
+  const lessons=lessonWork(page);
+  await expect(lessons).toBeVisible();
+  await revealOtherLessons(page);
   const exercise=lessons.getByRole('link',{name:/^Mở bài Nói · Đổi giờ hẹn/});
   await expect(exercise).toBeVisible();
   await expect(lessons.getByRole('link',{name:/Cuộc gọi đang tạm tắt/})).toHaveCount(0);
@@ -281,7 +285,9 @@ test('the owner opens the Speak exercise from the notebook lesson list and retur
   await page.goto('/');
   await page.request.post('/api/profiles',{data:{action:'select',id:'demo-ech'},headers:{Origin:new URL(page.url()).origin}});
   await page.goto('/?sach=sub_99999999999999999999');
-  const suspended=page.getByRole('list',{name:'Bài học hiện có'}).getByRole('link',{name:/^Cuộc gọi đang tạm tắt · /});
+  await expect(lessonWork(page)).toBeVisible();
+  await revealOtherLessons(page);
+  const suspended=lessonWork(page).getByRole('link',{name:/^Cuộc gọi đang tạm tắt · /});
   await expect(suspended).toBeVisible();
   await suspended.click();
   await expect(page.getByText('Cuộc gọi đang tạm tắt.')).toBeVisible();

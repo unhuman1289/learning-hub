@@ -22,7 +22,7 @@ export type BookLessons = {
   speakingNotebook?:boolean;
   speakingAvailable?:boolean;
 };
-type BookData = {
+export type BookData = {
   today: TodayItem[]; subject: SubjectView; book: BookLessons; requests: Awaited<ReturnType<typeof listRequests>>;
   languagePlan: Awaited<ReturnType<typeof readLanguageDayPlan>>;
   assignmentPlan?: Plan | null;
@@ -87,18 +87,8 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
     const request = new AbortController();
     inFlight.current = request;
     try {
-      const response = await fetch(subjectUrl + "?view=book" + params, {
-        cache: "no-store", signal: request.signal, headers: { "X-LH-Profile": ownerId },
-      });
+      const next = await readNotebookActionsData(subjectId, ownerId, learner, request.signal);
       if (request.signal.aborted) return;
-      if (roomAccessDenied(response, ownerId)) {
-        denyRoomAccess(ownerId);
-        return;
-      }
-      if (!response.ok || response.headers.has("X-LH-Offline")) throw Error();
-      const next = await response.json() as BookData;
-      if (request.signal.aborted) return;
-      if (next.subject.id !== subjectId || !next.book) throw Error();
       if (next.subject.revision < subjectRevision.current) {
         if (learner) clear();
         return;
@@ -110,10 +100,11 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
       setSubmitted(previous => previous?.learningDay === next.learningDay &&
         !next.assignmentPlan && !next.languagePlan && !next.book.nightly ? previous : null);
       setError(false);
+      return next;
     } catch {
       if (!request.signal.aborted) clear();
     }
-  }, [clear, learner, ownerId, params, subjectId, subjectUrl]);
+  }, [clear, learner, ownerId, subjectId]);
   const acceptSubject = useCallback((saved: SubjectView) => {
     if (saved.id !== subjectId || saved.revision <= subjectRevision.current) return;
     subjectRevision.current = saved.revision;
@@ -239,4 +230,22 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
     if (!isPending(status.plan?.status)) void refresh();
   },[refresh]);
   return { data, error, refresh, plan, acceptPlan, acceptSubject, slow: slow && pending };
+}
+
+/** Both notebook entry points require the same viewer and a fresh, authorized book response. */
+export async function readNotebookActionsData(subjectId: string, ownerId: string, learner: string | null, signal?: AbortSignal) {
+  const query = new URLSearchParams({view:"book", ...(learner ? {learner} : {})});
+  const response = await fetch(`/api/subjects/${subjectId}?${query}`, {
+    cache: "no-store", signal, headers: { "X-LH-Profile": ownerId },
+  });
+  signal?.throwIfAborted();
+  if (roomAccessDenied(response, ownerId)) {
+    denyRoomAccess(ownerId);
+    throw new Error("Chưa xác nhận được quyền mở sổ.");
+  }
+  if (!response.ok || response.headers.has("X-LH-Offline")) throw new Error("Chưa mở được sổ.");
+  const data = await response.json() as BookData;
+  signal?.throwIfAborted();
+  if (data.subject.id !== subjectId || !data.book) throw new Error("Chưa xác nhận được sổ.");
+  return data;
 }

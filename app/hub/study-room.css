@@ -383,14 +383,20 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 }
 .lh-editorial-cover { min-width: 0; padding: 1.15rem 1rem .7rem; }
 .lh-editorial-room .lh-notebook-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem; margin: 0 0 .55rem; }
-.lh-editorial-room .lh-notebook-heading .lh-title { font-size: clamp(2.15rem, 8vw, 3.5rem); }
+.lh-editorial-room .lh-notebook-heading .lh-title { font-size: clamp(2.15rem, 8vw, 3.5rem); overflow-wrap: anywhere; }
 .lh-book-glance { font-size: .82rem; }
-.lh-folio-dialog {
-  position: fixed; inset: 0; margin: auto; max-height: 85dvh; width: min(94vw, 48rem);
-  border: 1px solid var(--lh-edge); border-radius: .75rem; background: var(--color-paper);
-  color: var(--lh-ink); padding: 1rem; overflow: auto;
+.lh-folio-nav { display: flex; flex-wrap: wrap; gap: 0 .85rem; margin-block-start: .45rem; }
+.lh-folio-nav .lh-text-button[aria-current="page"] {
+  color: var(--lh-wine); font-weight: 700; text-decoration: underline; text-underline-offset: .3em;
 }
-.lh-folio-dialog::backdrop { background: #2e241c77; }
+.lh-folio-primary { display: grid; gap: .45rem; padding-block: .85rem 1rem; overflow-wrap: anywhere; }
+.lh-folio-primary h2 { font: 600 clamp(1.65rem, 5vw, 2.45rem)/1.15 var(--lh-serif); }
+.lh-folio-action { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; margin-top: .35rem; }
+.lh-folio-action > a { white-space: normal; text-align: center; }
+.lh-folio-daily { padding-block: .5rem; }
+.lh-folio :is(a, button, summary):focus-visible, .lh-folio-nav a:focus-visible {
+  outline: 2px solid var(--lh-wine); outline-offset: 3px;
+}
 .lh-folio-path-days {
   --date-gap: .25rem;
   --date-min: max(2.75rem, calc((100% - 6 * var(--date-gap)) / 7));
@@ -411,7 +417,6 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 .lh-folio .lh-task :is(strong, small) { display: block; overflow-wrap: anywhere; }
 .lh-folio .lh-task small { color: var(--lh-muted); font-size: .77rem; }
 .lh-folio .lh-task-status { white-space: normal; text-align: center; padding-inline: .35rem; }
-.lh-folio .lh-task-status[data-primary] { color: #fff; background: var(--lh-wine); padding-inline: .65rem; }
 .lh-folio-requests { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .6rem; padding: .35rem 0; border-top: 1px dashed var(--lh-edge); }
 .lh-folio-requests .notebook-button { min-height: 44px; }
 .lh-folio-requests .lh-cta.notebook-button { padding-inline: 5px; background: transparent; border: 0; text-decoration: underline; }
@@ -422,7 +427,7 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   .lh-editorial-cover { padding: clamp(1.25rem, 3vw, 2.5rem) clamp(1rem, 2.5vw, 2rem); }
   .lh-editorial-room .lh-notebook-heading .lh-title { font-size: clamp(2rem, 4vw, 3.5rem); }
   .lh-folio { border-inline-start: 1px solid var(--lh-edge); padding: 1.65rem clamp(1rem, 4vw, 3.35rem) 2rem; box-shadow: inset 12px 0 15px -15px #8e6d515b; }
-  .lh-folio-parent:first-child { border-top: 0; }
+  .lh-folio-nav { flex-direction: column; align-items: flex-start; margin-block-start: 1.15rem; }
 }
 
 .lh-desk-view, .lh-shelf-view { margin-inline: auto; }

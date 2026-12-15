@@ -369,7 +369,7 @@ test('Xin bài uses the skill plan only in the classified language notebook',asy
   expect((await context.request.get(path)).status()).toBe(401);
   await page.getByRole('button',{name:'Người học thử'}).click();
   await openBook(page, 'Deutsch');
-  const cta=page.getByRole('button',{name:'Xin bài',exact:true});
+  const cta=page.getByRole('button',{name:/^Xin bài( hôm nay)?$/});
   await expect(cta).toBeVisible();
   expect((await context.request.post(path,{headers:{origin:'https://synthetic.example.test'}})).status()).toBe(403);
   const posted=page.waitForResponse(response=>response.url().endsWith(path) && response.request().method()==='POST');

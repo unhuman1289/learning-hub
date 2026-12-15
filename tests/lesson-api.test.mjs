@@ -12,7 +12,8 @@ import { parseSubmission, reconcileLessonSubmission, submitLesson } from '../lib
 import { todayFor, todayForNotebook } from '../lib/today.ts';
 import { resolveLearner } from '../lib/access.ts';
 import { pendingRequestHash } from '../app/hub/lesson/local-work.ts';
-import { nextActions, rankedActions } from '../app/hub/next-action.ts';
+import { nextActions } from '../app/hub/next-action.ts';
+import { notebookActions } from '../app/hub/notebook/action-adapter.ts';
 import { lessonDraftKey, writeOfflineDraft } from '../app/hub/lesson-v2/offline-draft.ts';
 
 const fixture = validateLessonPackage(JSON.parse(readFileSync(new URL('../fixtures/contracts/lesson-v2/deutsch-modalverb.json', import.meta.url), 'utf8'))).lesson;
@@ -317,14 +318,20 @@ test('desk and notebook leave a correction first when a code draft is restored t
   } });
   t.after(() => previous ? Object.defineProperty(globalThis, 'localStorage', previous) : delete globalThis.localStorage);
 
-  for (const items of [desk, book]) {
-    const pick = (drafts = {}) => nextActions(items, 'ech', null, drafts).get(subject);
-    assert.equal(items.find(item => item.lessonId === codeId).hasDraft, false);
+  const bookData = {
+    subject: { id: subject, status: 'active' },
+    book: { lessons: [{ id }, { id: codeId }], day: '2026-10-12' },
+    today: book,
+  };
+  const deskPick = drafts => nextActions(desk, 'ech', null, drafts).get(subject);
+  const bookSelection = drafts => notebookActions(bookData, 'ech', null, drafts, null);
+  for (const pick of [deskPick, drafts => bookSelection(drafts).primary]) {
+    assert.equal(book.find(item => item.lessonId === codeId).hasDraft, false);
     assert.equal(pick({ [key]: local(starter) }).item.lessonId, id);
     assert.equal(pick({ [key]: local(starter + 'return 1;') }).item.lessonId, codeId);
     assert.equal(pick({ [key]: local(starter, ['img_fixture']) }).item.lessonId, codeId);
     assert.equal(writeOfflineDraft(key, local(starter)), true);
-    assert.deepEqual(pick().route, { view: 'lesson', id, correction: true });
+    assert.deepEqual(pick({}).route, { view: 'lesson', id, correction: true });
   }
   const { TodayBoard } = await tsImport('../app/hub/today-board.tsx', import.meta.url);
   const { NotebookToday } = await tsImport('../app/hub/notebook/today.tsx', import.meta.url);
@@ -333,11 +340,11 @@ test('desk and notebook leave a correction first when a code draft is restored t
     actions: nextActions(desk, 'ech', null, {}), go, preparing: [], summaries: [], subjects: [], learner: null,
   }));
   const bookMarkup = renderToStaticMarkup(createElement(NotebookToday, {
-    actions: rankedActions(book, 'ech', null, {}), go, learner: null,
-    subject: { id: subject, status: 'active' }, book: { lessons: [{ id }, { id: codeId }] },
+    selection: bookSelection({}), go, learner: null, panels: { isOpen: () => false },
+    subject: bookData.subject, book: bookData.book,
   }));
   for (const markup of [deskMarkup, bookMarkup]) {
-    const links = [...markup.matchAll(/<a class="[^"]*notebook-primary[^"]*" href="([^"]+)">([^<]+)/g)];
+    const links = [...markup.matchAll(/<a [^>]*class="[^"]*notebook-primary[^"]*"[^>]*href="([^"]+)"[^>]*>([^<]+)/g)];
     assert.deepEqual(links.map(([, href, label]) => [href, label.trim()]), [[`/?bai2=${id}&amp;xem=sua`, 'Sửa bài']]);
   }
   const submitted = await submitLesson(db, 'ech', codeId, parseSubmission({
