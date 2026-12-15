@@ -123,7 +123,7 @@ export function NotebookRequests({ combined, ownerId, subject, book, sharedReque
         {practice && <RouteLink route={{view:"practice-speaking", id:subject.id}} go={go} className={buttonClass("secondary","lh-cta")}>Luyện nói với Bột</RouteLink>}
         {book.adaptive && !combined ? <AdaptiveRequests initial={requests} subjectId={subject.id} sourceScope={subject.sourceScope} ownerId={ownerId}
           go={go} onSaved={refresh} personalOnly={sharedRequest && !goalWriter} />
-          : legacyRequest && <NewLessonRequest initial={requests} subjectId={subject.id}
+          : legacyRequest && <NewLessonRequest ownerId={ownerId} initial={requests} subjectId={subject.id}
             onOpen={id => { void refresh(); go({view:"lesson", id}); }} />}
       </div>
     </details> : null;

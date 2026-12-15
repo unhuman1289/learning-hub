@@ -18,7 +18,7 @@ import { fixedGoalListenError, fixedGoalListenFocusForNote, germanFixedListenFoc
  */
 export type RequestKind = 'explore' | 'extra_practice' | 'school_topic' | 'note';
 export type RequestMode = "learn" | "practice" | "personal";
-export type RequestInput = { kind: RequestKind; subjectId: string | null; text: string; urgency: 'tonight' | 'now'; sourceScope?: SourceScope; adaptive?: { mode: RequestMode; clientRequestId: string; stepId?:string; focus?: FixedGoalListenFocus } };
+export type RequestInput = { clientRequestId?: string; kind: RequestKind; subjectId: string | null; text: string; urgency: 'tonight' | 'now'; sourceScope?: SourceScope; adaptive?: { mode: RequestMode; clientRequestId: string; stepId?:string; focus?: FixedGoalListenFocus } };
 
 export const REQUESTS_PER_HOUR = 10;
 const kinds = new Set(['explore', 'extra_practice', 'school_topic', 'note']);
@@ -46,7 +46,11 @@ export function parseRequest(body: unknown): RequestInput {
     const focus = mode === 'personal' ? fixedGoalListenFocusForNote(note) : undefined;
     return { kind: 'extra_practice', subjectId, urgency: 'now', text: note || (mode === 'learn' ? 'Học mới' : 'Luyện tập'), sourceScope, adaptive: { mode, clientRequestId,...(typeof stepId==='string'?{stepId}:{}), ...(focus ? {focus} : {}) } };
   }
-  if (Object.keys(value).some((key) => !['kind', 'subjectId', 'text', 'urgency', 'sourceScope'].includes(key))) throw bad('Yêu cầu có trường lạ.');
+  const key = value.clientRequestId;
+  if (key !== undefined && (value.kind !== 'extra_practice' || value.urgency !== 'now' ||
+      typeof key !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(key) ||
+      typeof value.text !== 'string')) throw bad('Mã gửi không hợp lệ.');
+  if (Object.keys(value).some((key) => !['kind', 'subjectId', 'text', 'urgency', 'sourceScope','clientRequestId'].includes(key))) throw bad('Yêu cầu có trường lạ.');
   if (!kinds.has(value.kind as string)) throw bad('Loại yêu cầu không hợp lệ.');
   const note = typeof value.text === 'string' ? value.text.trim() : '';
   const text = !note && value.kind === 'extra_practice' ? 'Bài tiếp theo' : note;
@@ -59,7 +63,7 @@ export function parseRequest(body: unknown): RequestInput {
   const urgency = value.urgency === 'now' ? 'now' : 'tonight';
   if (sourceScope && (!subjectId || needsGoalAccess(kind))) throw bad('Chỉ chọn phạm vi tài liệu khi xin bài trong sổ.');
   if (!subjectId && detectNotebookOnly(text)) throw bad('Chọn sổ có tài liệu để gửi yêu cầu này.');
-  return { kind, subjectId, text, sourceScope, urgency: kind === 'explore' || kind === 'extra_practice' ? urgency : 'tonight' };
+  return { kind, subjectId, text, sourceScope, ...(key ? {clientRequestId:key} : {}), urgency: kind === 'explore' || kind === 'extra_practice' ? urgency : 'tonight' };
 }
 
 function requestedScope(input: RequestInput) {
@@ -80,6 +84,39 @@ export async function createRequest(db: EvidenceDb, bindings: QueueBindings & Fi
   }
   if (adaptive && !needsGoalAccess(input.kind))
     throw new ApiError(409, 'Chọn Học mới, Luyện tập hoặc Cá nhân hóa trong sổ.');
+  if (input.clientRequestId) {
+    if (createdBy !== learnerId || !subject || subject.status !== 'active' || !subject.legacy_track)
+      throw new ApiError(403,'Hãy mở lại sổ bằng đúng hồ sơ.');
+    const id = 'req_' + (await sha256Hex(learnerId + ':' + input.clientRequestId)).slice(0,20);
+    const metadata = JSON.stringify({clientRequestId:input.clientRequestId,sourceScope:requestedScope(input)});
+    const replay = async () => {
+      const row = await db.prepare(`SELECT r.subject_id,r.kind,r.text,r.created_by,r.metadata,r.urgency,j.id AS linked
+        FROM learner_requests r LEFT JOIN ai_jobs j ON j.id=r.job_id AND j.ref_id=r.id AND j.learner_id=r.learner_id
+          AND j.subject_id=r.subject_id AND j.kind='plan' AND j.purpose='request'
+          AND j.dedupe_key='plan:request:'||r.learner_id||':'||r.id
+        WHERE r.id=? AND r.learner_id=?`).bind(id,learnerId).first();
+      if (!row) return null;
+      if (!row.linked || row.subject_id!==subject.id || row.kind!=='extra_practice' || row.text!==input.text ||
+          row.created_by!==learnerId || row.metadata!==metadata || row.urgency!=='now')
+        throw new ApiError(409,'Mã gửi không khớp với lượt đã lưu.');
+      return readRequest(db,learnerId,id);
+    };
+    const prior = await replay();
+    if (prior) return prior;
+    const cap = await db.prepare("SELECT count(*) AS used FROM learning_lessons WHERE user_id=? AND assigned_date=? AND slot='extra'")
+      .bind(learnerId,berlinDay(now)).first<{used:number}>();
+    try {
+      await enqueue(db,bindings,{kind:'plan',purpose:'request',subjectId:subject.id,learnerId,refId:id,
+        tonight:(cap?.used ?? 0)>=2,extraAdmission:{text:input.text,metadata,hourlyLimit:REQUESTS_PER_HOUR}},now);
+    } catch (error) {
+      const confirmed = await replay();
+      if (confirmed) return confirmed;
+      throw error;
+    }
+    const confirmed = await replay();
+    if (!confirmed) throw new ApiError(409,'Chưa xác nhận được lượt gửi. Hãy kiểm tra lại trong sổ.');
+    return confirmed;
+  }
   const recent = await db
     .prepare('SELECT count(*) AS n FROM learner_requests WHERE learner_id=? AND created_at>?')
     .bind(learnerId, new Date(now.getTime() - 3600000).toISOString())

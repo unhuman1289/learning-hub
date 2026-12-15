@@ -1,7 +1,8 @@
 import { sha256Hex } from "../../../lib/hash";
 import type { SourceScope } from "../../../lib/subjects/source-scope";
 
-type Input = { subjectId: string; mode: "learn" | "personal"; note: string; sourceScope?: SourceScope };
+type Input = { subjectId: string; mode: "learn" | "personal"; note: string; sourceScope?: SourceScope } |
+  { subjectId: string; kind: "extra_practice"; urgency: "now"; text: string };
 type Receipt = { id: string; subjectId: string | null; kind: string; byLearner: boolean; text: string; mode: string | null; status: string };
 const unknown = "Chưa xác nhận được lượt gửi. Giữ nguyên nội dung và thử lại để kiểm tra.";
 
@@ -28,10 +29,13 @@ export async function submitExtra<T extends Receipt>(owner: string, input: Input
       }).catch(() => { throw Error(unknown); });
       if (!post && response.status === 404) return null;
       const data = await response.json().catch(() => null) as { request?: T; error?: string } | null;
+      if (!response.ok && response.status === 400 && "kind" in input && data?.error === "Yêu cầu có trường lạ.")
+        throw Error("Phiên bản này chưa nhận được lượt gửi. Hãy giữ ghi chú và thử lại sau.");
       if (!response.ok) throw Error(response.status < 500 && data?.error || unknown);
       const row = data?.request as T | undefined;
       if (!row || row.id !== id || row.subjectId !== input.subjectId || !row.byLearner ||
-          row.kind !== "extra_practice" || row.mode !== input.mode || row.text !== (input.note || "Học mới"))
+          row.kind !== "extra_practice" || row.mode !== ("mode" in input ? input.mode : null) ||
+          row.text !== ("mode" in input ? input.note || "Học mới" : input.text))
         throw Error(unknown);
       return row;
     };

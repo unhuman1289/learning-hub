@@ -64,6 +64,8 @@ export async function enqueue(
     skillSplitPrimary?:string;
     explicitLanguageRequest?:true;
     adaptiveRequest?: boolean;
+    /** New keyed legacy extra only. Commit its receipt with the existing job INSERT. */
+    extraAdmission?: { text: string; metadata: string; hourlyLimit: number };
     learningDay?: string;
     submittedPrimaryId?: string;
     /** Wait for the nightly runner instead of asking for an answer now. */
@@ -206,12 +208,17 @@ export async function enqueue(
   const goalBindings = goalDaily ? [day,cutoffFor(day),bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '',input.learnerId,input.subjectId,
     ...sameDailyBindings,input.scheduledDaily?.id ?? null] : [];
   // Bound both system and per-learner budgets in SQL to prevent concurrent requests exceeding caps.
-  const result = await db
+  const admission = input.extraAdmission;
+  const admissionGuard = admission ? ` AND NOT EXISTS(SELECT 1 FROM learner_requests WHERE id=?)
+    AND NOT EXISTS(SELECT 1 FROM ai_jobs WHERE purpose='request' AND ref_id=?)
+    AND EXISTS(SELECT 1 FROM subjects WHERE id=? AND learner_id=? AND status='active' AND legacy_track IS NOT NULL)
+    AND (SELECT count(*) FROM learner_requests WHERE learner_id=? AND created_at>?)<?` : '';
+  const insertJob = db
     .prepare(
       `INSERT OR IGNORE INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,needs_vision,adaptive,language_plan,journey_version,assignment_protocol)
  SELECT ?,?,?,CASE WHEN ?='on_demand' AND (SELECT count(*) FROM ai_jobs WHERE learner_id=? AND learning_day=? AND purpose=? AND trigger='on_demand')>=? THEN 'deferred' ELSE ? END,?,?,?,?,?, 'queued',?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM ai_jobs WHERE learning_day=?)<? ${preparedGuard}${scheduledGuard}
        ${languagePlan ? 'AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE '+sameDaily+')' : ''}
-       ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}${explicitGuard}${laneGuard}${goalGuard}`,
+       ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}${explicitGuard}${laneGuard}${goalGuard}${admissionGuard}`,
     )
     .bind(
       id,
@@ -246,8 +253,21 @@ export async function enqueue(
       ...explicitBindings,
       ...laneBindings,
       ...goalBindings,
-    )
-    .run();
+      ...(admission ? [input.refId,input.refId,input.subjectId,input.learnerId,input.learnerId,
+        new Date(now.getTime()-3600000).toISOString(),admission.hourlyLimit] : []),
+    );
+  // A concurrent winner owns the dedupe key. Only the fresh job ID may insert
+  // a receipt. A failure in either statement rolls the entire batch back.
+  const result = admission ? (await db.batch([
+    insertJob,
+    db.prepare(`INSERT INTO learner_requests(id,learner_id,subject_id,kind,text,urgency,created_by,status,job_id,created_at,metadata)
+      SELECT ref_id,learner_id,subject_id,'extra_practice',?,'now',learner_id,'in_job',id,created_at,?
+      FROM ai_jobs WHERE id=? AND dedupe_key=? AND kind='plan' AND purpose='request' AND status='queued'`)
+      .bind(admission.text,admission.metadata,id,dedupe),
+    db.prepare(`SELECT CASE WHEN EXISTS(SELECT 1 FROM ai_jobs j WHERE j.id=? AND NOT EXISTS(
+      SELECT 1 FROM learner_requests r WHERE r.job_id=j.id AND r.id=j.ref_id AND r.learner_id=j.learner_id
+        AND r.subject_id=j.subject_id AND r.status='in_job')) THEN json('missing extra receipt') ELSE 1 END`).bind(id),
+  ]) as {meta:{changes:number}}[])[0] : await insertJob.run();
   const saved = await findJob();
   if (!saved && input.submittedPrimaryId) return { id: null, status: 'unchanged', trigger, created: false };
   if (!saved && input.openingNotebook &&
@@ -264,6 +284,7 @@ export async function enqueue(
     throw new ApiError(409,'Sổ đang có bài cần học tiếp. Chưa cần xin bài mới.');
   if (!saved) throw new ApiError(429, 'Hết ngân sách công việc trong ngày; không thay bài đang học.');
   const created = !!result.meta.changes;
+  if (admission && !created) return { ...saved, created };
   // The consumer checks the saved request-to-job association before seeding or saving.
   if (input.purpose === 'request' && input.adaptiveRequest && input.refId) {
     await db.prepare(`UPDATE learner_requests SET status='in_job',job_id=?

@@ -63,7 +63,7 @@ test("paper, ribbon and existing controls fit both tabs at 320–1366 and 200 pe
   }
 });
 
-test("old legacy request keeps its original body and paper contrast in OS light and dark", async ({page, browserName}) => {
+test("keyed legacy request keeps its original fields and paper contrast in OS light and dark", async ({page, browserName}) => {
   const subject = "sub_9200000000000000000" + (browserName === "webkit" ? "6" : "5");
   await enter(page);
   await page.goto("/?sach=" + subject);
@@ -92,7 +92,7 @@ test("old legacy request keeps its original body and paper contrast in OS light 
   await page.getByRole("button",{name:"Xin bài mới",exact:true}).click();
   const response = await posted;
   expect(response.status()).toBe(201);
-  expect(response.request().postDataJSON()).toEqual({subjectId:subject, kind:"extra_practice", urgency:"now", text:"Ôn cách đặt lịch"});
+  expect(response.request().postDataJSON()).toEqual({subjectId:subject, kind:"extra_practice", urgency:"now", text:"Ôn cách đặt lịch",clientRequestId:expect.stringMatching(/^[a-f0-9-]{36}$/)});
   const {request} = await response.json();
   await expect(page.locator(".lh-folio-requests").getByRole("status")).toHaveText(
     request.deferred ? /sáng mai/ : /Đang soạn|chờ xếp lượt/,
