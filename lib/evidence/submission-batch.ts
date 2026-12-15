@@ -6,7 +6,7 @@ const encoder = new TextEncoder();
 const bulkBytes = 96 * 1024;
 
 const attemptColumns = 'id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,retry_of,answer,attachment_ids,support,context,status,current_grade_id,day,created_at,stimulus,tutor_evidence';
-const gradeColumns = 'id,attempt_id,grader,result,score,feedback,correction,errors,created_at';
+const gradeColumns = 'id,attempt_id,grader,result,score,feedback,correction,errors,created_at,rubric_scores';
 
 function bulkWrites(db: EvidenceDb, table: string, columns: string, rows: Cell[][], gate: string, identity: string[]) {
   const values = columns.split(',');

@@ -115,8 +115,10 @@ export function LessonReader({
   const emptyReview = blankCount === lesson.items.length && !history.length && !pending;
   const showSubmit = !readonly && (pending || (!lesson.completedAt && (hasUnsubmittedWork || canRetryGrading)));
   const confirmFinish = session.confirmFinish && !busy && !pending;
-  const correctionIndex = correction ? lesson.items.findIndex(item =>
-    ["incorrect", "partial"].includes(feedbackForItems(history, [item.id])[0]?.attempts[0]?.result ?? "")) : -1;
+  const correctionIndex = correction ? lesson.items.findIndex(item => {
+    const result = feedbackForItems(history, [item.id])[0]?.attempts[0]?.result;
+    return result === "incorrect" || result === "partial" || (!!item.witness && result === "ungradable");
+  }) : -1;
   const positions = lessonPositions(lesson.items);
   const remember = (position: string) => saveLessonPosition(ownerId, learner, id, position, correction);
   const summaryIndex = lesson.items.length + 1;

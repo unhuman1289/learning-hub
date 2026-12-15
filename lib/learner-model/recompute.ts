@@ -4,6 +4,7 @@ import {berlinDay} from '../daily-policy.ts';
 import {addDays} from './rules.ts';
 import { ApiError } from '../api-error.ts';
 import { errorPatternId, sha256Hex } from '../hash.ts';
+import { witnessItemSql } from '../ai-jobs/transfer-witness.ts';
 import { clampMastery, computeListening, computeSkillState, evidenceFingerprint, type Evidence, type ErrorCategory, type Mastery } from './rules.ts';
 
 const deliveredRevisitItemSql = `(json_extract(j.outcome,'$.errorRevisit.status')='saved'
@@ -17,9 +18,16 @@ export const transferFamilySql = "json_extract(j.outcome,'$.errorRevisit.transfe
 // Ordinary practice remains gradeable. In the transfer pilot only the delivered
 // independent item is evidence for skill state, patterns, or retention.
 export const transferEvidenceSql = `(json_extract(j.outcome,'$.errorRevisit.evidencePolicy') IS NOT 'transfer_item'
-  OR (${deliveredRevisitItemSql} AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none'))`;
+  OR (a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none'
+    AND EXISTS(SELECT 1 FROM lesson_items witness_item WHERE witness_item.lesson_id=a.lesson_id
+      AND witness_item.item_id=a.item_id AND witness_item.learner_id=a.learner_id AND witness_item.subject_id=a.subject_id
+      AND ${witnessItemSql('l', 'j', 'witness_item')})
+    AND EXISTS(SELECT 1 FROM grades witness_grade WHERE witness_grade.id=a.current_grade_id
+      AND witness_grade.attempt_id=a.id AND witness_grade.grader='auto' AND witness_grade.superseded_by IS NULL
+      AND witness_grade.result IN ('correct','partial','incorrect')
+      AND json_array_length(witness_grade.rubric_scores)=2)))`;
 
-export const retentionOutcomeJoin = `JOIN learning_lessons l ON l.id=a.lesson_id
+export const retentionOutcomeJoin = `JOIN learning_lessons l ON l.id=a.lesson_id AND l.user_id=a.learner_id AND l.subject_id=a.subject_id
   LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=a.learner_id AND j.subject_id=a.subject_id AND json_valid(j.outcome)`;
 
 export async function skillEvidence(db: EvidenceDb, learnerId: string, skillId: string) {

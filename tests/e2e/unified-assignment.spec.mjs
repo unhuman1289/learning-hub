@@ -2,6 +2,8 @@ import { deskReady, openShelf } from './room.mjs';
 import { test,expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { domainGoal, languageGoal, openingResult } from '../fixtures/unified-assignment.mjs';
+import { transferPilotCases } from '../../lib/ai-jobs/transfer-pilot-cases.ts';
+import { witnessFields } from '../../lib/ai-jobs/transfer-witness.ts';
 
 const activeSheet = page => page.locator('.lesson-flow-window-page[data-active]');
 async function signIn(page,name='Người học thử') {
@@ -136,4 +138,32 @@ for (const domain of [false,true]) test(`one notebook and saved reader for the $
     }
   }
 
+});
+
+test('structured fields save through the normal reader draft endpoint', async ({page}) => {
+  const id = 'les_00000000000000000007';
+  const family = 'fraction-comparison';
+  const prompt = transferPilotCases[family].cases[1].prompt;
+  await signIn(page);
+  // Inject the public item shape to isolate the browser and draft path. The
+  // SQLite integration tests exercise the writer, receipt and scoring.
+  await page.route(url=>url.pathname==='/api/lessons/'+id && url.searchParams.get('view')==='reader', async route=>{
+    const response=await route.fetch();
+    const body=await response.json();
+    Object.assign(body.lesson.items[0],{prompt,helpLocked:true,witness:witnessFields(family,prompt)});
+    body.lesson.tutorLocked=true;
+    await route.fulfill({response,json:body});
+  });
+  await page.goto('/?bai2='+id);
+  await page.getByRole('button',{name:'Bắt đầu bài'}).tap();
+  const item=activeSheet(page);
+  await expect(item.getByText(prompt,{exact:false})).toBeVisible();
+  await item.getByLabel('Kết luận').selectOption('Nam');
+  await item.getByLabel('Căn cứ').fill('50 56');
+  const answer=JSON.stringify(['Nam','50 56']);
+  await expect.poll(async ()=>{
+    const {lesson}=await (await page.request.get('/api/lessons/'+id)).json();
+    return lesson.draft[lesson.items[0].id]?.answer;
+  }).toBe(answer);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(()=>innerWidth));
 });

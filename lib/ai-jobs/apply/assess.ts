@@ -32,7 +32,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     .bind(job.id, job.learner_id, job.ref_id, context.lesson.lessonId)
     .first<{ payload: string; legacy_adopted: number; transfer_pilot: number }>();
   const transferPilot = !!original!.transfer_pilot;
-  if (transferPilot) result = {...result,masteryProposals:[],reviewProposals:[],errorPatternUpdates:[]};
+  if (transferPilot) result = {...result,diagnosis:[],masteryProposals:[],reviewProposals:[],errorPatternUpdates:[]};
   const appended = JSON.parse(original!.payload), checkIds = new Set<string>();
   const writeItems = await goalWriteItems(db, job.learner_id, context.subject.subjectId, context.lesson.lessonId);
   const latestOnly = !!original!.legacy_adopted;
@@ -147,7 +147,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
         )
         .bind(id, a.attemptId, job.learner_id, id, job.id, token),
     );
-    if (g.checkItem && appended.gradingMode !== 'whole-lesson') {
+    if (g.checkItem && !transferPilot && appended.gradingMode !== 'whole-lesson') {
       checks++;
       const checked = lessonItem.safeParse(g.checkItem);
       if (!checked.success) issue(path + '/checkItem', 'schema', 'Câu kiểm tra không hợp lệ.');

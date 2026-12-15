@@ -13,6 +13,11 @@ export type RoadmapSkill={skillId:string;mastery:string;nextReviewDay:string|nul
 const independent=(row:RoadmapEvidence)=>row.correct&&row.attemptNo===1&&row.support==='none';
 const covers=(rows:RoadmapEvidence[],skills:string[])=>skills.every(skill=>rows.some(row=>row.skills.includes(skill)));
 const isDone=(step:RoadmapStep)=>step.status==='passed'||step.status==='placed';
+// Pilot work affects the roadmap through the scoped skill recompute, not raw grades.
+const ordinaryRoadmapLesson = (lesson:string) => `NOT EXISTS(SELECT 1 FROM ai_jobs pilot
+  WHERE pilot.id=${lesson}.origin_job_id AND pilot.learner_id=${lesson}.user_id
+    AND pilot.subject_id=${lesson}.subject_id AND json_valid(pilot.outcome)
+    AND json_extract(pilot.outcome,'$.errorRevisit.evidencePolicy')='transfer_item')`;
 
 const listeningReady = (step: RoadmapStep, secure: ReadonlySet<string>) =>
  !step.listening || step.skills.every(skill => secure.has(skill));
@@ -105,15 +110,17 @@ export function decideNext(state:NextInput) {
 export async function roadmapSignals(db:Db,learnerId:string,subjectId:string,day:string){
  const [independent, recent]=await Promise.all([
   db.prepare(`SELECT DISTINCT x.value AS skill FROM attempts a JOIN grades g ON g.id=a.current_grade_id
+   JOIN learning_lessons l ON l.id=a.lesson_id AND l.user_id=a.learner_id AND l.subject_id=a.subject_id
    CROSS JOIN json_each(a.skill_ids) x WHERE a.learner_id=? AND a.subject_id=? AND a.status='graded'
-   AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND g.result='correct'`).bind(learnerId,subjectId).all<{skill:string}>(),
+   AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND g.result='correct'
+   AND ${ordinaryRoadmapLesson('l')}`).bind(learnerId,subjectId).all<{skill:string}>(),
   db.prepare(`WITH completed AS (
-    SELECT id,user_id,subject_id,kind FROM learning_lessons
+    SELECT id,user_id,subject_id,kind,origin_job_id FROM learning_lessons
     WHERE user_id=?1 AND subject_id=?2 AND slot IN ('primary','review')
       AND assigned_date<=?4 AND completed_at IS NOT NULL
     ORDER BY assigned_date DESC,updated DESC,id DESC LIMIT 2
    )
-   SELECT NULL AS challenge,CASE WHEN l.kind IN ('review','remediation') THEN
+   SELECT NULL AS challenge,CASE WHEN l.kind IN ('review','remediation') AND ${ordinaryRoadmapLesson('l')} THEN
    NOT EXISTS (
     SELECT 1 FROM submissions s
     ${assessmentJoins('s','l.subject_id')}
@@ -155,7 +162,8 @@ export function roadmapProgressWrite(db:EvidenceDb,learnerId:string,lessonId:str
  const stamp=now.toISOString();
  return db.prepare(`WITH lesson AS (
     SELECT id,user_id,subject_id,step_role,roadmap_step_id,completed_at,origin_job_id
-    FROM learning_lessons WHERE id=? AND user_id=? AND subject_id IS NOT NULL AND ${gate}
+    FROM learning_lessons source WHERE id=? AND user_id=? AND subject_id IS NOT NULL
+      AND ${ordinaryRoadmapLesson('source')} AND ${gate}
   ), steps AS (
     SELECT r.*, (r.listening=0 OR NOT EXISTS (
       SELECT 1 FROM json_each(r.skill_ids) sk WHERE NOT EXISTS (
@@ -213,6 +221,7 @@ export function roadmapProgressWrite(db:EvidenceDb,learnerId:string,lessonId:str
               AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND i.stage='independent'
               AND i.activity IN (SELECT value FROM json_each(?))
               AND (source.roadmap_step_id=s.id OR source.step_role IS NULL)
+              AND ${ordinaryRoadmapLesson('source')}
               AND EXISTS (SELECT 1 FROM json_each(a.skill_ids) sk WHERE sk.value IN (SELECT value FROM json_each(s.skill_ids)))
           ) THEN 'mastery'
       END AS via

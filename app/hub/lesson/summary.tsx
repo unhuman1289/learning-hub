@@ -83,7 +83,6 @@ export function LessonSummary({ lessonId, subjectId, ownerId, drafts, learner, w
       .catch((e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
   }, [url, waiting, progressKey, offlinePending]);
-  const needsWork = data && (data.needsCorrection > 0 || data.unanswered > 0 || data.incomplete > 0);
   const entries = items.map(item => feedbackForItems(history, [item.id])[0]);
   const results = entries.map(entry => entry?.attempts[0]);
   const answeredItems = items.map(item => !!answers[item.id]?.attachmentIds?.length ||
@@ -92,7 +91,9 @@ export function LessonSummary({ lessonId, subjectId, ownerId, drafts, learner, w
   const answeredCount = answeredItems.filter(Boolean).length;
   const solutionsSeen = items.filter(item => item.revealed.solutionSeen).length;
   const result = summaryState(results, waiting);
-  const gradedCount = results.filter(a => !!a?.result).length;
+  const ungradable = results.filter(a => a?.result === "ungradable").length;
+  const needsWork = data && (data.needsCorrection > 0 || data.unanswered > 0 || data.incomplete > 0 || ungradable > 0);
+  const gradedCount = results.filter(a => !!a?.result && a.result !== "ungradable").length;
   const corrections = result.corrections.map(i => items[i].id);
   const graded = result.graded;
   const correctNext = !readOnly && !completed && !submission && !waiting && corrections[0];
@@ -107,7 +108,7 @@ export function LessonSummary({ lessonId, subjectId, ownerId, drafts, learner, w
       {!!history.length && !pending && !!unsubmittedIds.length && <p>{unsubmittedIds.length} câu có thay đổi chưa nộp.</p>}
       {waiting && <p className="font-hand text-lg text-muted-paper">{gradedCount} câu đã có kết quả.</p>}
       {graded && <p className="font-hand text-lg text-muted-paper">{unsubmittedIds.length ? "Kết quả đã chấm của các lượt nộp trước." : "Đã có kết quả bài làm."}</p>}
-      {graded && <p className="font-hand text-3xl text-brick">{summaryScore(result.correct, gradedCount, items.length, blanks.length)}</p>}
+      {graded && <p className="font-hand text-3xl text-brick">{summaryScore(result.correct, gradedCount, items.length, blanks.length, ungradable)}</p>}
       {completed && data && <Stamp label={needsWork ? "Cố lên!" : data.pending || data.solutionsSeen ? "Đã học" : "Giỏi lắm!"}
         className={needsWork ? "border-warn! text-warn!" : undefined} pressed={justCompleted} />}
       <ul aria-label="Từng câu" className="divide-y divide-rule">

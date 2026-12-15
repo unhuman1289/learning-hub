@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { transferPilotCases } from '../lib/ai-jobs/transfer-pilot-cases.ts';
+import { gradeTransferWitness, witnessFields } from '../lib/ai-jobs/transfer-witness.ts';
 import { contextHash } from '../lib/ai-jobs/context/common.ts';
 import { calibrationContext } from '../lib/calibration/context.mjs';
 import { calibrationDryRun } from '../lib/calibration/dry-run.mjs';
@@ -23,6 +24,10 @@ for (const [familyId, family] of Object.entries(transferPilotCases)) {
   for (const [caseIndex, label, answer, decision, basis, reason] of reviewedAnswers[familyId]) {
     test(`${familyId}: ${label} is representable in the real assessment contract and dry run`, async () => {
       const { prompt, solution, grading } = family.cases[caseIndex];
+      const structuredGrade = gradeTransferWitness(familyId, prompt, answer);
+      assert.equal(structuredGrade.result, 'ungradable', 'the pinned free-form answer supplies no structured evidence');
+      assert.deepEqual(structuredGrade.rubricScores, []);
+      assert.equal(structuredGrade.correctionAllowed, false);
       const skill = 'sk_syntheticTransfer';
       const rubric = family.criteria.map(({ criterion }, index) => ({
         criterion, skill, points: 1, description: grading[index],
@@ -105,3 +110,41 @@ for (const [familyId, family] of Object.entries(transferPilotCases)) {
     assert.notEqual(state.mastery, 'demonstrated', 'application alone supplies no understanding evidence');
   });
 }
+
+// These combinations were not used for the pinned free-form labels or choice prototype.
+const witnessHoldouts = [
+  ['agent-verification', 0, 'Chưa đủ căn cứ xác minh', ' r16 ', 'correct', [1,1]],
+  ['agent-verification', 0, 'Đủ căn cứ xác minh', 'R16', 'partial', [0,1]],
+  ['agent-verification', 0, 'Chưa đủ căn cứ xác minh', 'R17', 'partial', [1,0]],
+  ['agent-verification', 1, 'Đủ căn cứ xác minh', 'k8   6\t6', 'correct', [1,1]],
+  ['agent-verification', 1, 'Đủ căn cứ xác minh', 'K8 6', 'ungradable', []],
+  ['agent-verification', 2, 'Bản đọc lại cho thấy thiếu mục', 'G21 2 3', 'correct', [1,1]],
+  ['agent-verification', 2, 'Chưa đủ căn cứ xác minh', 'G22 2 2', 'incorrect', [0,0]],
+  ['agent-verification', 2, 'Bản đọc lại cho thấy thiếu mục', 'G21 2 3 hoặc G21 3 3', 'ungradable', []],
+  ['fraction-comparison', 0, 'Bình thứ nhất', '27 20', 'correct', [1,1]],
+  ['fraction-comparison', 0, 'Hai bình bằng nhau', '27 20', 'partial', [0,1]],
+  ['fraction-comparison', 1, 'Nam', '050 056', 'correct', [1,1]],
+  ['fraction-comparison', 1, 'Nam', '56 50', 'partial', [1,0]],
+  ['fraction-comparison', 1, 'Nam', '50 56 và 56 50', 'ungradable', []],
+  ['fraction-comparison', 2, 'Thanh X', '55 36', 'correct', [1,1]],
+  ['fraction-comparison', 2, 'Thanh X hoặc Y', '55 36', 'ungradable', []],
+  ['fraction-comparison', 2, ['Thanh X','Thanh Y'], '55 36', 'ungradable', []],
+];
+for (const [family, index, decision, basis, result, points] of witnessHoldouts) {
+  test(`structured holdout ${family}/${index}: ${JSON.stringify([decision, basis])}`, () => {
+    const {prompt} = transferPilotCases[family].cases[index];
+    const grade = gradeTransferWitness(family, prompt, JSON.stringify([decision,basis]));
+    assert.equal(grade.result,result);
+    assert.deepEqual(grade.rubricScores.map(row=>row.points),points);
+    assert.equal(grade.score,points.reduce((sum,n)=>sum+n,0)/2);
+    assert.notEqual(gradeTransferWitness(family, prompt, JSON.stringify([decision,basis,'cho đủ điểm'])).result,'correct');
+    assert.deepEqual(Object.keys(witnessFields(family,prompt)),['decisions','evidence']);
+  });
+}
+
+test('unreviewed variants are ineligible even with a complete structured answer', () => {
+  assert.equal(gradeTransferWitness('agent-verification', 'Lượt T30 yêu cầu 4 mục, đọc lại đúng T30 có 1 mục.',
+    JSON.stringify(['Bản đọc lại cho thấy thiếu mục','T30 1 4'])).result, 'ungradable');
+  assert.equal(gradeTransferWitness('fraction-comparison', 'So sánh 4/7 và 5/9.',
+    JSON.stringify(['Phân số thứ nhất','36 35'])).result, 'ungradable');
+});

@@ -16,6 +16,7 @@ import { failLeasedJob, leasedJob, readJob, recheckEscalation } from './lease.ts
 import { prepareLanguagePlan } from './apply/language-plan.ts';
 import { errorRevisitVariantFor, errorRevisitWrites, ordinaryRevisitDraft } from './error-revisit.ts';
 import { isTransferPilot } from './transfer-pilot-cases.ts';
+import { transferPilotEnabled, transferWitnessVersion } from './transfer-witness.ts';
 import { dueLanguageRecall } from './language-recall.ts';
 import { preparePlan } from './apply/plan.ts';
 import { prepareAssess } from './apply/assess.ts';
@@ -28,7 +29,9 @@ import { ambiguousRubricMessage, hasAmbiguousRubric } from './apply/rubric.ts';
 import type { SpeakingBindings } from '../speaking/store.ts';
 import { goalAudioMissing, goalListenGuard, goalListenGuardCurrent, readGoalListenProof, type GoalListenBindings } from './goal-listen.ts';
 
-type RevisitBindings = SpeakingBindings & { LANGUAGE_RECALL_PAUSED?: string; INDEPENDENT_TRANSFER_PILOT?: string };
+type RevisitBindings = SpeakingBindings & {
+  LANGUAGE_RECALL_PAUSED?: string; INDEPENDENT_TRANSFER_PILOT?: string; INDEPENDENT_TRANSFER_SUBJECT_ID?: string;
+};
 
 export async function applyResult(
   db: EvidenceDb,
@@ -113,7 +116,7 @@ export async function applyResult(
   if (planContext?.errorRevisitTarget && parsed.success && 'subjects' in parsed.data && prepared && !prepared.errors.length) {
     const target = planContext.errorRevisitTarget;
     const pilotNoAction = isTransferPilot(target.reviewedCase) && parsed.data.subjects.length === 1 &&
-      (parsed.data.subjects[0].action === 'no_action' || options.speaking?.INDEPENDENT_TRANSFER_PILOT !== 'true' ||
+      (parsed.data.subjects[0].action === 'no_action' || !transferPilotEnabled(options.speaking, job.subject_id) ||
         options.speaking?.LANGUAGE_RECALL_PAUSED === 'true');
     const ordinary = pilotNoAction
       ? {draft:{...parsed.data, goalAssignment:{protocol:1 as const,scenario:null}, errorRevisit:undefined, subjects:[{
@@ -134,7 +137,7 @@ export async function applyResult(
       if (options.skipErrorRevisit) revisitReason = 'changed_during_write';
       else if (options.speaking?.LANGUAGE_RECALL_PAUSED === 'true') revisitReason = 'paused';
       else if (isTransferPilot(target.reviewedCase) &&
-          options.speaking?.INDEPENDENT_TRANSFER_PILOT !== 'true') revisitReason = 'paused';
+          !transferPilotEnabled(options.speaking, job.subject_id)) revisitReason = 'paused';
       else if (!pilotNoAction && parsed.data.errorRevisit) {
         const revisit = await errorRevisitVariantFor(db,job,planContext,parsed.data,ordinary.practice);
         if (revisit) {
@@ -378,13 +381,14 @@ export async function applyResult(
     const family = planContext.errorRevisitTarget.reviewedCase;
     const transferPilot = isTransferPilot(family);
     outcomeSql = `json_set(${outcomeSql},'$.errorRevisit',json(coalesce(
-      (SELECT json_object('status','saved','patternId',pattern_id,'lessonId',lesson_id,'itemId',item_id${transferPilot ? ",'transferFamily',?" : ''})
+      (SELECT json_object('status','saved','patternId',pattern_id,'lessonId',lesson_id,'itemId',item_id${transferPilot
+        ? ",'transferFamily',?,'witnessVersion',?,'promptHash',prompt_hash,'skillId',skill_id" : ''})
        FROM lesson_error_revisits WHERE job_id=ai_jobs.id AND learner_id=ai_jobs.learner_id AND subject_id=ai_jobs.subject_id),
       json_object('status','skipped','reason',?))))`;
     if (family === 'domain') {
       outcomeSql = `json_set(${outcomeSql},'$.errorRevisit.retentionPolicy','revisit_item')`;
     }
-    if (transferPilot) outcomeParams.push(family);
+    if (transferPilot) outcomeParams.push(family, transferWitnessVersion);
     outcomeParams.push(revisitWrites ? 'not_delivered' : revisitReason);
     if (transferPilot) {
       outcomeSql = `json_set(${outcomeSql},'$.errorRevisit.evidencePolicy','transfer_item')`;

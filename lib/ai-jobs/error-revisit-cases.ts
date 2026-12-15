@@ -214,7 +214,8 @@ export function canonicalRevisitLesson(family: NonNullable<ReturnType<typeof rev
       const [prompt,solution] = practice[index];
       return {
         id:item.id, skills:item.skills, difficulty:item.difficulty, estMinutes:item.estMinutes,
-        activity:item.activity, input:item.input === 'short' ? 'short' : 'long', attachment:'none',
+        activity:isRevisit && 'framework' in family ? 'apply' : item.activity,
+        input:item.input === 'short' ? 'short' : 'long', attachment:'none',
         prompt:isRevisit ? revisit.variant.prompt : prompt,
         solution:isRevisit ? revisit.variant.solution : solution,
         rubric:isRevisit ? revisit.rubric : ordinaryRubric,

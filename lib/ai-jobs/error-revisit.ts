@@ -8,7 +8,7 @@ import { promptHash } from '../lesson-v2/store.ts';
 import { safeText, type Job } from './context/common.ts';
 import { canonicalRevisitLesson, compatibleRevisitCase, reviewedRevisitCase, reviewedRevisitScope, revisitPracticeOptions, type RevisitScope } from './error-revisit-cases.ts';
 import { isTransferPilot, transferPilotCases, type TransferPilotId } from './transfer-pilot-cases.ts';
-import { transferEvidenceSql } from '../learner-model/recompute.ts';
+import { transferWitnessVersion, witnessFields } from './transfer-witness.ts';
 
 type Target = NonNullable<PlanContext['errorRevisitTarget']>;
 type Modality = Target['modality'];
@@ -39,9 +39,14 @@ const patternsSql = `
           ) OR (
             l.completed_at IS NOT NULL AND EXISTS (
               SELECT 1 FROM attempts a JOIN grades g ON g.id=a.current_grade_id AND g.attempt_id=a.id
+              LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=l.user_id
+                AND j.subject_id=l.subject_id AND json_valid(j.outcome)
               WHERE a.lesson_id=r.lesson_id AND a.item_id=r.item_id AND a.learner_id=r.learner_id
                 AND a.subject_id=r.subject_id AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none'
                 AND g.result='correct' AND g.superseded_by IS NULL AND a.created_at>=p.last_seen_at
+                AND CASE WHEN json_extract(j.outcome,'$.errorRevisit.evidencePolicy')='transfer_item'
+                  THEN json_extract(j.outcome,'$.errorRevisit.witnessVersion')='${transferWitnessVersion}' AND g.grader='auto'
+                  ELSE 1 END
                 AND ((?=1 AND a.day>?) OR st.next_review_day IS NULL OR st.next_review_day>?)
             )
           )
@@ -68,7 +73,8 @@ const evidenceSql = `
     AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND sub.status='graded'
     AND l.completed_at IS NOT NULL AND g.result IN ('partial','incorrect')
     AND item.flag IS NULL AND item.stage NOT IN ('guided','retrieval')
-    AND a.context='lesson' AND a.stimulus='text' AND item.stimulus='text' AND ${transferEvidenceSql}
+    AND a.context='lesson' AND a.stimulus='text' AND item.stimulus='text'
+    AND json_extract(j.outcome,'$.errorRevisit.evidencePolicy') IS NOT 'transfer_item'
     AND NOT EXISTS (SELECT 1 FROM disputes d WHERE d.attempt_id=a.id AND d.status IN ('open','rechecking','needs_human'))
     AND ? IN (SELECT value FROM json_each(a.skill_ids))
     AND ?=coalesce(l.language_skill,(
@@ -321,6 +327,7 @@ export async function errorRevisitVariantFor(db: EvidenceDb, job: Job, context: 
   }
   for (const {candidate,digest} of options) {
     if (seen.has(digest) || oldPrompts.some(old=>old && repeatsPrompt(candidate.prompt,old))) continue;
+    if (isTransferPilot(target.reviewedCase) && !witnessFields(target.reviewedCase, candidate.prompt)) continue;
     const candidateRubric = candidate===variant.data ? rubric : compatibleRevisitCase(target,lesson,item,candidate,matches);
     if (!candidateRubric) continue;
     const replacement = canonicalRevisitLesson(family,lesson,practice,{itemId,variant:candidate,rubric:candidateRubric});

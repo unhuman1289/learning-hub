@@ -7,7 +7,10 @@ import { gradingPending } from "../../../lib/feedback-history";
 import { DisputeControl, type DisputeState } from "./dispute-dialog";
 import type { AssessmentState } from "../../../lib/ai-jobs/assessment-status";
 import { words } from "../words";
+import { readWitnessAnswer } from "../../../lib/lesson-v2/witness-answer";
 function answerLabel(answer: string, item?: ItemView) {
+  const witness = item?.witness && readWitnessAnswer(answer);
+  if (witness) return witness.filter(Boolean).join(" · ");
   if (!item || item.input === "short" || item.input === "long" || item.input === "code") return answer;
   const value = parseStructuredAnswer(answer);
   if (item.input === "match" && value && typeof value === "object" && !Array.isArray(value)) {

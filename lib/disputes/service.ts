@@ -42,7 +42,7 @@ export function parseResolution(body: unknown): Resolution {
   return { decision: 'set', result: body.result as 'correct' | 'partial' | 'incorrect', score, feedback, note };
 }
 
-type AttemptRow = { subject_id: string; status: string; current_grade_id: string | null };
+type AttemptRow = { subject_id: string; status: string; current_grade_id: string | null; transfer_item: number | null };
 
 async function recomputeAttemptSkills(db: EvidenceDb, learnerId: string, attemptId: string, now: Date) {
   // Older lessons can store key: references without a corresponding skill row.
@@ -63,7 +63,14 @@ export async function createDispute(
   now = new Date(),
 ) {
   const attempt = await db
-    .prepare('SELECT subject_id,status,current_grade_id FROM attempts WHERE id=? AND learner_id=?')
+    .prepare(`SELECT a.subject_id,a.status,a.current_grade_id,
+      (json_extract(j.outcome,'$.errorRevisit.evidencePolicy')='transfer_item'
+        AND json_extract(j.outcome,'$.errorRevisit.lessonId')=a.lesson_id
+        AND json_extract(j.outcome,'$.errorRevisit.itemId')=a.item_id) AS transfer_item
+      FROM attempts a JOIN learning_lessons l ON l.id=a.lesson_id AND l.user_id=a.learner_id AND l.subject_id=a.subject_id
+      LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=a.learner_id
+        AND j.subject_id=a.subject_id AND json_valid(j.outcome)
+      WHERE a.id=? AND a.learner_id=?`)
     .bind(attemptId, learnerId)
     .first<AttemptRow>();
   if (!attempt) throw new ApiError(404, 'Không tìm thấy câu đã làm.');
@@ -96,7 +103,7 @@ export async function createDispute(
       .bind(attemptId, id)
       .first();
     // One AI recheck per answer; after that, or without budget, a parent or admin decides.
-    const job = rechecked
+    const job = rechecked || attempt.transfer_item
       ? null
       : await enqueue(db, bindings, { learnerId, kind: 'assess', purpose: 'recheck', refId: id, subjectId: attempt.subject_id }, now).catch((error) => {
           console.error('Recheck job not queued:', error instanceof Error ? error.message : error);

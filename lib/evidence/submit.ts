@@ -13,6 +13,9 @@ import { evidenceStrength } from './strength.ts';
 import { assessmentJoins, assessmentActiveSql, assessmentJobActiveSql, assessmentJobStatusSql, attemptAssessmentSql, missingAssessmentGradeSql, type AssessmentState } from '../ai-jobs/assessment-status.ts';
 import { submissionBatch } from './submission-batch.ts';
 import { latestAttemptSql } from './attempt-slot.ts';
+import { isTransferPilot } from '../ai-jobs/transfer-pilot-cases.ts';
+import { gradeTransferWitness, witnessItemSql } from '../ai-jobs/transfer-witness.ts';
+import { promptHash } from '../lesson-v2/store.ts';
 export type EvidenceDb = Db & { batch(statements: unknown[]): Promise<unknown> };
 export type SubmissionInput = { clientSubmissionId: string; draftRevision: number; stage: string | null; itemIds: string[] | null; answers?: DraftAnswers };
 const stages = ['retrieval', 'guided', 'independent', 'analyze', 'output', 'check'];
@@ -140,7 +143,7 @@ type SavedKey = { id: string; lesson_id: string; request_hash: string };
 type LatestAttempt = {
   item_id: string; id: string; attempt_no: number; answer: string; attachment_ids: string;
   status: string; support: string; result: string | null; has_correction: number | null;
-  current_grade_id: string | null; assessment_state: AssessmentState;
+  current_grade_id: string | null; assessment_state: AssessmentState; gradable_witness: number;
 };
 type ItemKey = { item_id: string; stage: string };
 type ItemPayload = { item_id: string; payload: string; skill_ids: string; activity: string };
@@ -226,16 +229,25 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
   const [lesson, { results: all = [] }] = await Promise.all([
     db.prepare(`SELECT l.subject_id,json_extract(l.payload,'$.gradingMode') AS grading_mode,l.draft,l.draft_revision,
       l.support,l.listen_log,l.kind,l.completed_at,s.sensitivity,
+      json_extract(j.outcome,'$.errorRevisit.transferFamily') AS transfer_family,
+      CASE WHEN json_extract(j.outcome,'$.errorRevisit.evidencePolicy')='transfer_item'
+        THEN json_extract(j.outcome,'$.errorRevisit.itemId') END AS transfer_item,
+      (SELECT item.prompt_hash FROM lesson_items item WHERE item.lesson_id=l.id
+        AND item.item_id=json_extract(j.outcome,'$.errorRevisit.itemId')
+        AND item.learner_id=l.user_id AND item.subject_id=l.subject_id
+        AND ${witnessItemSql('l', 'j', 'item')}) AS witness_hash,
       EXISTS(SELECT 1 FROM goal_assignments g WHERE g.lesson_id=l.id AND g.learner_id=l.user_id
         AND g.subject_id=l.subject_id AND g.job_id=l.origin_job_id) AS goal_assignment,
       (SELECT json_type(preferences,'$.replaceAudioWithText') FROM learner_settings WHERE user_id=l.user_id) AS text_preference,
       (SELECT count(*) FROM submissions WHERE learner_id=l.user_id AND created_at>?) AS recent
       FROM learning_lessons l JOIN subjects s ON s.id=l.subject_id AND s.learner_id=l.user_id
+      LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=l.user_id AND j.subject_id=l.subject_id AND json_valid(j.outcome)
       WHERE l.id=? AND l.user_id=? AND l.package_version IN ('2','3')`)
       .bind(since, lessonId, learnerId).first<{
         subject_id: string; grading_mode: string | null; draft: string; draft_revision: number; support: string;
         listen_log: string; text_preference: string | null; kind: string; completed_at: string | null;
         sensitivity: 'normal' | 'clinical' | 'child_dev'; recent: number; goal_assignment: number;
+        transfer_family: string | undefined; transfer_item: string | null; witness_hash: string | null;
       }>(),
     db.prepare('SELECT item_id,stage FROM lesson_items WHERE lesson_id=? AND learner_id=? ORDER BY item_id')
       .bind(lessonId, learnerId).all<ItemKey>(),
@@ -258,7 +270,9 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     throw new ApiError(400, 'Nháp có câu không thuộc bài này.');
   const selectedKeys = JSON.stringify(selected.map(row => row.item_id));
   const { results: latest = [] } = await db.prepare(`SELECT a.item_id,a.id,a.attempt_no,a.answer,a.attachment_ids,a.status,
-      a.support,a.current_grade_id,g.result,g.correction<>'' AS has_correction,${attemptAssessmentSql('a')} AS assessment_state
+      a.support,a.current_grade_id,g.result,g.correction<>'' AS has_correction,
+      (g.grader='auto' AND json_array_length(g.rubric_scores)=2) AS gradable_witness,
+      ${attemptAssessmentSql('a')} AS assessment_state
       FROM json_each(?1) keys CROSS JOIN attempts a ON a.id=(${latestAttemptSql('keys.value', '?2', '?3')})
       JOIN submissions s ON s.id=a.submission_id LEFT JOIN grades g ON g.id=a.current_grade_id
       ${assessmentJoins('s','a.subject_id')}`).bind(selectedKeys, lessonId, learnerId).all<LatestAttempt>();
@@ -328,10 +342,14 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
       gradeId = makeId('gr_'),
       number = (previous?.attempt_no ?? 0) + 1;
     const key = item.key;
-    const grade = skip ? { result: 'incorrect', score: 0, feedback: 'Đã xem đáp án.' } : !photos.length && key && answer.trim()
+    const witness = row.item_id === lesson.transfer_item;
+    const family = witness && lesson.witness_hash && isTransferPilot(lesson.transfer_family) &&
+      await promptHash(item.prompt) === lesson.witness_hash ? lesson.transfer_family : undefined;
+    const transferGrade = witness ? gradeTransferWitness(family, item.prompt, answer) : null;
+    const grade = transferGrade ?? (skip ? { result: 'incorrect', score: 0, feedback: 'Đã xem đáp án.' } : !photos.length && key && answer.trim()
       ? key.type === 'choice' || key.type === 'numeric' || key.type === 'text' || key.type === 'dictation'
         ? autoGrade(key, answer, item.audio?.lang, number > 1 || itemSupport === 'solution') : autoGradeStructured(key, answer)
-      : null;
+      : null);
     if (!grade) pending = true;
     vision ||= photos.length > 0;
     attempts.push([
@@ -350,8 +368,11 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
               .filter((c) => c.errorLabel && chosen.includes(c.id))
               .map((c) => ({ skillId: item.skills[0], label: c.errorLabel, category: 'unknown', evidence: answer.slice(0, 200) }))
           : [];
-      incorrect += Number(grade.result === 'incorrect' && item.key?.type !== 'dictation');
-      grades.push([gradeId, attemptId, 'auto', grade.result, grade.score, grade.feedback, item.solution, JSON.stringify(labels), stamp]);
+      incorrect += Number(!witness && grade.result === 'incorrect' && item.key?.type !== 'dictation');
+      const correction = !transferGrade || (transferGrade.correctionAllowed &&
+        (grade.result === 'correct' || previous?.gradable_witness)) ? item.solution : '';
+      grades.push([gradeId, attemptId, 'auto', grade.result, grade.score, grade.feedback, correction,
+        JSON.stringify(labels), stamp, JSON.stringify(transferGrade?.rubricScores ?? [])]);
     }
   }
 

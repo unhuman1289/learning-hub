@@ -9,6 +9,7 @@ const stamps: Record<string, [string, string]> = {
   correct: [words.result.correct, "border-ok text-ok"],
   partial: [words.result.partial, "border-warn text-warn"],
   incorrect: [words.result.incorrect, "border-brick text-brick"],
+  ungradable: ["CHƯA ĐỦ ĐIỀU KIỆN CHẤM", "border-muted text-muted"],
 };
 
 /** The teacher's rubber stamp for a graded answer. */

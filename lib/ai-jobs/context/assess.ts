@@ -6,6 +6,7 @@ import { contextHash, learnerContext, skillContext, safeText, canonical, type Jo
 import { AmbiguousRubricError, hasAmbiguousRubric } from '../apply/rubric.ts';
 import { latestPendingAttemptSql, mustUseLatestAssessmentSql } from '../assessment-status.ts';
 import { criterionIdentity } from '../../lesson-v2/rubric.ts';
+import { transferWitnessVersion } from '../transfer-witness.ts';
 
 export class AssessmentContextTooLarge extends Error {
   constructor() {
@@ -22,17 +23,22 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     .prepare(
       `SELECT s.*,l.template,l.subject_id, json_extract(l.payload,'$.gradingMode') AS grading_mode,
         length(CAST(l.payload AS BLOB)) AS lesson_bytes,
+        CASE WHEN json_extract(j.outcome,'$.errorRevisit.witnessVersion')='${transferWitnessVersion}'
+          THEN json_extract(j.outcome,'$.errorRevisit.itemId') END AS transfer_item,
         ${mustUseLatestAssessmentSql('s','l.subject_id','?1')} AS legacy_adopted
-        FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id AND l.user_id=s.learner_id WHERE s.learner_id=?2
+        FROM submissions s JOIN learning_lessons l ON l.id=s.lesson_id AND l.user_id=s.learner_id
+        LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=l.user_id
+          AND j.subject_id=l.subject_id AND json_valid(j.outcome)
+        WHERE s.learner_id=?2
           AND s.id=${dispute ? '(SELECT submission_id FROM attempts WHERE id=?3)' : '?3'}`,
     )
     .bind(job.id, job.learner_id, dispute?.attempt_id ?? job.ref_id)
     .first<Record<string, unknown>>();
   if (!sub) throw new Error('Assessment reference not found.');
   const { results: keys = [] } = await db.prepare(`SELECT a.id FROM attempts a INDEXED BY attempts_submission
-    WHERE a.submission_id=? AND a.learner_id=? AND (?=0 OR (${latestPendingAttemptSql('a')}))
+    WHERE a.submission_id=? AND a.learner_id=? AND a.item_id IS NOT ? AND (?=0 OR (${latestPendingAttemptSql('a')}))
       ${dispute ? 'AND a.id=?' : ''}
-    ORDER BY a.rowid LIMIT 26`).bind(sub.id, job.learner_id, Number(sub.legacy_adopted), ...(dispute ? [dispute.attempt_id] : []))
+    ORDER BY a.rowid LIMIT 26`).bind(sub.id, job.learner_id, sub.transfer_item, Number(sub.legacy_adopted), ...(dispute ? [dispute.attempt_id] : []))
     .all<{ id: string }>();
   const ids = JSON.stringify(keys.map(row => row.id));
   if (keys.length > 25) throw new AssessmentContextTooLarge();
@@ -126,7 +132,12 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   const skillIds = new Set(items.flatMap((a) => a.skills as string[]));
   const { results: evidence = [] } = await db
     .prepare(
-      `SELECT a.id,a.day,a.activity,a.support,a.skill_ids,g.result FROM attempts a JOIN grades g ON g.id=a.current_grade_id WHERE a.learner_id=? AND a.subject_id=? AND a.day>=? AND a.status='graded' ORDER BY a.created_at DESC LIMIT 40`,
+      `SELECT a.id,a.day,a.activity,a.support,a.skill_ids,g.result FROM attempts a JOIN grades g ON g.id=a.current_grade_id
+       JOIN learning_lessons l ON l.id=a.lesson_id AND l.user_id=a.learner_id
+       LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=a.learner_id AND j.subject_id=a.subject_id AND json_valid(j.outcome)
+       WHERE a.learner_id=? AND a.subject_id=? AND a.day>=? AND a.status='graded'
+         AND json_extract(j.outcome,'$.errorRevisit.evidencePolicy') IS NOT 'transfer_item'
+       ORDER BY a.created_at DESC LIMIT 40`,
     )
     .bind(job.learner_id, sub.subject_id, addDays(job.learning_day, -13))
     .all<Record<string, unknown>>();

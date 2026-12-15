@@ -1,5 +1,8 @@
 import { pendingRevisitItem } from './revisit-help.ts';
 import { isReviewedRevisitPrompt } from '../ai-jobs/error-revisit-cases.ts';
+import { isTransferPilot } from '../ai-jobs/transfer-pilot-cases.ts';
+import { witnessFields, witnessReceiptSql } from '../ai-jobs/transfer-witness.ts';
+import type { WitnessFields } from './witness-answer.ts';
 import { goalAssignmentMetadata } from '../contracts/goal-assignment.ts';
 import { randomId, sha256Hex } from '../hash.ts';
 import type { LessonAudio } from '../audio/lesson.ts';
@@ -69,7 +72,7 @@ type PublicAudio = Omit<AudioSpec, 'lines'> & {
 type PublicItem<T> = T extends LessonItemAny ? Omit<T, 'key' | 'hints' | 'solution' | 'explanation' | 'audio'> : never;
 export type ItemView = PublicItem<LessonItemAny> & {
   audio?: PublicAudio;
-  stage: string; helpLocked?: boolean; hintCount: number; revealed: { hints: string[]; solution?: string; explanation?: string; solutionSeen: boolean }; flag: string | null;
+  stage: string; helpLocked?: boolean; witness?: WitnessFields; hintCount: number; revealed: { hints: string[]; solution?: string; explanation?: string; solutionSeen: boolean }; flag: string | null;
 };
 export type Support = Record<string, 'hint1' | 'hint2' | 'solution'>;
 
@@ -131,9 +134,15 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
   const lesson = JSON.parse(row.payload) as LessonPackage;
   // Only reviewed prompts can have receipts. Ordinary and historical lessons
   // keep their existing read path, including packages from earlier schemas.
-  const pending = lesson.items.some(item => isReviewedRevisitPrompt(item.prompt))
-    ? await db.prepare(`SELECT (${pendingRevisitItem}) AS item_id FROM learning_lessons l
-        WHERE l.id=? AND l.user_id=?`).bind(lessonId,learnerId).first<{item_id: string | null}>()
+  const revisit = lesson.items.some(item => isReviewedRevisitPrompt(item.prompt))
+    ? await db.prepare(`SELECT (${pendingRevisitItem}) AS locked_item,
+        json_extract(j.outcome,'$.errorRevisit.itemId') AS witness_item,
+        json_extract(j.outcome,'$.errorRevisit.transferFamily') AS family,
+        (${witnessReceiptSql('l', 'j', "json_extract(j.outcome,'$.errorRevisit.itemId')")}) AS witness_hash
+        FROM learning_lessons l LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=l.user_id
+          AND j.subject_id=l.subject_id AND json_valid(j.outcome)
+        WHERE l.id=? AND l.user_id=?`).bind(lessonId,learnerId)
+      .first<{locked_item: string | null; witness_item: string | null; family: string | undefined; witness_hash: string | null}>()
     : null;
   const support = JSON.parse(row.support) as Support;
   const scenario = row.assignment_metadata ? goalAssignmentMetadata.safeParse(JSON.parse(row.assignment_metadata)).data : undefined;
@@ -146,17 +155,19 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
     ...(row.notebook_sources ? {notebookSources:true as const} : {}),
     ...(scenario ? {assignment:{situation:scenario.situation,objective:scenario.objective,output:scenario.output,
       steps:scenario.steps.map(step=>({id:step.id,label:step.label,itemIds:step.items.map(item=>item.id)}))}} : {}),
-    ...(pending?.item_id ? {tutorLocked:true as const} : {}),
+    ...(revisit?.locked_item ? {tutorLocked:true as const} : {}),
     stages: lesson.stages.map((stage) => ({ stage: stage.stage, title: stage.title, itemIds: stage.itemIds })),
     items: items.map((item) => {
       const payload = JSON.parse(item.payload) as LessonItemAny & { audio?: AudioSpec & Partial<LessonAudio> };
       const f = item.baked_hash_f && item.baked_hash_f === payload.audio?.hashF;
       const m = item.baked_hash_m && item.baked_hash_m === payload.audio?.hashM;
       const bakedRate = f || m ? { ...(f && { f: true as const }), ...(m && { m: true as const }) } : undefined;
-      const locked = pending?.item_id === item.item_id;
+      const locked = revisit?.locked_item === item.item_id;
+      const witness = revisit?.witness_hash && revisit.witness_item === item.item_id && isTransferPilot(revisit.family)
+        ? witnessFields(revisit.family, payload.prompt) : undefined;
       const view = itemView(payload, item.stage, locked ? undefined : support[item.item_id],
         !locked && gradedItemIds.has(item.item_id), item.flag, bakedRate);
-      return locked ? {...view, helpLocked:true} : view;
+      return {...view, ...(locked ? {helpLocked:true} : {}), ...(witness ? {witness} : {})};
     }),
     draft: JSON.parse(row.draft) as Record<string, { answer: string; attachmentIds?: string[] }>,
     draftRevision: row.draft_revision,

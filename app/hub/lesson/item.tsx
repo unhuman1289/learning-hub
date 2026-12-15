@@ -11,6 +11,7 @@ import { germanCharacters, hasVietnameseTyping } from "../lesson-v2/keyboard";
 import { LessonAudio, type ListeningControls } from "./audio";
 import { StructuredInput } from "../lesson-v2/inputs/structured";
 import { RuledAnswerField } from "./ruled-answer-field";
+import { readWitnessAnswer } from "../../../lib/lesson-v2/witness-answer";
 export function LessonItem({
   active = true,
   item,
@@ -73,6 +74,9 @@ export function LessonItem({
   } catch {}
   const fieldId = "answer-" + item.id;
   const locked = readOnly || disabled || uploading;
+  const [decision, evidence] = item.witness ? readWitnessAnswer(value.answer) ?? ["", value.answer] : ["", ""];
+  const changeWitness = (conclusion: string, basis: string) =>
+    onChange({...value, answer: conclusion || basis ? JSON.stringify([conclusion, basis]) : ""});
   return (
     <article className="lesson-item grid gap-3">
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
@@ -84,7 +88,25 @@ export function LessonItem({
       {item.instructions && <p className="text-muted-paper">{formatText(item.instructions)}</p>}
       {item.audio && (listening ? <LessonAudio audio={item.audio} {...listening} active={active} /> :
         <p role="status" className="text-sm text-muted-paper">Đang mở phần nghe…</p>)}
-      {item.input === "choice" ? (
+      {item.witness ? (
+        <fieldset aria-labelledby={"question-" + item.id} disabled={locked} className="grid min-w-0 gap-3">
+          <label className="grid gap-1">
+            Kết luận
+            <select className="min-h-11 w-full rounded border border-rule bg-transparent px-2 focus-visible:outline-2 focus-visible:outline-accent"
+              value={decision} onChange={event => changeWitness(event.target.value, evidence)}>
+              <option value="">Chọn kết luận</option>
+              {item.witness.decisions.map(option => <option key={option}>{option}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1">
+            Căn cứ
+            <span className={pencil} id={fieldId + "-format"}>{item.witness.evidence}</span>
+            <input id={fieldId} aria-describedby={fieldId + "-format"} autoComplete="off"
+              className="min-h-11 w-full border-b border-rule bg-transparent font-hand focus-visible:outline-2 focus-visible:outline-accent"
+              value={evidence} onChange={event => changeWitness(decision, event.target.value)} />
+          </label>
+        </fieldset>
+      ) : item.input === "choice" ? (
         <fieldset aria-labelledby={"question-" + item.id} className="min-w-0">
           <legend className="sr-only">Chọn đáp án</legend>
           {item.choices?.map((choice) => (

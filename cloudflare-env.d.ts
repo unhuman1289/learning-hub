@@ -11,6 +11,7 @@ declare namespace Cloudflare {
     ASSESSMENT_ADMISSION_PAUSED?:string;
     LANGUAGE_RECALL_PAUSED?:string;
     INDEPENDENT_TRANSFER_PILOT?:string;
+    INDEPENDENT_TRANSFER_SUBJECT_ID?:string;
     ADAPTIVE_PILOT_SUBJECT_ID?:string;
     AI_COST_ALERT_USD?:string;
     AI_PRICE_TABLE?:string;
