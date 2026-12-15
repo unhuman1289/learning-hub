@@ -116,3 +116,62 @@ export function LearnProfile({ id, revision, viewer, dirty, onRefresh }: {
     <p role="status" className="text-muted">{pending ? "Đang xác nhận…" : dirty ? "Lưu thay đổi của sổ trước khi rà soát." : notice}</p>
   </div>;
 }
+
+export function VerifyLearnProfile({ id, viewer, dirty, onRefresh }: {
+  id: string; viewer: string; dirty: boolean; onRefresh: () => Promise<void>;
+}) {
+  const [confirmed, setConfirmed] = useState(false);
+  const [entry, setEntry] = useState(false);
+  const [code, setCode] = useState("");
+  const [notice, setNotice] = useState("");
+  const [pending, setPending] = useState(false);
+  const busy = useRef(false);
+
+  async function submit(send: boolean) {
+    if (busy.current || dirty || (send ? !confirmed : !/^\d{6}$/.test(code))) return;
+    busy.current = true;
+    setPending(true);
+    setNotice("");
+    try {
+      const result = await apiJson<{verified: boolean}>(`/api/subjects/${id}/learn-profile/identity`, {
+        method: "POST", headers: { "X-LH-Profile": viewer }, json: send ? { send: true } : { code },
+      });
+      setCode("");
+      setConfirmed(false);
+      if (result.verified) {
+        setNotice("Đã xác minh. Hãy mở lại sổ nếu chưa thấy mục rà soát.");
+        await onRefresh();
+      } else {
+        setEntry(true);
+        setNotice("Đã gửi mã. Nhập mã trong 10 phút trên trình duyệt này.");
+      }
+    } catch (error) {
+      setNotice((error as Error).message);
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
+
+  return <fieldset className="grid min-w-0 gap-3 text-sm leading-6" disabled={dirty || pending}>
+    <legend className="font-semibold">Xác minh riêng cho Hồ sơ học</legend>
+    <p>Chỉ tiếp tục trên thiết bị riêng. Hub gửi mã qua Resend đến email đã liên kết, không kèm tên sổ hay bài làm.
+      Xác minh có hiệu lực 15 phút trên trình duyệt này. Bạn sẽ chọn sổ và cho phép rà soát ở bước sau.</p>
+    <label className="flex items-start gap-2">
+      <input type="checkbox" className="mt-1" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+      Tôi muốn dùng email đã liên kết để nhận một mã cho Hồ sơ học.
+    </label>
+    <button type="button" className={pencilLink + " min-h-11 justify-self-start disabled:opacity-50"}
+      disabled={!confirmed} onClick={() => void submit(true)}>{entry ? "Gửi mã mới" : "Gửi mã xác minh"}</button>
+    {entry ? <>
+      <label>Mã xác minh 6 chữ số
+        <input className="block w-full max-w-48 rounded border border-line p-2" autoComplete="one-time-code"
+          inputMode="numeric" maxLength={6} value={code} onChange={event => setCode(event.target.value.replace(/\D/g,""))}
+          onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void submit(false); } }} />
+      </label>
+      <button type="button" className={pencilLink + " min-h-11 justify-self-start disabled:opacity-50"}
+        disabled={code.length !== 6} onClick={() => void submit(false)}>Xác minh Hồ sơ học</button>
+    </> : <button type="button" className={pencilLink + " min-h-11 justify-self-start"} onClick={() => setEntry(true)}>Tôi đã có mã</button>}
+    <p role="status">{pending ? "Đang xử lý…" : dirty ? "Lưu thay đổi của sổ trước khi xác minh." : notice}</p>
+  </fieldset>;
+}

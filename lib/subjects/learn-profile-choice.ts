@@ -1,14 +1,15 @@
 import { sha256Hex } from '../hash.ts';
-import { householdSessionKey } from '../household.ts';
-import { profileSelection, type ProfileBindings } from '../speaking/profile-access.ts';
-import { presentedDigest } from '../speaking/owner-device.ts';
-import { deploymentPin, learnProfileBookSql, visibleLearnProfile, type BriefBindings } from './learn-profile-scope.ts';
+import { householdSessionKey, type HouseholdBindings } from '../household.ts';
+import { identityGuard, verifyEmail } from '../auth/learn-profile-email.ts';
+import { ApiError } from '../api-error.ts';
+import type { ResendBindings } from '../auth/email.ts';
+import { deploymentPin, profileAccess, learnProfileBookSql, visibleLearnProfile, type BriefBindings } from './learn-profile-scope.ts';
 import type { Db } from './service.ts';
 
 type Viewer = { id: string; role?: string | null; profileMode?: boolean };
-type Bindings = BriefBindings & ProfileBindings;
+type Bindings = BriefBindings & HouseholdBindings & ResendBindings;
 
-// Only the current, personally verified profile session is identity evidence.
+// Only the current Hồ sơ học email proof is identity evidence.
 // A shared passphrase, management mode, legacy permit or audio consent never suffices.
 async function resolveScope(db: Db, env: Bindings, req: Request, viewer: Viewer, owner: string, id: string, discovery: boolean): Promise<BriefBindings | null> {
   if (viewer.id !== owner) return null;
@@ -29,21 +30,17 @@ async function resolveScope(db: Db, env: Bindings, req: Request, viewer: Viewer,
   };
   if (!deploymentPin(scoped)) return null;
   const house = await householdSessionKey(req,env);
-  const digest = await presentedDigest(req.headers.get('cookie'),env.PROFILE_COOKIE_SECRET);
-  const selection = await profileSelection(db,env,owner,req);
-  if (!house || !selection || !digest && !discovery) return null;
+  if (!house) return null;
+  const proof = discovery ? null : await identityGuard(env,req);
+  if (!discovery && !proof) return null;
   const linked = `EXISTS(SELECT 1 FROM speaking_profile_verifications v
     JOIN speaking_adult_accounts p ON p.id=v.learner_id
     JOIN speaking_verified_accounts a ON a.id=v.account_id
     WHERE p.id=s.learner_id AND a.id=? AND v.generation=? AND v.verified_at IS NOT NULL)`;
   const choice = {
     previous, binding: await sha256Hex(JSON.stringify([raw,id,env.NOTEBOOK_LEARN_PROFILE_ACTIVATION])),
-    sql: discovery ? linked : `${linked} AND EXISTS(SELECT 1 FROM speaking_owner_devices d
-      JOIN speaking_declaration_contexts c ON c.context_digest=d.selection_digest AND c.profile_id=d.learner_id
-      WHERE d.learner_id=s.learner_id AND d.account_id=? AND d.profile_generation=?
-        AND d.token_hash=? AND d.household_hash=? AND d.selection_digest=? AND d.revoked_at IS NULL
-        AND min(d.expires_at,c.selected_until)>unixepoch('subsec')*1000)`,
-    params:[account,Number(generation),...(discovery ? [] : [account,Number(generation),digest!,await sha256Hex(house),selection.digest])],
+    sql: proof ? `${linked} AND ${proof.sql}` : linked,
+    params:[account,Number(generation),...(proof?.params ?? [])],
   };
   return await db.prepare(`SELECT 1 FROM subjects s WHERE s.id=? AND s.learner_id=?
     AND ${learnProfileBookSql('s',true)} AND ${choice.sql}`).bind(id,owner,...choice.params).first()
@@ -58,7 +55,25 @@ export async function showOwnerProfile(db: Db, env: Bindings, req: Request, view
   const scoped = await ownerScope(db,env,req,viewer,book.learner_id,book.id);
   if (scoped) return visibleLearnProfile(db,scoped,viewer,book);
   // Only return a generic sign-in instruction, never state, forms or evidence.
-  if (!env.NOTEBOOK_LEARN_PROFILE_CHOICE || viewer.role !== 'learner') return false;
+  if (!env.NOTEBOOK_LEARN_PROFILE_CHOICE) return false;
   const discovery = await resolveScope(db,env,req,viewer,book.learner_id,book.id,true);
   return discovery && await visibleLearnProfile(db,discovery,viewer,book) ? 'verify' as const : false;
+}
+
+export async function confirmOwnerEmail(db: Db, env: Bindings, req: Request, viewer: Viewer, id: string,
+  action: { send:true } | { code:string }) {
+  const scoped = await resolveScope(db,env,req,viewer,viewer.id,id,true);
+  const pin = scoped && deploymentPin(scoped);
+  if (!scoped?.choice || !pin || !env.NOTEBOOK_LEARN_PROFILE_CHOICE)
+    throw new ApiError(404,'Không tìm thấy Hồ sơ học.');
+  const access = profileAccess(scoped,true);
+  const guard = {
+    sql: `EXISTS(SELECT 1 FROM subjects s WHERE s.id=? AND s.learner_id=? AND ${learnProfileBookSql('s',true)}
+      AND ${access.sql} AND ?=(SELECT e.epoch FROM notebook_learn_epochs e
+        WHERE e.subject_id=s.id AND e.generation>0 ORDER BY e.generation DESC LIMIT 1))`,
+    params:[id,viewer.id,...access.bindings,pin.epoch],
+  };
+  if (!await db.prepare('SELECT 1 WHERE '+guard.sql).bind(...guard.params).first())
+    throw new ApiError(404,'Không tìm thấy Hồ sơ học.');
+  return verifyEmail(db,env,req,env.NOTEBOOK_LEARN_PROFILE_CHOICE.split(':')[3],id,guard,action);
 }

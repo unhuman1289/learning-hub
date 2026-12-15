@@ -58,3 +58,12 @@ export function escapeHtml(value: string): string {
     }
   });
 }
+
+/** Six uniformly random digits from the platform CSPRNG. */
+export function newEmailCode(random: (values: Uint32Array) => Uint32Array = values => crypto.getRandomValues(values)) {
+  const limit = 4_294_000_000; // largest multiple of 10^6 below 2^32, so every code is equally likely
+  for (;;) {
+    const [value] = random(new Uint32Array(1));
+    if (value < limit) return String(value % 1_000_000).padStart(6, '0');
+  }
+}

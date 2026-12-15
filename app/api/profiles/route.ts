@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+import { clearLearnIdentity } from '../../../lib/auth/learn-profile-email';
 import { storage } from '../../../db/storage';
 import { apiFailure, ApiError } from '../../../lib/api-error';
 import {
@@ -52,10 +53,14 @@ export async function POST(req: Request) {
     const manage = await manageActive(cookies, env.PROFILE_COOKIE_SECRET);
     const localLoopback = env.APP_ENV === 'local' && env.ENVIRONMENT === 'local'
       && ['127.0.0.1', 'localhost'].includes(new URL(req.url).hostname);
-    const formCookie = (target: string | null) =>
-      changeDeclarationContext(db, cookies, env.PROFILE_COOKIE_SECRET, target, secure || !localLoopback);
+    let clearIdentity: string | null = null;
+    const formCookie = async (target: string | null) => {
+      clearIdentity = await clearLearnIdentity(db,env,req);
+      return changeDeclarationContext(db, cookies, env.PROFILE_COOKIE_SECRET, target, secure || !localLoopback);
+    };
     const reply = (value: unknown, ...setCookies: string[]) => {
       const h = new Headers(headers);
+      if (clearIdentity) h.append('Set-Cookie',clearIdentity);
       for (const c of setCookies) h.append('Set-Cookie', c);
       return Response.json(value, { headers: h });
     };

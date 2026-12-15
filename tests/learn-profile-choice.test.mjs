@@ -2,10 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { memoryDb } from './d1-adapter.mjs';
-import { signValue, householdSessionKey } from '../lib/household.ts';
-import { sha256Hex } from '../lib/hash.ts';
-import { issueProfileDevice } from '../lib/speaking/owner-device.ts';
-import { changeDeclarationContext, selectionDigest } from '../lib/speaking/self-declaration-context.ts';
+import { signValue } from '../lib/household.ts';
 import { showOwnerProfile } from '../lib/subjects/learn-profile-choice.ts';
 
 const env = globalThis.choiceFixture = {};
@@ -18,19 +15,21 @@ const hooks = registerHooks({ resolve(name,ctx,next) {
   }
 }});
 const route = await import('../app/api/subjects/[id]/learn-profile/route.ts');
+const identity = await import('../app/api/subjects/[id]/learn-profile/identity/route.ts');
+const profiles = await import('../app/api/profiles/route.ts');
 hooks.deregister();
 const owner='synthetic-owner', account='mailbox', other='proxy';
 const a='sub_'+'a'.repeat(20), b='sub_'+'b'.repeat(20), third='sub_'+'c'.repeat(20);
 const commit='1'.repeat(40), inactive='2'.repeat(32), active='3'.repeat(32), epoch='4'.repeat(32);
 const secret='fixture-key-'.repeat(4), origin='https://home.example.test';
 const cookiePair = header => header.split(';')[0];
-async function setup(t,role='admin') {
+async function setup(t,role='admin',verified=true) {
   const db=memoryDb({through:'0089'});
   t.after(()=>db.sqlite.close());
   const sql=db.sqlite;
   for (const key of Object.keys(env)) delete env[key];
   Object.assign(env,{ DB:db, ENVIRONMENT:'production', DEPLOYMENT_ID:'learning-hub-production', APP_COMMIT:commit,
-    PROFILE_COOKIE_SECRET:secret, HOUSEHOLD_GATE:'passphrase', HOUSEHOLD_LEGACY_PROFILE_IDS:owner+','+other,
+    PROFILE_COOKIE_SECRET:secret, RESEND_API_KEY:'synthetic', EMAIL_FROM:'test@example.test', HOUSEHOLD_GATE:'passphrase', HOUSEHOLD_LEGACY_PROFILE_IDS:owner+','+other,
     NOTEBOOK_LEARN_PROFILE_ACTIVATION:active,
     NOTEBOOK_LEARN_PROFILE_CHOICE:['learning-hub-production',commit,owner,account,1,inactive,epoch].join(':') });
   for (const id of [owner,account,other]) {
@@ -45,14 +44,35 @@ async function setup(t,role='admin') {
     if (id!==third) sql.prepare("INSERT INTO notebook_learn_epochs VALUES(?,?,1,lower(hex(randomblob(16))))").run(id,epoch);
   }
   const house='lh_house='+await signValue(secret,'house:'+(Date.now()+86400000));
-  const context=cookiePair(await changeDeclarationContext(db,null,secret,owner,true));
-  const selection=await selectionDigest(context,secret);
-  const householdHash=await sha256Hex(await householdSessionKey(new Request(origin,{headers:{cookie:house}}),env));
-  const device=cookiePair(await issueProfileDevice(db,secret,{learner:owner,account,project:'proj_fixture1',generation:1,
-    householdHash,selection,guard:{sql:'1',params:[]}},true,false));
+  const mail=[];
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    assert.equal(String(url),'https://api.resend.com/emails');
+    mail.push(JSON.parse(options.body));
+    return new Response('{}',{status:200});
+  });
   const manage='lh_manage='+await signValue(secret,String(Math.floor(Date.now()/1000)+3600));
   const profile=async id=>'lh_profile='+await signValue(secret,id);
-  const cookies=[house,context,device,manage,await profile(owner)].join('; ');
+  const base=[house,manage,await profile(owner)].join('; ');
+  let cookies=base, device='';
+  const email=async (id,body,opts={})=>{
+    const req=new Request(origin+'/api/subjects/'+id+'/learn-profile/identity'+(opts.query??''),{method:'POST',
+      headers:{origin:opts.origin??origin,cookie:opts.cookies??cookies,'X-LH-Profile':opts.actor??owner,'Content-Type':'application/json'},
+      body:JSON.stringify(body)});
+    const result=await identity.POST(req,{params:Promise.resolve({id})});
+    if (result.ok && !opts.cookies) {
+      device=cookiePair(result.headers.get('set-cookie'));
+      cookies=base+'; '+device;
+    }
+    return result;
+  };
+  const code=()=>mail.at(-1).text.match(/\d{6}/)[0];
+  const authenticate=async id=>{
+    const sent=await email(id,{send:true});
+    assert.equal(sent.status,200,await sent.text());
+    const confirmed=await email(id,{code:code()});
+    assert.equal(confirmed.status,200,await confirmed.text());
+  };
+  if(verified) await authenticate(a);
   const call=async (id,method='GET',body,opts={})=>{
     const req=new Request(origin+'/api/subjects/'+id+'/learn-profile'+(opts.query??''),{method,
       headers:{origin,cookie:opts.cookies??cookies,'X-LH-Profile':opts.actor??owner,'Content-Type':'application/json'},
@@ -61,11 +81,11 @@ async function setup(t,role='admin') {
   };
   const visible=id=>showOwnerProfile(db,env,new Request(origin,{headers:{cookie:cookies}}),
     {id:owner,role:'admin',profileMode:true},{id,learner_id:owner});
-  return {sql,call,visible,cookies,manage,device,profile};
+  return {sql,call,visible,get cookies(){return cookies},manage,device,profile,email,mail,code,authenticate,base,house};
 }
 
 for (const role of ['admin','learner']) test('one verified '+role+' owner chooses explicitly and the other tab loses the pilot',async t=>{
-  const {sql,call,visible,cookies,manage}=await setup(t,role);
+  const {sql,call,visible,cookies,manage,authenticate}=await setup(t,role);
   assert.deepEqual(await Promise.all([a,b,third].map(visible)),[true,true,false]);
   const first=await (await call(a)).json(), second=await (await call(b,'GET',null,{cookies:cookies.replace(manage,'')})).json();
   for (const state of [first,second]) {
@@ -97,6 +117,9 @@ for (const role of ['admin','learner']) test('one verified '+role+' owner choose
   assert.equal((await call(winner,'POST',renewed)).status,409);
   env.NOTEBOOK_LEARN_PROFILE_CHOICE=env.NOTEBOOK_LEARN_PROFILE_CHOICE.replace(inactive,next);
   env.NOTEBOOK_LEARN_PROFILE_ACTIVATION='6'.repeat(32);
+  assert.equal((await call(winner)).status,404);
+  sql.exec("UPDATE verification SET updated_at=updated_at-61000 WHERE id LIKE 'lh-profile-email-v1:limit:%'");
+  await authenticate(winner);
   assert.equal((await (await call(winner)).json()).optedIn,false);
   assert.equal((await call(winner,'PATCH',renewed)).status,409);
   assert.equal(sql.prepare('SELECT role FROM user WHERE id=?').get(owner).role,role);
@@ -120,8 +143,8 @@ test('management, stale proof, other profiles and unapproved books cannot opt in
     sql.exec('ROLLBACK TO eligibility; RELEASE eligibility');
   }
   for(const statement of ["INSERT INTO guardians VALUES('proxy','synthetic-owner','proxy','t')","UPDATE learner_settings SET role='child' WHERE user_id='synthetic-owner'",
-    "UPDATE speaking_profile_verifications SET verified_at=NULL","UPDATE speaking_owner_devices SET revoked_at=1",
-    "UPDATE speaking_owner_devices SET created_at=1,expires_at=2","DELETE FROM speaking_declaration_contexts",
+    "UPDATE speaking_profile_verifications SET verified_at=NULL","UPDATE speaking_profile_verifications SET generation=generation+1",
+    "UPDATE verification SET expires_at=1",
     "UPDATE user SET status='pending' WHERE id='mailbox'"]) {
     sql.exec('SAVEPOINT identity');
     sql.exec(statement);
@@ -141,11 +164,95 @@ test('sign-in guidance is not consent, and revocation immediately before the D1 
   const input={...await (await call(a)).json(),optedIn:true};
   const run=env.DB.batch;
   env.DB.batch=statements=>{
-    sql.exec('UPDATE speaking_owner_devices SET revoked_at=1');
+    sql.exec('DELETE FROM verification');
     return run(statements);
   };
   assert.equal((await call(a,'PATCH',input)).status,409);
-  assert.equal(await visible(a),false);
+  assert.equal(await visible(a),'verify');
   assert.equal(sql.prepare('SELECT count(*) n FROM notebook_learn_activations').get().n,1);
   assert.equal(sql.prepare('SELECT count(*) n FROM notebook_learn_profiles').get().n,0);
+});
+
+test('private explicit delivery, no borrowed proof, purpose-only proof and one-time codes',async t=>{
+  const f=await setup(t,'admin',false);
+  assert.equal(await f.visible(a),'verify');
+  assert.equal((await f.call(a,'GET',null,{cookies:f.base+'; lh_speaking_device='+'1'.repeat(64)})).status,404);
+  for (const [id,body,opts] of [[third,{send:true},{}],[a,{send:true,to:'other@example.test'},{}],
+    [a,{send:false},{}],[a,{send:true},{actor:other}],[a,{send:true},{query:'?learner='+owner}],
+    [a,{send:true},{origin:'https://other.example.test'}],[a,{send:true},{cookies:f.base.replace(await f.profile(owner),await f.profile(other)),actor:other}]]) {
+    assert.ok([403,404,400].includes((await f.email(id,body,opts)).status));
+  }
+  assert.equal(f.mail.length,0);
+  const sent=await f.email(a,{send:true});
+  assert.equal(sent.status,200);
+  assert.deepEqual(await sent.json(),{verified:false});
+  assert.match(sent.headers.get('set-cookie'),/HttpOnly; SameSite=Strict; Max-Age=600; Secure/);
+  assert.equal(f.mail.length,1);
+  assert.equal(f.mail[0].to,'mailbox@example.test');
+  assert.doesNotMatch(f.mail[0].text,/Nói|OpenAI|synthetic-owner|sub_/);
+  assert.match(f.mail[0].subject,/Hồ sơ học/);
+  const challenge=f.cookies, code=f.code();
+  const raw=JSON.stringify(f.sql.prepare('SELECT * FROM verification').all());
+  assert.doesNotMatch(raw,/@example.test|synthetic-owner/);
+  assert.ok(!raw.includes('"'+code+'"'));
+  const otherHouse='lh_house='+await signValue(secret,'house:'+(Date.now()+12345678));
+  for (const cookies of [f.base,challenge.replace(f.house,otherHouse)]) {
+    assert.equal((await f.email(a,{code},{cookies})).status,403);
+  }
+  assert.equal((await f.email(b,{code})).status,403);
+  const responses=await Promise.all([f.email(a,{code}),f.email(a,{code})]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,403]);
+  assert.equal((await f.email(a,{code},{cookies:challenge})).status,403);
+  assert.equal((await f.call(a,'GET',null,{cookies:f.cookies.replace(f.house,otherHouse)})).status,404);
+  assert.equal((await f.call(a)).status,200);
+  assert.equal((await f.call(b)).status,200);
+  for(const name of ['notebook_learn_profiles','notebook_learn_guidance','speaking_profile_consents','speaking_owner_devices','speaking_owner_codes'])
+    assert.equal(f.sql.prepare('SELECT count(*) n FROM '+name).get().n,0);
+  const old=f.cookies;
+  const leave=await profiles.POST(new Request(origin+'/api/profiles',{method:'POST',headers:{origin,cookie:old,'Content-Type':'application/json'},body:JSON.stringify({action:'leave'})}));
+  assert.equal(leave.status,200);
+  assert.equal((await f.call(a,'GET',null,{cookies:old})).status,404);
+});
+
+test('one-minute hold, rolling five sends per account, expired and replaced challenges, five guesses',async t=>{
+  const f=await setup(t,'admin',false);
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  assert.equal((await f.email(a,{send:true})).status,200);
+  const old=f.cookies, oldCode=f.code();
+  assert.equal((await f.email(b,{send:true})).status,429);
+  now+=60001;
+  assert.equal((await f.email(b,{send:true})).status,200);
+  assert.equal((await f.email(a,{code:oldCode},{cookies:old})).status,403);
+  const wrong=f.code()==='123456'?'000000':'123456';
+  for(let n=0;n<5;n++) assert.equal((await f.email(b,{code:wrong})).status,403);
+  assert.equal((await f.email(b,{code:f.code()})).status,403);
+  now+=60001;
+  assert.equal((await f.email(a,{send:true})).status,200);
+  now+=600001;
+  assert.equal((await f.email(a,{code:f.code()})).status,403);
+  for(let n=0;n<2;n++){
+    now+=60001;
+    assert.equal((await f.email(a,{send:true})).status,200);
+  }
+  now+=60001;
+  assert.equal((await f.email(b,{send:true})).status,429);
+  assert.equal(f.mail.length,5);
+  now+=3600001;
+  assert.equal((await f.email(b,{send:true})).status,200);
+});
+
+test('generation changes, withdrawn verification and delivery failure cannot mint proof',async t=>{
+  const f=await setup(t,'admin',false);
+  assert.equal((await f.email(a,{send:true})).status,200);
+  f.sql.exec('UPDATE speaking_profile_verifications SET generation=2');
+  assert.equal((await f.email(a,{code:f.code()})).status,404);
+  f.sql.exec('UPDATE speaking_profile_verifications SET verified_at=NULL');
+  assert.equal((await f.email(b,{send:true})).status,404);
+  assert.equal(f.mail.length,1);
+  f.sql.exec('UPDATE speaking_profile_verifications SET generation=1,verified_at=1; UPDATE verification SET updated_at=updated_at-61000');
+  t.mock.method(globalThis,'fetch',async()=>{throw new Error('test delivery ambiguity')});
+  assert.equal((await f.email(a,{send:true})).status,503);
+  assert.equal((await f.email(a,{code:f.code()})).status,403);
+  assert.equal((await f.call(a)).status,404);
 });
