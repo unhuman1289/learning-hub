@@ -442,3 +442,50 @@ test('author pin requires the actual deployment and commit', () => {
     {OPENAI_ENABLED:'false'}, {NOTEBOOK_LEARN_PROFILE_AUTHOR:undefined}, {NOTEBOOK_LEARN_PROFILE_ACTIVATION:undefined}])
     assert.equal(learnProfileAuthorPin({...env,...overrides}),null);
 });
+
+test('manual deployment exposes controls only, preserves prior grants and requires a fresh owner decision', async t => {
+  const {db} = await setup(t,'guided');
+  const priorState = await readLearnProfile(db,env,owner,subject);
+  const manual = {...rollbackEnv, NOTEBOOK_LEARN_PROFILE_MANUAL:env.NOTEBOOK_LEARN_PROFILE_AUTHOR,
+    NOTEBOOK_LEARN_PROFILE_AUTHOR:undefined, NOTEBOOK_LEARN_PROFILE_WEEKLY:'1'};
+  const scope = [db,manual,owner,subject];
+  const visible = (bindings, role='learner') =>
+    visibleLearnProfile(db,bindings,{id:owner,role},{id:subject,learner_id:owner});
+  assert.equal(await visible(manual),false);
+  await activate(db,manual,env.NOTEBOOK_LEARN_PROFILE_ACTIVATION);
+  assert.equal(await visible(manual),true);
+  assert.equal(await visible({...manual, OPENAI_ENABLED:'false'}),true);
+  assert.equal(await visible({...manual, APP_COMMIT:nextCommit}),false);
+  assert.equal(await visible({...manual, NOTEBOOK_LEARN_PROFILE_AUTHOR:env.NOTEBOOK_LEARN_PROFILE_AUTHOR}),false);
+  assert.equal(await visible(manual,'admin'),false);
+  assert.equal(learnProfileAuthorPin(manual),null);
+  const history = () => Promise.all(['subjects','roadmap_steps','notebook_learn_epochs','notebook_learn_profiles',
+    'notebook_learn_guidance','grades','attempts','learning_lessons'].map(async name =>
+    (await db.prepare('SELECT * FROM '+name+' ORDER BY rowid').all()).results));
+  const before = await history();
+  const off = await readLearnProfile(...scope);
+  assert.deepEqual([off.optedIn,off.authorAvailable,off.authorAllowed,off.weeklyAvailable,off.weekly],
+    [false,false,false,false,false]);
+  assert.deepEqual([off.assessment.scoredAttempts,off.stepTitle,off.guidance],[0,null,null]);
+  assert.equal((await reviewLearnProfile(...scope,{})).status,'disabled');
+  await assert.rejects(saveLearnProfile(...scope,priorState),{status:409});
+  await assert.rejects(reviewLearnProfile(...scope,{expectedFormKey:priorState.formKey}),{status:409});
+  await assert.rejects(saveLearnProfile(...scope,{...off,optedIn:true,weekly:true}),{status:400});
+  await assert.rejects(saveLearnProfile(...scope,{...off,optedIn:true,authorAllowed:true}),{status:400});
+  assert.deepEqual(await history(),before);
+  const on = await saveLearnProfile(...scope,{...off,optedIn:true});
+  assert.equal(on.assessment.meanPercent,50);
+  assert.equal(on.guidance,null);
+  assert.equal(await reviewWeeklyLearnProfile(db,manual,new Date('2026-12-13T04:10:00Z')),undefined);
+  await assert.rejects(saveLearnProfile(...scope,{...on,authorAllowed:true}),{status:400});
+  const update = await reviewLearnProfile(...scope,{expectedRevision:on.revision,expectedFormKey:on.formKey});
+  assert.equal(update.status,'updated');
+  assert.equal((await reviewLearnProfile(...scope,{})).status,'current');
+  assert.deepEqual((await history()).slice(5),before.slice(5));
+  const withdrawn = await saveLearnProfile(...scope,{...update,optedIn:false});
+  assert.equal(withdrawn.guidance,null);
+  assert.equal(withdrawn.assessment.scoredAttempts,0);
+  await disable(db,'f'.repeat(32),manual.NOTEBOOK_LEARN_PROFILE_ACTIVATION);
+  assert.equal(await visible(manual),false);
+  await assert.rejects(saveLearnProfile(...scope,{...withdrawn,optedIn:true}),{status:409});
+});

@@ -75,6 +75,10 @@ export function LearnProfile({ id, revision, viewer, dirty, onRefresh }: {
 
   const { assessment, stepTitle, guidance, optedIn, weekly, weeklyAvailable, authorAvailable, authorAllowed } = current;
   return <div className="grid min-w-0 gap-3 text-sm leading-6">
+    {!optedIn && !authorAvailable && !weeklyAvailable ? <p>
+      Bật rà soát để xem kết quả tự làm trong sổ này. Chọn “Cập nhật giáo án ngay” để lưu gợi ý cho bước tiếp theo.
+      Bài đã giao và điểm số vẫn giữ nguyên.
+    </p> : <>
     <div>
       <h4 className="font-semibold">Kết quả tự làm</h4>
       <p className="text-muted">{assessment.scoredAttempts
@@ -86,6 +90,7 @@ export function LearnProfile({ id, revision, viewer, dirty, onRefresh }: {
       <p className="break-words">{stepTitle ?? "Chưa có bước để rà soát."}</p>
       {guidance && <p className="mt-1">{guidance.practice}</p>}
     </div>
+    </>}
     <fieldset className="grid gap-1" disabled={dirty || pending}>
       <legend className="font-semibold">Rà soát cách luyện</legend>
       <label className="flex min-h-11 items-center gap-2">

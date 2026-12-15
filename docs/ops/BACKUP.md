@@ -38,7 +38,7 @@ Chưa chạy lệnh restore lên database đã có người dùng. Khi có sự 
 
 ### Chuyển phiên bản, rollback và cấp lại quyền cho Hồ sơ học
 
-1. Dừng Hồ sơ học trước **mỗi lần** đổi SHA, rollback hoặc đổi D1, kể cả khi bản kế tiếp sẽ để tính năng tắt. Bỏ `NOTEBOOK_LEARN_PROFILE_AUTHOR` và `NOTEBOOK_LEARN_PROFILE_ACTIVATION` trên HTTP Worker và mọi Queue consumer, tắt `NOTEBOOK_LEARN_PROFILE_WEEKLY`, giữ discovery tắt. Xác minh cấu hình đang phục vụ và dừng phiên bản cũ nhận việc. Chờ các lượt đã được phép gọi nhà cung cấp kết thúc và kiểm tra trạng thái từng job trước khi chuyển. Một yêu cầu đã gửi đến nhà cung cấp không thể thu hồi. Khi rollback về Worker có trước rào chắn này, giữ các công tắc tắt và xác minh cấu hình thực tế của bản rollback trước khi mở lưu lượng.
+1. Dừng Hồ sơ học trước **mỗi lần** đổi SHA, rollback hoặc đổi D1, kể cả khi bản kế tiếp sẽ để tính năng tắt. Bỏ `NOTEBOOK_LEARN_PROFILE_MANUAL`, `NOTEBOOK_LEARN_PROFILE_AUTHOR` và `NOTEBOOK_LEARN_PROFILE_ACTIVATION` trên HTTP Worker và mọi Queue consumer, tắt `NOTEBOOK_LEARN_PROFILE_WEEKLY`, giữ discovery tắt. Xác minh cấu hình đang phục vụ và dừng phiên bản cũ nhận việc. Chờ các lượt đã được phép gọi nhà cung cấp kết thúc và kiểm tra trạng thái từng job trước khi chuyển. Một yêu cầu đã gửi đến nhà cung cấp không thể thu hồi. Khi rollback về Worker có trước rào chắn này, giữ các công tắc tắt và xác minh cấu hình thực tế của bản rollback trước khi mở lưu lượng.
 2. Xác nhận đúng D1 và trạng thái migration, lưu backup riêng và bookmark, rồi diễn tập trên dữ liệu tổng hợp. Migration 0089 của bản này thêm cột và bảng, giữ nguyên các dòng quyền và đề xuất hiện có. Đối chiếu số dòng, dữ liệu nguồn, bài học, bài làm, điểm và `PRAGMA foreign_key_check` trước và sau khi áp dụng. Nếu môi trường đã ghi nhận migration 0089 từ một bản khác, dừng để đối chiếu schema, chuẩn bị migration mới theo số kế tiếp và duyệt lại.
 3. Ghi một dòng trạng thái tắt vào D1 đang phục vụ sau khi schema có bảng kích hoạt. Lấy mã mới ngẫu nhiên 128 bit ngoài D1, dùng mã hiện tại làm `previous_id` và dùng `NULL` cho lần ghi đầu. Đối chiếu mã đầu sổ với biên bản phát hành lưu ngoài D1. Lệnh chèn thất bại nếu mã đã dùng hoặc đầu sổ đã đổi. Nếu thao tác không rõ kết quả, đọc lại rồi đối chiếu trước khi làm tiếp.
 
@@ -61,4 +61,18 @@ Chưa chạy lệnh restore lên database đã có người dùng. Khi có sự 
    VALUES(:deployment_id,:new_activation_id,:verified_disabled_id,:commit,:learner_id,:subject_id,:epoch);
    ```
 
-   Đọc lại đầu sổ và đối chiếu toàn bộ phạm vi. Đặt `NOTEBOOK_LEARN_PROFILE_ACTIVATION` thành mã vừa xác nhận và `NOTEBOOK_LEARN_PROFILE_AUTHOR` thành `DEPLOYMENT_ID:APP_COMMIT:learnerId:subjectId:epoch` trên đúng HTTP Worker và Queue consumer. Chứng minh biểu mẫu cũ bị từ chối ngay cả khi epoch và số sửa đổi trùng, hướng dẫn cũ không hiện và job chờ không nhận quyền mới. Chủ sổ tự bật rà soát, tự cấp quyền gửi đề xuất cho OpenAI và tạo hướng dẫn mới. Sau đó kiểm tra một yêu cầu mới, Queue và ID bài đã lưu trong outcome. Chỉ mở lịch tuần nếu chủ hệ thống cho phép và chủ sổ chọn lại lịch.
+   Đọc lại đầu sổ và đối chiếu toàn bộ phạm vi. Với bản chỉ rà soát thủ công, làm theo mục bên dưới và dừng trước khi mở quyền soạn bài. Chỉ khi có phê duyệt riêng cho soạn bài mới chuyển sang lượt kích hoạt khác. Đặt `NOTEBOOK_LEARN_PROFILE_ACTIVATION` thành mã vừa xác nhận và `NOTEBOOK_LEARN_PROFILE_AUTHOR` thành `DEPLOYMENT_ID:APP_COMMIT:learnerId:subjectId:epoch` trên đúng HTTP Worker và Queue consumer. Chứng minh biểu mẫu cũ bị từ chối ngay cả khi epoch và số sửa đổi trùng, hướng dẫn cũ không hiện và job chờ không nhận quyền mới. Chủ sổ tự bật rà soát, tự cấp quyền gửi đề xuất cho OpenAI và tạo hướng dẫn mới. Sau đó kiểm tra một yêu cầu mới, Queue và ID bài đã lưu trong outcome. Chỉ mở lịch tuần nếu chủ hệ thống cho phép và chủ sổ chọn lại lịch.
+
+### Phát hành Hồ sơ học với nút cập nhật thủ công
+
+- **Đưa mã lên** khi toàn bộ công tắc Hồ sơ học đều tắt. Bản này chỉ thêm 0088 rồi 0089 trên nền 0079. So sánh tên, mã băm, bảng, trigger, cột và lịch sử migration thực tế trước khi chạy. Dừng nếu trùng số khác nội dung, schema dở dang, có migration ngoài danh sách hoặc bản đang phục vụ thay đổi. Không áp dụng kèm nhánh 0080 khác. Khi quay lui giữ nguyên cả hai migration và sổ kích hoạt.
+- **Hiện điều khiển** sau khi kiểm tra bản đang phục vụ và được phép mở đúng một sổ. Chỉ chủ sổ trưởng thành, tài khoản người học đang hoạt động, tự tạo sổ thường đang hoạt động, không thuộc hệ thống hay lộ trình cũ. Giữ AUTHOR, WEEKLY và cấu hình thử cục bộ tắt. Từ đầu sổ kích hoạt đang tắt ở bước 3, dùng epoch mới chưa từng dùng và cấp mã biểu mẫu trước khi ghi dòng bước 5. Thực hiện hai câu trong cùng batch có ràng buộc tham số. Câu thứ hai phải trỏ đúng đầu đang tắt. Đọc lại cả hai dòng trước khi mở điều khiển.
+
+  ```sql
+  INSERT INTO notebook_learn_epochs(subject_id,epoch,generation,form_nonce)
+  SELECT :subject_id,:epoch,1+coalesce(max(generation),0),lower(hex(randomblob(16)))
+  FROM notebook_learn_epochs WHERE subject_id=:subject_id;
+  ```
+
+  Đặt `NOTEBOOK_LEARN_PROFILE_MANUAL=DEPLOYMENT_ID:APP_COMMIT:learnerId:subjectId:epoch` và `NOTEBOOK_LEARN_PROFILE_ACTIVATION` bằng mã kích hoạt đã đối chiếu. Không đưa định danh vào Git. Không sửa quyền hiện có, không ghi vào bảng đăng ký hay đề xuất. Khi đổi phiên bản hoặc chế độ, làm lại từ bước 1. Mã cũ không cấp quyền cho phiên mới.
+- **Chủ sổ tự chọn** Tủ sách → mở sổ → Cài đặt → Hồ sơ học → Cho phép rà soát cách luyện. Chỉ sau khi bật mới tính kết quả tự làm. Nút “Cập nhật giáo án ngay” lưu gợi ý cho bước chưa giao tiếp theo nếu đủ dữ liệu. Nếu thiếu kết quả hoặc bước mới, giao diện giải thích lý do. Không giao bài, sửa điểm, bật lịch hay gửi đề xuất đến OpenAI. Không thao tác thay người học.
