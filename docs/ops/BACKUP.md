@@ -65,7 +65,7 @@ Chưa chạy lệnh restore lên database đã có người dùng. Khi có sự 
 
 ### Phát hành Hồ sơ học với nút cập nhật thủ công
 
-- **Đưa mã lên** khi toàn bộ công tắc Hồ sơ học đều tắt. Bản này chỉ thêm 0088 rồi 0089 trên nền 0079. So sánh tên, mã băm, bảng, trigger, cột và lịch sử migration thực tế trước khi chạy. Dừng nếu trùng số khác nội dung, schema dở dang, có migration ngoài danh sách hoặc bản đang phục vụ thay đổi. Không áp dụng kèm nhánh 0080 khác. Khi quay lui giữ nguyên cả hai migration và sổ kích hoạt.
+- **Đưa mã lên** khi toàn bộ công tắc Hồ sơ học đều tắt. Bản này chỉ thêm 0088 rồi 0089 trên nền 0080_tutor_confirmation đã có cột tutor_turns.confirmed_at cho phép NULL. Không chạy lại 0080 hoặc suy đoán xác nhận cho dữ liệu cũ. So sánh tên, mã băm, bảng, trigger, cột và lịch sử migration thực tế trước khi chạy. Dừng nếu trùng số khác nội dung, schema dở dang, có migration ngoài danh sách hoặc bản đang phục vụ thay đổi. Không áp dụng kèm nhánh 0080 khác. Khi quay lui giữ nguyên cả hai migration và sổ kích hoạt.
 - **Hiện điều khiển** sau khi kiểm tra bản đang phục vụ và được phép mở đúng một sổ. Chỉ chủ sổ trưởng thành, tài khoản người học đang hoạt động, tự tạo sổ thường đang hoạt động, không thuộc hệ thống hay lộ trình cũ. Giữ AUTHOR, WEEKLY và cấu hình thử cục bộ tắt. Từ đầu sổ kích hoạt đang tắt ở bước 3, dùng epoch mới chưa từng dùng và cấp mã biểu mẫu trước khi ghi dòng bước 5. Thực hiện hai câu trong cùng batch có ràng buộc tham số. Câu thứ hai phải trỏ đúng đầu đang tắt. Đọc lại cả hai dòng trước khi mở điều khiển.
 
   ```sql
