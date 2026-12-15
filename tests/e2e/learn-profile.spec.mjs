@@ -103,7 +103,15 @@ for (const width of [390, 1280]) {
       await expect(card.getByRole('checkbox', { name: /OpenAI/ })).toHaveCount(0);
       await expect(weekly).toHaveCount(0);
     } else await expect(weekly).toBeDisabled();
+    await expect(optIn).toBeVisible();
+    await expect(optIn).toBeEnabled();
+    await expect(optIn).not.toBeChecked();
     await expect(manual).toBeDisabled();
+    if (manualOnly) {
+      await manual.scrollIntoViewIfNeeded();
+      await expect(optIn).toBeInViewport();
+      await page.screenshot({ path: info.outputPath('profile-off-' + width + '.png') });
+    }
     await card.getByText('Nội dung lúc mở sổ').click();
     await expect(card.getByText('Nội dung gốc lúc mở sổ.')).toBeVisible();
 

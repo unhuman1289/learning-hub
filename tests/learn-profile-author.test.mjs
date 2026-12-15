@@ -10,6 +10,7 @@ import { createRequest, parseRequest } from '../lib/requests/service.ts';
 import { readJob } from '../lib/ai-jobs/lease.ts';
 import { learnProfilePractice, readLearnProfile, reviewLearnProfile, reviewWeeklyLearnProfile, saveLearnProfile } from '../lib/subjects/learn-profile.ts';
 import { parseSubmission, readSubmission, submitLesson } from '../lib/evidence/submit.ts';
+import { confirmTutorHelp } from '../lib/tutor/service.ts';
 import { insertLessonV2 } from '../lib/lesson-v2/store.ts';
 import { learnProfileAuthorPin, visibleLearnProfile } from '../lib/subjects/learn-profile-scope.ts';
 import { createBackup } from '../lib/backup-store.ts';
@@ -236,24 +237,32 @@ test('mixed submission and replay preserve grades while manual and weekly review
   const lesson = JSON.parse(readFileSync(new URL('../fixtures/contracts/lesson-v2/deutsch-modalverb.json',import.meta.url),'utf8'));
   const textItem = lesson.items[1];
   lesson.kind = 'exploration';
-  lesson.items = [lesson.items[0],textItem,{...textItem,id:'i6'},{...textItem,id:'i7'}];
+  lesson.items = [lesson.items[0],textItem,{...textItem,id:'i6'},{...textItem,id:'i7'},{...textItem,id:'i8'}];
   lesson.stages = [{stage:'independent',itemIds:lesson.items.map(item => item.id)}];
   const lessonId = await insertLessonV2(db,{learnerId:owner,subjectId:subject,day:'2026-12-12',lesson});
   await db.batch([
-    ...[['i2','verified',1],['i6','uncertain',0]].map(([itemId,evidence,delivered]) =>
+    ...[['i2','verified',1],['i6','uncertain',0],['i8','verified',1]].map(([itemId,evidence,delivered]) =>
       db.prepare(`INSERT INTO tutor_turns(id,lesson_id,item_id,learner_id,question,answer,status,created_at,
         after_attempt_id,help_delivered,evidence) VALUES(?,?,?,?,'Question','Reply','answered','t','',?,?)`)
         .bind('turn_'+itemId,lessonId,itemId,owner,delivered,evidence)),
     db.prepare(`UPDATE learning_lessons SET support='{"i7":"hint1"}' WHERE id=?`).bind(lessonId),
   ]);
+  // Two identical verified clues, but only i2 was explicitly acknowledged.
+  const receipt = await confirmTutorHelp(db,owner,lessonId,'turn_i2');
+  assert.ok(receipt.confirmed_at);
   const input = (draftRevision, answers) => parseSubmission({clientSubmissionId:crypto.randomUUID(),
     draftRevision,itemIds:Object.keys(answers),answers:Object.fromEntries(Object.entries(answers).map(([id,answer]) => [id,{answer}]))});
-  const mixed = input(0,{i1:'a',i2:textItem.solution,i6:textItem.solution,i7:textItem.solution});
+  const mixed = input(0,{i1:'a',i2:textItem.solution,i6:textItem.solution,i7:textItem.solution,i8:textItem.solution});
   const post = data => submitLesson(db,owner,lessonId,data,now);
   const submitted = await post(mixed);
   const scores = rows => Object.fromEntries(rows.map(row => [row.item_id,[row.score,row.support,row.tutor_evidence]]));
-  assert.deepEqual(scores(submitted.attempts),{i1:[0,'none','none'],i2:[1,'hint1','verified'],
-    i6:[1,'none','uncertain'],i7:[1,'hint1','none']});
+  assert.deepEqual(scores(submitted.attempts),{i1:[0,'none','none'],i2:[1,'hint1','none'],
+    i6:[1,'none','none'],i7:[1,'hint1','none'],i8:[1,'none','none']});
+  assert.deepEqual(await confirmTutorHelp(db,owner,lessonId,'turn_i2'),receipt);
+  await assert.rejects(confirmTutorHelp(db,owner,lessonId,'turn_i8'),{status:409});
+  assert.equal(await db.prepare("SELECT confirmed_at FROM tutor_turns WHERE id='turn_i8'").first('confirmed_at'),null);
+  const independent = {scoredAttempts:3,meanPercent:67};
+  assert.deepEqual((await readLearnProfile(...scope)).assessment,independent);
   const retried = await post(input(submitted.draftRevision,{i1:'b'}));
   assert.deepEqual(retried.attempts.map(row => [row.attempt_no,row.score]),[[2,1]]);
   const replay = await post(mixed);
@@ -273,7 +282,7 @@ test('mixed submission and replay preserve grades while manual and weekly review
   const saved = await readEvidence();
   const updated = await weekly();
   assert.equal(updated.status,'updated');
-  assert.deepEqual(updated.assessment,{scoredAttempts:1,meanPercent:0});
+  assert.deepEqual(updated.assessment,independent);
   assert.equal(updated.guidance.practice,learnProfilePractice.guided);
   assert.equal((await weekly()).status,'current');
   assert.equal((await reviewLearnProfile(...scope,{expectedRevision:updated.revision-1,
