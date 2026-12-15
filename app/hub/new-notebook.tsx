@@ -74,23 +74,23 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
   }
 
   return (
-    <PaperDialog title={forName ? `Sổ mới cho ${forName}` : "Tạo sổ học"} labelId="new-notebook-title" onClose={onClose}>
-      <form className="mt-4 grid gap-3" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+    <PaperDialog title={forName ? `Sổ mới cho ${forName}` : "Tạo sổ học"} createLayout labelId="new-notebook-title" onClose={onClose} closeDisabled={busy}>
+      <form className="lh-create-spread lh-panel lh-sheet grid gap-3" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         {usePrepared ? (
           <label className={labelClass}>Sổ có sẵn
-            <select ref={preparedField} value={selectedTrack ?? ""} onChange={(event) => setLegacyTrack(event.target.value)} className={fieldClass}>
+            <select ref={preparedField} data-dialog-initial-focus disabled={busy} value={selectedTrack ?? ""} onChange={(event) => setLegacyTrack(event.target.value)} className={fieldClass}>
               {prepared.map((track) => <option key={track} value={track}>{coverTitle[track]} · {trackInfo(track).title}</option>)}
             </select>
           </label>
         ) : (
           <>
             <label className={labelClass}>Bạn muốn học gì?
-              <textarea ref={goalField} required value={goal} maxLength={2000} rows={3}
+              <textarea ref={goalField} data-dialog-initial-focus disabled={busy} required value={goal} maxLength={2000} rows={3}
                 placeholder="Ví dụ: Ôn phân số lớp 7 bằng bài tập ngắn"
                 onChange={(event) => setGoal(event.target.value)} className={fieldClass} />
             </label>
             <label className={labelClass}>Tên sổ
-              <input value={title ?? suggestion} maxLength={80} placeholder={suggestion || "Gợi ý từ mục tiêu học"}
+              <input value={title ?? suggestion} disabled={busy} maxLength={80} placeholder={suggestion || "Gợi ý từ mục tiêu học"}
                 onChange={(event) => setTitle(event.target.value)} className={fieldClass} />
             </label>
           </>
@@ -112,7 +112,7 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
             </button>
           )}
           <div className="ml-auto flex flex-wrap justify-end gap-2">
-            <button type="button" onClick={onClose} className="lh-text-button">Huỷ</button>
+            <button type="button" disabled={busy} onClick={onClose} className="lh-text-button">Huỷ</button>
             <button type="submit" disabled={busy || !canSubmit} className={buttonClass("primary","lh-cta")}>{busy ? "Đang mở…" : "Mở sổ"}</button>
           </div>
         </div>

@@ -38,6 +38,10 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
   const nextLesson = !error && !shelf.learner && !showPath && selection?.primary?.route?.view === "lesson"
     ? selection.primary.route.id : undefined;
   const refreshBook = useCallback(async () => { await refresh(); }, [refresh]);
+  const accessAlert = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (error === "access") accessAlert.current?.focus();
+  }, [error]);
   const settingsFromPath = useRef(false);
   const previousPage = useRef(page);
   useEffect(() => {
@@ -73,7 +77,10 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
     if (nextLesson) return prefetchLesson(ownerId, null, nextLesson);
   }, [nextLesson, ownerId]);
   if (!subject) return error
-    ? <p role="alert" className="mx-auto max-w-4xl">Chưa mở được sổ. <button className={pencilLink} onClick={() => void refresh()}>Thử lại</button></p>
+    ? <p ref={accessAlert} tabIndex={-1} role="alert" className="mx-auto max-w-4xl">
+        {error === "access" ? "Hồ sơ hoặc quyền xem đã thay đổi." : "Chưa mở được sổ."}{" "}
+        <button className={pencilLink} onClick={() => void refresh()}>Thử lại</button>
+      </p>
     : <p role="status" className="mx-auto max-w-4xl text-muted">{shelf.error || "Đang mở sổ…"}</p>;
   // The confirmed book authorizes self, guardian and admin, who share the notebook permissions.
   const { book, requests } = data ?? {

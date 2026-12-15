@@ -5,6 +5,9 @@ import { openLessonSummary } from './lesson-summary.mjs';
 
 const api = '/api/journeys/' + journeyId;
 const activePage = page => page.locator('.lesson-flow-window-page[data-active]');
+const archive = page => page.locator('details').filter({has:page.locator('summary').filter({hasText:/^Bài cũ$/})});
+const journeyLink = (page, label) => page.getByRole('region',{name:'Bài cần học'})
+  .getByRole('link',{name:`${label} · ${scenario.title}`,exact:true});
 
 async function signIn(page,name='Người học thử') {
   await page.route('/api/ambient',route=>route.fulfill({status:503,body:''}));
@@ -34,16 +37,17 @@ test('opens a single scenario from the desk, saves work and resumes the next ste
   await expect(page.getByText('Hôm nay đã có bài.',{exact:true})).toBeVisible();
   const work = page.getByRole('region',{name:'Bài cần học'});
   await expect(work).toContainText(scenario.title);
-  await expect(work.getByRole('link',{name:'Học tiếp'})).toHaveCount(1);
+  const openJourney = journeyLink(page,'Mở tình huống');
+  await expect(openJourney).toHaveAttribute('href','/?tinhHuong='+journeyId);
   await expect(page.getByRole('list',{name:'Bốn kỹ năng'})).toHaveCount(0);
-  await expect(page.locator('.lh-folio > details').first()).toHaveAttribute('open','');
-  await expect(page.locator('.lh-folio > details').last()).not.toHaveAttribute('open','');
+  await expect(page.locator('details').filter({has:page.locator('summary').filter({hasText:/^Luyện thêm$/})})).not.toHaveAttribute('open','');
+  await expect(archive(page)).not.toHaveAttribute('open','');
   expect(bookGets.length).toBeLessThanOrEqual(2);
   expect((await (await page.request.get('/api/today')).json()).items.filter(item=>item.subjectId===journeyBook)
     .map(item=>item.id)).toEqual([journeyId]);
   await page.screenshot({path:info.outputPath('notebook.png')});
 
-  await work.getByRole('link',{name:'Học tiếp'}).tap();
+  await openJourney.press('Enter');
   await expect(page.getByRole('heading',{name:scenario.title})).toBeFocused();
   await expect(page.getByText('Bước 1/2')).toBeVisible();
   await page.getByRole('link',{name:'Học tiếp'}).tap();
@@ -83,7 +87,7 @@ test('opens a single scenario from the desk, saves work and resumes the next ste
     const other=await second.newPage();
     await signIn(other);
     await openBook(other, 'Tiếng Đức mỗi ngày');
-    await other.getByRole('region',{name:'Bài cần học'}).getByRole('link',{name:'Học tiếp'}).click();
+    await journeyLink(other,'Tiếp tục tình huống').click();
     await expect(other.getByText('Bước 2/2')).toBeVisible();
     await other.getByRole('link',{name:'Học tiếp'}).click();
     await expect(activePage(other).locator('#answer-i1')).toHaveValue('Kann ich meinen Termin auf Freitag verschieben?');
@@ -116,10 +120,10 @@ test('archive shows one parent and an old optional call can be deferred and rest
   const speaking='la_68686868686868686862';
   await signIn(page);
   await openBook(page, 'Tiếng Đức mỗi ngày');
-  const archive=page.locator('.lh-folio > details').last();
-  await archive.locator('summary').first().tap();
-  await archive.getByText('Tháng 3/2026 · 1 bài').tap();
-  await archive.getByRole('link',{name:'Đổi giờ hẹn ở thư viện'}).tap();
+  const history=archive(page);
+  await history.locator('summary').first().tap();
+  await history.getByText('Tháng 3/2026 · 1 bài').tap();
+  await history.getByRole('link',{name:'Đổi giờ hẹn ở thư viện'}).tap();
   await expect(page).toHaveURL(new RegExp(historical));
   await expect(page.getByText('Đã xong phần chính · có thể luyện thêm')).toBeVisible();
   await expect(page.getByText('Tạm thời chưa mở được')).toBeVisible();

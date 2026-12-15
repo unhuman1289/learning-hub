@@ -94,7 +94,13 @@ test('new notebook saves its suggested title and supplemental permission only af
   const dialog = page.getByRole('dialog',{name:'Tạo sổ học'});
   const intent = dialog.getByLabel('Bạn muốn học gì?');
   await expect(intent).toBeFocused();
-  await intent.press('Escape');
+  const back = dialog.getByRole('button',{name:/Tủ sách/});
+  const cancel = dialog.getByRole('button',{name:'Huỷ',exact:true});
+  await back.press('Shift+Tab');
+  await expect(cancel).toBeFocused();
+  await cancel.press('Tab');
+  await expect(back).toBeFocused();
+  await back.press('Escape');
   await expect(entry).toBeFocused();
   await entry.press('Enter');
 

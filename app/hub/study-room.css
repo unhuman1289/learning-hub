@@ -249,10 +249,10 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   padding-bottom: max(24px,env(safe-area-inset-bottom));
   background: radial-gradient(ellipse at 42% 0, #fcf8ee, var(--lh-base) 85%);
 }
-.lh-create-spread { grid-template-columns: minmax(0, 660px) minmax(0, 260px); }
+.lh-create-spread { grid-template-columns: minmax(0, 660px); }
 .lh-create-aside { padding-block: 18px; color: var(--lh-muted); font-size: .9rem; }
 .lh-create-spread label { font: 680 .875rem/1.45 system-ui, sans-serif; color: var(--lh-ink); }
-.lh-create-spread :is(input,textarea,select) {
+.lh-create-spread :is(input:not([type="checkbox"]),textarea,select) {
   width: 100%;
   border: 1px solid #bcae9c;
   border-radius: 9px;

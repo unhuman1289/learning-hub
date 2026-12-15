@@ -48,23 +48,24 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
     ? (submitted?.learningDay === learningDay ? submitted.plan : data?.assignmentPlan ?? data?.languagePlan ?? book?.nightly) ?? null : null;
   const isLanguage = !data?.goalWriter && data?.subject.learningPurpose === "language";
   const canPoll = !learner && (isLanguage || !!data?.canRequestDaily || !!data?.dailyRequestBlocked);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<false | "load" | "access">(false);
   const inFlight = useRef<AbortController | null>(null);
   const subjectUrl = "/api/subjects/" + subjectId;
   const params = learner ? "&learner=" + encodeURIComponent(learner) : "";
-  const clear = useCallback((failed = true) => {
+  const clear = useCallback((failed: false | "load" | "access" = "load") => {
     inFlight.current?.abort();
     setData(null);
     setSubmitted(null);
     setError(failed);
   }, []);
   useLayoutEffect(() => {
-    const stopListening = onRoomDenied(ownerId, clear);
+    const denied = () => clear("access");
+    const stopListening = onRoomDenied(ownerId, denied);
     const profileChange = (event: Event) => {
-      if ((event as CustomEvent).detail !== ownerId) flushSync(() => clear());
+      if ((event as CustomEvent).detail !== ownerId) flushSync(denied);
     };
     const storageChange = (event: StorageEvent) => {
-      if (event.key === "lh-offline-profile" && event.newValue !== ownerId) flushSync(() => clear());
+      if (event.key === "lh-offline-profile" && event.newValue !== ownerId) flushSync(denied);
     };
     window.addEventListener("lh:profile-change", profileChange);
     window.addEventListener("storage", storageChange);
