@@ -20,6 +20,7 @@ import { enqueueCalibration } from '../lib/calibration/jobs';
 import { isBerlinCalibrationTime } from '../lib/calibration-schedule.mjs';
 import { isBerlinKnowledgeWeeklyTime } from '../lib/knowledge/weekly-schedule.mjs';
 import { runWeeklyKnowledgeMaintenance } from '../lib/knowledge/weekly';
+import { runWeeklyAiReferences } from '../lib/knowledge/weekly-ai-references';
 import { isBerlinPlanTime } from "../lib/plan-schedule.mjs";
 import { applyPreparedDaily } from '../lib/ai-jobs/result';
 import { beginDailyCron, finishDailyCron, reconcileDailyCron, canRecoverDaily } from '../lib/ai-jobs/daily-journal';
@@ -141,6 +142,10 @@ export default {
           isBerlinKnowledgeWeeklyTime(scheduledAt)) {
         ctx.waitUntil(reviewWeeklyLearnProfile(db, env, scheduledAt)
           .catch(() => console.error({ event: 'learn_profile_weekly', status: 'unconfirmed' })));
+      }
+      if (db && env.LH_WEEKLY_AI_REFERENCES === 'true' && isBerlinKnowledgeWeeklyTime(scheduledAt)) {
+        ctx.waitUntil(runWeeklyAiReferences(db, scheduledAt)
+          .catch(() => console.error('Weekly AI reference collection failed.')));
       }
       // Sunday internal Knowledge maintenance: catalog editions only, no outbound calls.
       const catchUpDeliveredAt = env.ENVIRONMENT === 'production' && controller.cron === assessmentMaintenanceCron

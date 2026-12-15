@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import type { WeeklyAiReferences } from "../../../lib/knowledge/weekly-ai-references";
 import type { NotebookKnowledgeCoverage } from "../../../lib/knowledge/service";
 import type { TodayItem } from "../../../lib/today";
 import type { readDailyNotebookPlan } from "../../../lib/ai-jobs/request-daily-plan";
@@ -18,6 +19,7 @@ export type BookLessons = {
   nightly: Awaited<ReturnType<typeof readDailyNotebookPlan>>; initial: { status: string } | null; setup: boolean; setupState: 'pending' | 'error' | null;
   sourceHold?: string | null;
   knowledgeCoverage?: NotebookKnowledgeCoverage | null;
+  weeklyAiReferences?: WeeklyAiReferences | null;
   week?: { assigned: number; completed: number } | null;
   speakingNotebook?:boolean;
   speakingAvailable?:boolean;

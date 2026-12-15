@@ -76,6 +76,7 @@ declare namespace Cloudflare {
     AUTOMATION_CLIENTS?: string;
     KNOWLEDGE_READER_CLIENT?: string;
     KNOWLEDGE_BUNDLE_OWNER?: string;
+    LH_WEEKLY_AI_REFERENCES?: string;
     KNOWLEDGE_READER_ACCESS_AUD?: string;
   }
 }

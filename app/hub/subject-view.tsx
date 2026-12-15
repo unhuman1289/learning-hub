@@ -7,6 +7,7 @@ import { Book } from "./notebook/book";
 import { notebookActions } from "./notebook/action-adapter";
 import { AdaptiveRequests } from "./notebook/request-icons";
 import { NotebookRequests, NotebookToday } from "./notebook/today";
+import { WeeklyAiReferencesPanel } from "./notebook/weekly-ai-references";
 import { NotebookPlanRequest } from "./notebook/skill-plan-request";
 import { NotebookPath } from "./notebook/path";
 import { NotebookHistory } from "./notebook/history";
@@ -145,6 +146,8 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
         </> : <>
           <NotebookToday subject={subject} book={book} selection={selection} learner={shelf.learner} go={go}
             refresh={refreshBook} daily={daily} plan={plan} panels={panels} opening={opening} openError={openError} openAction={openAction} />
+          {!shelf.learner && book.weeklyAiReferences &&
+            <WeeklyAiReferencesPanel state={book.weeklyAiReferences} subjectId={id} viewerId={ownerId} refresh={refreshBook} />}
           <details className="lh-folio-parent" open={historyOpen}>
             <summary className="lh-editorial-section" onClick={event => {event.preventDefault();panels.setOpen("history",!historyOpen);}}>
               Bài cũ<SketchIcon name="chevron" size={17} /></summary>

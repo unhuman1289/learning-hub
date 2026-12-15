@@ -1,0 +1,85 @@
+import { ApiError } from '../api-error.ts';
+import type { EvidenceDb as Db } from '../evidence/submit.ts';
+import { collectAiReleaseIndex } from './ai-release-index.ts';
+import { publicReferenceAllowedSql } from './public-bundles.ts';
+import { berlinKnowledgeWeek } from './weekly-schedule.mjs';
+
+export const weeklyAiReferencesEnabled = (env: { LH_WEEKLY_AI_REFERENCES?: string }) => env.LH_WEEKLY_AI_REFERENCES === 'true';
+
+// One declared AI topic, including its legacy track when no explicit topic overrides it.
+const ownerTables = `FROM subjects s JOIN user u ON u.id=s.learner_id
+  JOIN learner_settings cfg ON cfg.user_id=u.id AND cfg.role='adult'`;
+const adultOwner = `u.status='active' AND u.role IN ('learner','admin')
+  AND NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=u.id)`;
+const eligible = `s.status='active' AND s.source_scope='supplemental'
+  AND (s.topic_key='ai' OR (s.topic_key IS NULL AND s.legacy_track='AI'))
+  AND ${publicReferenceAllowedSql('s')}`;
+const eligibleConsents = `FROM weekly_ai_reference_consents c JOIN
+  (SELECT s.id,s.learner_id ${ownerTables} WHERE ${adultOwner} AND ${eligible}) allowed
+  ON allowed.id=c.subject_id AND allowed.learner_id=c.learner_id WHERE c.opted_in_at IS NOT NULL`;
+
+export type WeeklyAiReferences = {
+  optedIn: boolean; eligible: boolean; version: number;
+  references: { tag: string; url: string; publishedAt: string; retrievedAt: string }[];
+};
+
+export async function readWeeklyAiReferences(db: Db, learnerId: string, subjectId: string): Promise<WeeklyAiReferences | null> {
+  const state = await db.prepare(`SELECT (${eligible}) AS eligible,
+    c.version,c.opted_in_at AS optedInAt ${ownerTables}
+    LEFT JOIN weekly_ai_reference_consents c ON c.subject_id=s.id AND c.learner_id=s.learner_id
+    WHERE ${adultOwner} AND s.id=? AND s.learner_id=?`).bind(subjectId, learnerId)
+    .first<{ eligible: number; version: number | null; optedInAt: string | null }>();
+  if (!state || (!state.eligible && !state.optedInAt)) return null;
+  const optedIn = state.optedInAt !== null;
+  const eligibleNow = Boolean(state.eligible);
+  const { results = [] } = optedIn && eligibleNow
+    ? await db.prepare(`SELECT r.tag,r.url,r.published_at AS publishedAt,r.retrieved_at AS retrievedAt
+        FROM weekly_ai_references r CROSS JOIN (SELECT c.opted_in_at ${eligibleConsents}
+          AND c.subject_id=? AND c.learner_id=? AND c.version=?) consent
+        WHERE r.published_at>consent.opted_in_at ORDER BY r.published_at DESC,r.tag LIMIT 10`)
+      .bind(subjectId, learnerId, state.version).all<WeeklyAiReferences['references'][number]>()
+    : {};
+  return { optedIn, eligible: eligibleNow, version: state.version ?? 0, references: results };
+}
+
+export async function setWeeklyAiConsent(db: Db, learnerId: string, subjectId: string, enabled: boolean, version: number, now = new Date()) {
+  const state = await readWeeklyAiReferences(db, learnerId, subjectId);
+  if (!state || (enabled && !state.eligible)) throw new ApiError(404, 'Sổ này chưa hỗ trợ nguồn tham khảo AI hằng tuần.');
+  if (state.version === version && state.optedIn === enabled) return;
+  const change = await db.prepare(`INSERT INTO weekly_ai_reference_consents(subject_id,learner_id,version,opted_in_at)
+    SELECT s.id,s.learner_id,1,? ${ownerTables} WHERE ${adultOwner} AND s.id=? AND s.learner_id=? AND (?=0 OR (${eligible}))
+      AND coalesce((SELECT c.version FROM weekly_ai_reference_consents c WHERE c.subject_id=s.id AND c.learner_id=s.learner_id),0)=?
+    ON CONFLICT(subject_id) DO UPDATE SET version=weekly_ai_reference_consents.version+1,opted_in_at=excluded.opted_in_at
+    WHERE weekly_ai_reference_consents.learner_id=excluded.learner_id
+    RETURNING version`).bind(enabled ? now.toISOString() : null, subjectId, learnerId, Number(enabled), version).first();
+  if (!change) throw new ApiError(409, 'Lựa chọn đã thay đổi. Hãy xem lại sổ rồi thử lại.', 'weekly-ai-reference-conflict');
+}
+
+export async function runWeeklyAiReferences(db: Db, scheduledAt: Date, fetcher = fetch, clock = () => new Date()) {
+  const week = berlinKnowledgeWeek(scheduledAt);
+  const claim = await db.prepare(`INSERT INTO weekly_ai_reference_runs(week,status)
+    SELECT ?,'started' WHERE EXISTS(SELECT 1 ${eligibleConsents})
+    ON CONFLICT(week) DO NOTHING RETURNING week`).bind(week).first();
+  if (!claim) return;
+
+  let index: Awaited<ReturnType<typeof collectAiReleaseIndex>>;
+  try {
+    index = await collectAiReleaseIndex(fetcher, clock);
+  } catch {
+    await db.prepare(`UPDATE weekly_ai_reference_runs SET status='unavailable',checked_at=? WHERE week=? AND status='started'`)
+      .bind(clock().toISOString(), week).run();
+    return;
+  }
+  // Release identity, tag and URL give the same one-way dedupe across weeks. Leave
+  // previously saved metadata untouched. Persist the verified receipt atomically.
+  await db.batch([
+    db.prepare(`INSERT INTO weekly_ai_references(release_id,tag,url,published_at,retrieved_at)
+      SELECT json_extract(entry.value,'$.id'),json_extract(entry.value,'$.tag'),json_extract(entry.value,'$.url'),
+        json_extract(entry.value,'$.publishedAt'),? FROM json_each(?) entry
+      WHERE EXISTS(SELECT 1 ${eligibleConsents} AND json_extract(entry.value,'$.publishedAt')>c.opted_in_at)
+      ON CONFLICT DO NOTHING`).bind(index.retrievedAt, JSON.stringify(index.citations)),
+    db.prepare(`UPDATE weekly_ai_reference_runs SET
+      status=CASE WHEN EXISTS(SELECT 1 ${eligibleConsents}) THEN 'verified' ELSE 'cancelled' END,
+      checked_at=?, added_count=changes() WHERE week=? AND status='started'`).bind(index.retrievedAt, week),
+  ]);
+}
