@@ -1,7 +1,7 @@
 import { ApiError } from '../api-error.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { berlinKnowledgeWeek } from '../knowledge/weekly-schedule.mjs';
-import { deploymentPin, learnProfileActivationGuard, learnProfileAuthorPin, learnProfileBookSql, learnProfilePin, learnProfileReceiptPrefix, type BriefBindings } from './learn-profile-scope.ts';
+import { deploymentPin, pendingChoice, profileAccess, learnProfileAuthorPin, learnProfileBookSql, learnProfilePin, learnProfileReceiptPrefix, type BriefBindings } from './learn-profile-scope.ts';
 import { independentBriefAssessmentSql as assessmentSql } from './brief-evidence.ts';
 import type { Db } from './service.ts';
 
@@ -17,18 +17,19 @@ function summary(evidence: string): BriefAssessment {
 }
 
 type Pin = NonNullable<ReturnType<typeof learnProfilePin>>;
-const eligibleBook = learnProfileBookSql('s');
+const eligibleBook = (env: BriefBindings) => learnProfileBookSql('s',!!env.choice);
 const weekEnabled = (env: BriefBindings) => env.NOTEBOOK_LEARN_PROFILE_MANUAL === undefined && env.NOTEBOOK_LEARN_PROFILE_WEEKLY === '1';
 
 type Snapshot = {
   epoch: string; formNonce: string | null; activationCurrent: number;
-  revision: number; assessment: string; optIn: number | null; weekly: number | null; consent: string | null;
+  choosing: number; revision: number; assessment: string; optIn: number | null; weekly: number | null; consent: string | null;
   stepId: string | null; stepTitle: string | null; stepRevision: number | null;
   token: string | null; practice: string | null; reviewedAt: string | null;
   scheduled: number;
 };
 export function learnProfileFormPrefix(env: BriefBindings) {
   const author = deploymentPin(env);
+  if (author?.manual && env.choice) return `profile-choice-v1:${env.choice.binding}:`;
   if (author?.manual) return `profile-manual-v1:${author.deployment}:${author.commit}:${author.activation}:`;
   return author ? `profile-v3:${author.deployment}:${author.commit}:${author.activation}:` : 'profile-v3:local-review:';
 }
@@ -38,7 +39,7 @@ export const learnProfilePractice = {
 } as const;
 
 export type LearnProfileState = {
-  epoch: string; formKey: string;
+  epoch: string; formKey: string; choosing?: boolean;
   revision: number; optedIn: boolean; weekly: boolean; weeklyAvailable: boolean;
   authorAvailable: boolean; authorAllowed: boolean;
   assessment: BriefAssessment; stepTitle: string | null;
@@ -66,10 +67,10 @@ export const learnProfileActiveNonce = activeEpochField('form_nonce');
 // Record a new configured epoch when it is first observed. A previous epoch
 // keeps its original generation and cannot become current again.
 async function observeEpoch(db: Db, env: BriefBindings, pin: Pin) {
-  const activation = learnProfileActivationGuard(deploymentPin(env));
+  const activation = profileAccess(env);
   await db.prepare(`INSERT INTO notebook_learn_epochs (subject_id,epoch,generation,form_nonce)
     SELECT s.id,?,1+COALESCE((SELECT max(e.generation) FROM notebook_learn_epochs e WHERE e.subject_id=s.id),0),lower(hex(randomblob(16)))
-    FROM subjects s WHERE s.id=? AND s.learner_id=? AND ${eligibleBook} AND ${learnProfileActiveEpoch} IS NOT ?
+    FROM subjects s WHERE s.id=? AND s.learner_id=? AND ${eligibleBook(env)} AND ${learnProfileActiveEpoch} IS NOT ?
       AND ${activation.sql}
     ON CONFLICT(subject_id,epoch) DO NOTHING`)
     .bind(pin.epoch, pin.subjectId, pin.learnerId, pin.epoch, ...activation.bindings).run();
@@ -79,12 +80,13 @@ export const currentLearnProfileGuidance = `b.subject_revision=s.revision AND b.
   AND b.step_id=r.id AND b.step_revision=r.revision AND b.assessment=(${assessmentSql})`;
 
 async function snapshot(db: Db, env: BriefBindings, pin: Pin, week?: string) {
-  const activation = learnProfileActivationGuard(deploymentPin(env));
+  const activation = profileAccess(env,true);
+  const pending = env.choice ? pendingChoice(env) : null;
   // Manual discovery is read-only. Until consent, skip both the grade aggregate
   // and the roadmap lookup, even when a prior activation left a stored grant.
   const allowed = deploymentPin(env)?.manual ? 'p.opt_in=1' : '1';
   const row = await db.prepare(`SELECT s.revision, ${learnProfileActiveEpoch} AS epoch, ${learnProfileActiveNonce} AS formNonce,
-    ${activation.sql} AS activationCurrent,
+    (${activation.sql}) AS activationCurrent, (${pending?.sql ?? "0"}) AS choosing,
     CASE WHEN ${allowed} THEN (${assessmentSql}) ELSE json_array('off',0,0) END AS assessment, p.opt_in AS optIn, p.weekly,
     p.consent_token AS consent, r.id AS stepId, r.title AS stepTitle, r.revision AS stepRevision,
     b.token, b.practice, b.reviewed_at AS reviewedAt,
@@ -94,8 +96,8 @@ async function snapshot(db: Db, env: BriefBindings, pin: Pin, week?: string) {
       AND instr(p.consent_token, ? || ${learnProfileActiveNonce} || ':')=1
     LEFT JOIN roadmap_steps r ON r.id=CASE WHEN ${allowed} THEN (${learnProfileNextStep}) END
     LEFT JOIN notebook_learn_guidance b ON b.subject_id=s.id AND CASE WHEN ${allowed} THEN ${currentLearnProfileGuidance} END
-    WHERE s.id=? AND s.learner_id=? AND ${eligibleBook}`)
-    .bind(...activation.bindings, week ?? null, pin.epoch, learnProfileFormPrefix(env), pin.subjectId, pin.learnerId).first<Snapshot>();
+    WHERE s.id=? AND s.learner_id=? AND ${eligibleBook(env)}`)
+    .bind(...activation.bindings, ...(pending?.bindings ?? []), week ?? null, pin.epoch, learnProfileFormPrefix(env), pin.subjectId, pin.learnerId).first<Snapshot>();
   if (!row) throw missing();
   if (!row.activationCurrent || row.epoch !== pin.epoch || !row.formNonce) throw stale();
   return { ...row, formNonce: row.formNonce, formKey: learnProfileFormPrefix(env) + row.formNonce };
@@ -104,6 +106,7 @@ async function snapshot(db: Db, env: BriefBindings, pin: Pin, week?: string) {
 function view(env: BriefBindings, row: Snapshot & { formKey: string }): LearnProfileState {
   const authorAvailable = !!learnProfileAuthorPin(env);
   return {
+    ...(row.choosing && { choosing:true }),
     revision: row.revision, epoch: row.epoch, formKey: row.formKey,
     optedIn: row.optIn === 1, weekly: row.weekly === 1, weeklyAvailable: weekEnabled(env),
     authorAvailable,
@@ -135,10 +138,21 @@ export async function saveLearnProfile(db: EvidenceDb, env: BriefBindings, owner
     return current;
   const consent = before.formKey + (allowAuthor ? ':author:' : ':review:') + crypto.randomUUID();
   const stamp = new Date().toISOString();
-  const activation = learnProfileActivationGuard(deploymentPin(env));
+  const activation = profileAccess(env);
+  // The first explicit opt-in appends the chosen book to the immutable ledger
+  // in the same D1 transaction. A competing tab cannot claim the inactive head.
+  const choice = env.choice;
+  const claim = choice && before.choosing && input.optedIn ? pendingChoice(env) : null;
   await db.batch([
+    ...(choice && claim ? [db.prepare(`INSERT INTO notebook_learn_activations
+      (deployment_id,activation_id,previous_id,app_commit,learner_id,subject_id,epoch)
+      SELECT ?,?,?,?,s.learner_id,s.id,? FROM subjects s WHERE s.id=? AND s.learner_id=?
+        AND ${eligibleBook(env)} AND s.revision=? AND ${learnProfileActiveEpoch}=? AND ${learnProfileActiveNonce}=?
+        AND ${choice.sql} AND ${claim.sql}`)
+      .bind(env.DEPLOYMENT_ID,env.NOTEBOOK_LEARN_PROFILE_ACTIVATION,choice.previous,env.APP_COMMIT,
+        pin.epoch,id,owner,before.revision,pin.epoch,before.formNonce,...choice.params,...claim.bindings)] : []),
     db.prepare(`INSERT INTO notebook_learn_profiles (subject_id,opt_in,weekly,epoch,consent_token)
-      SELECT s.id,?,?,?,? FROM subjects s WHERE s.id=? AND s.learner_id=? AND ${eligibleBook} AND s.revision=?
+      SELECT s.id,?,?,?,? FROM subjects s WHERE s.id=? AND s.learner_id=? AND ${eligibleBook(env)} AND s.revision=?
         AND ${learnProfileActiveEpoch}=? AND ${learnProfileActiveNonce}=? AND ${activation.sql}
       ON CONFLICT(subject_id) DO UPDATE SET opt_in=excluded.opt_in, weekly=excluded.weekly,
         epoch=excluded.epoch, consent_token=excluded.consent_token`)
@@ -173,14 +187,14 @@ export async function reviewLearnProfile(db: EvidenceDb, env: BriefBindings, own
   const stamp = (options.now ?? new Date()).toISOString();
   const token = learnProfileReceiptPrefix + crypto.randomUUID();
   const ownsWrite = 'EXISTS(SELECT 1 FROM notebook_learn_guidance WHERE subject_id=? AND token=?)';
-  const activation = learnProfileActivationGuard(deploymentPin(env));
+  const activation = profileAccess(env);
   await db.batch([
     db.prepare(`INSERT INTO notebook_learn_guidance
       (subject_id,subject_revision,token,consent_token,step_id,step_revision,assessment,practice,week,reviewed_at)
       SELECT s.id,s.revision+1,?,p.consent_token,r.id,r.revision+1,?,?,?,? FROM subjects s
       JOIN notebook_learn_profiles p ON p.subject_id=s.id
       JOIN roadmap_steps r ON r.id=(${learnProfileNextStep})
-      WHERE s.id=? AND s.learner_id=? AND ${eligibleBook} AND s.revision=?
+      WHERE s.id=? AND s.learner_id=? AND ${eligibleBook(env)} AND s.revision=?
         AND p.epoch=? AND p.epoch=${learnProfileActiveEpoch} AND p.opt_in=1 AND p.consent_token=? AND (? IS NULL OR p.weekly=1)
         AND ${learnProfileActiveNonce}=? AND ${activation.sql}
         AND r.id=? AND r.revision=? AND (${assessmentSql})=?
@@ -205,10 +219,10 @@ export async function reviewWeeklyLearnProfile(db: EvidenceDb, env: BriefBinding
   const pin = learnProfilePin(env);
   if (!pin || !weekEnabled(env)) return;
   await observeEpoch(db, env, pin);
-  const activation = learnProfileActivationGuard(deploymentPin(env));
+  const activation = profileAccess(env);
   const enrolled = await db.prepare(`SELECT 1 FROM notebook_learn_profiles p JOIN subjects s ON s.id=p.subject_id
     WHERE p.subject_id=? AND s.learner_id=? AND p.epoch=? AND p.epoch=${learnProfileActiveEpoch} AND p.weekly=1
-      AND instr(p.consent_token, ? || ${learnProfileActiveNonce} || ':')=1 AND ${eligibleBook} AND ${activation.sql}`)
+      AND instr(p.consent_token, ? || ${learnProfileActiveNonce} || ':')=1 AND ${eligibleBook(env)} AND ${activation.sql}`)
     .bind(pin.subjectId, pin.learnerId, pin.epoch, learnProfileFormPrefix(env), ...activation.bindings).first();
   if (enrolled) return reviewLearnProfile(db, env, pin.learnerId, pin.subjectId, { now, week: berlinKnowledgeWeek(now) });
 }

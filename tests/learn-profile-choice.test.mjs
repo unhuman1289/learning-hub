@@ -1,0 +1,151 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { memoryDb } from './d1-adapter.mjs';
+import { signValue, householdSessionKey } from '../lib/household.ts';
+import { sha256Hex } from '../lib/hash.ts';
+import { issueProfileDevice } from '../lib/speaking/owner-device.ts';
+import { changeDeclarationContext, selectionDigest } from '../lib/speaking/self-declaration-context.ts';
+import { showOwnerProfile } from '../lib/subjects/learn-profile-choice.ts';
+
+const env = globalThis.choiceFixture = {};
+const hooks = registerHooks({ resolve(name,ctx,next) {
+  if (name==='cloudflare:workers') return next('data:text/javascript,export const env=globalThis.choiceFixture',ctx);
+  if (name==='next/headers') return next('data:text/javascript,export const headers=()=>{throw Error()}',ctx);
+  try { return next(name,ctx); } catch (e) {
+    if (e.code==='ERR_MODULE_NOT_FOUND' && /^\.\.?\//.test(name) && !/\.[a-z]+$/i.test(name)) return next(name+'.ts',ctx);
+    throw e;
+  }
+}});
+const route = await import('../app/api/subjects/[id]/learn-profile/route.ts');
+hooks.deregister();
+const owner='synthetic-owner', account='mailbox', other='proxy';
+const a='sub_'+'a'.repeat(20), b='sub_'+'b'.repeat(20), third='sub_'+'c'.repeat(20);
+const commit='1'.repeat(40), inactive='2'.repeat(32), active='3'.repeat(32), epoch='4'.repeat(32);
+const secret='fixture-key-'.repeat(4), origin='https://home.example.test';
+const cookiePair = header => header.split(';')[0];
+async function setup(t,role='admin') {
+  const db=memoryDb({through:'0089'});
+  t.after(()=>db.sqlite.close());
+  const sql=db.sqlite;
+  for (const key of Object.keys(env)) delete env[key];
+  Object.assign(env,{ DB:db, ENVIRONMENT:'production', DEPLOYMENT_ID:'learning-hub-production', APP_COMMIT:commit,
+    PROFILE_COOKIE_SECRET:secret, HOUSEHOLD_GATE:'passphrase', HOUSEHOLD_LEGACY_PROFILE_IDS:owner+','+other,
+    NOTEBOOK_LEARN_PROFILE_ACTIVATION:active,
+    NOTEBOOK_LEARN_PROFILE_CHOICE:['learning-hub-production',commit,owner,account,1,inactive,epoch].join(':') });
+  for (const id of [owner,account,other]) {
+    sql.prepare("INSERT INTO user(id,name,email,email_verified,role,status,updated_at) VALUES(?,?,?,1,?,'active',1)")
+      .run(id,id,id+'@example.test',id===owner?role:'admin');
+    sql.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role) VALUES(?,45,'t','adult')").run(id);
+  }
+  sql.prepare('INSERT INTO speaking_profile_verifications(learner_id,account_id,verified_at) VALUES(?,?,1)').run(owner,account);
+  sql.prepare('INSERT INTO notebook_learn_activations(deployment_id,activation_id) VALUES(?,?)').run(env.DEPLOYMENT_ID,inactive);
+  for (const id of [a,b,third]) {
+    sql.prepare("INSERT INTO subjects(id,learner_id,title,template,status,source_scope,created_by,created_at,updated_at) VALUES(?,?,?,'skill','active','supplemental',?,'t','t')").run(id,owner,id,owner);
+    if (id!==third) sql.prepare("INSERT INTO notebook_learn_epochs VALUES(?,?,1,lower(hex(randomblob(16))))").run(id,epoch);
+  }
+  const house='lh_house='+await signValue(secret,'house:'+(Date.now()+86400000));
+  const context=cookiePair(await changeDeclarationContext(db,null,secret,owner,true));
+  const selection=await selectionDigest(context,secret);
+  const householdHash=await sha256Hex(await householdSessionKey(new Request(origin,{headers:{cookie:house}}),env));
+  const device=cookiePair(await issueProfileDevice(db,secret,{learner:owner,account,project:'proj_fixture1',generation:1,
+    householdHash,selection,guard:{sql:'1',params:[]}},true,false));
+  const manage='lh_manage='+await signValue(secret,String(Math.floor(Date.now()/1000)+3600));
+  const profile=async id=>'lh_profile='+await signValue(secret,id);
+  const cookies=[house,context,device,manage,await profile(owner)].join('; ');
+  const call=async (id,method='GET',body,opts={})=>{
+    const req=new Request(origin+'/api/subjects/'+id+'/learn-profile'+(opts.query??''),{method,
+      headers:{origin,cookie:opts.cookies??cookies,'X-LH-Profile':opts.actor??owner,'Content-Type':'application/json'},
+      ...(body && {body:JSON.stringify(body)})});
+    return route[method](req,{params:Promise.resolve({id})});
+  };
+  const visible=id=>showOwnerProfile(db,env,new Request(origin,{headers:{cookie:cookies}}),
+    {id:owner,role:'admin',profileMode:true},{id,learner_id:owner});
+  return {sql,call,visible,cookies,manage,device,profile};
+}
+
+for (const role of ['admin','learner']) test('one verified '+role+' owner chooses explicitly and the other tab loses the pilot',async t=>{
+  const {sql,call,visible,cookies,manage}=await setup(t,role);
+  assert.deepEqual(await Promise.all([a,b,third].map(visible)),[true,true,false]);
+  const first=await (await call(a)).json(), second=await (await call(b,'GET',null,{cookies:cookies.replace(manage,'')})).json();
+  for (const state of [first,second]) {
+    assert.equal(state.choosing,true);
+    assert.deepEqual([state.optedIn,state.authorAvailable,state.weeklyAvailable,state.assessment.scoredAttempts],[false,false,false,0]);
+  }
+  assert.equal((await (await call(a,'POST',first)).json()).status,'disabled');
+  assert.equal((await call(b,'PATCH',{...first,optedIn:true})).status,409);
+  assert.equal((await call(a,'PATCH',{...first,optedIn:true,weekly:true})).status,400);
+  assert.equal((await call(a,'PATCH',{...first,optedIn:true,authorAllowed:true})).status,400);
+  assert.equal(sql.prepare('SELECT count(*) n FROM notebook_learn_profiles').get().n,0);
+  const results=await Promise.all([call(b,'PATCH',{...second,optedIn:true}),call(a,'PATCH',{...first,optedIn:true})]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+  const winner=results[0].ok?b:a, loser=winner===a?b:a;
+  const on=await results.find(r=>r.ok).json();
+  assert.equal(on.optedIn,true);
+  assert.deepEqual(await Promise.all([winner,loser].map(visible)),[true,false]);
+  assert.equal(sql.prepare('SELECT subject_id FROM notebook_learn_activations ORDER BY sequence DESC').get().subject_id,winner);
+  assert.equal(sql.prepare('SELECT count(*) n FROM notebook_learn_profiles').get().n,1);
+  assert.equal((await (await call(winner,'POST',on)).json()).status,'insufficient_evidence');
+  const off=await (await call(winner,'PATCH',{...on,optedIn:false})).json();
+  assert.equal(off.optedIn,false);
+  assert.equal((await call(loser,'PATCH',{...(loser===a?first:second),optedIn:true})).status,409);
+  assert.equal((await call(winner,'PATCH',{...on,optedIn:true})).status,409);
+  const renewed=await (await call(winner,'PATCH',{...off,optedIn:true})).json();
+  const next='5'.repeat(32);
+  sql.prepare('INSERT INTO notebook_learn_activations(deployment_id,activation_id,previous_id) VALUES(?,?,?)').run(env.DEPLOYMENT_ID,next,active);
+  assert.equal(await visible(winner),false);
+  assert.equal((await call(winner,'POST',renewed)).status,409);
+  env.NOTEBOOK_LEARN_PROFILE_CHOICE=env.NOTEBOOK_LEARN_PROFILE_CHOICE.replace(inactive,next);
+  env.NOTEBOOK_LEARN_PROFILE_ACTIVATION='6'.repeat(32);
+  assert.equal((await (await call(winner)).json()).optedIn,false);
+  assert.equal((await call(winner,'PATCH',renewed)).status,409);
+  assert.equal(sql.prepare('SELECT role FROM user WHERE id=?').get(owner).role,role);
+});
+
+test('management, stale proof, other profiles and unapproved books cannot opt in',async t=>{
+  const {sql,call,cookies,profile,device,visible}=await setup(t);
+  const input={...await (await call(a)).json(),optedIn:true};
+  const proxy=cookies.replace(await profile(owner),await profile(other));
+  for (const options of [{cookies:proxy,actor:other,query:'?learner='+owner},{cookies:cookies.replace(device,'')},
+    {query:'?learner='+other},{cookies:cookies.replace('lh_house=','unrelated=')}]) {
+    assert.equal((await call(a,'PATCH',input,options)).status,404);
+  }
+  assert.equal((await call(a,'PATCH',input,{actor:other})).status,403);
+  for (const patch of ["source_scope='notebook'","sensitivity='clinical'","sensitivity='child_dev'",
+    "created_by='proxy'","status='paused'","legacy_track='Deutsch'","source_scope_review_pending=1"]) {
+    sql.exec('SAVEPOINT eligibility');
+    sql.prepare('UPDATE subjects SET '+patch+' WHERE id=?').run(a);
+    assert.equal(await visible(a),false);
+    assert.equal((await call(a,'PATCH',input)).status,404);
+    sql.exec('ROLLBACK TO eligibility; RELEASE eligibility');
+  }
+  for(const statement of ["INSERT INTO guardians VALUES('proxy','synthetic-owner','proxy','t')","UPDATE learner_settings SET role='child' WHERE user_id='synthetic-owner'",
+    "UPDATE speaking_profile_verifications SET verified_at=NULL","UPDATE speaking_owner_devices SET revoked_at=1",
+    "UPDATE speaking_owner_devices SET created_at=1,expires_at=2","DELETE FROM speaking_declaration_contexts",
+    "UPDATE user SET status='pending' WHERE id='mailbox'"]) {
+    sql.exec('SAVEPOINT identity');
+    sql.exec(statement);
+    assert.equal((await call(a,'PATCH',input)).status,404);
+    sql.exec('ROLLBACK TO identity; RELEASE identity');
+  }
+  assert.equal(sql.prepare('SELECT count(*) n FROM notebook_learn_activations').get().n,1);
+  assert.equal(sql.prepare('SELECT count(*) n FROM notebook_learn_profiles').get().n,0);
+});
+
+test('sign-in guidance is not consent, and revocation immediately before the D1 batch blocks the claim',async t=>{
+  const {sql,call,cookies,manage,device,visible}=await setup(t);
+  const book={id:a,learner_id:owner};
+  const withoutProof=new Request(origin,{headers:{cookie:cookies.replace(manage,'').replace(device,'')}});
+  assert.equal(await showOwnerProfile(env.DB,env,withoutProof,{id:owner,role:'learner',profileMode:true},book),'verify');
+  assert.equal(await showOwnerProfile(env.DB,env,withoutProof,{id:other,role:'admin',profileMode:true},book),false);
+  const input={...await (await call(a)).json(),optedIn:true};
+  const run=env.DB.batch;
+  env.DB.batch=statements=>{
+    sql.exec('UPDATE speaking_owner_devices SET revoked_at=1');
+    return run(statements);
+  };
+  assert.equal((await call(a,'PATCH',input)).status,409);
+  assert.equal(await visible(a),false);
+  assert.equal(sql.prepare('SELECT count(*) n FROM notebook_learn_activations').get().n,1);
+  assert.equal(sql.prepare('SELECT count(*) n FROM notebook_learn_profiles').get().n,0);
+});

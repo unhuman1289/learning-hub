@@ -3,6 +3,7 @@ import { storage } from '../../../../../db/storage';
 import { requireExpectedViewer, resolveLearner } from '../../../../../lib/access';
 import { ApiError, apiFailure } from '../../../../../lib/api-error';
 import { getHubUser } from '../../../../../lib/auth/session';
+import { ownerScope } from '../../../../../lib/subjects/learn-profile-choice';
 import { learnProfilePin } from '../../../../../lib/subjects/learn-profile-scope';
 import { readLearnProfile, reviewLearnProfile, saveLearnProfile } from '../../../../../lib/subjects/learn-profile';
 
@@ -12,7 +13,7 @@ const headers = { 'Cache-Control': 'private, no-store' };
 
 async function respond(req: Request, context: Context) {
   const db = storage();
-  const user = await getHubUser(db);
+  const user = await getHubUser(db,req.headers);
   if (!user) return Response.json({ error: 'Cần đăng nhập.' }, { status: 401, headers });
   const mismatch = requireExpectedViewer(req, user);
   if (mismatch) return mismatch;
@@ -24,12 +25,13 @@ async function respond(req: Request, context: Context) {
     if (!/^sub_[0-9a-f]{20}$/.test(id)) throw new ApiError(404, 'Không tìm thấy sổ.');
     const learner = await resolveLearner(db, user, req, writes ? 'edit_goals' : 'read_work');
     if (learner instanceof Response) return learner;
-    const pin = learnProfilePin(env);
-    if (pin?.subjectId !== id || pin.learnerId !== learner || user.id !== learner ||
-        user.role !== 'learner' || req.headers.get('X-LH-Profile') !== learner)
+    const scope = await ownerScope(db,env,req,user,learner,id);
+    const pin = scope && learnProfilePin(scope);
+    if (!scope || pin?.subjectId !== id || pin.learnerId !== learner || user.id !== learner ||
+        req.headers.get('X-LH-Profile') !== learner)
       throw new ApiError(404, 'Không tìm thấy Hồ sơ học.');
     const scopedHeaders = { ...headers, 'X-LH-Profile': user.id };
-    if (!writes) return Response.json(await readLearnProfile(db, env, learner, id), { headers: scopedHeaders });
+    if (!writes) return Response.json(await readLearnProfile(db, scope, learner, id), { headers: scopedHeaders });
     const body = await req.json() as {
       revision?: unknown; epoch?: unknown; formKey?: unknown; optedIn?: unknown; weekly?: unknown; authorAllowed?: unknown;
     } | null;
@@ -42,11 +44,11 @@ async function respond(req: Request, context: Context) {
       if (typeof body?.optedIn !== 'boolean' || typeof body.weekly !== 'boolean' ||
           (body.authorAllowed !== undefined && typeof body.authorAllowed !== 'boolean'))
         throw new ApiError(400, 'Thiết lập rà soát không hợp lệ.');
-      return Response.json(await saveLearnProfile(db, env, learner, id,
+      return Response.json(await saveLearnProfile(db, scope, learner, id,
         { revision: expectedRevision, epoch, formKey, optedIn: body.optedIn, weekly: body.weekly, authorAllowed: body.authorAllowed }),
       { headers: scopedHeaders });
     }
-    return Response.json(await reviewLearnProfile(db, env, learner, id,
+    return Response.json(await reviewLearnProfile(db, scope, learner, id,
       { expectedRevision, expectedEpoch: epoch, expectedFormKey: formKey }),
       { headers: scopedHeaders });
   } catch (error) {
