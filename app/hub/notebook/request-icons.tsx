@@ -104,7 +104,7 @@ export function AdaptiveRequests({ blank, primary, initial, subjectId, ownerId, 
         <textarea className="block w-full resize-y font-hand text-xl leading-7" rows={2}
           disabled={busy} required={personalOnly} maxLength={1000} value={note}
           onChange={event => { setNote(event.target.value); setError(""); }}
-          placeholder={personalOnly ? "Ví dụ: ôn cách hẹn lịch" : "Để trống để học bài mới theo lộ trình"} />
+          placeholder={personalOnly ? "Ví dụ: ôn cách hẹn lịch" : "Để trống để Learn chọn bài tiếp theo"} />
       </label>
       {mode === "personal" && <SourceScopeField value={scope} onChange={setChoice} disabled={busy} />}
       {blank && mode === "learn" ? blank : <button type="submit" data-notebook-primary={primary || undefined}
