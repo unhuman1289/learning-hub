@@ -22,6 +22,8 @@ export type TutorTurn = {
   leak_blocked: number;
   off_topic: number;
   evidence?: 'none' | 'verified' | 'uncertain' | null;
+  confirmed_at?: string | null;
+  confirmable?: number;
   first_token_ms: number | null;
   created_at: string;
   answered_at: string | null;

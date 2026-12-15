@@ -241,7 +241,8 @@ export async function answerTutor(db:EvidenceDb, env:Bindings, id:string, prompt
       .bind(parsed.data,Number(offTopic),Number(leakBlocked),firstMs,inputTokens,outputTokens,cachedTokens ?? null,stamp,Number(verified),tutorEvidence,id,token,stamp,Number(env.OPENAI_ENABLED==='true')).run();
     if (!saved.meta.changes) return await blockedTurn();
     flush();
-    emit('done',{id,status:'answered'}); return 'answered' as const;
+    emit('done',{id,status:'answered',confirmable:Number(tutorEvidence==='verified' && !offTopic && !leakBlocked)});
+    return 'answered' as const;
   } catch {
     abort.abort();
     const saved=await db.prepare("UPDATE tutor_turns SET status=CASE WHEN ?=1 OR help_delivered=1 OR openai_calls>=2 THEN 'failed' ELSE 'queued' END,leak_blocked=max(leak_blocked,?),attempt_token=NULL,lease_expires_at=NULL WHERE id=? AND status='streaming' AND attempt_token=? RETURNING status,help_delivered").bind(Number(clientSignal?.aborted ?? false),Number(leakBlocked),id,token).first<{status:string;help_delivered:number}>();

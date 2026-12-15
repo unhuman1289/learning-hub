@@ -7,7 +7,22 @@ import { answerTutor, dispatchTutor } from './openai.ts';
 import { tutorQuestion, TUTOR_DAY_LIMIT } from '../contracts/tutor.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { lessonTarget, privateHeaders } from '../lesson-v2/route-helpers.ts';
-import { openTutorTurn, readTutorTurns } from './service.ts';
+import { confirmTutorHelp, openTutorTurn, readTutorTurns } from './service.ts';
+
+export async function postTutorConfirmation(req: Request, user: Viewer | null, storage: () => EvidenceDb, id: string) {
+  if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers: privateHeaders });
+  try {
+    const db = storage();
+    const learnerId = await lessonTarget(db, user, req, id, 'edit_work');
+    if (learnerId instanceof Response) return learnerId;
+    const data = await req.json().catch(() => null) as {turnId?: unknown} | null;
+    if (typeof data?.turnId !== 'string' || !/^tur_[a-f0-9-]{36}$/.test(data.turnId))
+      return Response.json({error:'Lượt gợi ý không hợp lệ.'}, {status:400,headers:privateHeaders});
+    return Response.json(await confirmTutorHelp(db,learnerId,id,data.turnId), {headers:privateHeaders});
+  } catch (error) {
+    return apiFailure(error,'Chưa ghi nhận được việc dùng gợi ý.',privateHeaders);
+  }
+}
 
 export async function postTutor(req: Request, user: Viewer | null, storage: () => EvidenceDb, openai: {env: Cloudflare.Env; prompt:string; fetcher?:typeof fetch}) {
   const startedAt=Date.now();

@@ -4,7 +4,7 @@ const ports = [18761, 18762];
 
 const tutorConfig = {
   ...config,
-  testMatch: 'tutor.spec.mjs',
+  testMatch: ['tutor.spec.mjs', 'tutor-retry.spec.mjs'],
   webServer: config.webServer.map((server, index) => {
     const port = ports[index];
     return {

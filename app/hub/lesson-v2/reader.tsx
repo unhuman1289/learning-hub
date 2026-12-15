@@ -1,7 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useMemo, useState } from "react";
-const Tutor = lazy(() => import("../lesson/tutor"));
+import { useMemo, useState } from "react";
 import { feedbackForItems } from "../../../lib/feedback-history";
 import { formatChemicalText, isChemistryNotebook } from "../../../lib/chemistry";
 import { hasLessonAnswer } from "../../../lib/lesson-v2/answer";
@@ -9,6 +8,7 @@ import { waitingForFeedback, useLessonSession, type Lesson } from "../lesson/use
 import { LessonFlow } from "../lesson/flow";
 import { lessonPositions, readLessonPosition, saveLessonPosition } from "../lesson/position";
 import { LessonItem } from "../lesson/item";
+import { LessonHelp } from "../lesson/help";
 import { ListeningBrowserNotice, useListeningSettings } from "../lesson/listening";
 import { recordPlay, type ListeningAudio } from "../lesson/listen-api";
 import { LessonSummary } from "../lesson/summary";
@@ -87,6 +87,7 @@ export function LessonReader({
   const formatText = isChemistryNotebook(lesson.subjectTitle ?? "") ? formatChemicalText : (text: string) => text;
   const subject = lesson.subjectTitle || lesson.title;
   const frozen = readonly || !!lesson.completedAt;
+  const tutor = !frozen && !lesson.tutorLocked ? {lessonId:id, items:lesson.items.map(item => item.id)} : undefined;
   const answered = new Set(history.flatMap(submission => submission.attempts.map(attempt => attempt.item_id)));
   const hasAnswer = (item: Lesson["items"][number]) => {
     const answer = answers[item.id]?.answer ?? "";
@@ -177,7 +178,10 @@ export function LessonReader({
     <LessonFlow initialItem={initialItem} positions={positions} onPosition={remember} groups={questionPages} deferGrouping={false} count={lesson.items.length} subject={subject} materials={materials}
       locked={busy || uploadingPhotos.length > 0} status={state} hint={session.pageEdgeHint} onHintSeen={session.pageEdgeHintSeen}
       workError={comparison ? "" : workError}
-      tutor={!frozen && !lesson.tutorLocked && lesson.items.length ? current => <Suspense fallback={null}><Tutor lessonId={id} items={lesson.items.map(item=>item.id)} number={current} /></Suspense> : undefined} page={(index, jump, active, activate) => {
+      help={(current, questions) => <LessonHelp current={current} questions={questions} items={lesson.items}
+        readOnly={frozen} disabled={busy || pending || uploadingPhotos.length > 0 || savingPlays.length > 0}
+        tutor={tutor} onReveal={session.reveal} workError={workError} formatText={formatText} />}
+      page={(index, jump, active, activate) => {
         if (index === 0) return <>
           <h1 tabIndex={-1} data-lesson-heading className="font-print text-4xl leading-tight">{lesson.title}</h1>
           {lesson.assignment && <p className="mt-3">{lesson.assignment.situation}</p>}
@@ -249,7 +253,7 @@ export function LessonReader({
           <LessonItem active={active} listening={listening} item={item} number={index} value={value} formatText={formatText}
           germanInput={/\b(?:deutsch|german)\b|tiếng đức/iu.test(subject)}
           disabled={playSaving || busy || pending} readOnly={frozen}
-          onChange={answer => { activate(); session.change(item.id, answer); }} onReveal={level => void session.reveal(item.id, level)}
+          onChange={answer => { activate(); session.change(item.id, answer); }}
           onUploadState={uploading => setUploadingPhotos(photos => uploading ? [...photos, item.id] : photos.filter(id => id !== item.id))}
           feedbackResult={latest?.result} feedbackFromEarlier={!!latest && unsubmitted.includes(item)} feedbackSupported={latest?.support === "solution"}
           feedbackPreview={latest?.feedback ? formatText(shortFeedback(latest.feedback)) :

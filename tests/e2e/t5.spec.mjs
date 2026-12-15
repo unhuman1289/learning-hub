@@ -2,6 +2,14 @@ import { deskReady, openReader } from './room.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
 import {test,expect} from '@playwright/test';
 test.use({serviceWorkers:'block',reducedMotion:'reduce'});
+async function openTutor(page) {
+  const trigger=page.getByRole('button',{name:'Trợ giúp',exact:true});
+  await expect(trigger).toHaveCount(1);
+  await trigger.tap();
+  const panel=page.getByRole('dialog');
+  await panel.getByRole('button',{name:'Hỏi Bột',exact:true}).tap();
+  return {trigger,panel};
+}
 test('một Bột cho cả bài, chọn câu khác và giữ hội thoại khi lật trang',async ({page})=>{
   let sent;
   const turns = [];
@@ -15,9 +23,12 @@ test('một Bột cho cả bài, chọn câu khác và giữ hội thoại khi l
   });
   await page.goto('/'); await page.getByRole('button',{name:/Ếch thử/}).tap();
   await openReader(page);
-  const flow=page.locator('.lesson-flow'); await flow.getByRole('button',{name:'Bắt đầu bài'}).click({force:true});
-  const trigger=page.getByRole('button',{name:'Hỏi Bột'}); await expect(trigger).toHaveCount(1); await trigger.tap();
-  const panel=page.getByRole('dialog',{name:'Trò chuyện với Bột'}); await expect(panel).toBeVisible();
+  const flow=page.locator('.lesson-flow');
+  const active = flow.locator('.lesson-flow-window-page[data-active]');
+  await expect(active).toBeVisible();
+  const start = active.getByRole('button',{name:'Bắt đầu bài'});
+  if (await start.isVisible()) await start.tap();
+  const {trigger,panel}=await openTutor(page);
   await expect(panel.getByText(/Em chào chị Ếch ạ!/)).toBeVisible();
   const pickSecond = panel.getByRole('button', { name: 'Câu 2', exact: true });
   await pickSecond.tap();
@@ -26,13 +37,15 @@ test('một Bột cho cả bài, chọn câu khác và giữ hội thoại khi l
   await expect(panel.getByText('Em gợi ý nha.')).toBeVisible(); expect(sent.itemId).toBe('i2');
   await panel.getByRole('button',{name:/Đóng/}).tap(); await expect(trigger).toBeFocused();
   await expect(flow.getByRole('button', { name: /^Kiểm tra/ })).toHaveCount(0);
-  const active = flow.locator('.lesson-flow-window-page[data-active]');
-  await active.locator('#answer-i2').fill('Lena kann heute Suppe kochen.');
-  await active.locator('#answer-i3').fill('Paul möchte einen Kuchen kaufen.');
-  await flow.locator('[data-turn-edge=right]:visible').tap();
-  await expect(active.locator('#answer-i2')).toHaveCount(0);
+  const answerQuestion = async (number, text) => {
+    const summary = await openLessonSummary(page);
+    await summary.getByRole('button',{name:new RegExp(`^Câu ${number}(?:\\s|$)`)}).tap();
+    await active.locator('#answer-i'+number).fill(text);
+  };
+  await answerQuestion(2,'Lena kann heute Suppe kochen.');
+  await answerQuestion(3,'Paul möchte einen Kuchen kaufen.');
   await expect(trigger).toHaveCount(1);
-  await trigger.tap();
+  await openTutor(page);
   await expect(panel.getByText('Em gợi ý nha.')).toBeVisible();
   await panel.getByRole('button', { name: /Đóng/ }).tap();
   const summary = await openLessonSummary(page);
@@ -45,7 +58,7 @@ test('một Bột cho cả bài, chọn câu khác và giữ hội thoại khi l
     expect.objectContaining({ item_id: 'i2', result: 'correct' }),
     expect.objectContaining({ item_id: 'i3', status: 'pending' }),
   ]);
-  await expect(trigger).toHaveCount(1);
+  await expect(trigger).toHaveCount(0);
 });
 
 test('câu 4 hỏi câu 2, bảo vệ đáp án và ghi ngoài phạm vi',async ({page})=>{
@@ -56,7 +69,7 @@ test('câu 4 hỏi câu 2, bảo vệ đáp án và ghi ngoài phạm vi',async 
   const saved=await page.request.put(path+'/draft',{headers:{origin:new URL(page.url()).origin},data:{revision:current.lesson.draftRevision,answers:{i4:{answer:'Essai'}}}}); expect(saved.ok()).toBeTruthy();
   await page.goto('/?bai2='+id); const flow=page.locator('.lesson-flow');
   await expect(flow.locator('[data-question-number="4"]:visible')).toBeVisible({timeout:30000});
-  await page.getByRole('button',{name:'Hỏi Bột'}).tap(); const panel=page.getByRole('dialog',{name:'Trò chuyện với Bột'});
+  const {panel}=await openTutor(page);
   await expect(panel.getByRole('button',{name:'Câu 4 · đang mở'})).toHaveAttribute('aria-pressed','true');
   await panel.getByRole('button',{name:'Câu 2',exact:true}).tap(); const input=panel.getByRole('textbox',{name:'Câu hỏi cho Bột'});
   const ask=async text=>{await input.fill(text);await panel.getByRole('button',{name:'Gửi'}).tap();await expect(panel.getByRole('button',{name:'Chờ chút'})).toHaveCount(0);};

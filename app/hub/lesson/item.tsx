@@ -4,7 +4,7 @@ import { Camera } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ItemView } from "../../../lib/lesson-v2/store";
 import type { DraftAnswers } from "../../../lib/lesson-v2/actions";
-import { HintNote, RevealedSolution } from "../lesson-v2/hints";
+import { RevealedSolution } from "../lesson-v2/hints";
 import { pencil, pencilLink, ResultStamp } from "../paper-bits";
 import { uploadPhoto } from "../lesson-v2/photo";
 import { germanCharacters, hasVietnameseTyping } from "../lesson-v2/keyboard";
@@ -27,7 +27,6 @@ export function LessonItem({
   disabled,
   readOnly,
   onChange,
-  onReveal,
   formatText = (text:string)=>text,
 }: {
   active?: boolean;
@@ -46,7 +45,6 @@ export function LessonItem({
   disabled: boolean;
   readOnly: boolean;
   onChange: (answer: DraftAnswers[string]) => void;
-  onReveal: (level: "hint1" | "hint2" | "solution") => void;
 }) {
   const [photoError, setPhotoError] = useState(""),
     [uploading, setUploading] = useState(false);
@@ -82,7 +80,6 @@ export function LessonItem({
           className="min-w-0 flex-[1_1_7em] scroll-mt-24 whitespace-pre-wrap break-words font-print text-[1.65rem] leading-tight">
           <span className="font-hand text-xl text-accent-paper">{number}.</span> {formatText(item.prompt)}
         </h2>
-        <HintNote item={item} disabled={locked} onReveal={onReveal} active={active} formatText={formatText} />
       </div>
       {item.instructions && <p className="text-muted-paper">{formatText(item.instructions)}</p>}
       {item.audio && (listening ? <LessonAudio audio={item.audio} {...listening} active={active} /> :

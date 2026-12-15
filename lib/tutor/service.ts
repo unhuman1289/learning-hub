@@ -11,6 +11,7 @@ import type { Db } from '../subjects/service.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { SubjectSensitivity } from '../subjects/sql.ts';
 import { latestAttemptSql } from '../evidence/attempt-slot.ts';
+import { tutorDeliverySql } from './attempt-support.ts';
 
 
 const eligibleItem = `FROM learning_lessons l JOIN lesson_items i ON i.lesson_id=l.id AND i.learner_id=l.user_id
@@ -52,12 +53,29 @@ export async function openTutorTurn(db: EvidenceDb, learnerId: string, input: Tu
   return { id, status };
 }
 
+const confirmable = `status='answered' AND length(answer)>0 AND off_topic=0 AND leak_blocked=0
+  AND evidence='verified' AND ${tutorDeliverySql}`;
+
+export async function confirmTutorHelp(db: EvidenceDb, learnerId: string, lessonId: string, turnId: string) {
+  const saved = await db.prepare(`UPDATE tutor_turns SET confirmed_at=?
+    WHERE id=? AND lesson_id=? AND learner_id=? AND confirmed_at IS NULL AND ${confirmable}
+    RETURNING confirmed_at`).bind(new Date().toISOString(),turnId,lessonId,learnerId)
+    .first<{confirmed_at:string}>();
+  const receipt = saved ?? await db.prepare(`SELECT confirmed_at FROM tutor_turns
+    WHERE id=? AND lesson_id=? AND learner_id=? AND confirmed_at IS NOT NULL`).bind(turnId,lessonId,learnerId)
+    .first<{confirmed_at:string}>();
+  if (!receipt) throw new ApiError(409, 'Lượt gợi ý này không còn ghi nhận được. Bạn có thể tiếp tục làm bài.');
+  return receipt;
+}
+
 export async function readTutorTurns(db: Db, learnerId: string, lessonId: string): Promise<TutorTurn[]> {
   const lesson = await db.prepare("SELECT 1 FROM learning_lessons WHERE id=? AND user_id=? AND package_version IN ('2','3')")
     .bind(lessonId, learnerId).first();
   if (!lesson) throw new ApiError(404, 'Không tìm thấy bài.');
   const { results = [] } = await db.prepare(`SELECT id, lesson_id, item_id, question, answer, status, leak_blocked, off_topic, evidence,
-    first_token_ms, created_at, answered_at FROM tutor_turns WHERE lesson_id=? AND learner_id=? ORDER BY created_at,rowid`)
+    first_token_ms, created_at, answered_at, confirmed_at,
+    CASE WHEN confirmed_at IS NULL AND ${confirmable} THEN 1 ELSE 0 END AS confirmable
+    FROM tutor_turns WHERE lesson_id=? AND learner_id=? ORDER BY created_at,rowid`)
     .bind(lessonId, learnerId).all<TutorTurn>();
   return results;
 }

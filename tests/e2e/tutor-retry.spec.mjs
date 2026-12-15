@@ -4,7 +4,7 @@ import { deskReady } from './room.mjs';
 
 test.use({ serviceWorkers: 'block', reducedMotion: 'reduce', actionTimeout: 10_000 });
 
-test('Hỏi Bột marks a correct retry as assisted after reload', async ({ page }) => {
+test('only confirmed Hỏi Bột marks a retry as assisted and survives reload', async ({ page }, info) => {
   const lessonId = 'les_00000000000000000001';
   const api = '/api/lessons/' + lessonId;
   await page.goto('/');
@@ -29,23 +29,71 @@ test('Hỏi Bột marks a correct retry as assisted after reload', async ({ page
     expect(response.ok()).toBe(true);
     return { ...(await response.json()).submission, key: response.request().postDataJSON().clientSubmissionId };
   };
+  const help = active.getByRole('button', {name:'Trợ giúp',exact:true});
+  const panel = page.getByRole('dialog');
+  const openTutor = async () => {
+    await help.press('Enter');
+    await expect(panel.getByRole('heading', {name:'Trợ giúp · Câu 2'})).toBeFocused();
+    await panel.getByRole('button', {name:'Hỏi Bột',exact:true}).tap();
+    await expect(panel.getByRole('heading', {name:'Hỏi Bột · Câu 2'})).toBeFocused();
+  };
+  const ask = async () => {
+    const composer = panel.getByRole('textbox', { name: 'Câu hỏi cho Bột' });
+    await composer.fill('Nên bắt đầu thế nào?');
+    await page.evaluate(() => {
+      const viewport = window.visualViewport;
+      if (!viewport) return;
+      Object.defineProperty(viewport,'height',{configurable:true,value:360});
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    await expect(composer).toBeFocused();
+    expect(await panel.evaluate(dialog => {
+      const box = dialog.getBoundingClientRect();
+      const input = dialog.querySelector('textarea').getBoundingClientRect();
+      return box.bottom <= 361 && input.top >= box.top && input.bottom <= box.bottom;
+    })).toBe(true);
+    await page.evaluate(() => {
+      const viewport = window.visualViewport;
+      if (!viewport) return;
+      Reflect.deleteProperty(viewport,'height');
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    await panel.getByRole('button', { name: 'Gửi' }).tap();
+    await expect(panel.getByText(/Sau Modalverb, động từ cuối câu ở dạng nào/).last()).toBeVisible();
+    await expect(panel.getByRole('button', {name:'Tôi đã dùng gợi ý'})).toBeVisible();
+  };
+  const selectQuestion = async () => {
+    await answer.focus();
+    await expect(answer).toBeFocused();
+  };
   await openQuestion();
   await answer.fill('Ich weiß nicht.');
+  await selectQuestion();
+  await openTutor();
+  await ask();
+  await panel.getByRole('button', {name:'Tôi đã dùng gợi ý'}).tap();
+  await expect(panel.getByRole('button', {name:'Huỷ'})).toBeFocused();
+  await panel.getByRole('button', {name:'Huỷ'}).tap();
+  await expect(panel.getByRole('button', {name:'Tôi đã dùng gợi ý'})).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(help).toBeFocused();
   const miss = await submit();
   expect(miss.attempts).toEqual([expect.objectContaining({
-    item_id: 'i2', result: 'incorrect', support: 'none', correction: null, correctionHidden: true,
+    item_id: 'i2', result: 'incorrect', support: 'none', tutor_evidence:'none', correction: null, correctionHidden: true,
   })]);
   await openQuestion();
-  await page.getByRole('button', { name: 'Hỏi Bột' }).tap();
-  const panel = page.getByRole('dialog', { name: 'Trò chuyện với Bột' });
-  await panel.getByRole('button', { name: /^Câu 2(?: · đang mở)?$/ }).tap();
-  await panel.getByRole('textbox', { name: 'Câu hỏi cho Bột' }).fill('Nên bắt đầu thế nào?');
-  await panel.getByRole('button', { name: 'Gửi' }).tap();
-  await expect(panel.getByText(/Sau Modalverb, động từ cuối câu ở dạng nào/)).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Gửi' })).toBeVisible();
+  await selectQuestion();
+  await openTutor();
+  await expect(panel.getByRole('button', {name:'Tôi đã dùng gợi ý'})).toHaveCount(0);
+  await ask();
+  await panel.getByRole('button', {name:'Tôi đã dùng gợi ý'}).tap();
+  await page.screenshot({path:info.outputPath('help-confirm.png')});
+  await panel.getByRole('button', {name:'Ghi nhận',exact:true}).tap();
+  await expect(panel.getByText('Đã ghi nhận dùng gợi ý.')).toBeFocused();
   await openQuestion();
-  await page.getByRole('button', { name: 'Hỏi Bột' }).tap();
-  await expect(panel.getByText(/Sau Modalverb, động từ cuối câu ở dạng nào/)).toBeVisible();
+  await selectQuestion();
+  await openTutor();
+  await expect(panel.getByText('Đã ghi nhận dùng gợi ý.')).toBeVisible();
   await panel.getByRole('button', { name: /Đóng/ }).tap();
   await answer.fill('Lena kann heute Suppe kochen.');
   const retry = await submit();
@@ -56,4 +104,54 @@ test('Hỏi Bột marks a correct retry as assisted after reload', async ({ page
   expect(history.submission.attempts[0]).toMatchObject({
     id: miss.attempts[0].id, result: 'incorrect', support: 'none', correction: null, correctionHidden: true,
   });
+});
+
+test('the help sheet hides answer text until reveal, keeps evidence and restores focus', async ({page,browserName},info) => {
+  const id = 'les_00000000000000000001';
+  const reader = '/api/lessons/' + id + '?view=reader';
+  await page.goto('/');
+  await page.getByRole('button',{name:/Ếch thử/}).tap();
+  await deskReady(page);
+  await page.goto('/?bai2='+id);
+  const active = page.locator('.lesson-flow-window-page[data-active]');
+  const summary = await openLessonSummary(page);
+  await summary.getByRole('button',{name:/^Câu 3(?:\s|$)/}).tap();
+  await active.locator('#answer-i3').focus();
+  const trigger = active.getByRole('button',{name:'Trợ giúp',exact:true});
+  const panel = page.getByRole('dialog');
+  const readItem = async () => (await (await page.request.get(reader)).json()).lesson.items.find(item => item.id==='i3');
+  await expect(trigger).toHaveCount(1);
+  await expect((await readItem()).revealed).not.toHaveProperty('solution');
+  await trigger.press('Enter');
+  await expect(panel.getByRole('heading')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(panel.getByRole('button',{name:'Xem đáp án'})).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(panel.getByRole('button',{name:'Đóng',exact:true})).toBeFocused();
+  await page.screenshot({path:info.outputPath('help-menu.png')});
+  if (browserName==='chromium') {
+    const mobile = page.viewportSize();
+    await page.setViewportSize({width:1280,height:800});
+    await expect(panel.getByRole('button',{name:'Xem đáp án'})).toBeVisible();
+    await page.screenshot({path:info.outputPath('help-desktop.png')});
+    await page.setViewportSize(mobile);
+  }
+  await panel.getByRole('button',{name:'Gợi ý',exact:true}).tap();
+  await panel.getByRole('button',{name:'Mở gợi ý 1',exact:true}).tap();
+  await expect(panel.getByText(/^Gợi ý 1 · /)).toBeVisible();
+  await panel.getByRole('button',{name:'Về trợ giúp'}).tap();
+  await panel.getByRole('button',{name:'Xem đáp án',exact:true}).tap();
+  await panel.getByRole('button',{name:'Huỷ',exact:true}).tap();
+  expect((await readItem()).revealed).toMatchObject({solutionSeen:false,hints:[expect.any(String)]});
+  expect((await readItem()).revealed).not.toHaveProperty('solution');
+  await panel.getByRole('button',{name:'Xem đáp án',exact:true}).tap();
+  await panel.getByRole('button',{name:'Mở đáp án',exact:true}).tap();
+  await expect(panel.getByText('Đã xem lời giải',{exact:true})).toBeVisible();
+  const revealed = (await readItem()).revealed;
+  expect(revealed).toMatchObject({solutionSeen:true,solution:expect.any(String)});
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await page.reload();
+  await expect(active.getByText('Đã xem lời giải',{exact:true})).toBeVisible();
+  expect((await readItem()).revealed).toEqual(revealed);
 });

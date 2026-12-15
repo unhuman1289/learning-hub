@@ -1,5 +1,6 @@
 import { deskReady, openReader } from './room.mjs';
 import { expect, test } from '@playwright/test';
+import { openLessonSummary } from './lesson-summary.mjs';
 
 const lessonId = 'les_00000000000000000005';
 const lessonPath = '/api/lessons/' + lessonId;
@@ -70,10 +71,18 @@ test('Quản trị tắt gia sư, trẻ em hỏi qua SSE và người giám hộ
 
   expect((await profile({ action: 'select', id: child })).status()).toBe(200);
   expect((await ask('Em nên bắt đầu từ đâu?')).status()).toBe(403);
-  await page.goto('/');
-  await expect(page.locator('h1')).toHaveText(/Em chào chị Ếch/);
-  await expect(page.locator('.tutor-pet-fallback')).toBeVisible();
-  await expect(page.locator('.tutor-pet-strip')).toHaveCount(0);
+  const disabled = await (await page.request.get(lessonPath+'/tutor')).json();
+  expect(disabled).toMatchObject({enabled:false,self:'em',call:'chị Ếch'});
+  await page.goto('/?bai2='+lessonId);
+  const active = page.locator('.lesson-flow-window-page[data-active]');
+  await expect(active).toBeVisible();
+  const start = active.getByRole('button',{name:'Bắt đầu bài'});
+  if (await start.isVisible()) await start.tap();
+  await active.getByRole('button',{name:'Trợ giúp',exact:true}).tap();
+  const help = page.getByRole('dialog');
+  await help.getByRole('button',{name:'Hỏi Bột',exact:true}).tap();
+  await expect(help.getByText('Hỏi Bột hiện chưa khả dụng cho hồ sơ này.')).toBeVisible();
+  await expect(help.getByRole('textbox')).toHaveCount(0);
   expect((await profile({ action: 'select', id: 'demo-admin' })).status()).toBe(200);
   expect((await profile({ action: 'manage' })).status()).toBe(200);
   expect((await toggle(true)).status()).toBe(200);
@@ -99,16 +108,7 @@ test('Quản trị tắt gia sư, trẻ em hỏi qua SSE và người giám hộ
   await page.getByLabel('Chọn sổ của người học').selectOption(child);
   await deskReady(page);
   await openReader(page, 'Toán 7');
-  const heading = page.getByRole('heading', { name: 'Tổng kết bài' });
-  const flow = page.locator('.lesson-flow');
-  for (let index = 0; index < 20 && !await heading.isVisible(); index++) {
-    await flow.locator('.lesson-flow-page[data-e2e-turned-from]').evaluateAll(sheets => sheets.forEach(sheet => delete sheet.dataset.e2eTurnedFrom));
-    const sheet = flow.locator('.lesson-flow-page:visible');
-    await sheet.evaluate(element => { element.dataset.e2eTurnedFrom = ''; });
-    await flow.getByRole('button', { name: /^(Bắt đầu bài|Trang sau: Câu [\d–]+|Sang Tổng kết)$/ }).tap();
-    await expect(flow.locator('.lesson-flow-page[data-e2e-turned-from]:visible')).toHaveCount(0);
-    await expect(page.locator('html')).not.toHaveAttribute('data-lesson-turn', /.+/);
-  }
+  await openLessonSummary(page);
   const remarks = page.getByRole('region', { name: 'Nhận xét của gia sư' });
   await expect(remarks.getByText(turn.question).last()).toBeVisible();
   await expect(remarks.getByText(turn.answer).last()).toBeVisible();

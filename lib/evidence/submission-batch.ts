@@ -11,15 +11,14 @@ const gradeColumns = 'id,attempt_id,grader,result,score,feedback,correction,erro
 function bulkWrites(db: EvidenceDb, table: string, columns: string, rows: Cell[][], gate: string, identity: string[]) {
   const values = columns.split(',');
   const selectValues = (value: (index: number) => string) => values.map((column, i) => {
-    if (column !== 'support' && column !== 'tutor_evidence') return value(i);
-    // Read what was committed before this attempt consumes its slot.
+    if (column !== 'support') return value(i);
+    // A confirmed clue counts like a built-in hint. The receipt lives on the
+    // turn; the older tutor_evidence field keeps its historical interpretation.
+    // Read the confirmation before this attempt consumes the slot.
     const turns = `FROM tutor_turns t WHERE t.learner_id=${value(2)} AND t.lesson_id=${value(3)}
       AND t.item_id=${value(4)} AND t.after_attempt_id=coalesce(${value(9)},'')`;
-    const verified = `EXISTS(SELECT 1 ${turns} AND t.evidence='verified')`;
-    if (column === 'support') return `CASE WHEN ${value(i)}='none' AND ${verified} THEN 'hint1' ELSE ${value(i)} END`;
-    return `CASE WHEN ${verified} THEN 'verified' WHEN EXISTS(SELECT 1 ${turns}
-      AND (t.evidence='uncertain' OR (t.evidence IS NULL AND t.answer IS NOT NULL)))
-      THEN 'uncertain' ELSE ${value(i)} END`;
+    const confirmed = `EXISTS(SELECT 1 ${turns} AND t.confirmed_at IS NOT NULL)`;
+    return `CASE WHEN ${value(i)}='none' AND ${confirmed} THEN 'hint1' ELSE ${value(i)} END`;
   }).join(',');
   const writes = [];
   let chunk: string[] = [];

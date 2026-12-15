@@ -12,7 +12,7 @@ type Corner = "top" | "bottom";
 /** A swipe this far (px) turns the page; shorter pulls spring back. */
 const SWIPE = 64;
 
-export function LessonFlow({ initialItem, positions, onPosition, groups: groupedPages, deferGrouping, count, subject, materials, page, status, workError, locked: blocked, tutor, hint = false, onHintSeen = () => {} }: {
+export function LessonFlow({ initialItem, positions, onPosition, groups: groupedPages, deferGrouping, count, subject, materials, page, status, workError, locked: blocked, help, hint = false, onHintSeen = () => {} }: {
   initialItem: () => { number: number; resume?: boolean };
   positions: string[];
   onPosition?: (position: string) => void;
@@ -25,7 +25,7 @@ export function LessonFlow({ initialItem, positions, onPosition, groups: grouped
   status: string;
   workError?: string;
   locked: boolean;
-  tutor?: (current: number) => ReactNode;
+  help?: (current: number, pageQuestions: number[]) => ReactNode;
   /** Show "Chạm mép giấy để lật" until the learner first turns a page. */
   hint?: boolean;
   onHintSeen?: () => void;
@@ -268,7 +268,6 @@ export function LessonFlow({ initialItem, positions, onPosition, groups: grouped
       if (Math.abs(dx) >= SWIPE && Math.abs(dx) > Math.abs(dy) * 1.5 && pages[index + offset]) turnFrom(offset, start.corner, event.timeStamp);
       else pull(null);
     }}>
-    {tutor?.(question ? activeQuestion ?? target : 1)}
     <div id={paperId} ref={paper} className="lesson-flow-leaf" onAnimationEnd={event => {
       if (event.animationName === "lesson-leaf-arrive" && paper.current) delete paper.current.dataset.fallbackTurn;
     }}>
@@ -285,7 +284,10 @@ export function LessonFlow({ initialItem, positions, onPosition, groups: grouped
           className="lesson-flow-window-page">
       <RuledPage as="section" className="lesson-flow-page">
         {pageIsQuestion && <>
-          <p className="mb-3 font-hand text-lg text-muted-paper">{subject} · {pageFirst === pageLast ? `Câu ${pageFirst}/${count}` : `Câu ${pageFirst}–${pageLast}/${count}`}</p>
+          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3">
+            <p className="font-hand text-lg text-muted-paper">{subject} · {pageFirst === pageLast ? `Câu ${pageFirst}/${count}` : `Câu ${pageFirst}–${pageLast}/${count}`}</p>
+            {active && help?.(activeQuestion ?? target, numbers)}
+          </div>
           {materials}
         </>}
         <div className="lesson-flow-questions">
