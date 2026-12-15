@@ -2,12 +2,12 @@
 
 import { type ReactNode, lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { BookPage, Route } from "./use-route";
-import type { ShelfApi } from "./use-shelf";
+import type { ShelfApi, ShelfSubject } from "./use-shelf";
 import { Book } from "./notebook/book";
 import { notebookActions } from "./notebook/action-adapter";
 import { NotebookRequests, NotebookToday } from "./notebook/today";
 import { NotebookPlanRequest } from "./notebook/skill-plan-request";
-import { NotebookPath } from "./notebook/path";
+import { NotebookPath, PathDisclosure } from "./notebook/path";
 import { NotebookHistory } from "./notebook/history";
 import { useBook } from "./notebook/use-book";
 import { sameNotebookAction, type NotebookAction } from "./notebook/next-action";
@@ -114,9 +114,9 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
         {!!book.week?.assigned && <p className="lh-book-glance">Tuần này · {book.week.completed}/{book.week.assigned} bài đã xong</p>}
         <nav className="lh-folio-nav" aria-label="Trang trong sổ">
           <RouteLink route={{view:"book", id, page:"hom-nay"}} go={changeTab} className="lh-text-button"
-            aria-current={!showPath ? "page" : undefined}>Bài học{!showPath && <SketchIcon name="chevron" size={16} />}</RouteLink>
+            aria-current={!showPath ? "page" : undefined}>Bài học{!showPath && <SketchIcon name="forward" size={16} />}</RouteLink>
           <RouteLink route={{view:"book", id, page:"tien-do"}} go={changeTab} className="lh-text-button"
-            aria-current={showPath ? "page" : undefined}>Đường học{showPath && <SketchIcon name="chevron" size={16} />}</RouteLink>
+            aria-current={showPath ? "page" : undefined}>Đường học{showPath && <SketchIcon name="forward" size={16} />}</RouteLink>
         </nav>
       </div>
       <div className="lh-folio">
@@ -135,9 +135,9 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
                 aria-label="Sửa mục tiêu trong Cài đặt sổ">Sửa mục tiêu</RouteLink>
             </div>
           </section>
-          <FolioPath subjectId={id} learner={shelf.learner} onChange={refreshBook} onPractice={practice}>
+          <FolioPath subjectId={id} learner={shelf.learner} onChange={refreshBook} onPractice={practice} sourceScope={subject.sourceScope}>
             {(subject.curriculum || subject.instructions) && <details className="lh-folio-parent">
-              <summary className="lh-editorial-section">Chương trình và lời dặn<SketchIcon name="chevron" size={17} /></summary>
+              <PathDisclosure title="Chương trình và lời dặn" subtitle={subject.curriculum} />
               {subject.curriculum && <p className="whitespace-pre-wrap pb-2">{subject.curriculum}</p>}
               {subject.instructions && <p className="whitespace-pre-wrap pb-2">{subject.instructions}</p>}
             </details>}
@@ -164,9 +164,9 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
   </Book>;
 }
 
-function FolioPath({ subjectId, learner, onChange, onPractice, children }: {
+function FolioPath({ subjectId, learner, onChange, onPractice, sourceScope, children }: {
   subjectId: string; learner: string | null;
-  onChange: () => Promise<void>; onPractice: () => void; children: ReactNode;
+  onChange: () => Promise<void>; onPractice: () => void; sourceScope: ShelfSubject["sourceScope"]; children: ReactNode;
 }) {
   const [overview, setOverview] = useState<(NotebookOverview & { report: NotebookReport }) | null>(null);
   const [error, setError] = useState(false);
@@ -179,10 +179,12 @@ function FolioPath({ subjectId, learner, onChange, onPractice, children }: {
       .catch(() => { if (!request.signal.aborted) setError(true); });
     return () => request.abort();
   }, [learner, retry, subjectId]);
+  const sourceSubtitle = sourceScope === "notebook" ? "Chỉ dùng tài liệu đã gắn với sổ này"
+    : sourceScope === "supplemental" ? "Có thể dùng nguồn bổ sung được phép" : undefined;
   return <section aria-label="Đường học">
     {error && <p role="alert">Chưa tải được đường học. <button className={pencilLink} onClick={() => setRetry(n => n + 1)}>Thử lại</button></p>}
     {overview ? <NotebookPath data={overview} roadmap={overview.report.progress}
-      subjectId={subjectId} learner={learner} canEdit onChange={onChange} onPractice={onPractice}>{children}</NotebookPath>
+      subjectId={subjectId} learner={learner} canEdit sourceSubtitle={sourceSubtitle} onChange={onChange} onPractice={onPractice}>{children}</NotebookPath>
       : !error && <p role="status">Đang tải đường học…</p>}
   </section>;
 }

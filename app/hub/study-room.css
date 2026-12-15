@@ -437,6 +437,15 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
 .lh-folio-work > p, .lh-folio-work > .lh-folio-daily, .lh-folio-goal > .lh-task-label { padding-inline-end: var(--ribbon-clearance); }
 .lh-folio-goal { margin-block-end: 1.25rem; }
 .lh-folio-goal h2 { margin: .55rem 0 .65rem; font: 700 clamp(1.65rem, 5vw, 2.45rem)/1.15 var(--lh-serif); letter-spacing: -.025em; white-space: pre-wrap; }
+.lh-path-timeline { margin-inline-start: .45rem; border-inline-start: 1px solid #bca88f; }
+.lh-path-timeline .notebook-step { padding-inline-start: 1.35rem; }
+.lh-path-timeline .notebook-step::before {
+  inset-block-start: .37rem; inset-inline-start: -.38rem; inset-inline-end: auto;
+  inline-size: .7rem; block-size: .7rem; border-color: var(--lh-wine); background: #fcf9f2;
+}
+.lh-path-timeline .notebook-step[aria-current="step"]::before {
+  background: var(--lh-wine); box-shadow: 0 0 0 4px #eadbe1;
+}
 .lh-path-step-note { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .75rem; font-size: .88rem; }
 .lh-folio-goal-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 .7rem; color: var(--lh-muted); font-size: .88rem; }
 .lh-folio-parent { border-top: 1px solid var(--lh-edge); }
@@ -445,7 +454,10 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   gap: .5rem; font: 700 1.23rem/1.2 var(--lh-serif); list-style: none;
 }
 .lh-editorial-section::-webkit-details-marker { display: none; }
-.lh-editorial-section svg { color: #825d50; rotate: -90deg; }
+.lh-editorial-section small {
+  display: block; margin-block-start: .2rem; color: var(--lh-muted); font: 400 .88rem/1.35 system-ui, sans-serif;
+}
+.lh-editorial-section svg { flex: 0 0 auto; color: #825d50; rotate: -90deg; }
 .lh-folio-parent[open] > .lh-editorial-section svg { rotate: 0deg; }
 .lh-folio .lh-task { min-height: 48px; }
 .lh-folio .lh-task :is(strong, small) { display: block; overflow-wrap: anywhere; }
@@ -485,7 +497,7 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   .lh-folio-primary { padding-block-end: 1.7rem; }
   .lh-folio-nav { flex-direction: column; align-items: stretch; margin-block-start: 2.25rem; }
   .lh-folio-nav .lh-text-button { min-height: 52px; justify-content: space-between; border-block-end: 1px solid var(--lh-edge); }
-  .lh-folio-nav svg { display: block; rotate: -90deg; }
+  .lh-folio-nav svg { display: block; }
   .lh-folio-nav .lh-text-button[aria-current="page"] { border-block-end: 2px solid currentColor; }
 }
 

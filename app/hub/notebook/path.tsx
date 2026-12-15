@@ -8,6 +8,14 @@ import { Dots, pencil, pencilLink, shortDay, skillLabel } from "../paper-bits";
 import { words } from "../words";
 import type { RoadmapProgress } from "../../../lib/roadmap/report";
 import { PaperConfirm } from "../paper-confirm";
+import { SketchIcon } from "../sketch-icons";
+
+export function PathDisclosure({ title, subtitle }: { title: string; subtitle?: string }) {
+  return <summary className="lh-editorial-section">
+    <span>{title}{subtitle && <small>{subtitle}</small>}</span>
+    <SketchIcon name="chevron" size={17} />
+  </summary>;
+}
 
 function RoadmapProgressView({ progress, subjectId, learner, canEdit, onChange, onPractice }: {
   progress: RoadmapProgress; subjectId: string; learner: string | null; canEdit: boolean;
@@ -50,7 +58,7 @@ function RoadmapProgressView({ progress, subjectId, learner, canEdit, onChange, 
 
   return <section aria-labelledby="roadmap-heading">
     <h3 id="roadmap-heading" className="sr-only">Các bước học</h3>
-    <ol className="ml-1.5 border-l border-rule">
+    <ol className="lh-path-timeline">
       {progress.done.slice().reverse().map(step => <li key={step.stepId} className="notebook-step text-ok">
         <p className="font-semibold text-ink-paper">{step.title}</p>
         <div className="lh-path-step-note">
@@ -79,9 +87,9 @@ function RoadmapProgressView({ progress, subjectId, learner, canEdit, onChange, 
   </section>;
 }
 
-type Props = Omit<ComponentProps<typeof RoadmapProgressView>, "progress"> & { children?: ReactNode; data: NotebookOverview & { report: NotebookReport }; roadmap?: ComponentProps<typeof RoadmapProgressView>["progress"] | null };
+type Props = Omit<ComponentProps<typeof RoadmapProgressView>, "progress"> & { children?: ReactNode; sourceSubtitle?: string; data: NotebookOverview & { report: NotebookReport }; roadmap?: ComponentProps<typeof RoadmapProgressView>["progress"] | null };
 
-export function NotebookPath({ data, roadmap, children, ...actions }: Props) {
+export function NotebookPath({ data, roadmap, children, sourceSubtitle, ...actions }: Props) {
   const correct = data.days.reduce((sum, day) => sum + day.correct, 0);
   const graded = data.days.reduce((sum, day) => sum + day.graded, 0);
   const filled = graded > 0 ? Math.round(correct * 10 / graded) : 0;
@@ -92,14 +100,14 @@ export function NotebookPath({ data, roadmap, children, ...actions }: Props) {
   return <div className="grid gap-4">
     {roadmap ? <RoadmapProgressView key={actions.subjectId} progress={roadmap} {...actions} />
       : <section><h3 className="font-print text-2xl">Các bước học</h3>
-        {data.report.next.length ? <ol className="mt-3 ml-1.5 border-l border-rule">{data.report.next.map((title, index) =>
+        {data.report.next.length ? <ol className="lh-path-timeline mt-3">{data.report.next.map((title, index) =>
           <li key={index} className="notebook-step text-muted-paper"><p className="text-ink-paper">{title}</p><p className="text-sm">Sắp tới</p></li>)}</ol>
           : <p className={pencil}>Sổ chưa có các bước học.</p>}
       </section>}
     <div>
       {children}
       {!!roadmap?.sources.length && <details className="lh-folio-parent">
-        <summary className="lh-editorial-section">Nguồn học</summary>
+        <PathDisclosure title="Nguồn học" subtitle={sourceSubtitle} />
         <ul className="pb-2">{roadmap.sources.map(source => <li key={source.url}>
           <a href={source.url} className={pencilLink}>{source.title}</a>
         </li>)}</ul>
@@ -109,8 +117,8 @@ export function NotebookPath({ data, roadmap, children, ...actions }: Props) {
       <h2 className="font-print text-2xl text-ok">Đã làm được</h2>
       <ul className="mt-1 list-inside list-disc">{data.report.solid.map(skill => <li key={skill}>{skillLabel(skill)}</li>)}</ul>
     </section>}
-    <details className="scroll-mt-24">
-      <summary className="min-h-11 cursor-pointer content-center font-hand text-xl text-accent-paper">Tiến độ chi tiết</summary>
+    <details className="lh-folio-parent scroll-mt-24">
+      <PathDisclosure title="Tiến độ chi tiết" />
       <div className="grid gap-4">
         <section aria-label={words.place.days}>
           <h2 className="font-hand text-2xl">{words.place.days}</h2>

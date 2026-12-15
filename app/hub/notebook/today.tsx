@@ -117,8 +117,8 @@ export function NotebookRequests({ subject, book, sharedRequest, goalWriter, lan
   const extras = book.adaptive || legacyRequest || practice;
   const extrasOpen = panels.isOpen("extras");
   return extras ? <details className="lh-extra-practice" open={extrasOpen}>
-      <summary className="lh-extra-toggle lh-text-button" onClick={event => {event.preventDefault();panels.setOpen("extras",!extrasOpen);}}>
-        <span aria-hidden="true" className="lh-extra-sign" /> Luyện thêm</summary>
+      <summary className="lh-extra-toggle lh-text-button" aria-label="Luyện thêm" onClick={event => {event.preventDefault();panels.setOpen("extras",!extrasOpen);}}>
+        <span aria-hidden="true" className="lh-extra-sign" />Luyện thêm</summary>
       <div className="lh-folio-requests">
         {practice && <RouteLink route={{view:"practice-speaking", id:subject.id}} go={go} className={buttonClass("secondary","lh-cta")}>Luyện nói với Bột</RouteLink>}
         {book.adaptive ? <AdaptiveRequests initial={requests} subjectId={subject.id} sourceScope={subject.sourceScope} learner={null}

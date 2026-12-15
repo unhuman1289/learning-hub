@@ -46,7 +46,9 @@ test("paper, ribbon and existing controls fit both tabs at 320–1366 and 200 pe
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     if (width === 320) {
       await page.addStyleTag({content:"html {font-size:200% !important}"});
-      await page.locator(".lh-extra-toggle").press("Enter");
+      const extra = page.getByText(/^Luyện thêm$/);
+      await expect(extra).toHaveAccessibleName("Luyện thêm");
+      await extra.press("Enter");
       await page.getByRole("button",{name:"Tự chọn",exact:true}).click();
       await expect(page.getByRole("textbox",{name:/Hôm nay bạn muốn luyện gì/})).toBeVisible();
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
