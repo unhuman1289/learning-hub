@@ -104,7 +104,7 @@ export function NotebookPath({ data, roadmap, children, sourceSubtitle, ...actio
           <li key={index} className="notebook-step text-muted-paper"><p className="text-ink-paper">{title}</p><p className="text-sm">Sắp tới</p></li>)}</ol>
           : <p className={pencil}>Sổ chưa có các bước học.</p>}
       </section>}
-    <div>
+    <div className="lh-path-disclosures">
       {children}
       {!!roadmap?.sources.length && <details className="lh-folio-parent">
         <PathDisclosure title="Nguồn học" subtitle={sourceSubtitle} />
@@ -112,50 +112,50 @@ export function NotebookPath({ data, roadmap, children, sourceSubtitle, ...actio
           <a href={source.url} className={pencilLink}>{source.title}</a>
         </li>)}</ul>
       </details>}
+      <details className="lh-folio-parent scroll-mt-24">
+        <PathDisclosure title="Tiến độ chi tiết" />
+        <div className="grid gap-4">
+          <section aria-label={words.place.days}>
+            <h2 className="font-hand text-2xl">{words.place.days}</h2>
+            <ul className="lh-folio-path-days">
+              {data.days.map(day => <li key={day.day} aria-label={`${shortDay(day.day)}, ${Math.floor(day.seconds / 60)} phút`}
+                title={`${shortDay(day.day)} · ${Math.floor(day.seconds / 60)} phút`}
+                className={`grid min-h-11 min-w-0 place-items-center text-center font-hand text-sm leading-tight ${day.seconds > 0 ? "border border-transparent bg-ok-soft text-ok" : "border border-dashed border-rule"}`}>
+                <time dateTime={day.day}>{shortDay(day.day)}</time>
+              </li>)}
+            </ul>
+          </section>
+          <section>
+            <h2 className="font-hand text-2xl">Đúng ngay</h2>
+            {graded ? <><p>{correct}/{graded} câu</p><div role="meter" aria-label="Câu đúng ngay" aria-valuenow={correct} aria-valuemin={0} aria-valuemax={graded}
+              className="mt-1 grid max-w-xs grid-cols-10 gap-1">
+              {Array.from({ length: 10 }, (_, index) => <span key={index} aria-hidden="true"
+                className={`aspect-square border ${index < filled ? "border-ok bg-ok-soft" : "border-dashed border-rule"}`} />)}
+            </div></> : <p>Chưa có câu đã chấm.</p>}
+          </section>
+          <section>
+            <h2 className="font-hand text-2xl">Kỹ năng</h2>
+            {data.skills.length ? groups.map(([facet, title]) => {
+              const skills = data.skills.filter(skill => skill.facet === facet);
+              return skills.length > 0 && <div key={facet ?? "other"}>
+                {title && <h3 className="mt-2 font-hand text-lg">{title}</h3>}
+                <ul>{skills.map(skill => <li key={skill.id} className="flex flex-wrap items-center gap-x-3">
+                  <Dots value={state[skill.state][0]} label={state[skill.state][1]} />
+                  <span>{skillLabel(skill.name)}</span><span className="text-sm text-muted">{state[skill.state][1]}</span>
+                </li>)}</ul>
+              </div>;
+            }) : <p>Chưa có kỹ năng nào.</p>}
+          </section>
+          {data.errors.length > 0 && <section>
+            <h2 className="font-hand text-2xl">{words.place.mistakes}</h2>
+            <ul>{data.errors.map(error => <li key={error.id} className="font-hand text-lg text-brick">{error.label.replace(/^[GPN]:\s*/, "")} · {error.occurrences} lần</li>)}</ul>
+          </section>}
+        </div>
+      </details>
     </div>
     {!!data.report.solid.length && <section>
       <h2 className="font-print text-2xl text-ok">Đã làm được</h2>
       <ul className="mt-1 list-inside list-disc">{data.report.solid.map(skill => <li key={skill}>{skillLabel(skill)}</li>)}</ul>
     </section>}
-    <details className="lh-folio-parent scroll-mt-24">
-      <PathDisclosure title="Tiến độ chi tiết" />
-      <div className="grid gap-4">
-        <section aria-label={words.place.days}>
-          <h2 className="font-hand text-2xl">{words.place.days}</h2>
-          <ul className="lh-folio-path-days">
-            {data.days.map(day => <li key={day.day} aria-label={`${shortDay(day.day)}, ${Math.floor(day.seconds / 60)} phút`}
-              title={`${shortDay(day.day)} · ${Math.floor(day.seconds / 60)} phút`}
-              className={`grid min-h-11 min-w-0 place-items-center text-center font-hand text-sm leading-tight ${day.seconds > 0 ? "border border-transparent bg-ok-soft text-ok" : "border border-dashed border-rule"}`}>
-              <time dateTime={day.day}>{shortDay(day.day)}</time>
-            </li>)}
-          </ul>
-        </section>
-        <section>
-          <h2 className="font-hand text-2xl">Đúng ngay</h2>
-          {graded ? <><p>{correct}/{graded} câu</p><div role="meter" aria-label="Câu đúng ngay" aria-valuenow={correct} aria-valuemin={0} aria-valuemax={graded}
-            className="mt-1 grid max-w-xs grid-cols-10 gap-1">
-            {Array.from({ length: 10 }, (_, index) => <span key={index} aria-hidden="true"
-              className={`aspect-square border ${index < filled ? "border-ok bg-ok-soft" : "border-dashed border-rule"}`} />)}
-          </div></> : <p>Chưa có câu đã chấm.</p>}
-        </section>
-        <section>
-          <h2 className="font-hand text-2xl">Kỹ năng</h2>
-          {data.skills.length ? groups.map(([facet, title]) => {
-            const skills = data.skills.filter(skill => skill.facet === facet);
-            return skills.length > 0 && <div key={facet ?? "other"}>
-              {title && <h3 className="mt-2 font-hand text-lg">{title}</h3>}
-              <ul>{skills.map(skill => <li key={skill.id} className="flex flex-wrap items-center gap-x-3">
-                <Dots value={state[skill.state][0]} label={state[skill.state][1]} />
-                <span>{skillLabel(skill.name)}</span><span className="text-sm text-muted">{state[skill.state][1]}</span>
-              </li>)}</ul>
-            </div>;
-          }) : <p>Chưa có kỹ năng nào.</p>}
-        </section>
-        {data.errors.length > 0 && <section>
-          <h2 className="font-hand text-2xl">{words.place.mistakes}</h2>
-          <ul>{data.errors.map(error => <li key={error.id} className="font-hand text-lg text-brick">{error.label.replace(/^[GPN]:\s*/, "")} · {error.occurrences} lần</li>)}</ul>
-        </section>}
-      </div>
-    </details>
   </div>;
 }

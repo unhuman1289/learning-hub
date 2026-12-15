@@ -454,8 +454,17 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   gap: .5rem; font: 700 1.23rem/1.2 var(--lh-serif); list-style: none;
 }
 .lh-editorial-section::-webkit-details-marker { display: none; }
-.lh-editorial-section small {
-  display: block; margin-block-start: .2rem; color: var(--lh-muted); font: 400 .88rem/1.35 system-ui, sans-serif;
+.lh-path-disclosures .lh-editorial-section {
+  padding-block: .5rem;
+  font: 600 1.19rem/1.2 var(--lh-serif);
+}
+.lh-path-disclosures .lh-editorial-section:has(small) {
+  min-height: 64px;
+  padding-block: .625rem;
+  font: 600 .96rem/1.35 system-ui, sans-serif;
+}
+.lh-path-disclosures .lh-editorial-section small {
+  display: block; margin-block-start: .125rem; color: var(--lh-muted); font: 400 .88rem/1.35 system-ui, sans-serif;
 }
 .lh-editorial-section svg { flex: 0 0 auto; color: #825d50; rotate: -90deg; }
 .lh-folio-parent[open] > .lh-editorial-section svg { rotate: 0deg; }
