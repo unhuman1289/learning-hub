@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { historyCsv, historyMarkdown } from '../lib/history.ts';
+import { historyMarkdown } from '../lib/history.ts';
 
 const row = {
   day: '2026-11-10',
@@ -17,13 +17,6 @@ const row = {
   correction: null,
   grader: 'ai',
 };
-
-test('history CSV quotes every cell and neutralises formulas from learner text', () => {
-  const csv = historyCsv([row]);
-  assert(csv.startsWith('﻿"day","subject"'));
-  assert.match(csv, /"'=HYPERLINK\(""x""\) Am Samstag ""kann"" ich"/);
-  assert.match(csv, /"partial","0.5","Xem vị trí động từ.","","ai"\r\n$/);
-});
 
 test('history Markdown groups by lesson and never prints a hidden correction', () => {
   const md = historyMarkdown('Ếch', [row, { ...row, itemId: 'i6', result: 'correct', correction: 'Am Samstag kann ich lange schlafen.' }]);

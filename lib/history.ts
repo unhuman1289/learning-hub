@@ -61,53 +61,6 @@ export async function readHistory(db: Db, learnerId: string, options: { subjectI
 
 const resultText: Record<string, string> = { correct: 'Đúng', partial: 'Một phần', incorrect: 'Chưa đúng', ungradable: 'Chưa chấm được' };
 
-export function historyCsv(rows: HistoryRow[]) {
-  const cell = (v: unknown) => {
-    const s = v === null || v === undefined ? '' : String(v);
-    // Quote everything and neutralise spreadsheet formulas in learner text.
-    return '"' + (/^[=+\-@]/.test(s) ? "'" + s : s).replaceAll('"', '""') + '"';
-  };
-  const header = [
-    'day',
-    'subject',
-    'lesson',
-    'item',
-    'prompt',
-    'answer',
-    'attempt',
-    'support',
-    'result',
-    'score',
-    'feedback',
-    'correction',
-    'grader',
-  ];
-  return (
-    '﻿' +
-    [
-      header,
-      ...rows.map((r) => [
-        r.day,
-        r.subject,
-        r.lesson,
-        r.itemId,
-        r.prompt,
-        r.answer,
-        r.attemptNo,
-        r.support,
-        r.result,
-        r.score,
-        r.feedback,
-        r.correction,
-        r.grader,
-      ]),
-    ]
-      .map((line) => line.map(cell).join(','))
-      .join('\r\n') +
-    '\r\n'
-  );
-}
-
 export function historyMarkdown(name: string, rows: HistoryRow[]) {
   const out = [`# Lịch sử làm bài — ${name}`, ''];
   let lesson = '';

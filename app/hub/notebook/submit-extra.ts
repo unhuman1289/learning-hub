@@ -1,6 +1,11 @@
 import { sha256Hex } from "../../../lib/hash";
 import type { SourceScope } from "../../../lib/subjects/source-scope";
 
+// Only a standalone request can open the existing practice topic. Keep detailed notes in the writer.
+export function requestsSpeaking(note: string) {
+  return /^(?:(?:xin|cho (?:mình|tôi)) )?(?:một )?(?:bài (?:luyện )?nói|luyện nói)(?: với bột)?[.!?]?$/iu.test(note.normalize("NFC").trim().replace(/\s+/g, " "));
+}
+
 type Input = { subjectId: string; mode: "learn" | "personal"; note: string; sourceScope?: SourceScope } |
   { subjectId: string; kind: "extra_practice"; urgency: "now"; text: string };
 type Receipt = { id: string; subjectId: string | null; kind: string; byLearner: boolean; text: string; mode: string | null; status: string };

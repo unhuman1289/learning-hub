@@ -52,7 +52,7 @@ test("paper, ribbon and existing controls fit both tabs at 320–1366 and 200 pe
       await expect(page.getByRole("textbox",{name:/Hôm nay bạn muốn luyện gì/})).toBeVisible();
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     }
-    await page.getByRole("link",{name:"Đường học",exact:true}).click();
+    await page.getByRole("link",{name:"Giáo án",exact:true}).click();
     await expect(page.getByRole("heading",{name:/Viết lời hẹn và trao đổi/})).toBeVisible();
     await expect(ribbon).toBeVisible();
     const pathRibbon = await ribbon.boundingBox();
@@ -163,4 +163,38 @@ test("one request button sends a personal note or the existing blank daily plan"
   const replay=await page.request.post("/api/subjects/"+id+"/daily-plan",{headers:{origin:new URL(page.url()).origin}});
   expect((await replay.json()).plan.id).toBe(plan.id);
   expect(sent).toHaveLength(1);
+});
+
+test("speaking keywords do not divert unavailable, scoped or detailed requests",async ({page})=>{
+  await enter(page);
+  let available=false;
+  await page.route("**/api/subjects/"+german+"?view=book",async route=>{
+    const response=await route.fetch();
+    const data=await response.json();
+    data.book.speakingAvailable=available;
+    data.goalWriter=true;
+    data.canRequestDaily=false;
+    await route.fulfill({response,json:data});
+  });
+  const sent=[];
+  await page.route("**/api/requests",async route=>{
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({status:400,json:{error:"Yêu cầu thử"}});
+  });
+  for (const [ready,note,scoped] of [[false,"Bài Nói",false],[true,"Bài Nói",true],[true,"Viết bài nói về gia đình",false]]) {
+    available=ready;
+    await page.goto(url);
+    const panel=page.locator(".lh-extra-practice");
+    await expect(panel).toBeVisible();
+    if(await panel.getAttribute("open")===null) await panel.locator("summary").click();
+    await expect(panel.getByText("Luyện nói với Bột",{exact:true})).toHaveCount(0);
+    const form=panel.locator("form");
+    await form.getByRole("textbox").fill(note);
+    if(scoped) await form.getByRole("checkbox").check();
+    await form.getByRole("button",{name:"Xin bài mới"}).click();
+    await expect(form.getByRole("alert")).toBeVisible();
+    expect(sent.at(-1)).toMatchObject({subjectId:german,mode:"personal",note,...(scoped?{sourceScope:"notebook"}:{})});
+    await expect(page).toHaveURL(url);
+  }
+  expect(sent).toHaveLength(3);
 });

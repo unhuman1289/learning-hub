@@ -124,11 +124,11 @@ for (const domain of [false,true]) test(`one notebook and saved reader for the $
   } finally {await another.close();}
   if (domain) {
     await page.goto('/?sach=sub_77777777777777777777');
-    await page.getByRole('link',{name:'Đường học',exact:true}).tap();
-    const roadmap = page.getByRole('region',{name:'Đường học'});
-    await roadmap.getByText('Nguồn học',{exact:true}).tap();
-    await expect(roadmap.getByRole('link',{name:'Nguồn tóm tắt thử'})).toHaveAttribute('href','https://fixture.example.test/abstract');
-    await expect(roadmap.getByRole('link',{name:'Cloudflare D1 — Overview'})).toBeVisible();
+    await page.getByRole('link',{name:'Giáo án',exact:true}).tap();
+    const roadmap = page.getByRole('region',{name:'Giáo án'});
+    await expect(roadmap.getByText('Tiến độ chi tiết')).toBeVisible();
+    await expect(roadmap.getByText('Nguồn học',{exact:true})).toHaveCount(0);
+    await expect(roadmap.getByRole('link',{name:'Nguồn tóm tắt thử'})).toHaveCount(0);
     await page.goto('/?bai2=les_00000000000000000007');
     const pageNotes = activeSheet(page);
     for (const label of ['Đã đọc toàn văn','Đã đọc một phần','Chỉ đọc tóm tắt (abstract)','Nguồn · Trang tổng quan']) {

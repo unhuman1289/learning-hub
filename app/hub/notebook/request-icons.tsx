@@ -8,7 +8,7 @@ import { words } from "../words";
 import { apiJson } from "../api";
 import { clockTime, pencilLink } from "../paper-bits";
 import { buttonClass, RouteLink } from "../ui";
-import { submitExtra } from "./submit-extra";
+import { requestsSpeaking, submitExtra } from "./submit-extra";
 import type { Route } from "../use-route";
 
 type Mode = "learn" | "practice" | "personal";
@@ -29,8 +29,8 @@ function current(rows: RequestRow[], now: number, currentLessonId?: string) {
 const waiting = (row: RequestRow) => !row.resultLessonId && ["queued", "in_job"].includes(row.status) &&
   !["failed", "expired", "cancelled"].includes(row.jobStatus ?? "");
 
-export function AdaptiveRequests({ blank, primary, initial, subjectId, ownerId, go, onSaved, currentLessonId, sourceScope, personalOnly = false }: {
-  blank?: ReactNode; primary?: boolean; initial: RequestRow[]; subjectId: string; ownerId: string; go: (route: Route) => void; onSaved: () => void; currentLessonId?: string; sourceScope?: SourceScope; personalOnly?: boolean;
+export function AdaptiveRequests({ speakingAvailable, blank, primary, initial, subjectId, ownerId, go, onSaved, currentLessonId, sourceScope, personalOnly = false }: {
+  speakingAvailable?: boolean; blank?: ReactNode; primary?: boolean; initial: RequestRow[]; subjectId: string; ownerId: string; go: (route: Route) => void; onSaved: () => void; currentLessonId?: string; sourceScope?: SourceScope; personalOnly?: boolean;
 }) {
   const [rows, setRows] = useState<RequestRow[]>(() => current(initial, Date.now(), currentLessonId));
   const [note, setNote] = useState("");
@@ -78,6 +78,10 @@ export function AdaptiveRequests({ blank, primary, initial, subjectId, ownerId, 
 
   async function send() {
     if (inflight.current || blocked) return;
+    if (speakingAvailable && scope !== "notebook" && requestsSpeaking(note)) {
+      go({view:"practice-speaking", id:subjectId});
+      return;
+    }
     inflight.current = true;
     setBusy(true);
     setError("");

@@ -35,7 +35,7 @@ export function NotebookToday({ subject, book, selection, learner, go, refresh, 
     } finally { setSnoozing(false); }
   }
   const action = selection?.primary;
-  const alternatives = selection?.others ?? [];
+  const alternatives = selection?.others.filter(other => !(other.item.category === "review" && other.route.view === "book" && other.route.page === "tien-do")) ?? [];
   const unavailable = plan && "skills" in plan ? plan.unavailableIds : [];
   const snoozed = book.lessons.filter(row => !row.completedAt && row.snoozedUntil && row.snoozedUntil > book.day && !unavailable.includes(row.id));
   const writing = [book.nightly?.status, book.initial?.status, plan?.status].some(status => status === "queued" || status === "leased");
@@ -107,23 +107,22 @@ export function NotebookToday({ subject, book, selection, learner, go, refresh, 
   </section>;
 }
 
-export function NotebookRequests({ combined, ownerId, subject, book, sharedRequest, goalWriter, language, requests, go, refresh, panels }: {
+export function NotebookRequests({ combined, ownerId, subject, book, sharedRequest, goalWriter, requests, go, refresh, panels }: {
   combined: boolean; ownerId: string; subject: ShelfSubject; book: BookLessons; sharedRequest: boolean;
-  goalWriter?: boolean; language: boolean; requests: Awaited<ReturnType<typeof listRequests>>;
+  goalWriter?: boolean; requests: Awaited<ReturnType<typeof listRequests>>;
   go: (route: Route) => void; refresh: () => void; panels: Panels;
 }) {
-  const practice = book.speakingAvailable && !language;
   const legacyRequest = !book.adaptive && !sharedRequest && !book.lessons.length;
-  const extras = (book.adaptive && !combined) || legacyRequest || practice;
+  const extras = (book.adaptive && !combined) || legacyRequest;
   const extrasOpen = panels.isOpen("extras");
   return extras ? <details className="lh-extra-practice" open={extrasOpen}>
       <summary className="lh-extra-toggle lh-text-button" aria-label="Luyện thêm" onClick={event => {event.preventDefault();panels.setOpen("extras",!extrasOpen);}}>
         <span aria-hidden="true" className="lh-extra-sign" />Luyện thêm</summary>
       <div className="lh-folio-requests">
-        {practice && <RouteLink route={{view:"practice-speaking", id:subject.id}} go={go} className={buttonClass("secondary","lh-cta")}>Luyện nói với Bột</RouteLink>}
-        {book.adaptive && !combined ? <AdaptiveRequests initial={requests} subjectId={subject.id} sourceScope={subject.sourceScope} ownerId={ownerId}
+        {book.adaptive && !combined ? <AdaptiveRequests speakingAvailable={book.speakingAvailable} initial={requests} subjectId={subject.id} sourceScope={subject.sourceScope} ownerId={ownerId}
           go={go} onSaved={refresh} personalOnly={sharedRequest && !goalWriter} />
           : legacyRequest && <NewLessonRequest ownerId={ownerId} initial={requests} subjectId={subject.id}
+            onSpeaking={book.speakingAvailable && subject.sourceScope !== "notebook" ? () => go({view:"practice-speaking", id:subject.id}) : undefined}
             onOpen={id => { void refresh(); go({view:"lesson", id}); }} />}
       </div>
     </details> : null;

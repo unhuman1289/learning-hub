@@ -142,7 +142,7 @@ test('sổ cũ mở đúng tình huống khi cuộc gọi tắt và giữ đư�
     await saveShot(subject===german?'03-goi-bot-duc':'04-goi-bot-trung');
     await page.getByRole('link',{name:'Về sổ'}).click();
     await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible();
-    await expect(page.getByRole('heading',{name:'Đường học',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('heading',{name:'Giáo án',exact:true})).toHaveCount(0);
     await page.locator('.lh-editorial-back').click();
     await openShelf(page);
     await expect(row).toBeVisible();

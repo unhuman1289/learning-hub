@@ -63,17 +63,20 @@ test("one primary, lazy archive and keyboard navigation at 320, 390, 1366 and do
   await expect(page.locator("button[data-notebook-next]")).toHaveText("Bắt đầu · " + lessonTitle);
   await page.goBack();
   await expect(old).toBeFocused();
-  await expect(page.getByRole("link", {name:"Tải Markdown"})).toBeVisible();
-  await expect(page.getByRole("link", {name:"Tải CSV"})).toBeVisible();
+  await expect(page.getByText(/^(Lịch sử làm bài|Tải Markdown|Tải CSV)$/)).toHaveCount(0);
+  await expect(page.locator('a[href*="/api/history"]')).toHaveCount(0);
 
-  const path = tabs(page).getByRole("link", {name:"Đường học"});
+  const path = tabs(page).getByRole("link", {name:"Giáo án"});
   await path.focus();
   await path.press("Enter");
   await expect(page).toHaveURL(/trang=tien-do/);
   await expect(path).toHaveAttribute("aria-current", "page");
-  await expect(page.getByRole("region", {name:"Đường học"})).toBeVisible();
-  await expect(page.getByText("Tiến độ chi tiết")).toBeVisible();
-  await expect(page.getByRole("dialog", {name:"Đường học"})).toHaveCount(0);
+  await expect(page.getByRole("region", {name:"Giáo án"})).toBeVisible();
+  await page.getByText("Tiến độ chi tiết").click();
+  await expect(page.getByRole("heading",{name:"Kỹ năng",exact:true})).toBeVisible();
+  await expect(page.locator(".lh-folio").getByText(/^(Nguồn học|Chương trình|Lời dặn|Ngày đã học|Đúng ngay)/)).toHaveCount(0);
+  await noOverflow(page);
+  await expect(page.getByRole("dialog", {name:"Giáo án"})).toHaveCount(0);
   await page.getByRole("link", {name:"Cài đặt sổ"}).press("Enter");
   await expect(page).toHaveURL(/trang=cai-dat/);
   const settings = page.getByRole("dialog", {name:"Cài đặt sổ"});
@@ -86,7 +89,7 @@ test("one primary, lazy archive and keyboard navigation at 320, 390, 1366 and do
   await expect(active(page)).toBeVisible();
 
   await page.goto(bookUrl + "&trang=muc-luc");
-  await expect(page.getByRole("link", {name:"Tải CSV"})).toBeVisible();
+  await expect(month).toBeVisible();
 });
 
 test("a stale primary is refreshed without opening a different lesson or issuing a write", async ({page}) => {
@@ -214,4 +217,36 @@ test("frozen desk and shelf match the approved base with the same demo data", as
     } finally { await context.close(); }
   }
   expect(await capture(baseURL)).toEqual(await capture(baseline));
+});
+
+test("former archive URLs never return a download, even for the signed-in owner", async ({page}) => {
+  for (const signedIn of [false,true]) {
+    if (signedIn) {
+      await enter(page);
+      expect((await page.request.get(bookApi)).status()).toBe(200);
+    }
+    for (const format of ["md","csv"]) {
+      const response = await page.request.get("/api/history?subject="+bookId+"&days=3660&format="+format);
+      expect([401,404,410]).toContain(response.status());
+      expect(response.headers()["content-disposition"]).toBeUndefined();
+      expect(response.headers()["content-type"]).not.toMatch(/text\/(csv|markdown)/);
+    }
+  }
+});
+
+test("other lessons retain real review work without the skill-count shortcut",async ({page})=>{
+  await enter(page);
+  await page.route(bookApi,async route=>{
+    const response=await route.fetch();
+    const data=await response.json();
+    const item=data.today.find(row=>row.lessonId===readerId);
+    data.today.push({...item,id:"due:"+bookId,lessonId:null,category:"review",title:"Ôn lại 3 kỹ năng"},
+      {...item,id:archivedId,lessonId:archivedId,category:"review",title:"Ôn câu hỏi"});
+    await route.fulfill({response,json:data});
+  });
+  await page.goto(bookUrl);
+  await page.getByText("Bài khác trong sổ",{exact:true}).click();
+  await expect(page.getByRole("link",{name:/Ôn câu hỏi/})).toHaveAttribute("href","/?bai2="+archivedId);
+  await expect(page.getByText("Ôn lại 3 kỹ năng")).toHaveCount(0);
+  await expect(tabs(page).getByRole("link",{name:"Giáo án"})).toHaveAttribute("href",/trang=tien-do/);
 });

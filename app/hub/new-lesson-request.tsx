@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
-import { submitExtra } from "./notebook/submit-extra";
+import { requestsSpeaking, submitExtra } from "./notebook/submit-extra";
 import { finishRum } from "./rum";
 import { apiJson } from "./api";
 import { paperAction } from "./paper-bits";
@@ -11,7 +11,7 @@ import type { RequestView } from "./requests-panel";
 type Work = RequestView & { mode: string | null; deferred?: boolean; jobStatus?: string | null };
 const waiting = (r?: Work | null) => !!r && ["queued", "in_job"].includes(r.status) && !["failed","expired","cancelled"].includes(r.jobStatus ?? "");
 
-export function NewLessonRequest({ ownerId, initial, subjectId, onOpen }: { ownerId: string; initial: Work[]; subjectId: string; onOpen: (id: string) => void }) {
+export function NewLessonRequest({ ownerId, initial, subjectId, onOpen, onSpeaking }: { onSpeaking?: () => void; ownerId: string; initial: Work[]; subjectId: string; onOpen: (id: string) => void }) {
   const sending = useRef(false);
   const started = useRef<number | null>(null);
   const [request, setRequest] = useState<Work | null>(() => initial.find(r => r.subjectId === subjectId && r.kind === "extra_practice" && waiting(r)) ?? null);
@@ -31,6 +31,7 @@ export function NewLessonRequest({ ownerId, initial, subjectId, onOpen }: { owne
   }, waiting(request), 5000);
   async function send() {
     if (sending.current) return;
+    if (onSpeaking && requestsSpeaking(note)) return onSpeaking();
     sending.current = true;
     started.current = performance.now();
     setBusy(true); setError("");

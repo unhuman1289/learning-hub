@@ -35,7 +35,7 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   await expect(page).toHaveURL(new RegExp('sach='+subject));
   const parents=page.locator('.lh-folio > details');
   const tabs=page.getByRole('navigation',{name:'Trang trong sổ'});
-  await expect(tabs.getByRole('link')).toHaveText(['Bài học','Đường học']);
+  await expect(tabs.getByRole('link')).toHaveText(['Bài học','Giáo án']);
   const archivePanel=parents.filter({has:page.locator('summary').filter({hasText:/^Bài cũ$/})});
   await expect(archivePanel).not.toHaveAttribute('open','');
   await expect(page.locator('.lh-glass-dock')).toHaveCount(0);
@@ -88,11 +88,7 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   await archivePanel.locator('summary').first().click();
   expect(reads.filter(url=>url.includes('/api/history'))).toEqual([]);
   const answers=page.getByRole('button',{name:'Lịch sử làm bài',exact:true});
-  await answers.press('Enter');
-  await expect(page.getByText('Câu trả lời lưu trữ thử',{exact:true})).toBeVisible();
-  await expect(page.getByText('Nhận xét lưu trữ thử',{exact:true})).toBeVisible();
-  expect(reads.filter(url=>url.includes('/api/history'))).toHaveLength(1);
-  await answers.press('Enter');
+  await expect(answers).toHaveCount(0);
   const month=page.locator('summary').filter({hasText:'Tháng 12/2025'});
   await month.click();
   const archived=page.getByRole('link',{name:'Viết email đã xong'});
@@ -119,7 +115,7 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   await expect(archived).toBeHidden();
   await page.goto('/?trang=tu-sach');
   await page.getByRole('link',{name:'Mở sổ Đọc về hệ thống'}).click();
-  await expect(tabs.getByRole('link')).toHaveText(['Bài học','Đường học']);
+  await expect(tabs.getByRole('link')).toHaveText(['Bài học','Giáo án']);
   await expect(lanes).toHaveCount(0);
   await page.getByRole('link',{name:'Tủ sách',exact:true}).click();
   await expect(page).toHaveURL(/trang=tu-sach/);
@@ -288,10 +284,10 @@ test('the folio fits six viewport sizes with a keyboard-accessible progress page
     if (process.env.FOLIO_PROOF) await page.screenshot({path:process.env.FOLIO_PROOF+'/'+browserName+'-'+width+'x'+height+'.png'});
     if (width===390 || width===1280) await scanAxe('.lh-notebook-page','folio-'+width);
   }
-  const path=page.getByRole('link',{name:'Đường học'});
+  const path=page.getByRole('link',{name:'Giáo án'});
   await path.focus();
   await path.press('Enter');
-  const roadmap=page.getByRole('region',{name:'Đường học'});
+  const roadmap=page.getByRole('region',{name:'Giáo án'});
   await expect(roadmap).toBeVisible();
   await expect(page).toHaveURL(/trang=tien-do/);
   await scanAxe('.lh-folio','roadmap');

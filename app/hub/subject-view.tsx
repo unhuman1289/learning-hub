@@ -1,14 +1,14 @@
 "use client";
 
-import { type ReactNode, lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { BookPage, Route } from "./use-route";
-import type { ShelfApi, ShelfSubject } from "./use-shelf";
+import type { ShelfApi } from "./use-shelf";
 import { Book } from "./notebook/book";
 import { notebookActions } from "./notebook/action-adapter";
 import { AdaptiveRequests } from "./notebook/request-icons";
 import { NotebookRequests, NotebookToday } from "./notebook/today";
 import { NotebookPlanRequest } from "./notebook/skill-plan-request";
-import { NotebookPath, PathDisclosure } from "./notebook/path";
+import { NotebookPath } from "./notebook/path";
 import { NotebookHistory } from "./notebook/history";
 import { useBook } from "./notebook/use-book";
 import { sameNotebookAction, type NotebookAction } from "./notebook/next-action";
@@ -101,7 +101,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
     ? <div className="lh-folio-daily" aria-label="Bài chính">
         {combine ? <div className="lh-folio-requests">
           <AdaptiveRequests ownerId={ownerId} initial={requests} subjectId={id} sourceScope={subject.sourceScope}
-            blank={dailyButton} primary={!!selection?.requestPrimary} go={go} onSaved={refreshBook} />
+            speakingAvailable={book.speakingAvailable} blank={dailyButton} primary={!!selection?.requestPrimary} go={go} onSaved={refreshBook} />
         </div> : dailyButton}
       </div>
     : undefined;
@@ -122,7 +122,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
           <RouteLink route={{view:"book", id, page:"hom-nay"}} go={changeTab} className="lh-text-button"
             aria-current={!showPath ? "page" : undefined}>Bài học{!showPath && <SketchIcon name="forward" size={16} />}</RouteLink>
           <RouteLink route={{view:"book", id, page:"tien-do"}} go={changeTab} className="lh-text-button"
-            aria-current={showPath ? "page" : undefined}>Đường học{showPath && <SketchIcon name="forward" size={16} />}</RouteLink>
+            aria-current={showPath ? "page" : undefined}>Giáo án{showPath && <SketchIcon name="forward" size={16} />}</RouteLink>
         </nav>
       </div>
       <div className="lh-folio">
@@ -141,13 +141,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
                 aria-label="Sửa mục tiêu trong Cài đặt sổ">Sửa mục tiêu</RouteLink>
             </div>
           </section>
-          <FolioPath subjectId={id} learner={shelf.learner} onChange={refreshBook} onPractice={practice} sourceScope={subject.sourceScope}>
-            {(subject.curriculum || subject.instructions) && <details className="lh-folio-parent">
-              <PathDisclosure title="Chương trình và lời dặn" subtitle={subject.curriculum} />
-              {subject.curriculum && <p className="whitespace-pre-wrap pb-2">{subject.curriculum}</p>}
-              {subject.instructions && <p className="whitespace-pre-wrap pb-2">{subject.instructions}</p>}
-            </details>}
-          </FolioPath>
+          <FolioPath subjectId={id} learner={shelf.learner} onChange={refreshBook} onPractice={practice} />
         </> : <>
           <NotebookToday subject={subject} book={book} selection={selection} learner={shelf.learner} go={go}
             refresh={refreshBook} daily={daily} plan={plan} panels={panels} opening={opening} openError={openError} openAction={openAction} />
@@ -159,7 +153,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
             </div>}
           </details>
           {canRequest && <NotebookRequests combined={combine} ownerId={ownerId} subject={subject} book={book} sharedRequest={sharedRequest}
-            goalWriter={data.goalWriter} language={language} requests={requests} go={go} refresh={refreshBook} panels={panels} />}
+            goalWriter={data.goalWriter} requests={requests} go={go} refresh={refreshBook} panels={panels} />}
         </>}
       </div>
     </article>
@@ -170,9 +164,9 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
   </Book>;
 }
 
-function FolioPath({ subjectId, learner, onChange, onPractice, sourceScope, children }: {
+function FolioPath({ subjectId, learner, onChange, onPractice }: {
   subjectId: string; learner: string | null;
-  onChange: () => Promise<void>; onPractice: () => void; sourceScope: ShelfSubject["sourceScope"]; children: ReactNode;
+  onChange: () => Promise<void>; onPractice: () => void;
 }) {
   const [overview, setOverview] = useState<(NotebookOverview & { report: NotebookReport }) | null>(null);
   const [error, setError] = useState(false);
@@ -185,12 +179,10 @@ function FolioPath({ subjectId, learner, onChange, onPractice, sourceScope, chil
       .catch(() => { if (!request.signal.aborted) setError(true); });
     return () => request.abort();
   }, [learner, retry, subjectId]);
-  const sourceSubtitle = sourceScope === "notebook" ? "Chỉ dùng tài liệu đã gắn với sổ này"
-    : sourceScope === "supplemental" ? "Có thể dùng nguồn bổ sung được phép" : undefined;
-  return <section aria-label="Đường học">
-    {error && <p role="alert">Chưa tải được đường học. <button className={pencilLink} onClick={() => setRetry(n => n + 1)}>Thử lại</button></p>}
+  return <section aria-label="Giáo án">
+    {error && <p role="alert">Chưa tải được giáo án. <button className={pencilLink} onClick={() => setRetry(n => n + 1)}>Thử lại</button></p>}
     {overview ? <NotebookPath data={overview} roadmap={overview.report.progress}
-      subjectId={subjectId} learner={learner} canEdit sourceSubtitle={sourceSubtitle} onChange={onChange} onPractice={onPractice}>{children}</NotebookPath>
-      : !error && <p role="status">Đang tải đường học…</p>}
+      subjectId={subjectId} learner={learner} canEdit onChange={onChange} onPractice={onPractice} />
+      : !error && <p role="status">Đang tải giáo án…</p>}
   </section>;
 }
