@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { accessSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import '../../scripts/wrangler-env.mjs';
 import { ASSISTED_LESSONS, AUDIO, DICTATION_RETRY_LESSON, LISTENING_LESSON, VOICE_HASHES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
 import { runLocalD1 } from '../../scripts/local-db.mjs';
@@ -34,13 +34,18 @@ if (process.env.E2E_NOTEBOOK_VISUAL === '1') {
 if (process.env.E2E_LEARN_PROFILE === '1') {
   runLocalD1(['execute', 'learning-hub', '--file',
     fileURLToPath(new URL('../fixtures/learn-profile-demo.sql', import.meta.url))]);
-  if (process.env.E2E_MANUAL_PROFILE === '1') runLocalD1(['execute','learning-hub','--command',`
+  if (process.env.E2E_MANUAL_PROFILE === '1') {
+    const sha = execFileSync('git', ['rev-parse','HEAD'], {encoding:'utf8'}).trim();
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('Expected the checked-out Profile SHA.');
+    process.env.E2E_PROFILE_SHA = sha;
+    runLocalD1(['execute','learning-hub','--command',`
     INSERT INTO notebook_learn_activations(deployment_id,activation_id) VALUES('learning-hub-local','${'d'.repeat(32)}');
     INSERT INTO notebook_learn_epochs(subject_id,epoch,generation,form_nonce)
       VALUES('sub_77777777777777777777','browser-fixture',1,lower(hex(randomblob(16))));
     INSERT INTO notebook_learn_activations(deployment_id,activation_id,previous_id,app_commit,learner_id,subject_id,epoch)
-      VALUES('learning-hub-local','${'b'.repeat(32)}','${'d'.repeat(32)}','${'a'.repeat(40)}','demo-adult','sub_77777777777777777777','browser-fixture');
-  `]);
+      VALUES('learning-hub-local','${'b'.repeat(32)}','${'d'.repeat(32)}','${sha}','demo-adult','sub_77777777777777777777','browser-fixture');
+    `]);
+  }
 }
 if (process.env.E2E_GOAL_ASSIGNMENT === '1') {
   // Isolated reader fixture for source labels and the notebook's saved citations.
