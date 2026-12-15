@@ -30,6 +30,25 @@ const status = async (p) => {
   }
 };
 const input = (revision = 1, itemIds = ['i1']) => parseSubmission({ clientSubmissionId: crypto.randomUUID(), draftRevision: revision, itemIds });
+
+test('a late solution keeps the original correct attempt when a sibling is submitted', async t => {
+  const {db,id} = await seed();
+  t.after(() => db.sqlite.close());
+  const submit = (draftRevision, answers) => submitLesson(db,'learner',id,parseSubmission({
+    clientSubmissionId:crypto.randomUUID(),draftRevision,answers,
+  }));
+  const answer = {answer:fixture.items[1].solution};
+  const first = await submit(0,{i2:answer});
+  const [original] = first.attempts;
+  assert.deepEqual([original.result,original.score,original.support,original.strength],['correct',1,'none','E3']);
+  const savedGrade = db.sqlite.prepare('SELECT * FROM grades WHERE attempt_id=?').get(original.id);
+  assert.equal((await reveal(db,'learner',id,'i2','solution')).solution,answer.answer);
+  const next = await submit(1,{i1:{answer:'["b"]'},i2:answer});
+  assert.deepEqual(next.attempts.map(attempt=>attempt.item_id),['i1']);
+  assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM attempts WHERE lesson_id=? AND item_id='i2'").get(id).n,1);
+  assert.deepEqual((await readSubmission(db,'learner',first.id)).attempts,first.attempts);
+  assert.deepEqual(db.sqlite.prepare('SELECT * FROM grades WHERE attempt_id=?').get(original.id),savedGrade);
+});
 test('a failed derived evidence read does not invalidate a committed submission', async () => {
   const { db, id } = await seed();
   await saveDraft(db, 'learner', id, { revision: 0, answers: { i1: { answer: '["b"]' } } });

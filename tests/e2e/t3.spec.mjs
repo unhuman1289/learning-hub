@@ -54,14 +54,20 @@ test('lượt 21 trong bài hỏi được, lượt 81 trong ngày bị từ ch�
  await expect(panel.getByText('Còn 59 lượt hỏi hôm nay')).toBeVisible();
  await expect.poll(async () => (await (await page.request.get(tutorUrl)).json()).turns.at(-1)?.status).toBe('answered');
  await panel.getByRole('button', {name:/Đóng/}).tap();
- for (let i=22; i<=80; i++) {
+ for (let i=22; i<80; i++) {
    const response = await ask('Gợi ý ' + i);
    expect(await response.text()).toContain('event: done');
  }
- const refused = await ask('Gợi ý 81');
- expect(refused.status()).toBe(409);
- expect((await refused.json()).error).toContain('80 lượt mỗi ngày');
  await openTutor(page,trigger);
+ await expect(panel.getByText('Còn 1 lượt hỏi hôm nay')).toBeVisible();
+ const last = await ask('Gợi ý 80');
+ expect(await last.text()).toContain('event: done');
+ await input.fill('Gợi ý 81');
+ const refused = page.waitForResponse(response=>response.url().endsWith('/api/tutor') && response.request().method()==='POST');
+ await panel.getByRole('button',{name:'Gửi'}).tap();
+ expect((await refused).status()).toBe(409);
  await expect(panel.getByText(/đã đủ 80 lượt hỏi/)).toBeVisible();
+ await expect(panel.getByText('Còn 1 lượt hỏi hôm nay')).toHaveCount(0);
  await expect(input).toHaveCount(0);
+ expect((await (await page.request.get(tutorUrl)).json()).remaining).toBe(0);
 });

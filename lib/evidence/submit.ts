@@ -277,9 +277,9 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     }
     selected = selected.filter(row => {
       const previous = previousByItem.get(row.item_id);
+      // Revealing the solution records exposure without editing a saved answer.
       return !previous || previous.assessment_state === 'incomplete' || (draft[row.item_id]?.answer ?? '') !== previous.answer ||
-        JSON.stringify(draft[row.item_id]?.attachmentIds ?? []) !== previous.attachment_ids ||
-        (support[row.item_id] === 'solution' && previous.support !== 'solution');
+        JSON.stringify(draft[row.item_id]?.attachmentIds ?? []) !== previous.attachment_ids;
     });
     if (!selected.length) {
       const saved = await findSaved(db, learnerId, input.clientSubmissionId);

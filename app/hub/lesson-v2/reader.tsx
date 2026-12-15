@@ -97,8 +97,7 @@ export function LessonReader({
   const unsubmitted = lesson.items.filter(item => {
     const previous = feedbackForItems(history, [item.id])[0]?.attempts[0];
     const answer = answers[item.id]?.answer ?? "";
-    if (item.revealed.solutionSeen && (previous?.support !== "solution" || previous.answer !== answer)) return true;
-    return hasAnswer(item) && (!previous || previous.answer !== answer ||
+    return (hasAnswer(item) || item.revealed.solutionSeen) && (!previous || previous.answer !== answer ||
       JSON.stringify(previous.attachmentIds ?? []) !== JSON.stringify(answers[item.id]?.attachmentIds ?? []));
   });
   const hasUnsubmittedWork = unsubmitted.length > 0;

@@ -10,6 +10,12 @@ import { pencilLink } from '../paper-bits';
 const blockedText = /(\(Chỗ này lộ đáp án mất, (?:con|em|cháu) giữ lại (?:nha|ạ)\.\))/u;
 type Message = { id:string; itemId:string; question:string; answer:string; status:string; confirmable?:number; confirmed_at?:string|null };
 type Data = { turns:TutorTurn[]; enabled:boolean; remaining:number; displayName:string } & TutorAddress;
+async function readTutor(url:string, signal?:AbortSignal): Promise<Data> {
+  const response = await fetch(url,{cache:'no-store',signal});
+  if (!response.ok) throw new Error('Chưa đọc được các lượt hỏi Bột.');
+  return response.json();
+}
+
 export default function Tutor({lessonId,items,number,disabled}: {lessonId:string;items:string[];number:number;disabled:boolean}) {
   const [selected,setSelected] = useState(number);
   const itemId = items[selected - 1];
@@ -17,7 +23,7 @@ export default function Tutor({lessonId,items,number,disabled}: {lessonId:string
   const {self, call}=address;
   const Self=capitalize(self), formal=self==='cháu';
   const busyText=`${Self} đang bận một chút. Câu trả lời sẽ có trong bài ${formal ? 'ạ' : 'nha'}.`;
-  const [enabled,setEnabled]=useState<boolean>(), [remaining,setRemaining]=useState(TUTOR_DAY_LIMIT);
+  const [enabled,setEnabled]=useState<boolean>(), [remaining,setRemaining]=useState<number|null>(null);
   const [messages,setMessages]=useState<Message[]>([]), [question,setQuestion]=useState(''), [state,setState]=useState<TutorPetState>('greet');
   const [sending,setSending]=useState(false), [offline,setOffline]=useState(false), [notice,setNotice]=useState('');
   const [choice, setChoice] = useState<string>();
@@ -33,10 +39,7 @@ export default function Tutor({lessonId,items,number,disabled}: {lessonId:string
   const url = `/api/lessons/${lessonId}/tutor`;
   useEffect(()=>{
     const request = new AbortController();
-    void fetch(url,{cache:'no-store',signal:request.signal}).then(response => {
-      if (!response.ok) throw new Error('offline');
-      return response.json() as Promise<Data>;
-    }).then(data => {
+    void readTutor(url,request.signal).then(data => {
       if (request.signal.aborted) return;
       setEnabled(data.enabled); setRemaining(data.remaining);
       setAddress({self:data.self ?? 'con',call:data.call ?? data.displayName ?? ''});
@@ -57,24 +60,43 @@ export default function Tutor({lessonId,items,number,disabled}: {lessonId:string
     setSaving(true);
     setNotice('');
     try {
-      const response = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({turnId})});
-      const data = await response.json() as {confirmed_at?:string;error?:string};
-      if (!response.ok || !data.confirmed_at) throw new Error(data.error || 'Chưa ghi nhận được gợi ý.');
-      setMessages(previous=>previous.map(message=>message.id===turnId ? {...message,confirmed_at:data.confirmed_at} : message));
+      const response = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({turnId})})
+        .catch(()=>null);
+      const data = await response?.json().catch(()=>null) as {confirmed_at?:string;error?:string} | null | undefined;
+      if (response?.status === 409 && data?.error) {
+        setNotice(data.error);
+        return;
+      }
+      const receipt = response?.ok && data?.confirmed_at ? data.confirmed_at :
+        await readTutor(url).then(saved=>saved.turns.find(turn=>turn.id===turnId)?.confirmed_at).catch(()=>null);
+      if (!receipt) {
+        setNotice('Chưa xác nhận được việc dùng gợi ý. Hãy thử ghi nhận lại.');
+        return;
+      }
+      setMessages(previous=>previous.map(message=>message.id===turnId ? {...message,confirmed_at:receipt} : message));
       setChoice(undefined);
       requestAnimationFrame(() => document.getElementById(questionId + turnId)?.focus({preventScroll:true}));
-    } catch (error) {
-      setNotice((error as Error).message);
     } finally { setSaving(false); }
   }
   async function ask() {
-    const text=question.trim(); if(!text || sending || disabled || remaining<=0) return;
+    const text=question.trim(); if(!text || sending || disabled || remaining===0) return;
     const id=String(Date.now()); setQuestion(''); setSending(true); setOffline(false); setNotice(''); setState('think');
     setMessages(previous=>[...previous,{id,itemId,question:text,answer:'',status:'streaming'}]);
     try {
       const response=await fetch('/api/tutor',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lessonId,itemId,question:text})}).catch(()=>{throw new Error('offline');});
-      if(!response.ok || !response.body) { const body=await response.json().catch(()=>({})) as {error?:string}; throw new Error(body.error || 'Chưa gửi được câu hỏi.'); }
-      setRemaining(n=>Math.max(0,n-1));
+      if(!response.ok || !response.body) {
+        const body=await response.json().catch(()=>({})) as {error?:string};
+        if (response.status === 409) {
+          setRemaining(null);
+          const current = await readTutor(url).catch(()=>null);
+          if (current) {
+            setRemaining(current.remaining);
+            if (current.remaining === 0) return;
+          }
+        }
+        throw new Error(body.error || 'Chưa gửi được câu hỏi.');
+      }
+      setRemaining(n=>n===null ? null : Math.max(0,n-1));
       const reader=response.body.getReader(), decoder=new TextDecoder(); let buffer='', finished=false;
       while(true) {
         const {done,value}=await reader.read(); buffer+=decoder.decode(value,{stream:!done}).replace(/\r\n/g,'\n');
@@ -132,6 +154,6 @@ export default function Tutor({lessonId,items,number,disabled}: {lessonId:string
           <button type="button" className={pencilLink} disabled={saving || disabled}
             onClick={()=>void confirm(choice)}>{saving ? 'Đang ghi nhận…' : 'Ghi nhận'}</button>
         </div>
-      </div> : remaining>0 && <div className="tutor-compose"><label htmlFor={questionId} className="sr-only">Câu hỏi cho Bột</label><textarea ref={input} id={questionId} value={question} onFocus={()=>setState('listen')} onChange={e=>{setState('listen');setQuestion(e.target.value);}} maxLength={500} rows={2}/><button type="button" disabled={sending || disabled || !question.trim()} onClick={()=>void ask()} className="notebook-button notebook-primary">{sending?'Chờ chút':'Gửi'}</button><small>Còn {remaining} lượt hỏi hôm nay</small></div>}
+      </div> : remaining!==0 && <div className="tutor-compose"><label htmlFor={questionId} className="sr-only">Câu hỏi cho Bột</label><textarea ref={input} id={questionId} value={question} onFocus={()=>setState('listen')} onChange={e=>{setState('listen');setQuestion(e.target.value);}} maxLength={500} rows={2}/><button type="button" disabled={sending || disabled || !question.trim()} onClick={()=>void ask()} className="notebook-button notebook-primary">{sending?'Chờ chút':'Gửi'}</button>{remaining!==null && <small>Còn {remaining} lượt hỏi hôm nay</small>}</div>}
   </>;
 }
