@@ -181,6 +181,7 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   const title = 'Sổ thử ' + info.project.name + ' ' + crypto.randomUUID().slice(0, 8);
   await page.getByLabel('Tên sổ').fill(title);
   await page.getByLabel('Bạn muốn học gì?').fill('Ôn tiếng Đức với câu ngắn.');
+  await page.getByLabel('Cho phép dùng nguồn bổ sung đã được duyệt').check();
   await page.getByRole('button', { name: 'Mở sổ', exact: true }).tap();
   await expect(page.getByRole('heading', { name: title, exact: true }).filter({ visible: true })).toBeVisible();
   const credentials = JSON.parse(await readFile('.wrangler/demo-runner.json', 'utf8'));

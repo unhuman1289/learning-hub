@@ -1,13 +1,18 @@
 "use client";
 
-import { detectNotebookOnly, type SourceScope } from '../../lib/subjects/source-scope';
-import { SourceScopeField } from './source-scope-field';
 import { useEffect, useRef, useState } from "react";
 import { learningTracks } from "../../lib/daily-policy";
 import { coverTitle, trackInfo } from "./model";
 import { PaperDialog, fieldClass, labelClass } from "./paper-dialog";
 import { buttonClass } from "./ui";
 import type { NewSubject, ShelfApi, ShelfSubject } from "./use-shelf";
+
+function suggestedTitle(goal: string) {
+  const opening = goal.trim().split(/[.!?;\n]/u, 1)[0].trim().replace(/\s+/gu, " ");
+  if (opening.length <= 60) return opening || goal.trim().slice(0, 60).toWellFormed();
+  const clipped = opening.slice(0, 60);
+  return (clipped.replace(/\s+\S*$/u, "") || clipped.toWellFormed()) + "…";
+}
 
 /**
  * Opens a notebook: either one of the five prepared notebooks (with their foundation lessons)
@@ -16,17 +21,17 @@ import type { NewSubject, ShelfApi, ShelfSubject } from "./use-shelf";
 export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
   shelf: ShelfApi; forName: string | null; onClose: () => void; onCreated: (subject: ShelfSubject) => void;
 }) {
-  const onShelf = new Set((shelf.subjects ?? []).map((item) => item.legacyTrack).filter(Boolean));
-  const prepared = learningTracks.filter((track) => !onShelf.has(track));
+  const prepared = learningTracks.filter(track =>
+    !shelf.subjects?.some(subject => subject.legacyTrack === track || subject.title === track));
   const [usePrepared, setUsePrepared] = useState(false);
-  const titleField = useRef<HTMLInputElement>(null);
+  const goalField = useRef<HTMLTextAreaElement>(null);
   const preparedField = useRef<HTMLSelectElement>(null);
   const [legacyTrack, setLegacyTrack] = useState<string>(prepared[0] ?? "");
   const selectedTrack = prepared.find(track => track === legacyTrack) ?? prepared[0];
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState<string>();
   const [goal, setGoal] = useState("");
-  const [choice, setChoice] = useState<SourceScope>();
-  const sourceScope = choice ?? (!usePrepared && detectNotebookOnly(goal) ? 'notebook' : 'supplemental');
+  const [allowSupplemental, setAllowSupplemental] = useState(false);
+  const suggestion = suggestedTitle(goal);
   const [busy, setBusy] = useState(false);
   const creating = useRef(false);
   const [error, setError] = useState("");
@@ -44,19 +49,21 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
   function switchNotebookType() {
     const next = !usePrepared;
     setUsePrepared(next);
-    requestAnimationFrame(() => (next ? preparedField : titleField).current?.focus());
+    setAllowSupplemental(false);
+    requestAnimationFrame(() => (next ? preparedField : goalField).current?.focus());
   }
 
-  const canSubmit = usePrepared ? !!selectedTrack : !!title.trim() && !!goal.trim();
+  const canSubmit = usePrepared ? !!selectedTrack : !!goal.trim();
 
   async function submit() {
     if (creating.current || !canSubmit) return;
     creating.current = true;
     setBusy(true);
     setError("");
+    const sourceScope = allowSupplemental ? "supplemental" : "notebook";
     const input: NewSubject = usePrepared
-      ? { legacyTrack: selectedTrack, sourceScope: choice }
-      : { title: title.trim(), goal: goal.trim(), sourceScope: choice };
+      ? { legacyTrack: selectedTrack, sourceScope }
+      : { title: title?.trim() || suggestion, goal: goal.trim(), sourceScope };
     try {
       setCreated(await shelf.create(input));
     } catch (cause) {
@@ -67,9 +74,8 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
   }
 
   return (
-    <PaperDialog title={forName ? `Sổ mới cho ${forName}` : "Tạo sổ học"} createLayout labelId="new-notebook-title" onClose={onClose}>
-      <div className="lh-spread lh-create-spread">
-      <form className="lh-panel lh-sheet grid gap-3" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+    <PaperDialog title={forName ? `Sổ mới cho ${forName}` : "Tạo sổ học"} labelId="new-notebook-title" onClose={onClose}>
+      <form className="mt-4 grid gap-3" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         {usePrepared ? (
           <label className={labelClass}>Sổ có sẵn
             <select ref={preparedField} value={selectedTrack ?? ""} onChange={(event) => setLegacyTrack(event.target.value)} className={fieldClass}>
@@ -77,20 +83,27 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
             </select>
           </label>
         ) : (
-          <label className={labelClass}>Tên sổ
-            <input ref={titleField} required value={title} maxLength={80} placeholder="Ví dụ: Toán 7" onChange={(event) => setTitle(event.target.value)} className={fieldClass} />
-          </label>
-        )}
-        {!usePrepared && (
-          <div>
+          <>
             <label className={labelClass}>Bạn muốn học gì?
-              <textarea required value={goal} maxLength={2000} rows={3}
-                placeholder="Ví dụ: Ôn phân số lớp 7 bằng bài tập ngắn, theo sách Kết nối tri thức."
+              <textarea ref={goalField} required value={goal} maxLength={2000} rows={3}
+                placeholder="Ví dụ: Ôn phân số lớp 7 bằng bài tập ngắn"
                 onChange={(event) => setGoal(event.target.value)} className={fieldClass} />
             </label>
-          </div>
+            <label className={labelClass}>Tên sổ
+              <input value={title ?? suggestion} maxLength={80} placeholder={suggestion || "Gợi ý từ mục tiêu học"}
+                onChange={(event) => setTitle(event.target.value)} className={fieldClass} />
+            </label>
+          </>
         )}
-        <SourceScopeField value={sourceScope} onChange={setChoice} disabled={busy} />
+        <fieldset className="border-t border-rule pt-2">
+          <legend className={labelClass}>Nguồn học</legend>
+          <label className="flex min-h-11 items-center gap-3 text-sm">
+            <input type="checkbox" checked={allowSupplemental} disabled={busy}
+              onChange={event => setAllowSupplemental(event.target.checked)} />
+            Cho phép dùng nguồn bổ sung đã được duyệt
+          </label>
+          {!allowSupplemental && <p className="text-sm text-muted-paper">Chỉ dùng tài liệu đã gắn với sổ này.</p>}
+        </fieldset>
         {error && <p role="alert" className="rounded-md bg-rose-soft px-3 py-2 text-sm leading-6 text-accent-hover">{error}</p>}
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
           {prepared.length > 0 && (
@@ -104,11 +117,6 @@ export function NewNotebookDialog({ shelf, forName, onClose, onCreated }: {
           </div>
         </div>
       </form>
-      <aside className="lh-create-aside">
-        <p className="lh-kicker">Mục tiêu học</p>
-        <p>Ghi điều bạn muốn học, trình độ hoặc tên sách để chuẩn bị bài đầu tiên.</p>
-      </aside>
-      </div>
     </PaperDialog>
   );
 }

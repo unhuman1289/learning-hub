@@ -322,6 +322,7 @@ test('PHONE-CHECK', async ({ browser, browserName, baseURL }, info) => {
       const dialog = page.getByRole('dialog', { name: 'Mở sổ mới' });
       await dialog.getByLabel('Tên sổ').fill(title);
       await dialog.getByLabel('Bạn muốn học gì?').fill('Ôn cộng hai phân số khác mẫu lớp 7. Ba câu ngắn, ưu tiên tính nhẩm.');
+      await dialog.getByLabel('Cho phép dùng nguồn bổ sung đã được duyệt').check();
       const created = page.waitForResponse(response => response.url().endsWith('/api/subjects') && response.request().method() === 'POST');
       await dialog.getByRole('button', { name: 'Mở sổ', exact: true }).tap();
       const response = await created;

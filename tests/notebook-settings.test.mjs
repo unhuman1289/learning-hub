@@ -101,30 +101,31 @@ async function setup(t, acknowledgeLatest) {
 
 const flush = () => new Promise(resolve=>setImmediate(resolve));
 
-test('new notebook form keeps explicit scope choices across goal edits',async()=>{
-  const supplemental = 'Please do not use only my notebook documents. Other sources are welcome.';
-  const strict = 'Summarize only my two documents.';
-  for (const [initialGoal,suggestion,choice,goal] of [
-    [supplemental,'supplemental',undefined,supplemental],
-    [supplemental,'supplemental','notebook',supplemental],
-    [strict,'notebook','supplemental',strict],
-    [strict,'notebook','notebook',supplemental],
+test('new notebook form sends explicit source choices and accepts a suggested title', async () => {
+  const supplemental = 'Please use external sources. Practice reading short notices.';
+  const restricted = 'Summarize only my two documents.';
+  for (const [initialGoal, allow, goal, title, expectedTitle] of [
+    [supplemental, false, supplemental, undefined, 'Please use external sources'],
+    [supplemental, false, restricted, 'Bibliothek', 'Bibliothek'],
+    [restricted, true, restricted, undefined, 'Summarize only my two documents'],
+    [restricted, true, supplemental, 'Bibliothek', 'Bibliothek'],
   ]) {
-    const form = {values:[]};
+    const form = { values: [] };
     const submitted = [];
-    const shelf = {subjects:[],async create(input) {submitted.push(input); return {id:'sub-fixture'};}};
-    const tree = () => elements(render(form,()=>NewNotebookDialog({shelf,forName:null,onClose(){},onCreated(){}})));
-    const scope = () => tree().find(node=>node.type.name==='SourceScopeField');
-    tree().find(node=>node.type==='input').props.onChange({target:{value:'Bibliothek'}});
-    const editGoal = value => tree().find(node=>node.type==='textarea').props.onChange({target:{value}});
+    const shelf = { subjects: [], async create(input) { submitted.push(input); return { id: 'sub-fixture' }; } };
+    const tree = () => elements(render(form, () => NewNotebookDialog({ shelf, forName: null, onClose() {}, onCreated() {} })));
+    const scope = () => tree().find(node => node.props.type === 'checkbox');
+    const editGoal = value => tree().find(node => node.type === 'textarea').props.onChange({ target: { value } });
+    assert.equal(tree().find(node => node.props.type === 'submit').props.disabled, true);
     editGoal(initialGoal);
-    assert.equal(scope().props.value,suggestion);
-    if (choice) scope().props.onChange(choice);
+    assert.equal(scope().props.checked, false);
+    if (allow) scope().props.onChange({ target: { checked: true } });
+    if (title) tree().find(node => node.type === 'input' && node.props.type !== 'checkbox').props.onChange({ target: { value: title } });
     editGoal(goal);
-    assert.equal(scope().props.value,choice ?? suggestion);
-    tree().find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
+    assert.equal(scope().props.checked, allow);
+    tree().find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
     await flush();
-    assert.deepEqual(submitted,[{title:'Bibliothek',goal,sourceScope:choice}]);
+    assert.deepEqual(submitted, [{ title: expectedTitle, goal, sourceScope: allow ? 'supplemental' : 'notebook' }]);
   }
 });
 

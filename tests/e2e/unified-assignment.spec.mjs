@@ -28,6 +28,7 @@ for (const domain of [false,true]) test(`one notebook and saved reader for the $
   await page.getByRole('button',{name:'Sổ mới',exact:true}).tap();
   await page.getByLabel('Tên sổ').fill(title);
   await page.getByLabel('Bạn muốn học gì?').fill(goal);
+  await page.getByLabel('Cho phép dùng nguồn bổ sung đã được duyệt').check();
   await page.getByRole('button',{name:'Mở sổ',exact:true}).tap();
   await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible();
   await expect(page.getByText('Đang chuẩn bị bài đầu tiên.',{exact:true})).toBeVisible();

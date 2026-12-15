@@ -4,29 +4,42 @@ import {readFile} from 'node:fs/promises';
 
 const scopeLabel = 'Chỉ dùng tài liệu đã gắn với sổ này';
 
-async function signIn(page) {
+async function signIn(page, name = 'Người học thử') {
   await page.context().route('**/*',route=>{
     const url = new URL(route.request().url());
     if (!['localhost','127.0.0.1'].includes(url.hostname)) return route.abort();
     return url.pathname==='/api/ambient' ? route.fulfill({status:503,body:''}) : route.continue();
   });
   await page.goto('/');
-  await page.getByRole('button',{name:'Người học thử'}).tap();
+  await page.getByRole('button',{name}).tap();
   await deskReady(page);
 }
 
-test('new notebook suggests the scope, holds without sources and keeps the editable choice',async ({page,request})=>{
+test('new notebook requires intent, honors the edited title and holds without source permission',async ({page,request})=>{
   await signIn(page);
   await page.getByRole('navigation',{name:'Điều hướng chính'}).getByRole('link',{name:'Tủ sách'}).tap();
   await page.getByRole('button',{name:'Sổ mới',exact:true}).tap();
-  await page.getByLabel('Tên sổ').fill('Sổ tài liệu thử');
-  const scope = page.getByRole('checkbox',{name:scopeLabel});
-  await expect(scope).not.toBeChecked();
-  await page.getByLabel('Bạn muốn học gì?').fill('Use external sources too, not only my notebook documents.');
-  await expect(scope).not.toBeChecked();
-  await page.getByLabel('Bạn muốn học gì?').fill('Summarize only my two documents.');
-  await expect(scope).toBeChecked();
-  await page.getByRole('button',{name:'Mở sổ',exact:true}).tap();
+  const createDialog = page.getByRole('dialog', { name: 'Tạo sổ học' });
+  const title = createDialog.getByLabel('Tên sổ');
+  const intent = createDialog.getByLabel('Bạn muốn học gì?');
+  const scope = createDialog.getByRole('checkbox', {name:'Cho phép dùng nguồn bổ sung đã được duyệt'});
+  const create = createDialog.getByRole('button', {name:'Mở sổ',exact:true});
+  await expect(intent).toBeFocused();
+  await expect(create).toBeDisabled();
+  for (const goal of ['Ôn phân số lớp 7.', 'Use external sources for reading practice.', 'Deutsch für die Arbeit.']) {
+    await intent.fill(goal);
+    await expect(title).toHaveValue(goal.slice(0,-1));
+    await expect(scope).not.toBeChecked();
+  }
+  await title.fill('Sổ tài liệu thử');
+  await intent.fill('Summarize only my two documents.');
+  const saved = page.waitForResponse(response => response.url().endsWith('/api/subjects') && response.request().method()==='POST');
+  await create.tap();
+  const response = await saved;
+  expect(response.status()).toBe(201);
+  expect(response.request().postDataJSON()).toEqual({
+    title:'Sổ tài liệu thử', goal:'Summarize only my two documents.', sourceScope:'notebook',
+  });
   await expect(page.getByRole('heading',{name:'Sổ tài liệu thử',exact:true})).toBeVisible();
   const url = new URL(page.url());
   const id = url.searchParams.get('sach');
@@ -39,6 +52,11 @@ test('new notebook suggests the scope, holds without sources and keeps the edita
   });
   expect(leased.ok()).toBe(true);
   expect((await leased.json()).jobs).toEqual([]);
+  await expect.poll(async () => {
+    const current = await page.request.get('/api/subjects/'+id+'?view=book');
+    return (await current.json()).book?.sourceHold;
+  }, {timeout:20_000}).toBe('Sổ chưa có tài liệu để soạn bài');
+  await page.reload();
   await expect(page.getByText('Sổ chưa có tài liệu để soạn bài.',{exact:true})).toBeVisible();
 
   await page.goto('/?sach='+id+'&trang=cai-dat');
@@ -65,6 +83,68 @@ test('new notebook suggests the scope, holds without sources and keeps the edita
   expect(stale.status()).toBe(409);
   await page.reload();
   await expect(dialog.getByRole('checkbox',{name:scopeLabel})).not.toBeChecked();
+});
+
+test('new notebook saves its suggested title and supplemental permission only after a choice', async ({page}) => {
+  await signIn(page);
+  await page.getByRole('navigation',{name:'Điều hướng chính'}).getByRole('link',{name:'Tủ sách'}).tap();
+  const entry = page.getByRole('button',{name:'Sổ mới',exact:true});
+  await entry.focus();
+  await entry.press('Enter');
+  const dialog = page.getByRole('dialog',{name:'Tạo sổ học'});
+  const intent = dialog.getByLabel('Bạn muốn học gì?');
+  await expect(intent).toBeFocused();
+  await intent.press('Escape');
+  await expect(entry).toBeFocused();
+  await entry.press('Enter');
+
+  const scope = dialog.getByRole('checkbox',{name:'Cho phép dùng nguồn bổ sung đã được duyệt'});
+  await dialog.getByRole('button',{name:'Dùng sổ có sẵn',exact:true}).tap();
+  await expect(dialog.getByRole('combobox',{name:'Sổ có sẵn'})).toBeFocused();
+  await expect(intent).toHaveCount(0);
+  await scope.check();
+  await dialog.getByRole('button',{name:'Tạo sổ theo chủ đề mới',exact:true}).tap();
+  await expect(intent).toBeFocused();
+  await expect(scope).not.toBeChecked();
+
+  await intent.fill('Deutsch für die Arbeit. Kurze Gespräche üben.');
+  await expect(dialog.getByLabel('Tên sổ')).toHaveValue('Deutsch für die Arbeit');
+  await scope.check();
+  const saved = page.waitForResponse(response => response.url().endsWith('/api/subjects') && response.request().method()==='POST');
+  await dialog.getByRole('button',{name:'Mở sổ',exact:true}).tap();
+  const response = await saved;
+  expect(response.status()).toBe(201);
+  expect((await response.json()).subject).toMatchObject({
+    title:'Deutsch für die Arbeit', goal:'Deutsch für die Arbeit. Kurze Gespräche üben.', sourceScope:'supplemental',
+  });
+});
+
+test('guardian opens an existing template for the selected learner', async ({page}) => {
+  await signIn(page, /Quản trị thử/);
+  await page.getByRole('navigation',{name:'Điều hướng chính'}).getByRole('link',{name:'Tủ sách'}).tap();
+  await page.getByLabel('Chọn sổ của người học').selectOption('demo-ech');
+  await page.getByRole('button',{name:'Sổ mới',exact:true}).tap();
+  const dialog = page.getByRole('dialog',{name:/Sổ mới cho Ếch thử/});
+  await dialog.getByRole('button',{name:'Dùng sổ có sẵn',exact:true}).tap();
+  const template = dialog.getByRole('combobox',{name:'Sổ có sẵn'});
+  await expect(template.locator('option[value=Deutsch]')).toHaveCount(0);
+  const legacyTrack = await template.inputValue();
+  const saved = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/subjects' && response.request().method() === 'POST';
+  });
+  await dialog.getByRole('button',{name:'Mở sổ',exact:true}).tap();
+  const response = await saved;
+  expect(response.status(), await response.text()).toBe(201);
+  expect(new URL(response.url()).searchParams.get('learner')).toBe('demo-ech');
+  expect(response.request().postDataJSON()).toEqual({legacyTrack,sourceScope:'notebook'});
+  const {subject} = await response.json();
+  expect(subject).toMatchObject({legacyTrack,status:'active',sourceScope:'notebook'});
+  const learnersBooks = await (await page.request.get('/api/subjects?learner=demo-ech')).json();
+  const ownBooks = await (await page.request.get('/api/subjects')).json();
+  expect(learnersBooks.subjects.map(book=>book.id)).toContain(subject.id);
+  expect(ownBooks.subjects.map(book=>book.id)).not.toContain(subject.id);
+  await expect(page.getByRole('heading',{name:'Tủ sách',exact:true})).toBeVisible();
 });
 
 test('personal request suggests notebook-only and sends an explicit override when unticked',async ({page})=>{
