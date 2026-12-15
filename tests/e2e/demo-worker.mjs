@@ -49,6 +49,13 @@ if (process.env.E2E_LEARN_PROFILE === '1') {
     `]);
   }
 }
+if (process.env.E2E_TRANSFER_OWNER === '1') {
+  runLocalD1(['execute','learning-hub','--command',`
+    INSERT INTO subjects(id,learner_id,title,template,status,goal,learning_purpose,framework,level,source_scope,created_by,created_at,updated_at)
+    VALUES('sub_45454545454545454545','demo-adult','Sổ phân số thử','skill','active','So sánh phân số dương','knowledge',
+      '{"key":"custom","custom":"So sánh phân số lớp 7"}','Lớp 7','supplemental','demo-adult','t','t');
+  `]);
+}
 if (process.env.E2E_GOAL_ASSIGNMENT === '1') {
   // Isolated reader fixture for source labels and the notebook's saved citations.
   runLocalD1(['execute','learning-hub','--command',`

@@ -158,7 +158,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
       </div>
     </article>
     {page === "cai-dat" && <Suspense fallback={<p role="status">Đang mở cài đặt…</p>}>
-      <Settings subject={subject} shelf={shelf} viewer={ownerId} canEdit canDelete
+      <Settings subject={subject} shelf={shelf} viewer={ownerId} canEdit canDelete transferReview={book?.transferReview} ownerId={ownerId}
         canManage={canManage} onSaved={acceptSubject} onRefresh={refreshBook} onClose={() => { void refresh(); closeSettings(); }} onDeleted={() => go({ view: "desk" })} />
     </Suspense>}
   </Book>;

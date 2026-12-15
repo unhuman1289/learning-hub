@@ -1,4 +1,6 @@
 import { learnProfileAuthorGuard, type GuidedPlanSnapshot } from '../lib/ai-jobs/learn-profile-author.ts';
+import { assertTransferRevisitCurrent } from '../lib/ai-jobs/error-revisit.ts';
+import { consentParams, liveTransferConsentSql } from '../lib/ai-jobs/transfer-consent.ts';
 import { isFixedGoalListenError } from '../lib/ai-jobs/fixed-goal-listen.ts';
 import { dailyJobCap } from '../lib/ai-jobs/queue.ts';
 import { groupedCapacityAvailableSql, groupedCapacityPendingSql, isLegacyDailyGroup, splitLegacyDaily } from '../lib/ai-jobs/legacy-daily-sources.ts';
@@ -201,16 +203,20 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const logAudioFailure = (event: string, details: object) => console.warn(JSON.stringify({
         component: 'openai-queue-tts', jobId: id, leaseCount: active.lease_count, event, ...details,
       }));
+      const snapshot = JSON.parse(active.context_snapshot!);
       const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, priceTable: env.AI_PRICE_TABLE, beforeFetch: async lane => {
         const profileGuard = learnProfileAuthorGuard(active, env);
+        const transfer = await assertTransferRevisitCurrent(db,active,env,snapshot.errorRevisitTarget);
         const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1
           ${active.assignment_protocol===1 ? ',assignment_call_serial=openai_calls+1' : ''}
           WHERE id=? AND openai_calls<${lane === 'assess' ? '1' : openAiCallLimitSql('ai_jobs')}
           AND status='leased' AND lease_token_sha256=? AND ?=1
           AND ${job.kind==='plan' ? planSourcesAllowedSql : jobKnowledgeAllowedSql}
           ${openingStillCurrent} AND ${profileGuard.sql}
-          ${planGuard ? 'AND ' + planGuard.sql : ''}`)
-          .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...profileGuard.bindings, ...(planGuard?.bindings ?? [])).run();
+          ${planGuard ? 'AND ' + planGuard.sql : ''}
+          ${transfer ? 'AND EXISTS(' + liveTransferConsentSql + ')' : ''}`)
+          .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...profileGuard.bindings, ...(planGuard?.bindings ?? []),
+            ...(transfer ? consentParams(transfer) : [])).run();
         if (!counted.meta.changes) {
           await assertJobKnowledgeScope(db,active);
           await checkPlan?.();
@@ -220,7 +226,6 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
           throw openingStillCurrent ? Object.assign(error, { retryable: true }) : error;
         }
       } });
-      const snapshot = JSON.parse(active.context_snapshot!);
       const guidedProfile = typeof (snapshot as GuidedPlanSnapshot).learnProfileReceipt === 'string';
       delete snapshot.learnProfileReceipt;
       const ttsSubjectIds = !goalAssignment && job.kind === 'plan' && bucket
@@ -264,6 +269,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         attachment: async (_lease: unknown, attachmentId: string) => { const image = photoData.get(attachmentId); if (!image) throw new Error('Ảnh đã hết hạn.'); return image; },
         context: async () => {
           await assertJobKnowledgeScope(db,active);
+          await assertTransferRevisitCurrent(db,active,env,snapshot.errorRevisitTarget);
           return snapshot;
         },
         checkPlan,

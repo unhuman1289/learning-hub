@@ -21,6 +21,7 @@ export type BookLessons = {
   week?: { assigned: number; completed: number } | null;
   speakingNotebook?:boolean;
   speakingAvailable?:boolean;
+  transferReview?: {enabled:boolean; revision:string};
 };
 export type BookData = {
   today: TodayItem[]; subject: SubjectView; book: BookLessons; requests: Awaited<ReturnType<typeof listRequests>>;

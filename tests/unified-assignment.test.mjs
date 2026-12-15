@@ -1,7 +1,9 @@
+import { readTransferConsent, readTransferPilotStatus, saveTransferPilotStatus, transferPilotPin } from '../lib/ai-jobs/transfer-consent.ts';
+import { transferWitnessPrompt } from '../lib/ai-jobs/transfer-witness.ts';
 import { confirmTutorHelp, openTutorTurn } from '../lib/tutor/service.ts';
 import { tutorContext } from '../lib/tutor/context.ts';
 import { seedErrorEvidence } from './fixtures/error-revisit.mjs';
-import { dueErrorRevisit } from '../lib/ai-jobs/error-revisit.ts';
+import { assertTransferRevisitCurrent, dueErrorRevisit } from '../lib/ai-jobs/error-revisit.ts';
 import { recomputeSkill, skillEvidence } from '../lib/learner-model/recompute.ts';
 import { transferPilotCases } from '../lib/ai-jobs/transfer-pilot-cases.ts';
 import { transferWitnessVersion } from '../lib/ai-jobs/transfer-witness.ts';
@@ -907,20 +909,24 @@ test('standalone exploration stays extra-only and uses the same scoped receipt',
 });
 
 for (const [familyId,family] of Object.entries(transferPilotCases)) {
-  for (const mode of ['spaced','confirmed','verified unconfirmed','uncertain unconfirmed','disabled at lease','other notebook','production lease','wrong reason',
-    'free form','partial then correct','wrong malformed wrong','ordinary fallback','stale before save','production before save','paused before save','no suitable lesson']) {
+  for (const mode of ['spaced','confirmed','verified unconfirmed','uncertain unconfirmed','disabled at lease','other notebook','wrong owner','no consent','wrong reason',
+    'free form','partial then correct','wrong malformed wrong','ordinary fallback','stale before save','revoked before save','revoked in batch','paused before save','no suitable lesson']) {
     test(`independent transfer for ${familyId} keeps evidence scoped (${mode})`,async t=>{
       const db=memoryDb({through:'0070'}); t.after(()=>db.sqlite.close()); seedHistorical(db);
       const agent=familyId==='agent-verification';
       const target=agent?'sub_05400000000000000120':'sub_05400000000000000121';
       const skill=agent?'sk_agentTransfer':'sk_fractionTransfer';
-      db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,
+      db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,ai_enabled,
           learning_purpose,sensitivity,framework,level,created_by,created_at,updated_at)
-        VALUES(?,?,?,'skill','active',?,'AI',1,'knowledge','normal',?,?,?,'t','t')`)
+        VALUES(?,?,?,'skill','active',?,1,'knowledge','normal',?,?,?,'t','t')`)
         .run(target,learner,family.title,family.objective,
           JSON.stringify({key:'custom',custom:family.framework,label:family.framework}),family.level,learner);
       db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
         VALUES(?,?,?,'synthetic-transfer',?,'active','user','t','t')`).run(skill,target,learner,family.title);
+      for (let step=1;step<=5;step++) db.sqlite.prepare(`INSERT INTO roadmap_steps
+        (id,learner_id,subject_id,ord,title,objective,skill_ids,band,status,origin,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,json_array(?),2,?,'user','t','t')`)
+        .run(target+':s'+step,learner,target,step,family.title,family.objective,skill,step===1?'practising':'planned');
       for (const priorDay of ['2026-03-19','2026-03-20','2026-03-23']) {
         const prior=appointmentStep('write',{skill}).lesson;
         prior.items[0].prompt='Bài giả lập cũ yêu cầu ghi kết luận kèm một phép đối chiếu.';
@@ -932,22 +938,35 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
       }
       await recomputeSkill(db,learner,skill,now);
       const env={GOAL_ASSIGNMENT_WRITER:JSON.stringify({fromDay:day,learnerIds:[learner]}),OPENAI_ENABLED:'true',
-        ENVIRONMENT:'local',INDEPENDENT_TRANSFER_PILOT:'true',INDEPENDENT_TRANSFER_SUBJECT_ID:target};
+        ENVIRONMENT:'staging',INDEPENDENT_TRANSFER_PILOT:'true',INDEPENDENT_TRANSFER_SUBJECT_ID:target,
+        INDEPENDENT_TRANSFER_OWNER_ID:learner,INDEPENDENT_TRANSFER_ACTIVATION:'a'.repeat(32)};
+      const pin=transferPilotPin(env,learner,target);
+      assert.deepEqual(transferPilotPin({...env,ENVIRONMENT:'production'},learner,target),pin);
+      assert.equal(transferPilotPin({...env,INDEPENDENT_TRANSFER_PILOT:undefined},learner,target),undefined);
+      db.sqlite.prepare("INSERT OR IGNORE INTO learner_settings(user_id,daily_target_minutes,updated) VALUES(?,120,'t')").run(learner);
+      assert.equal((await readTransferPilotStatus(db,pin)).enabled,false);
+      assert.equal(await readTransferConsent(db,pin),undefined);
+      if (mode!=='no consent') {
+        const before=await readTransferPilotStatus(db,pin);
+        await saveTransferPilotStatus(db,pin,before.revision,true);
+        await assert.rejects(saveTransferPilotStatus(db,pin,before.revision,false),{status:409});
+      }
+      const consent=await readTransferConsent(db,pin);
       const candidateJob={kind:'plan',purpose:'daily',trigger:'scheduled',learner_id:learner,subject_id:target,
         language_plan:0,assignment_protocol:1,journey_version:0};
       const candidateSubject={subjectId:target,sensitivity:'normal',slot:{eligibleForPrimary:true}};
       assert.equal(await dueErrorRevisit(db,{...candidateJob,learning_day:day},candidateSubject,['domain'],[]),undefined);
-      assert.equal(await dueErrorRevisit(db,{...candidateJob,learning_day:'2026-03-27'},candidateSubject,['domain'],[],true),undefined);
+      assert.equal(await dueErrorRevisit(db,{...candidateJob,learning_day:'2026-03-27'},candidateSubject,['domain'],[],consent),undefined);
       db.sqlite.prepare("UPDATE subjects SET sensitivity='clinical' WHERE id=?").run(target);
-      assert.equal(await dueErrorRevisit(db,{...candidateJob,learning_day:day},candidateSubject,['domain'],[],true),undefined);
+      assert.equal(await dueErrorRevisit(db,{...candidateJob,learning_day:day},candidateSubject,['domain'],[],consent),undefined);
       db.sqlite.prepare("UPDATE subjects SET sensitivity='normal',framework=? WHERE id=?")
         .run(JSON.stringify({key:'custom',custom:'Nội dung khác',label:family.framework}),target);
-      assert.equal(await dueErrorRevisit(db,{...candidateJob,learning_day:day},candidateSubject,['domain'],[],true),undefined);
+      assert.equal(await dueErrorRevisit(db,{...candidateJob,learning_day:day},candidateSubject,['domain'],[],consent),undefined);
       db.sqlite.prepare('UPDATE subjects SET framework=? WHERE id=?')
         .run(JSON.stringify({key:'custom',custom:family.framework,label:family.framework}),target);
 
-      const choose=(targets=[skill])=>dueErrorRevisit(db,{...candidateJob,learning_day:day},candidateSubject,['domain'],targets,true);
-      assert.equal((await choose())?.skillId,skill);
+      const choose=(targets=[skill])=>dueErrorRevisit(db,{...candidateJob,learning_day:day},candidateSubject,['domain'],targets,consent);
+      assert.equal((await choose())?.skillId,mode==='no consent'?undefined:skill);
       assert.equal(await choose(['sk_other']),undefined);
       assert.equal(await choose([skill,'sk_other']),undefined);
       db.sqlite.prepare("INSERT INTO ai_subject_controls(subject_id,openai_enabled,updated_by,updated_at) VALUES(?,0,?,'t')").run(target,learner);
@@ -960,7 +979,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
       db.sqlite.prepare("UPDATE attempts SET tutor_evidence='none' WHERE subject_id=?").run(target);
       if (mode==='disabled at lease') env.INDEPENDENT_TRANSFER_PILOT='false';
       if (mode==='other notebook') env.INDEPENDENT_TRANSFER_SUBJECT_ID='sub_other';
-      if (mode==='production lease') env.ENVIRONMENT='production';
+      if (mode==='wrong owner') env.INDEPENDENT_TRANSFER_OWNER_ID=otherLearner;
 
       for (const [index,lessonDay] of [day,'2026-04-03'].entries()) {
         if (index && ['wrong reason','free form','wrong malformed wrong','no suitable lesson'].includes(mode)) break;
@@ -970,13 +989,18 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         const {id}=db.sqlite.prepare("SELECT id FROM ai_jobs WHERE subject_id=? AND learning_day=? AND purpose='daily'").get(target,lessonDay);
         const [lease]=await leaseJobs(db,client,{...leaseInput,jobId:id},'test',at,env);
         const context=JSON.parse((await readJob(db,id)).context_snapshot);
-        if (['disabled at lease','other notebook','production lease'].includes(mode)) {
+        if (['disabled at lease','other notebook','wrong owner','no consent'].includes(mode)) {
           assert.equal(context.errorRevisitTarget,undefined);
           assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
           break;
         }
         assert.equal(context.errorRevisitTarget?.reviewedCase,familyId);
         assert.equal(context.errorRevisitTarget.skillId,skill);
+        assert.ok(!JSON.stringify(context).includes('a'.repeat(32)));
+        assert.equal((await assertTransferRevisitCurrent(db,await readJob(db,id),env,context.errorRevisitTarget))?.subjectId,target);
+        await assert.rejects(assertTransferRevisitCurrent(db,await readJob(db,id),{
+          ...env,INDEPENDENT_TRANSFER_PILOT:undefined,
+        },context.errorRevisitTarget),{status:409});
         const result=laterResult(context,skill,'Thực hành theo dữ kiện');
         if (mode==='no suitable lesson') {
           Object.assign(result.subjects[0],{action:'no_action',primaryLesson:null,progressSummary:'Đã thành thạo.'});
@@ -990,6 +1014,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
           continue;
         }
         const lesson=result.subjects[0].primaryLesson;
+        lesson.kind='remediation';
         lesson.level=family.level;
         lesson.sheet=family.sheet;
         for (const mapping of result.goalAssignment.scenario.steps.flatMap(step=>step.items)) {
@@ -999,16 +1024,32 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         const last=lesson.items.at(-1), baseline=family.cases[0], variant=family.cases[index+1];
         Object.assign(last,{prompt:baseline.prompt,solution:baseline.solution,
           rubric:family.criteria.map(({criterion})=>({criterion,points:5,skill}))});
-        const paused=index===1 && ['paused before save','production before save'].includes(mode);
+        const revoked=index===1 && ['revoked before save','revoked in batch'].includes(mode);
+        const paused=index===1 && mode==='paused before save';
+        const revoke=async()=>saveTransferPilotStatus(db,pin,(await readTransferPilotStatus(db,pin)).revision,false);
+        if (revoked && mode==='revoked before save') {
+          await revoke();
+          await assert.rejects(assertTransferRevisitCurrent(db,await readJob(db,id),env,context.errorRevisitTarget),{status:409});
+        }
+        const batch=db.batch;
+        if (revoked && mode==='revoked in batch') {
+          db.batch=async statements=>{
+            if (statements.some(statement=>statement.params?.[0]?.endsWith?.(':error-revisit'))) {
+              db.batch=batch;
+              await revoke();
+            }
+            return batch(statements);
+          };
+        }
         const stale=index===1 && mode==='stale before save';
-        const fallback=index===1 && (mode==='ordinary fallback' || paused || stale);
-        if (!fallback || paused || stale) result.errorRevisit={itemId:last.id,prompt:variant.prompt,solution:variant.solution};
+        const fallback=index===1 && (mode==='ordinary fallback' || paused || stale || revoked);
+        if (!fallback || paused || stale || revoked) result.errorRevisit={itemId:last.id,prompt:variant.prompt,solution:variant.solution};
         if (stale) db.sqlite.prepare(`UPDATE grades SET result='correct',score=1,errors='[]'
           WHERE attempt_id IN (SELECT id FROM attempts WHERE subject_id=? AND day='2026-03-23')`).run(target);
         const saved=await applyResult(db,client,id,lease.leaseToken,result,false,at,undefined,undefined,[],
-          {speaking:paused?{...env, ...(mode==='production before save' ? {ENVIRONMENT:'production'} : {INDEPENDENT_TRANSFER_PILOT:'false'})}:env});
+          {speaking:paused?{...env,INDEPENDENT_TRANSFER_PILOT:'false'}:env});
         assert.equal(saved.status,200,JSON.stringify(saved));
-        if (paused) {
+        if (paused || revoked) {
           assert.equal(saved.outcome.errorRevisit.reason,'paused');
           assert.equal((await readJob(db,id)).status,'cancelled');
           assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
@@ -1024,7 +1065,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         await assert.rejects(readLessonV2(db,'other-learner',lessonId), { status: 404 });
         assert.ok(!JSON.stringify(view).includes(variant.solution));
         if (!fallback) {
-          assert.equal(view.items.at(-1).prompt,variant.prompt);
+          assert.equal(view.items.at(-1).prompt,transferWitnessPrompt(familyId,variant.prompt));
           assert.equal(view.items.at(-1).rubric,undefined);
           assert.equal(view.items.at(-1).hintCount,0);
           assert.ok(view.items.at(-1).witness?.evidence);
@@ -1179,12 +1220,12 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
         const {updated}=db.sqlite.prepare('SELECT updated FROM learning_lessons WHERE id=?').get(lessonId);
         await completeLesson(db,learner,lessonId,true,updated,at);
         if (!index && !wrong && !freeForm) {
-          assert.equal(await dueErrorRevisit(db,{...candidateJob,learning_day:'2026-04-02'},candidateSubject,['domain'],[],true),undefined);
+          assert.equal(await dueErrorRevisit(db,{...candidateJob,learning_day:'2026-04-02'},candidateSubject,['domain'],[],consent),undefined);
         }
       }
       const receipts=db.sqlite.prepare('SELECT skill_id,prompt_hash FROM lesson_error_revisits WHERE subject_id=?').all(target);
       assert.equal(new Set(receipts.map(row=>row.prompt_hash)).size,(['spaced','confirmed','verified unconfirmed','uncertain unconfirmed','partial then correct'].includes(mode)?2
-        :['no suitable lesson','disabled at lease','other notebook','production lease'].includes(mode)?0:1));
+        :['no suitable lesson','disabled at lease','other notebook','wrong owner','no consent'].includes(mode)?0:1));
       assert.ok(receipts.every(row=>row.skill_id===skill));
     });
   }

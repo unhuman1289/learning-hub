@@ -8,6 +8,8 @@ import { promptHash } from '../lesson-v2/store.ts';
 import { safeText, type Job } from './context/common.ts';
 import { canonicalRevisitLesson, compatibleRevisitCase, reviewedRevisitCase, reviewedRevisitScope, revisitPracticeOptions, type RevisitScope } from './error-revisit-cases.ts';
 import { isTransferPilot, transferPilotCases, type TransferPilotId } from './transfer-pilot-cases.ts';
+import { ApiError } from '../api-error.ts';
+import { consentParams, liveTransferConsentSql, readTransferConsent, transferPilotPin, type TransferConsent, type TransferPilotBindings } from './transfer-consent.ts';
 import { transferWitnessVersion, witnessFields } from './transfer-witness.ts';
 
 type Target = NonNullable<PlanContext['errorRevisitTarget']>;
@@ -113,7 +115,7 @@ function evidenceParams(job: Job, pattern: Pattern, modality: Modality) {
   return [pattern.label, job.learner_id, job.subject_id, job.learning_day, pattern.skill_id, modality, pattern.skill_id];
 }
 
-async function proof(db: EvidenceDb, job: Job, pattern: Pattern, target: Target) {
+async function proof(db: EvidenceDb, job: Job, pattern: Pattern, target: Target, consent?: TransferConsent) {
   const {modality, reviewedCase} = target;
   const {results = []} = await db.prepare(`${evidenceSql} ORDER BY a.day DESC,a.created_at DESC,a.id LIMIT 120`)
     .bind(...evidenceParams(job, pattern, modality)).all<ErrorEvidence>();
@@ -129,11 +131,11 @@ async function proof(db: EvidenceDb, job: Job, pattern: Pattern, target: Target)
   const rows = [...days.values()];
   if (rows.length !== 2 || rows[0].day >= job.learning_day || berlinDay(new Date(pattern.last_seen_at)) >= job.learning_day) return null;
   const {sensitivity, ...legacyFields} = pattern;
-  if (isTransferPilot(reviewedCase) && (rows[0].day > addDays(job.learning_day, -5) ||
+  if (isTransferPilot(reviewedCase) && (!consent || rows[0].day > addDays(job.learning_day, -5) ||
       berlinDay(new Date(pattern.last_seen_at)) > addDays(job.learning_day, -5))) return null;
   // Keep the fingerprint of already prepared German and MTB jobs stable.
   return {pattern, rows, hash: await sha256Hex(JSON.stringify([
-    isTransferPilot(reviewedCase) ? {...legacyFields,sensitivity} : legacyFields, rows,
+    isTransferPilot(reviewedCase) ? {...legacyFields,sensitivity,consent} : legacyFields, rows,
   ]))};
 }
 
@@ -153,7 +155,7 @@ async function pilotHasFreshMaterial(db: EvidenceDb, job: Job, id: TransferPilot
 }
 
 export async function dueErrorRevisit(db: EvidenceDb, job: Job, subject: Pick<PlanContext['subjects'][number], 'subjectId'|'sensitivity'|'slot'>,
-  modalities: readonly Modality[], targets: readonly string[], allowTransferPilot = false): Promise<Target | undefined> {
+  modalities: readonly Modality[], targets: readonly string[], consent?: TransferConsent): Promise<Target | undefined> {
   const supported = modalities.filter(modality => supportsRevisitProtocol(job, modality));
   if (!scheduledRevisit(job) || job.subject_id !== subject.subjectId || !subject.slot.eligibleForPrimary || !supported.length) return;
   const {results = []} = await db.prepare(`${patternsSql}
@@ -165,26 +167,36 @@ export async function dueErrorRevisit(db: EvidenceDb, job: Job, subject: Pick<Pl
     if (!label || label !== pattern.label || label.includes(job.learner_id)) continue;
     for (const modality of supported) {
       const reviewedCase = reviewedRevisitScope(pattern, modality);
-      if (isTransferPilot(reviewedCase) && (!allowTransferPilot || targets.length > 1)) continue;
+      if (isTransferPilot(reviewedCase) && (!consent || consent.ownerId !== job.learner_id || consent.subjectId !== job.subject_id || targets.length > 1)) continue;
       const target = {subjectId:subject.subjectId,patternId:pattern.id,skillId:pattern.skill_id,
         category:pattern.category,label,modality,reviewedCase,evidenceHash:''};
       if (!reviewedRevisitCase(target)) continue;
-      const current = await proof(db, job, pattern, target);
+      const current = await proof(db, job, pattern, target, consent);
       if (current && (!isTransferPilot(reviewedCase) || await pilotHasFreshMaterial(db,job,reviewedCase)))
         return {...target,evidenceHash:current.hash};
     }
   }
 }
 
-async function readRevisitProof(db: EvidenceDb, job: Job, target: Target) {
+async function readRevisitProof(db: EvidenceDb, job: Job, target: Target, consent?: TransferConsent) {
   if (!scheduledRevisit(job) || job.subject_id !== target.subjectId || !supportsRevisitProtocol(job, target.modality)) return null;
   const pattern = await db.prepare(`${patternsSql} AND p.id=? AND p.skill_id=? AND p.category=?`)
     .bind(...patternParams(job), target.patternId,target.skillId,target.category).first<Pattern>();
   if (!pattern || pattern.label !== target.label || !target.reviewedCase ||
       target.reviewedCase !== reviewedRevisitScope(pattern, target.modality) ||
       !reviewedRevisitCase(target)) return null;
-  const match = await proof(db,job,pattern,target);
+  const match = await proof(db,job,pattern,target,consent);
   return match?.hash === target.evidenceHash ? match : null;
+}
+
+/** Recheck before exporting a leased pilot context or reserving a provider call. */
+export async function assertTransferRevisitCurrent(db: EvidenceDb, job: Job, env: TransferPilotBindings,
+  target: PlanContext['errorRevisitTarget']) {
+  if (!target || !isTransferPilot(target.reviewedCase)) return;
+  const consent = await readTransferConsent(db,transferPilotPin(env,job.learner_id,job.subject_id));
+  if (!consent || !await readRevisitProof(db,job,target,consent))
+    throw new ApiError(409,'Lượt ôn tự làm đã thay đổi. Hãy tải lại.');
+  return consent;
 }
 
 function compatible(result: PlanResult, context: PlanContext, target: Target) {
@@ -275,7 +287,7 @@ function repeatsPrompt(a: string, b: string) {
 }
 
 export async function errorRevisitVariantFor(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult,
-  practice: NonNullable<Awaited<ReturnType<typeof ordinaryRevisitDraft>>>['practice']) {
+  practice: NonNullable<Awaited<ReturnType<typeof ordinaryRevisitDraft>>>['practice'], consent?: TransferConsent) {
   const target = context.errorRevisitTarget;
   const variant = errorRevisitVariant.safeParse(result.errorRevisit);
   if (!target || !variant.success || !context.subjects.some(s=>s.subjectId===target.subjectId && s.slot.eligibleForPrimary)) return;
@@ -297,7 +309,7 @@ export async function errorRevisitVariantFor(db: EvidenceDb, job: Job, context: 
   if (context.goalAssignment && !result.goalAssignment?.scenario?.steps.some(step=>step.items.some(mapping=>
     mapping.id===itemId && mapping.modality===target.modality && matches(mapping.skill)))) return;
   if (!lesson.stages.slice(0,lesson.stages.indexOf(last)).some(stage=>stage.stage==='sheet')) return;
-  const current = await readRevisitProof(db,job,target);
+  const current = await readRevisitProof(db,job,target,consent);
   if (!current) return;
   const proposed = {candidate:variant.data,digest:await promptHash(variant.data.prompt)};
   const domain = target.modality === 'domain';
@@ -331,7 +343,7 @@ export async function errorRevisitVariantFor(db: EvidenceDb, job: Job, context: 
     const candidateRubric = candidate===variant.data ? rubric : compatibleRevisitCase(target,lesson,item,candidate,matches);
     if (!candidateRubric) continue;
     const replacement = canonicalRevisitLesson(family,lesson,practice,{itemId,variant:candidate,rubric:candidateRubric});
-    return {draft:replaceLesson(result,context,target,replacement),target,itemId,promptDigest:digest,current};
+    return {draft:replaceLesson(result,context,target,replacement),target,itemId,promptDigest:digest,current,consent};
   }
 }
 
@@ -365,7 +377,7 @@ function replaceLesson(original: PlanResult, context: PlanContext, target: Targe
 type Revisit = NonNullable<Awaited<ReturnType<typeof errorRevisitVariantFor>>>;
 
 export function errorRevisitWrites(db: EvidenceDb, job: Job, token: string, revisit: Revisit) {
-  const {target,itemId,promptDigest,current} = revisit;
+  const {target,itemId,promptDigest,current,consent} = revisit;
   const gate = 'EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)';
   const suffix = ':error-revisit';
   const deliveryScope = `l.origin_job_id=? AND l.user_id=? AND l.subject_id=? AND l.assigned_date=?
@@ -385,13 +397,15 @@ export function errorRevisitWrites(db: EvidenceDb, job: Job, token: string, revi
           AND live.score=json_extract(saved.value,'$.score') AND live.verbatim=0 AND live.errors=json_extract(saved.value,'$.errors')
           AND live.diagnoses=json_extract(saved.value,'$.diagnoses'))
         AND NOT EXISTS(SELECT 1 FROM lesson_items WHERE learner_id=? AND subject_id=? AND prompt_hash=?)
+        ${consent ? 'AND EXISTS(' + liveTransferConsentSql + ')' : ''}
       WHERE ${gate}`).bind(token+suffix,...patternParams(job),target.patternId,target.skillId,target.category,
         current.pattern.label,current.pattern.label_norm,current.pattern.last_seen_at,current.pattern.revision,
         current.pattern.learning_purpose,current.pattern.target_language,current.pattern.framework,current.pattern.instructions,
         current.pattern.level,current.pattern.curriculum,
         ...(isTransferPilot(target.reviewedCase) ? [current.pattern.sensitivity] : []),
         ...evidenceParams(job,current.pattern,target.modality),
-        JSON.stringify(current.rows),job.learner_id,target.subjectId,promptDigest,job.id,token),
+        JSON.stringify(current.rows),job.learner_id,target.subjectId,promptDigest,
+        ...(consent ? consentParams(consent) : []),job.id,token),
     receipt: db.prepare(`INSERT INTO lesson_error_revisits
       (learner_id,subject_id,learning_day,pattern_id,skill_id,job_id,lesson_id,item_id,prompt_hash,evidence_hash)
       SELECT l.user_id,l.subject_id,l.assigned_date,?,?,l.origin_job_id,l.id,i.item_id,i.prompt_hash,?
@@ -402,6 +416,7 @@ export function errorRevisitWrites(db: EvidenceDb, job: Job, token: string, revi
     verify: db.prepare(`INSERT INTO ai_apply_guards(token,valid)
       SELECT ?,NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE ${deliveryScope}
         AND NOT EXISTS(SELECT 1 FROM lesson_error_revisits r WHERE r.lesson_id=l.id AND r.job_id=l.origin_job_id))
+        ${consent ? 'AND EXISTS(' + liveTransferConsentSql + ')' : ''}
       WHERE ${gate}`).bind(token+suffix+':saved',...deliveryParams,job.id,token),
   };
 }

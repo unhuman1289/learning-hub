@@ -16,7 +16,7 @@ import { readLanguageLanes, skillSplitReference } from '../language-eligibility.
 import { readLanguageCoverage } from '../language-coverage.ts';
 import { practiceTopic } from '../../speaking/contracts.ts';
 import { dueErrorRevisit, scheduledRevisit } from '../error-revisit.ts';
-import { transferPilotEnabled, type TransferPilotBindings } from '../transfer-witness.ts';
+import { readTransferConsent, transferPilotPin, type TransferPilotBindings } from '../transfer-consent.ts';
 import { dueGoalRecall, dueLanguageRecall } from '../language-recall.ts';
 import { itemPolicy, listeningLanguage } from "../../subjects/item-kinds.ts";
 import {frameworkFor,frameworks,inferFramework} from '../../roadmap/frameworks.ts';
@@ -394,8 +394,9 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       (!decision || (['learn','practice'].includes(decision.mode) && decision.roadmapTask!=='replan'))) {
     const modalities = language?.protocol === 1 && language.lanes.some(lane=>lane.skill==='write' && lane.available)
       ? ['write'] as const : goalAssignmentContext?.protocol === 1 ? ['domain'] as const : [];
-    const target = await dueErrorRevisit(db,job,subject,modalities,decision?.targetSkills ?? [],
-      transferPilotEnabled(speaking, job.subject_id) && (!decision || decision.roadmapTask === 'none'));
+    const transfer = modalities.some(modality => modality === 'domain') && (!decision || decision.roadmapTask === 'none')
+      ? await readTransferConsent(db,transferPilotPin(speaking, job.learner_id, job.subject_id)) : undefined;
+    const target = await dueErrorRevisit(db,job,subject,modalities,decision?.targetSkills ?? [],transfer);
     if (target) context.errorRevisitTarget = target;
   }
   // A request job carries one "Hỏi thêm" / "Xin thêm bài" request.

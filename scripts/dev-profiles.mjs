@@ -251,6 +251,13 @@ const args = [
   '--var', 'PROFILE_COOKIE_SECRET:' + config.cookieSecret,
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
+if (process.env.E2E_TRANSFER_OWNER === '1') {
+  if (!state.startsWith('.wrangler/e2e-')) throw new Error('Transfer fixtures require isolated local state.');
+  args.push('--var','INDEPENDENT_TRANSFER_PILOT:true',
+    '--var','INDEPENDENT_TRANSFER_OWNER_ID:demo-adult',
+    '--var','INDEPENDENT_TRANSFER_SUBJECT_ID:sub_45454545454545454545',
+    '--var','INDEPENDENT_TRANSFER_ACTIVATION:'+'a'.repeat(32));
+}
 if (process.env.E2E_AI_CONTROLS === '1' && !testAssessment) args.push('--var', 'OPENAI_ENABLED:true');
 if (testLearnProfile) {
   if (!state.startsWith('.wrangler/e2e-') || testAssessment || testSpeaking || testGoal)

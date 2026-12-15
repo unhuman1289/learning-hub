@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { transferPilotCases } from '../lib/ai-jobs/transfer-pilot-cases.ts';
-import { gradeTransferWitness, witnessFields } from '../lib/ai-jobs/transfer-witness.ts';
+import { gradeTransferWitness, transferWitnessPrompt, witnessFields } from '../lib/ai-jobs/transfer-witness.ts';
 import { contextHash } from '../lib/ai-jobs/context/common.ts';
 import { calibrationContext } from '../lib/calibration/context.mjs';
 import { calibrationDryRun } from '../lib/calibration/dry-run.mjs';
@@ -147,4 +147,27 @@ test('unreviewed variants are ineligible even with a complete structured answer'
     JSON.stringify(['Bản đọc lại cho thấy thiếu mục','T30 1 4'])).result, 'ungradable');
   assert.equal(gradeTransferWitness('fraction-comparison', 'So sánh 4/7 và 5/9.',
     JSON.stringify(['Phân số thứ nhất','36 35'])).result, 'ungradable');
+});
+
+test('fraction reader asks for the scored method and leaves unreadable explanations ungraded', () => {
+  const cases=transferPilotCases['fraction-comparison'].cases;
+  for (const [index,conclusion,reason] of [
+    [0,'Bình thứ nhất','3/5 > 1/2 > 4/9'],
+    [1,'Nam','5/8 = 25/40, 7/10 = 28/40'],
+    [2,'Thanh X','Vì 5/6 = 55/66 và 6/11 = 36/66'],
+  ]) {
+    const {prompt}=cases[index];
+    const visible=transferWitnessPrompt('fraction-comparison',prompt);
+    assert.match(visible,/Dùng hai tích chéo để so sánh\.$/);
+    assert.doesNotMatch(visible,/hoặc lập luận|Cho biết vì sao/);
+    assert.match(witnessFields('fraction-comparison',prompt).evidence,/tử thứ nhất nhân mẫu thứ hai trước/);
+    const grade=gradeTransferWitness('fraction-comparison',prompt,JSON.stringify([conclusion,reason]));
+    assert.equal(grade.result,'ungradable');
+    assert.deepEqual(grade.rubricScores,[]);
+    assert.equal(grade.correctionAllowed,false);
+    assert.doesNotMatch(grade.feedback,/kết luận (đúng|đạt)|căn cứ đều đúng/iu);
+  }
+  const lucky=gradeTransferWitness('fraction-comparison',cases[1].prompt,JSON.stringify(['Nam','5 7']));
+  assert.equal(lucky.result,'partial');
+  assert.deepEqual(lucky.rubricScores.map(criterion=>criterion.points),[1,0]);
 });

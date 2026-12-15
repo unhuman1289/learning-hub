@@ -16,7 +16,8 @@ import { failLeasedJob, leasedJob, readJob, recheckEscalation } from './lease.ts
 import { prepareLanguagePlan } from './apply/language-plan.ts';
 import { errorRevisitVariantFor, errorRevisitWrites, ordinaryRevisitDraft } from './error-revisit.ts';
 import { isTransferPilot } from './transfer-pilot-cases.ts';
-import { transferPilotEnabled, transferWitnessVersion, type TransferPilotBindings } from './transfer-witness.ts';
+import { transferWitnessVersion } from './transfer-witness.ts';
+import { readTransferConsent, transferPilotPin, type TransferPilotBindings } from './transfer-consent.ts';
 import { dueLanguageRecall } from './language-recall.ts';
 import { preparePlan } from './apply/plan.ts';
 import { prepareAssess } from './apply/assess.ts';
@@ -113,8 +114,10 @@ export async function applyResult(
   let revisitReason = 'omitted';
   if (planContext?.errorRevisitTarget && parsed.success && 'subjects' in parsed.data && prepared && !prepared.errors.length) {
     const target = planContext.errorRevisitTarget;
-    const pilotNoAction = isTransferPilot(target.reviewedCase) && parsed.data.subjects.length === 1 &&
-      (parsed.data.subjects[0].action === 'no_action' || !transferPilotEnabled(options.speaking, job.subject_id) ||
+    const transfer = isTransferPilot(target.reviewedCase);
+    const consent = transfer ? await readTransferConsent(db,transferPilotPin(options.speaking, job.learner_id, job.subject_id)) : undefined;
+    const pilotNoAction = transfer && parsed.data.subjects.length === 1 &&
+      (parsed.data.subjects[0].action === 'no_action' || !consent ||
         options.speaking?.LANGUAGE_RECALL_PAUSED === 'true');
     const ordinary = pilotNoAction
       ? {draft:{...parsed.data, goalAssignment:{protocol:1 as const,scenario:null}, errorRevisit:undefined, subjects:[{
@@ -132,12 +135,11 @@ export async function applyResult(
         message:'Lượt hỏi lại cần bài kỹ năng văn bản phù hợp với mẫu đã kiểm tra.'});
     } else {
       revisitReason = parsed.data.errorRevisit ? 'incompatible_or_stale' : 'omitted';
-      if (options.skipErrorRevisit) revisitReason = 'changed_during_write';
+      if (transfer && !consent) revisitReason = 'paused';
+      else if (options.skipErrorRevisit) revisitReason = 'changed_during_write';
       else if (options.speaking?.LANGUAGE_RECALL_PAUSED === 'true') revisitReason = 'paused';
-      else if (isTransferPilot(target.reviewedCase) &&
-          !transferPilotEnabled(options.speaking, job.subject_id)) revisitReason = 'paused';
       else if (!pilotNoAction && parsed.data.errorRevisit) {
-        const revisit = await errorRevisitVariantFor(db,job,planContext,parsed.data,ordinary.practice);
+        const revisit = await errorRevisitVariantFor(db,job,planContext,parsed.data,ordinary.practice,consent);
         if (revisit) {
           const variant = await prepareAssignment(revisit.draft);
           if (!variant.errors.length) {

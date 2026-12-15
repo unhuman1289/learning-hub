@@ -1,7 +1,7 @@
 import { pendingRevisitItem } from './revisit-help.ts';
 import { isReviewedRevisitPrompt } from '../ai-jobs/error-revisit-cases.ts';
 import { isTransferPilot } from '../ai-jobs/transfer-pilot-cases.ts';
-import { witnessFields, witnessReceiptSql } from '../ai-jobs/transfer-witness.ts';
+import { transferWitnessPrompt, witnessFields, witnessReceiptSql } from '../ai-jobs/transfer-witness.ts';
 import type { WitnessFields } from './witness-answer.ts';
 import { goalAssignmentMetadata } from '../contracts/goal-assignment.ts';
 import { randomId, sha256Hex } from '../hash.ts';
@@ -163,11 +163,13 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
       const m = item.baked_hash_m && item.baked_hash_m === payload.audio?.hashM;
       const bakedRate = f || m ? { ...(f && { f: true as const }), ...(m && { m: true as const }) } : undefined;
       const locked = revisit?.locked_item === item.item_id;
-      const witness = revisit?.witness_hash && revisit.witness_item === item.item_id && isTransferPilot(revisit.family)
-        ? witnessFields(revisit.family, payload.prompt) : undefined;
+      const family = revisit?.witness_hash && revisit.witness_item === item.item_id && isTransferPilot(revisit.family)
+        ? revisit.family : undefined;
+      const witness = family && witnessFields(family, payload.prompt);
       const view = itemView(payload, item.stage, locked ? undefined : support[item.item_id],
         !locked && gradedItemIds.has(item.item_id), item.flag, bakedRate);
-      return {...view, ...(locked ? {helpLocked:true} : {}), ...(witness ? {witness} : {})};
+      return {...view, ...(locked ? {helpLocked:true} : {}),
+        ...(family && witness ? {witness,prompt:transferWitnessPrompt(family,view.prompt)} : {})};
     }),
     draft: JSON.parse(row.draft) as Record<string, { answer: string; attachmentIds?: string[] }>,
     draftRevision: row.draft_revision,

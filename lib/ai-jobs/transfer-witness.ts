@@ -3,15 +3,6 @@ import { transferPilotCases, type TransferPilotId } from './transfer-pilot-cases
 
 export const transferWitnessVersion = 'decision-evidence/1';
 
-export type TransferPilotBindings = {
-  ENVIRONMENT?: string; INDEPENDENT_TRANSFER_PILOT?: string; INDEPENDENT_TRANSFER_SUBJECT_ID?: string;
-};
-export function transferPilotEnabled(env: TransferPilotBindings | undefined, subjectId: string | null) {
-  return (env?.ENVIRONMENT === 'local' || env?.ENVIRONMENT === 'staging') &&
-    !!subjectId && env.INDEPENDENT_TRANSFER_PILOT === 'true' &&
-    env.INDEPENDENT_TRANSFER_SUBJECT_ID === subjectId;
-}
-
 type WitnessKey = WitnessFields & {
   decision: number;
   basis: string;
@@ -53,6 +44,13 @@ export function witnessFields(family: TransferPilotId, prompt: string): WitnessF
   return key && { decisions: key.decisions, evidence: key.evidence };
 }
 
+/** Keep stored question hashes and existing receipts stable while specifying the scored method. */
+export function transferWitnessPrompt(family: TransferPilotId, prompt: string) {
+  return family === 'fraction-comparison'
+    ? prompt.replace(/ (?:Hãy viết phép tính hoặc lập luận chứng minh|Giải thích bằng phép tính hoặc lập luận|Cho biết vì sao)\.$/u, ' Dùng hai tích chéo để so sánh.')
+    : prompt;
+}
+
 export function gradeTransferWitness(family: TransferPilotId | undefined, prompt: string, answer: string) {
   const key = family && witnessKey(family, prompt);
   const fields = readWitnessAnswer(answer);
@@ -60,7 +58,7 @@ export function gradeTransferWitness(family: TransferPilotId | undefined, prompt
   const basis = fields?.[1].trim().toUpperCase().replace(/\s+/gu, ' ') ?? '';
   if (!family || !key || !decision || !key.decisions.includes(decision) || !key.format.test(basis)) return {
     result: 'ungradable', score: 0, rubricScores: [], correctionAllowed: false,
-    feedback: key ? 'Chưa có đủ dữ liệu để chấm câu tự làm. Hãy chọn một kết luận và điền căn cứ theo yêu cầu rồi thử lại.'
+    feedback: key ? 'Chưa đủ dữ liệu để chấm. Hãy chọn kết luận và nhập căn cứ đúng định dạng ở ô bên dưới.'
       : 'Câu trả lời này chưa được xác minh. Bạn có thể nhờ người phụ trách xem lại.',
   } as const;
   const normalizedBasis = basis.split(' ').map(value => /^\d+$/.test(value) ? String(Number(value)) : value).join(' ');

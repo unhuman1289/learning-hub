@@ -1,3 +1,4 @@
+import { assertTransferRevisitCurrent } from '../../../../../lib/ai-jobs/error-revisit';
 import { sourceScopeCapability } from '../../../../../lib/subjects/source-scope';
 import { assertJobKnowledgeScope } from '../../../../../lib/knowledge/service';
 import { languageJourneyCapability, languageScenarioCapability, languagePlanCapability } from '../../../../../lib/contracts/language-plan';
@@ -176,6 +177,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
       await assertJobKnowledgeScope(db,job);
       const context = JSON.parse(job.context_snapshot!);
       if (Object.hasOwn(context, 'learnProfileReceipt')) throw new ApiError(403, 'Lượt này chỉ dùng hàng đợi nội bộ.');
+      await assertTransferRevisitCurrent(db,job,env,context.errorRevisitTarget);
       return Response.json(context, { headers });
     }
     if (action === 'fail' && req.method === 'POST') {

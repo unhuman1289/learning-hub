@@ -1,3 +1,4 @@
+import { readTransferPilotStatus, transferPilotPin } from '../../../../lib/ai-jobs/transfer-consent';
 import { notebookKnowledgeCoverage } from '../../../../lib/knowledge/service';
 import { readNotebookBook } from '../../../../lib/lesson-v2/notebook-book';
 import { readLanguageDayPlan } from '../../../../lib/ai-jobs/language-receipt';
@@ -74,9 +75,12 @@ export async function GET(req: Request, context: Context) {
         active && goalWriter ? readAssignmentDayPlan(db,env,learnerId,id,day,language) : null,
         active && user.id===learnerId ? notebookKnowledgeCoverage(db,learnerId,id) : null,
       ]);
+      const transferPin = user.id===learnerId && user.role==='learner' && !query.has('learner')
+        ? transferPilotPin(env,user.id,id) : undefined;
+      const transferReview = transferPin ? await readTransferPilotStatus(db,transferPin) : undefined;
       const setupAvailable=ownSpeaking && active && !!speakingNotebook && !!profileSpeakingConfig(env) &&
         !!await profileCandidate(db,env,learnerId,req);
-      return Response.json({ subject, book: { ...book, knowledgeCoverage, week: active ? {
+      return Response.json({ subject, book: { ...book, knowledgeCoverage, transferReview, week: active ? {
         assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
       } : null, speakingNotebook: user.id===learnerId && !!speakingNotebook, speakingAvailable: !!speakingLocale || setupAvailable }, languagePlan: assignmentPlan && !("skills" in assignmentPlan) ? null : languagePlan, requests, today,
         ...(goalWriter ? {assignmentPlan,goalWriter} : {}),
