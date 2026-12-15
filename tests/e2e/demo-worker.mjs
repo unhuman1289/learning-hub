@@ -30,16 +30,18 @@ if (process.env.E2E_NOTEBOOK_VISUAL === '1') {
 if (process.env.E2E_LEARN_PROFILE === '1') {
   runLocalD1(['execute', 'learning-hub', '--file',
     fileURLToPath(new URL('../fixtures/learn-profile-demo.sql', import.meta.url))]);
-  if (process.env.E2E_MANUAL_PROFILE === '1') {
+  const firstStep = process.env.E2E_PROFILE_FIRST_STEP === '1';
+  if (firstStep || process.env.E2E_MANUAL_PROFILE === '1') {
     const sha = execFileSync('git', ['rev-parse','HEAD'], {encoding:'utf8'}).trim();
     if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('Expected the checked-out Profile SHA.');
     process.env.E2E_PROFILE_SHA = sha;
+    const epoch = firstStep ? 'e'.repeat(32) : 'browser-fixture';
     runLocalD1(['execute','learning-hub','--command',`
     INSERT INTO notebook_learn_activations(deployment_id,activation_id) VALUES('learning-hub-local','${'d'.repeat(32)}');
     INSERT INTO notebook_learn_epochs(subject_id,epoch,generation,form_nonce)
-      VALUES('sub_77777777777777777777','browser-fixture',1,lower(hex(randomblob(16))));
-    INSERT INTO notebook_learn_activations(deployment_id,activation_id,previous_id,app_commit,learner_id,subject_id,epoch)
-      VALUES('learning-hub-local','${'b'.repeat(32)}','${'d'.repeat(32)}','${sha}','demo-adult','sub_77777777777777777777','browser-fixture');
+      VALUES('sub_77777777777777777777','${epoch}',1,lower(hex(randomblob(16))));
+    ${firstStep ? '' : `INSERT INTO notebook_learn_activations(deployment_id,activation_id,previous_id,app_commit,learner_id,subject_id,epoch)
+      VALUES('learning-hub-local','${'b'.repeat(32)}','${'d'.repeat(32)}','${sha}','demo-adult','sub_77777777777777777777','${epoch}');`}
     `]);
   }
 }
