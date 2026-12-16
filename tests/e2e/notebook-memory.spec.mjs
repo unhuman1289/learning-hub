@@ -164,17 +164,11 @@ test('existing painted ribbon is the only keyboard and touch entry from both tab
 test('shared weekly progress is read-only in the one profile editor',async ({page,baseURL})=>{
   const origin=new URL(baseURL).origin;
   let routePath;
-  const recent={from:'2026-12-07',through:'2026-12-13',attempts:6,correct:2,partial:1,incorrect:3};
   await page.context().route('**/*',async route=>{
     const url=new URL(route.request().url());
     if(url.origin!==origin)return route.abort();
-    if(url.searchParams.get('view')!=='profile-progress')return route.continue();
-    routePath=url.pathname+url.search;
-    const response=await route.fetch();
-    expect(response.status()).toBe(200);
-    expect(await response.json()).toEqual({recent:null});
-    expect(response.headers()['cache-control']).toBe('private, no-store');
-    return route.fulfill({response,json:{recent}});
+    if(url.searchParams.get('view')==='profile-progress')routePath=url.pathname+url.search;
+    return route.continue();
   });
   await page.goto('/');
   await page.getByRole('button',{name:'Người học thử'}).click();
@@ -182,9 +176,15 @@ test('shared weekly progress is read-only in the one profile editor',async ({pag
   await openBook(page,'Sổ Đức thử');
   expect(routePath).toBeUndefined();
   await page.getByRole('navigation',{name:'Trang trong sổ'}).getByRole('link',{name:'Giáo án'}).click();
+  const progressResponse=page.waitForResponse(response=>new URL(response.url()).searchParams.get('view')==='profile-progress');
   await page.getByRole('button',{name:'Hồ sơ học',exact:true}).click();
+  const response=await progressResponse;
+  expect(response.status()).toBe(200);
+  expect(response.headers()['cache-control']).toBe('private, no-store');
+  expect((await response.json()).recent).toEqual({from:expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+    through:expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),attempts:6,correct:4,partial:1,incorrect:1});
   const panel=page.getByRole('dialog',{name:'Hồ sơ học'});
-  await expect(panel.getByText('Tuần trước: 6 câu tự làm · 2 đúng · 1 đúng một phần · 3 chưa đúng')).toBeVisible();
+  await expect(panel.getByText('Tuần trước: 6 câu tự làm · 4 đúng · 1 đúng một phần · 1 chưa đúng')).toBeVisible();
   await expect(panel.getByRole('textbox')).toHaveCount(1);
   await expect(panel.getByRole('textbox')).not.toHaveValue(/Tuần trước/);
   const stale=await page.request.get(routePath,{headers:{'X-LH-Profile':'stale-other-learner'}});
