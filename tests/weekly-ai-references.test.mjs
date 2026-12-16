@@ -138,6 +138,45 @@ test('failed index preserves citations, and a stop during fetch suppresses the d
   assert.equal((await readWeeklyAiReferences(db, 'adult-a', 'main')).optedIn, false);
 });
 
+test('a replaced pre-fetch consent cannot authorize an in-flight citation write', async t => {
+  const { db, sql } = fixture(t);
+  const published = release(13, 'v0.31.0', '2026-12-19T13:00:00Z');
+  await setWeeklyAiConsent(db, 'adult-a', 'main', true, 0, consentAt);
+  await runWeeklyAiReferences(db, sunday, async () => {
+    await setWeeklyAiConsent(db, 'adult-a', 'main', false, 1, new Date('2026-12-19T11:00:00Z'));
+    await setWeeklyAiConsent(db, 'adult-a', 'main', true, 2, new Date('2026-12-19T12:00:00Z'));
+    await setWeeklyAiConsent(db, 'adult-b', 'other-profile', true, 0, consentAt);
+    return response([published]);
+  }, () => sunday);
+  assert.equal(sql.prepare('SELECT count(*) n FROM weekly_ai_references').get().n, 0);
+  assert.deepEqual({ ...sql.prepare('SELECT status,added_count FROM weekly_ai_reference_runs WHERE week=?').get('2026-12-20') },
+    { status: 'cancelled', added_count: 0 });
+  assert.equal((await readWeeklyAiReferences(db, 'adult-a', 'main')).version, 3);
+
+  await runWeeklyAiReferences(db, nextSunday, async () => {
+    // One unrelated notebook retains the same consent and can authorize the shared public index.
+    await setWeeklyAiConsent(db, 'adult-a', 'main', false, 3, nextSunday);
+    return response([published]);
+  }, () => nextSunday);
+  assert.equal(sql.prepare('SELECT count(*) n FROM weekly_ai_references').get().n, 1);
+  assert.equal((await readWeeklyAiReferences(db, 'adult-b', 'other-profile')).references[0].tag, published.tag_name);
+});
+
+test('a process lost after claiming a weekly request does not retry blindly or block the next week', async t => {
+  const { db, sql } = fixture(t);
+  await setWeeklyAiConsent(db, 'adult-a', 'main', true, 0, consentAt);
+  // A killed worker can leave this receipt without proving whether its HTTP GET left.
+  sql.prepare("INSERT INTO weekly_ai_reference_runs(week,status) VALUES(?,'started')").run('2026-12-20');
+  let fetches = 0;
+  const fetcher = async () => { fetches++; return response([currentRelease]); };
+  await runWeeklyAiReferences(db, sunday, fetcher, () => sunday);
+  assert.equal(fetches, 0);
+  assert.equal(sql.prepare('SELECT count(*) n FROM weekly_ai_references').get().n, 0);
+  await runWeeklyAiReferences(db, nextSunday, fetcher, () => nextSunday);
+  assert.equal(fetches, 1);
+  assert.equal((await readWeeklyAiReferences(db, 'adult-a', 'main')).references[0].tag, currentRelease.tag_name);
+});
+
 test('consent changes and collection leave accepted archived lesson rows byte-for-byte unchanged', async t => {
   const { db, sql } = fixture(t);
   sql.exec(`INSERT INTO learning_lessons(id,user_id,track,payload,assigned_date,subject_id,completed_at,updated,package_version)

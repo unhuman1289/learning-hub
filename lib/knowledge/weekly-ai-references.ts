@@ -17,6 +17,9 @@ const eligible = `s.status='active' AND s.source_scope='supplemental'
 const eligibleConsents = `FROM weekly_ai_reference_consents c JOIN
   (SELECT s.id,s.learner_id ${ownerTables} WHERE ${adultOwner} AND ${eligible}) allowed
   ON allowed.id=c.subject_id AND allowed.learner_id=c.learner_id WHERE c.opted_in_at IS NOT NULL`;
+const matchingClaimConsents = `${eligibleConsents} AND EXISTS(SELECT 1 FROM json_each(?) claimed
+  WHERE json_extract(claimed.value,'$[0]')=c.subject_id
+    AND json_extract(claimed.value,'$[1]')=c.version)`;
 
 export type WeeklyAiReferences = {
   optedIn: boolean; eligible: boolean; version: number;
@@ -57,9 +60,13 @@ export async function setWeeklyAiConsent(db: Db, learnerId: string, subjectId: s
 
 export async function runWeeklyAiReferences(db: Db, scheduledAt: Date, fetcher = fetch, clock = () => new Date()) {
   const week = berlinKnowledgeWeek(scheduledAt);
+  // Capture the active notebook versions in the same statement that takes the
+  // claim. Keep the snapshot in this invocation only; never send it to GitHub.
   const claim = await db.prepare(`INSERT INTO weekly_ai_reference_runs(week,status)
     SELECT ?,'started' WHERE EXISTS(SELECT 1 ${eligibleConsents})
-    ON CONFLICT(week) DO NOTHING RETURNING week`).bind(week).first();
+    ON CONFLICT(week) DO NOTHING RETURNING
+      (SELECT json_group_array(json_array(c.subject_id,c.version)) ${eligibleConsents}) AS consents`)
+    .bind(week).first<{ consents: string }>();
   if (!claim) return;
 
   let index: Awaited<ReturnType<typeof collectAiReleaseIndex>>;
@@ -76,10 +83,10 @@ export async function runWeeklyAiReferences(db: Db, scheduledAt: Date, fetcher =
     db.prepare(`INSERT INTO weekly_ai_references(release_id,tag,url,published_at,retrieved_at)
       SELECT json_extract(entry.value,'$.id'),json_extract(entry.value,'$.tag'),json_extract(entry.value,'$.url'),
         json_extract(entry.value,'$.publishedAt'),? FROM json_each(?) entry
-      WHERE EXISTS(SELECT 1 ${eligibleConsents} AND json_extract(entry.value,'$.publishedAt')>c.opted_in_at)
-      ON CONFLICT DO NOTHING`).bind(index.retrievedAt, JSON.stringify(index.citations)),
+      WHERE EXISTS(SELECT 1 ${matchingClaimConsents} AND json_extract(entry.value,'$.publishedAt')>c.opted_in_at)
+      ON CONFLICT DO NOTHING`).bind(index.retrievedAt, JSON.stringify(index.citations), claim.consents),
     db.prepare(`UPDATE weekly_ai_reference_runs SET
-      status=CASE WHEN EXISTS(SELECT 1 ${eligibleConsents}) THEN 'verified' ELSE 'cancelled' END,
-      checked_at=?, added_count=changes() WHERE week=? AND status='started'`).bind(index.retrievedAt, week),
+      status=CASE WHEN EXISTS(SELECT 1 ${matchingClaimConsents}) THEN 'verified' ELSE 'cancelled' END,
+      checked_at=?, added_count=changes() WHERE week=? AND status='started'`).bind(claim.consents, index.retrievedAt, week),
   ]);
 }
