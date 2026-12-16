@@ -30,10 +30,12 @@ async function snapshotQueries(db: BackupDb) {
     'automation_runs', 'run_targets', 'run_items', 'run_events',
     'mcp_event_subscriptions', 'mcp_event_deliveries',
   ]);
+  // Approval generations are never restored; keep the metadata receipt as audit only.
+  const projected = new Set(['learner_requests','public_rotation_lookup_runs']);
   return tableNames.map(table =>
     nonRestorableProfileTables.includes(table) || (!present.has(table) && retired.has(table))
       ? db.prepare('SELECT 1 WHERE 0')
-      : db.prepare(`SELECT ${table === 'learner_requests' ? backupColumns.learner_requests.join(',') : '*'} FROM ${table} ORDER BY rowid`),
+      : db.prepare(`SELECT ${projected.has(table) ? backupColumns[table as keyof typeof backupColumns].join(',') : '*'} FROM ${table} ORDER BY rowid`),
   );
 }
 

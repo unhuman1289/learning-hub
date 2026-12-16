@@ -28,19 +28,23 @@ const fixedOwner=/^[A-Za-z0-9_-]{1,128}$/;
 const fixedDate=/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 const checks = `WITH current AS (${notebookSelectedPublicEditionsSql('?1','?2','?3')}),
   verified AS (${rotationEditionEvidenceSql('?4','?5','?1')})`;
+const approvalEpoch = `(
+  SELECT epoch.epoch FROM public_rotation_lookup_approvals approval
+  JOIN public_rotation_lookup_approval_epochs epoch USING(adapter_id)
+  WHERE approval.adapter_id=?6 AND approval.policy_version=?7 AND approval.rights_class=?8
+    AND approval.revoked_at IS NULL AND approval.approved_at<=?5 AND approval.expires_at>?5
+)`;
 const eligible = `
   EXISTS(SELECT 1 FROM subjects subject WHERE subject.id=?1 AND subject.learner_id=?2
      AND subject.status='active' AND ${publicReferenceTopicSql('subject')}=?3 AND ${publicReferenceAllowedSql('subject')})
-  AND EXISTS(SELECT 1 FROM public_rotation_lookup_approvals approval
-    WHERE adapter_id=?6 AND policy_version=?7 AND rights_class=?8
-      AND approval.revoked_at IS NULL AND approval.approved_at<=?5 AND approval.expires_at>?5)
+  AND ${approvalEpoch} IS NOT NULL
   AND (SELECT count(*) FROM current) BETWEEN 1 AND 8
   AND NOT EXISTS(SELECT 1 FROM current JOIN json_each(?4) edition ON current.edition=json_extract(edition.value,'$.id')
     WHERE json_extract(edition.value,'$.url')=?11)
   AND (SELECT count(*) FROM verified JOIN current ON current.edition=verified.edition_id)*2>(SELECT count(*) FROM current)
 `;
 const heldClaim=`EXISTS(SELECT 1 FROM public_rotation_lookup_runs
-  WHERE adapter_id=?6 AND week=?9 AND request_token=?10 AND status='started')`;
+  WHERE adapter_id=?6 AND week=?9 AND request_token=?10 AND status='started' AND approval_epoch=${approvalEpoch})`;
 const readyForFetch=`(${eligible}) AND ${heldClaim}`;
 
 function responseDate(raw:string|null,time:Date){
@@ -66,8 +70,8 @@ export async function lookupApprovedPublicRotationMetadata(
   const bind=(at:Date)=>[scope.subjectId,scope.learnerId,adapter.topic,catalog,at.toISOString(),adapter.id,
     adapter.policyVersion,adapter.rightsClass,week,token,adapter.url] as const;
   const claim=await db.prepare(`${checks}
-    INSERT INTO public_rotation_lookup_runs(adapter_id,week,request_token,claimed_at,status)
-    SELECT ?6,?9,?10,?5,'started' WHERE ${eligible}
+    INSERT INTO public_rotation_lookup_runs(adapter_id,week,request_token,claimed_at,status,approval_epoch)
+    SELECT ?6,?9,?10,?5,'started',${approvalEpoch} WHERE ${eligible}
     ON CONFLICT(adapter_id,week) DO NOTHING RETURNING request_token`).bind(...bind(now)).first<{request_token:string}>();
   if(!claim){
     const held=await db.prepare('SELECT 1 FROM public_rotation_lookup_runs WHERE adapter_id=? AND week=?').bind(adapter.id,week).first();
@@ -123,9 +127,10 @@ export type WeeklyPublicDiscoveryReceipt={
   proposal?:CandidateMetadata;
 };
 async function lookupEntitled(db:Db,at:Date){
-  return Boolean(await db.prepare(`SELECT 1 FROM public_rotation_lookup_approvals
-    WHERE adapter_id=? AND policy_version=? AND rights_class=? AND revoked_at IS NULL
-      AND approved_at<=? AND expires_at>?`)
+  return Boolean(await db.prepare(`SELECT 1 FROM public_rotation_lookup_approvals approval
+    JOIN public_rotation_lookup_approval_epochs epoch USING(adapter_id)
+    WHERE approval.adapter_id=? AND approval.policy_version=? AND approval.rights_class=? AND approval.revoked_at IS NULL
+      AND approval.approved_at<=? AND approval.expires_at>?`)
     .bind(adapter.id,adapter.policyVersion,adapter.rightsClass,at.toISOString(),at.toISOString()).first());
 }
 function normalizedReceipt(raw:unknown):CandidateMetadata|undefined {
@@ -140,9 +145,14 @@ function normalizedReceipt(raw:unknown):CandidateMetadata|undefined {
       disposition:'metadata-proposal',rights:'awaiting-reuse-review'};
   }catch{return;}
 }
-async function sharedWeekProposal(db:Db, week:string) {
-  const row=await db.prepare(`SELECT metadata FROM public_rotation_lookup_runs WHERE adapter_id=? AND week=? AND status='verified'`)
-    .bind(adapter.id,week).first<{metadata:string|null}>();
+async function sharedWeekProposal(db:Db, week:string, at:Date) {
+  const row=await db.prepare(`SELECT run.metadata FROM public_rotation_lookup_runs run
+    JOIN public_rotation_lookup_approval_epochs epoch ON epoch.adapter_id=run.adapter_id AND epoch.epoch=run.approval_epoch
+    JOIN public_rotation_lookup_approvals approval ON approval.adapter_id=run.adapter_id
+    WHERE run.adapter_id=? AND run.week=? AND run.status='verified'
+      AND approval.policy_version=? AND approval.rights_class=? AND approval.revoked_at IS NULL
+      AND approval.approved_at<=? AND approval.expires_at>?`)
+    .bind(adapter.id,week,adapter.policyVersion,adapter.rightsClass,at.toISOString(),at.toISOString()).first<{metadata:string|null}>();
   return normalizedReceipt(row?.metadata);
 }
 
@@ -164,7 +174,7 @@ export async function dispatchWeeklyPublicRotationDiscovery(db:Db, scopes:readon
   const clock=input.clock;
   if(!await lookupEntitled(db,clock()))return {status:'awaiting-entitlement',...counts};
   const week=berlinKnowledgeWeek(scheduledAt);
-  let proposal=await sharedWeekProposal(db,week);
+  let proposal=await sharedWeekProposal(db,week,clock());
   if(!proposal){
     for(const scope of covered){
       const probe=await lookupApprovedPublicRotationMetadata(db,scope,scheduledAt,{...input,enabled:true});
@@ -172,7 +182,7 @@ export async function dispatchWeeklyPublicRotationDiscovery(db:Db, scopes:readon
       proposal=probe.proposal;
       break; // The shared lease was claimed: never ask again on behalf of another book.
     }
-    proposal??=await sharedWeekProposal(db,week);
+    proposal??=await sharedWeekProposal(db,week,clock());
   }
   if(!proposal || !await lookupEntitled(db,clock()))return {status:'no-verified-proposal',...counts};
   // This is a counts-only review handoff, not a per-book grant or a swap.
@@ -181,11 +191,12 @@ export async function dispatchWeeklyPublicRotationDiscovery(db:Db, scopes:readon
   const catalog=JSON.stringify(publicRotationEvidenceCatalog());
   for(const scope of covered){
     const row=await db.prepare(`${checks} SELECT 1 WHERE ${eligible} AND EXISTS(
-      SELECT 1 FROM public_rotation_lookup_runs WHERE adapter_id=?6 AND week=?9 AND status='verified')`)
+      SELECT 1 FROM public_rotation_lookup_runs WHERE adapter_id=?6 AND week=?9 AND status='verified' AND approval_epoch=${approvalEpoch})`)
       .bind(scope.subjectId,scope.learnerId,adapter.topic,catalog,clock().toISOString(),adapter.id,
         adapter.policyVersion,adapter.rightsClass,week,'',adapter.url).first();
     if(row)verifiedProposalNotebooks++;
   }
-  return verifiedProposalNotebooks ? {status:'ready-for-catalogue-review',...counts,verifiedProposalNotebooks,proposal}:
+  const currentProposal=verifiedProposalNotebooks ? await sharedWeekProposal(db,week,clock()):undefined;
+  return currentProposal ? {status:'ready-for-catalogue-review',...counts,verifiedProposalNotebooks,proposal:currentProposal}:
     {status:'no-verified-proposal',...counts};
 }

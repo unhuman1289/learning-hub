@@ -64,7 +64,7 @@ export function WeeklyMaintenance({run}:{run:WeeklyRun|null|undefined}) {
           </p>
           {run.receipt.discovery.proposal && <p><a href={run.receipt.discovery.proposal.url}
             target="_blank" rel="noreferrer">Xem liên kết nguồn công khai</a>
-            {' '}· {run.receipt.discovery.verifiedProposalNotebooks} sổ có thể cùng dùng đề xuất này sau khi rà nguồn. Chưa thêm vào sổ.</p>}
+            {' '}· {run.receipt.discovery.verifiedProposalNotebooks} sổ đủ điều kiện ở lần kiểm tra này. Đây là nhật ký đề xuất, chưa thêm nguồn vào sổ.</p>}
         </div>}
         <p>Bốn số trên đo các việc khác nhau: khớp chủ đề hoặc đổi ấn bản không có nghĩa là bài đã dùng nguồn.</p>
         <ul>{Object.entries(run.receipt.outcomes).filter(([,n])=>n>0).map(([key,n])=><li key={key}>{outcomeLabels[key] ?? key} · {n} sổ</li>)}</ul>
