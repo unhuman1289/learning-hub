@@ -129,8 +129,8 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
       <div className="lh-folio">
         <i className="lh-folio-ribbon" aria-hidden="true" />
         {showPath ? <>
-          <section className="lh-folio-goal">
-            <p className="lh-task-label">Mục tiêu của sổ</p>
+          <section className="lh-folio-goal" aria-label="Hồ sơ học">
+            <p className="lh-task-label">Hồ sơ học</p>
             <h2>{subject.goal || "Chưa đặt mục tiêu"}</h2>
             <div className="lh-folio-goal-meta">
               <p>{[subject.level, subject.framework.key !== "milestones" && subject.framework.label].filter(Boolean).join(" · ")}</p>

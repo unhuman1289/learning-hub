@@ -40,14 +40,18 @@ export function NotebookSettings({ title, onClose, children }: { title: string; 
 export function SubjectFacts({ subject }: { subject: ShelfSubject }) {
   const rows: [string, string][] = [["Mục tiêu", subject.goal], ["Trình độ", subject.level], ["Chương trình", subject.curriculum]];
   return (
-    <dl className="mt-4 grid gap-1">
-      {rows.map(([label, value]) => (
-        <div key={label} className="grid gap-x-4 sm:grid-cols-[9rem_1fr]">
-          <dt className="text-sm font-semibold leading-7 text-muted">{label}</dt>
-          <dd className="whitespace-pre-wrap leading-7">{value || "—"}</dd>
-        </div>
-      ))}
-    </dl>
+    <section aria-label="Hồ sơ học" className="mt-4">
+      <h3 className="font-semibold">Hồ sơ học</h3>
+      <p className="text-sm text-muted">Chỉ xem. Sổ này không chỉnh sửa được từ đây.</p>
+      <dl className="mt-4 grid gap-1">
+        {rows.map(([label, value]) => (
+          <div key={label} className="grid gap-x-4 sm:grid-cols-[9rem_1fr]">
+            <dt className="text-sm font-semibold leading-7 text-muted">{label}</dt>
+            <dd className="whitespace-pre-wrap leading-7">{value || "—"}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
   );
 }
 
@@ -203,14 +207,14 @@ export function SubjectForm({ subject, shelf, viewer, canManage = false, onSaved
   </>;
   return (
     <form className="mt-4 grid gap-7" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      {subject.learnProfile ? <section aria-label="Hồ sơ học" className="grid min-w-0 gap-7">
+      <section aria-label="Hồ sơ học" className="grid min-w-0 gap-7">
         <h3 className="font-semibold">Hồ sơ học</h3>
         {goal}
         {fields}
         {subject.learnProfile === "verify" ? <VerifyLearnProfile key={subject.id + ":" + viewer}
-          id={subject.id} viewer={viewer} dirty={changed || state === "saving" || reviewRevision !== null} onRefresh={onRefresh} /> : <LearnProfile key={subject.id + ":" + viewer} id={subject.id} revision={subject.revision} viewer={viewer}
-          dirty={changed || state === "saving" || reviewRevision !== null} onRefresh={onRefresh} />}
-      </section> : <>{goal}{fields}</>}
+          id={subject.id} viewer={viewer} dirty={changed || state === "saving" || reviewRevision !== null} onRefresh={onRefresh} /> : subject.learnProfile === true ? <LearnProfile key={subject.id + ":" + viewer} id={subject.id} revision={subject.revision} viewer={viewer}
+          dirty={changed || state === "saving" || reviewRevision !== null} onRefresh={onRefresh} /> : null}
+      </section>
     </form>
   );
 }

@@ -72,12 +72,16 @@ for (const width of [390, 1280]) {
       const tabs = page.getByRole('navigation', { name: 'Trang trong sổ' });
       await expect(tabs.getByRole('link', { name: 'Bài học' })).toHaveAttribute('aria-current', 'page');
       await tabs.getByRole('link', { name: 'Giáo án' }).click();
+      await expect(page.getByRole('region', { name: 'Hồ sơ học' })).toBeVisible();
       await settings.click();
       await expect(dialog).toBeVisible();
     };
     await enterSettings('Sổ Đức thử');
     await expect(dialog.getByRole('textbox', { name: 'Mục tiêu', exact: true })).toBeVisible();
-    await expect(dialog.getByRole('region', { name: 'Hồ sơ học' })).toHaveCount(0);
+    const german = dialog.getByRole('region', { name: 'Hồ sơ học' });
+    await expect(german).toBeVisible();
+    await expect(german.getByRole('textbox', { name: 'Mục tiêu', exact: true })).toBeEditable();
+    await expect(german.getByRole('checkbox', { name: 'Cho phép rà soát cách luyện' })).toHaveCount(0);
     await expect(dialog.getByRole('button', { name: 'Cập nhật giáo án ngay' })).toHaveCount(0);
     expect((await page.request.get('/api/subjects/sub_88888888888888888888/learn-profile', { headers })).status()).toBe(404);
     await page.keyboard.press('Escape');
@@ -203,4 +207,45 @@ test('Hồ sơ học offers standalone email verification before showing review'
   await verification.getByRole('button',{name:'Tôi đã có mã'}).click();
   await expect(verification.getByRole('textbox',{name:'Mã xác minh 6 chữ số'})).toBeVisible();
   expect((await page.request.get(profile,{headers:{'X-LH-Profile':owner}})).status()).toBe(404);
+});
+
+test('basic Hồ sơ học stays available in two books without advanced consent', async ({page, baseURL}) => {
+  const origin = new URL(baseURL).origin;
+  const advanced = [];
+  await page.context().route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname.includes('/learn-profile')) advanced.push([url.pathname, route.request().method()]);
+    return route.continue();
+  });
+  await page.goto('/');
+  await page.getByRole('button', {name:'Người học thử'}).click();
+  await deskReady(page);
+
+  for (const [title, snippet] of [['Sổ Đức thử', 'Mục tiêu tiếng Đức'], ['Đọc về hệ thống', 'Mục tiêu đọc hệ thống']]) {
+    await openBook(page, title);
+    await page.getByRole('navigation', {name:'Trang trong sổ'}).getByRole('link', {name:'Giáo án'}).click();
+    const local = page.getByRole('region', {name:'Hồ sơ học'});
+    await expect(local).toBeVisible();
+    await page.getByRole('link', {name:'Sửa mục tiêu trong Cài đặt sổ', exact:true}).click();
+    const dialog = page.getByRole('dialog', {name:'Cài đặt sổ'});
+    const goal = dialog.getByRole('textbox', {name:'Mục tiêu', exact:true});
+    const old = await goal.inputValue();
+    const next = old === snippet ? snippet + ' hôm nay' : snippet;
+    await goal.fill(next);
+    await dialog.getByRole('button', {name:'Lưu', exact:true}).click();
+    await expect(dialog.getByText('Đã lưu.', {exact:true})).toBeVisible();
+    await goal.fill(old);
+    await dialog.getByRole('button', {name:'Lưu', exact:true}).click();
+    await expect(dialog.getByText('Đã lưu.', {exact:true})).toBeVisible();
+    const guarded = dialog.getByRole('checkbox', {name:'Cho phép rà soát cách luyện'});
+    if (await guarded.count()) await expect(guarded).not.toBeChecked();
+    await dialog.getByRole('button', {name:'Đóng cài đặt'}).click();
+  }
+  expect(advanced.filter(([, method]) => method !== 'GET')).toEqual([]);
+
+  const headers = {origin};
+  expect((await page.request.post('/api/profiles', {headers, data:{action:'select',id:'demo-ech'}})).ok()).toBe(true);
+  const forbidden = await page.request.get(subject + '?view=book', {headers:{'X-LH-Profile':'demo-ech'}});
+  expect([403, 404]).toContain(forbidden.status());
 });
