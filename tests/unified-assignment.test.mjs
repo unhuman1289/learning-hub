@@ -91,7 +91,7 @@ const capabilities = ['lesson-v3','roadmap-v2','adaptive-plan','goal-assignment-
 const runner = {name:'synthetic',version:'1',model:'fixture'};
 const leaseInput = {kinds:['plan'],capabilities,max:1,runner};
 
-for (const scenarioType of [false,true,'edited-reverted']) test(`one initial author and writer for the ${scenarioType==='edited-reverted'?'legacy manual edit reverted to original':scenarioType?'German-medium domain':'language'} goal`, async t => {
+for (const scenarioType of [false,true,'edited-reverted','shared-owner','shared-child','shared-hidden']) test(`one initial author and writer for the ${typeof scenarioType==='string'?scenarioType:scenarioType?'German-medium domain':'language'} goal`, async t => {
   const db = memoryDb();
   t.after(() => db.sqlite.close());
   seedHistorical(db);
@@ -99,6 +99,13 @@ for (const scenarioType of [false,true,'edited-reverted']) test(`one initial aut
   const domain=scenarioType===true;
   if(!domain)db.sqlite.exec('INSERT INTO notebook_profile_storage_gate VALUES(1,1)');
   const owner = domain ? otherLearner : learner;
+  const shared=String(scenarioType).startsWith('shared-');
+  const applyOptions=shared?{speaking:{HOUSEHOLD_GATE:'passphrase',HOUSEHOLD_LEGACY_PROFILE_IDS:scenarioType==='shared-hidden'?otherLearner:owner}}:{};
+  if(shared){
+    db.sqlite.prepare('UPDATE user SET email_verified=1 WHERE id=?').run(owner);
+    db.sqlite.prepare("INSERT INTO learner_settings(user_id,updated,role) VALUES(?,'t',?)").run(owner,scenarioType==='shared-child'?'child':'adult');
+    db.sqlite.prepare("INSERT INTO speaking_profile_verifications(learner_id,account_id,generation,verified_at) VALUES(?,?,1,1)").run(owner,owner);
+  }
   const goal = domain ? domainGoal : languageGoal;
   const created = await openNotebook(db,writer,owner,owner,parseSubjectInput({title:'Deutsch',goal,sensitivity:domain?'clinical':'normal'}),now,{classifyOnOpen:true});
   assert.equal(created.goal,goal);
@@ -128,7 +135,7 @@ for (const scenarioType of [false,true,'edited-reverted']) test(`one initial aut
   result.subjects[0].notebookSetup={template:'skill',goal:profile,level:'',curriculum:'',instructions:''};
 
   assert.deepEqual(context.goalAssignment.languageOpportunities,domain ? [] : ['write']);
-  const dry = async body => applyResult(db,client,row.id,lease.leaseToken,body,true,now);
+  const dry = async body => applyResult(db,client,row.id,lease.leaseToken,body,true,now,undefined,undefined,[],applyOptions);
   const bad = structuredClone(result);
   bad.goalAssignment.scenario.steps[0].items.reverse();
   assert.equal((await dry(bad)).status,422);
@@ -152,7 +159,7 @@ for (const scenarioType of [false,true,'edited-reverted']) test(`one initial aut
   const processed = await processJob({
     context:async()=>context, heartbeat:async()=>({}), state:readState,
     async result(entry,body,dryRun) {
-      const applied=await applyResult(db,client,entry.jobId,entry.leaseToken,body,dryRun,now);
+      const applied=await applyResult(db,client,entry.jobId,entry.leaseToken,body,dryRun,now,undefined,undefined,[],applyOptions);
       return {status:applied.status,body:applied};
     },
     fail:async(_lease,reason)=>assert.fail(reason),
@@ -175,7 +182,10 @@ for (const scenarioType of [false,true,'edited-reverted']) test(`one initial aut
   assert.deepEqual({...db.sqlite.prepare('SELECT goal,opening_brief FROM subjects WHERE id=?').get(created.id)},{goal:preservesManual ? goal : profile,opening_brief:goal});
   const savedProfile=db.sqlite.prepare('SELECT profile_text,profile_auto_assessment FROM subjects WHERE id=?').get(created.id);
   if(domain)assert.equal(savedProfile.profile_text,null,'dormant storage produces no protected profile');
-  else if(preservesManual)assert.equal(savedProfile.profile_text,goal,'including manual A→B→A');
+  else if(shared&&scenarioType!=='shared-owner') {
+    assert.equal(savedProfile.profile_text,null,'no stranded private draft');
+    assert.equal(savedProfile.profile_auto_assessment,null);
+  } else if(preservesManual)assert.equal(savedProfile.profile_text,goal,'including manual A→B→A');
   else{
     assert.match(savedProfile.profile_text,/Mục tiêu học:[\s\S]+Trình độ hiện tại:[\s\S]+Đánh giá gần đây:[\s\S]+Lưu ý riêng:/u);
     assert.ok(savedProfile.profile_text.includes(profile));

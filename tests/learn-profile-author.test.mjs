@@ -772,9 +772,10 @@ test('offline profile A/B: persisted lesson from real Queue, prospective note an
     const noteRun=arm==='A-no-note-run'?null:
       await refreshCanonicalNotebookProfiles(db,reviewSlot,{enabled:true,clock:()=>reviewSlot});
     const noted=await db.prepare("SELECT profile_text,revision,profile_review_week FROM subjects WHERE id=?").bind(subject).first();
-    assert.equal(noteRun?.changed??0,Number(arm==='A'));
-    assert.equal(noted.revision,before.revision+Number(arm==='A'));
-    if(arm==='A') assert.match(noted.profile_text,/6 câu tự làm lần đầu trong 2 ngày, 2 đúng, 2 đúng một phần, 2 chưa đúng/);
+    const localNote=arm==='A'||arm==='notebook-only';
+    assert.equal(noteRun?.changed??0,Number(localNote));
+    assert.equal(noted.revision,before.revision+Number(localNote));
+    if(localNote) assert.match(noted.profile_text,/6 câu tự làm lần đầu trong 2 ngày, 2 đúng, 2 đúng một phần, 2 chưa đúng/);
     else assert.equal(noted.profile_text,before.profile_text);
     assert.ok(noted.profile_text.endsWith(manual));
 
@@ -822,6 +823,7 @@ test('offline profile A/B: persisted lesson from real Queue, prospective note an
   assert.deepEqual([a.canonicalNotesReplaced,a.wireScaffold,a.firstPromptExample,a.newLessons],[1,true,true,1]);
   // The exact same B data now gets an ordinary lesson without a scaffold.
   assert.deepEqual([b.canonicalNotesReplaced,b.oldTeachingProofCount,b.wireScaffold,b.firstPromptExample,b.newLessons],[0,null,false,false,1]);
-  assert.deepEqual([restricted.canonicalNotesReplaced,restricted.modelFixtureCalls,restricted.scaffoldInContext,restricted.newLessons],[0,0,false,0]);
+  // The new local profile scan is independent from model/source permission.
+  assert.deepEqual([restricted.canonicalNotesReplaced,restricted.modelFixtureCalls,restricted.scaffoldInContext,restricted.newLessons],[1,0,false,0]);
   assert.deepEqual([noNote.canonicalNotesReplaced,noNote.wireScaffold,noNote.firstPromptExample,noNote.newLessons],[0,true,true,1]);
 });

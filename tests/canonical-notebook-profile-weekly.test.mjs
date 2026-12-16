@@ -142,28 +142,29 @@ test('local weekly evidence covers owner books across source, clinical, legacy a
 test('shared weekly requires genuine same-account verification and fences revocation at save',async t=>{
   const {db,sql,book,fill,row,draft}=data(t);
   const own=book('own','self'), child=book('child','young'), other=book('other','unverified'),
-    cross=book('cross','not-owner'), revoked=book('revoked','no-longer');
-  for(const scope of [own,child,other,cross,revoked]){ await draft(scope);fill(scope); }
+    cross=book('cross','not-owner'), revoked=book('revoked','no-longer'), hidden=book('hidden','hidden-owner'),
+    inactive=book('inactive','inactive-owner');
+  for(const scope of [own,child,other,cross,revoked,hidden,inactive]){ await draft(scope);fill(scope); }
   sql.exec(`UPDATE user SET email_verified=1;
     UPDATE learner_settings SET role='child' WHERE user_id='young';
+    UPDATE user SET status='disabled' WHERE id='inactive-owner';
     INSERT INTO speaking_profile_verifications(learner_id,account_id,generation,verified_at)
-      VALUES('self','self',1,1),('young','young',1,1),('not-owner','self',1,1),('no-longer','no-longer',1,1);`);
-  const original=Object.fromEntries([own,child,other,cross,revoked].map(scope=>[scope.id,row(scope)]));
-  let raced=false;
+      VALUES('self','self',1,1),('young','young',1,1),('not-owner','self',1,1),('no-longer','no-longer',1,1),('hidden-owner','hidden-owner',1,1),('inactive-owner','inactive-owner',1,1);`);
+  const original=Object.fromEntries([own,child,other,cross,revoked,hidden,inactive].map(scope=>[scope.id,row(scope)]));
+  let updates=0;
   const wrapped={...db,prepare(query){
-    if(query.includes('UPDATE subjects AS s SET profile_review_week')&&!raced){
-      raced=true;
+    // 'own' orders first; change the second already-calculated proof
+    // immediately before its DB write and require the atomic re-check.
+    if(query.includes('UPDATE subjects AS s SET profile_review_week')&&++updates===2)
       sql.exec("UPDATE speaking_profile_verifications SET verified_at=NULL WHERE learner_id='no-longer'");
-      // 'own' orders first; revocation between scanning and the second
-      // proof read must still prevent an update to 'revoked'.
-    }
     return db.prepare(query);
   }};
-  const applied=await weekly(wrapped,{sharedHousehold:true});
+  const applied=await weekly(wrapped,{sharedHousehold:true,householdLegacyIds:' self ,young,unverified,not-owner,no-longer,inactive-owner'});
+  assert.equal(updates,2);
   assert.equal(applied.changed,1);
   assert.equal(applied.conflicts,1);
   assert.match(row(own).profile_text,/6 câu tự làm lần đầu/);
-  for(const who of [child,other,cross,revoked])assert.deepEqual(row(who),original[who.id],who.id);
+  for(const who of [child,other,cross,revoked,hidden,inactive])assert.deepEqual(row(who),original[who.id],who.id);
   assert.equal((await subjectWithRoadmap(db,own.owner,own.id)).subject.goal,initial);
 });
 
@@ -233,7 +234,7 @@ test('actual Workerd D1 week gate persists private evidence without modifying gu
     if(rows.length)await db.batch(rows.map(row=>db.prepare('INSERT INTO "'+tbl+'"('+
       Object.keys(row).map(x=>'"'+x+'"').join(',')+') VALUES('+Object.keys(row).map(()=>'?').join(',')+')').bind(...Object.values(row))));
   }
-  assert.equal((await weekly(db,{sharedHousehold:true})).changed,1);
+  assert.equal((await weekly(db,{sharedHousehold:true,householdLegacyIds:'owner,child'})).changed,1);
   assert.equal(await db.prepare("SELECT 1 FROM subjects WHERE id='unverified-book' AND profile_review_week IS NOT NULL").first(),null);
   const saved=await db.prepare("SELECT goal,profile_text FROM subjects WHERE id='workerd-book'").first();
   assert.equal(saved.goal,initial);
