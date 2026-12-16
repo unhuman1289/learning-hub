@@ -97,6 +97,7 @@ for (const scenarioType of [false,true,'edited-reverted']) test(`one initial aut
   seedHistorical(db);
   const preservesManual=scenarioType==='edited-reverted';
   const domain=scenarioType===true;
+  if(!domain)db.sqlite.exec('INSERT INTO notebook_profile_storage_gate VALUES(1,1)');
   const owner = domain ? otherLearner : learner;
   const goal = domain ? domainGoal : languageGoal;
   const created = await openNotebook(db,writer,owner,owner,parseSubjectInput({title:'Deutsch',goal,sensitivity:domain?'clinical':'normal'}),now,{classifyOnOpen:true});
@@ -172,6 +173,14 @@ for (const scenarioType of [false,true,'edited-reverted']) test(`one initial aut
   assert.equal(processed.status,'succeeded',JSON.stringify(processed));
   assert.equal(calls,1);
   assert.deepEqual({...db.sqlite.prepare('SELECT goal,opening_brief FROM subjects WHERE id=?').get(created.id)},{goal:preservesManual ? goal : profile,opening_brief:goal});
+  const savedProfile=db.sqlite.prepare('SELECT profile_text,profile_auto_assessment FROM subjects WHERE id=?').get(created.id);
+  if(domain)assert.equal(savedProfile.profile_text,null,'dormant storage produces no protected profile');
+  else if(preservesManual)assert.equal(savedProfile.profile_text,goal,'including manual A→B→A');
+  else{
+    assert.match(savedProfile.profile_text,/Mục tiêu học:[\s\S]+Trình độ hiện tại:[\s\S]+Đánh giá gần đây:[\s\S]+Lưu ý riêng:/u);
+    assert.ok(savedProfile.profile_text.includes(profile));
+    assert.match(savedProfile.profile_auto_assessment,/Chưa có kết quả/);
+  }
   const {outcome} = await readState(row.id);
   const delivered = outcome.goalAssignment.delivery;
   assert.deepEqual(delivered.itemIds,['i1','i2','i3','i4','i5']);

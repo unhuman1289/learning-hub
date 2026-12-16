@@ -29,6 +29,8 @@ const hooks = registerHooks({
 });
 const notebook = await import('../app/api/subjects/[id]/route.ts');
 const knowledge = await import('../app/api/admin/knowledge/route.ts');
+const generalExport=await import('../app/api/export/route.ts');
+const adminBackup=await import('../app/api/admin/backup/route.ts');
 hooks.deregister();
 
 const now = new Date('2026-12-10T23:00:00Z'); // 00:00 Berlin, winter time
@@ -252,4 +254,69 @@ test('Goal language notebooks without a recorded topic use their structured targ
   db.sqlite.prepare(`UPDATE subjects SET topic_key=NULL,learning_purpose='knowledge',target_language=NULL,title='Deutsch' WHERE id=?`).run(subject);
   assert.equal(await contextExcerpt(db,{subjectId:subject,learnerId:learner,query:'Deutsch hören und nacherzählen'}),undefined,'titles are never used');
   assert.equal(await notebookKnowledgeCoverage(db,learner,subject),'needs-topic');
+});
+
+
+test('both actual admin download routes redact canonical profile; protected R2 recovery is isolated and restores privately',async t=>{
+  const db=await setup(t);
+  t.mock.timers.enable({apis:['Date'],now:now.getTime()});
+  await as(learner,true);
+  const marker='PRIVATE_CANONICAL_RECOVERY_CANARY', privateText='Mục tiêu học:\nLearn range\n\nLưu ý riêng:\n'+marker;
+  db.sqlite.prepare(`UPDATE subjects SET profile_text=?,profile_private_layout=1,goal='Learn range' WHERE id=?`).run(privateText,subject);
+  const objects=new Map();
+  runtime.env.BUCKET={
+    async put(key,value,opts){objects.set(key,{value:String(value),opts});},
+    async get(key){const entry=objects.get(key);return entry?{body:new Response(entry.value).body,
+      size:entry.value.length,customMetadata:entry.opts?.customMetadata,httpMetadata:entry.opts?.httpMetadata}:null;},
+    async list({prefix}){return {objects:[...objects.keys()].filter(k=>k.startsWith(prefix)).map(key=>({key})),truncated:false};},
+    async delete(keys){for(const key of keys)objects.delete(key);},
+  };
+  const exportResult=await generalExport.GET();
+  assert.equal(exportResult.status,200,await exportResult.clone().text());
+  const headers='X-LH-Backup-Scope';
+  assert.equal(exportResult.headers.get(headers),'redacted-ui-download');
+  const snapshot=await exportResult.json();
+  assert.doesNotMatch(JSON.stringify(snapshot),new RegExp(marker));
+  assert.equal(snapshot.tables.subjects[0].profile_text,undefined);
+  const {buildRestoreSql}=await import('../lib/backup-contract.mjs');
+  assert.throws(()=>buildRestoreSql(snapshot),/Redacted admin download/);
+  const stored=await adminBackup.POST(new Request('http://localhost/api/admin/backup',{method:'POST',headers:{origin:'http://localhost'}}));
+  assert.equal(stored.status,200);
+  const response=await stored.json();
+  assert.match(response.key,/\/backups\//);
+  assert.doesNotMatch(JSON.stringify(response),/protected-profile-recovery/);
+  assert.equal(objects.size,2);
+  const recovery=[...objects.entries()].find(([key])=>key.includes('/protected-profile-recovery/'))?.[1];
+  assert.match(recovery.value,new RegExp(marker));
+  assert.doesNotMatch(objects.get(response.key).value,new RegExp(marker));
+  const result=await adminBackup.GET();
+  assert.equal(result.status,200);
+  assert.equal(result.headers.get(headers),'redacted-ui-download');
+  assert.doesNotMatch(await result.text(),new RegExp(marker));
+  // Older/misplaced unmarked payloads get scrubbed too, never blindly streamed.
+  objects.set('learning-hub/local/backups/zz-old-shape.json',{value:recovery.value});
+  const old=await adminBackup.GET();
+  assert.equal(old.headers.get(headers),'redacted-ui-download');
+  assert.doesNotMatch(await old.text(),new RegExp(marker));
+  const restored=memoryDb({through:'0097'});t.after(()=>restored.sqlite.close());
+  restored.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo','restore@invalid.test','learner','active',1)").run(learner);
+  restored.sqlite.exec(buildRestoreSql(JSON.parse(recovery.value)));
+  assert.equal(restored.sqlite.prepare('SELECT profile_text FROM subjects WHERE id=?').get(subject).profile_text,privateText);
+  await as(learner);
+  assert.equal((await adminBackup.GET()).status,403);
+  assert.equal((await generalExport.GET()).status,403);
+});
+
+
+test('the planning and local reviewed-source paths receive only intended guidance, never the canonical private text',async t=>{
+  const db=await setup(t);
+  const marker='PRIVATE_CANONICAL_AUTHORING_CANARY';
+  db.sqlite.prepare(`UPDATE subjects SET profile_text=?,profile_private_layout=1,goal='Python for range break' WHERE id=?`)
+    .run('Mục tiêu học:\nPython for range break\n\nĐánh giá gần đây:\n2 câu sai\n\nLưu ý riêng:\n'+marker,subject);
+  const job=await daily(db);
+  const {context,lease}=await leaseFor(db,job.id);
+  const visible=JSON.stringify([context,lease]);
+  assert.match(visible,/Python for range break/);
+  assert.doesNotMatch(visible,new RegExp(marker+'|2 câu sai'));
+  assert.ok(context.knowledge.notes.some(note=>note.sourceId==='reviewed-public:'+python));
 });

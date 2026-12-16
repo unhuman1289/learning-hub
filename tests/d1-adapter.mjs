@@ -24,6 +24,7 @@ export function memoryDb({ through = "0054", weeklyEditions = true, profileEditF
  if(through>='0047' && through<'0078')sqlite.exec(readFileSync(new URL('../drizzle/0080_tutor_confirmation.sql',import.meta.url),'utf8'));
  if(rotationOverlay&&through>='0054'&&through<'0094')sqlite.exec(readFileSync(new URL('../drizzle/0094_public_reference_rotation.sql',import.meta.url),'utf8'));
  if(profileEditFence&&through>='0047'&&through<'0095')sqlite.exec(readFileSync(new URL('../drizzle/0095_notebook_profile_edit_fence.sql',import.meta.url),'utf8'));
+ if(profileEditFence&&through>='0047'&&through<'0098')sqlite.exec(readFileSync(new URL('../drizzle/0098_canonical_notebook_profile.sql',import.meta.url),'utf8'));
  const api={
   sqlite,
   setSqlClock(value){clock=value;},

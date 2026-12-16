@@ -10,7 +10,7 @@ export type SubjectLimits = { maxDifficulty: number; allowNewTopics: boolean; ma
 
 export type SubjectRow = {
   id: string; learner_id: string; title: string; template: SubjectTemplate; sensitivity: SubjectSensitivity;
-  goal: string; opening_brief: string | null; level: string; curriculum: string; instructions?: string; limits: string; weight: number; status: SubjectStatus;
+  goal: string; profile_text?: string | null; profile_private_layout?: number; profile_auto_assessment?: string | null; profile_review_week?: string | null; opening_brief: string | null; level: string; curriculum: string; instructions?: string; limits: string; weight: number; status: SubjectStatus;
   ai_enabled: number; system_kind: string | null; legacy_track: LearningTrack | null; progress_summary: string; roadmap?: string; framework?:string|null; topic_key?:string|null; progress_updated_at: string | null;
   source_scope?: SourceScope | null; source_scope_review_pending?: number;
   revision: number; created_by: string; created_at: string; updated_at: string;

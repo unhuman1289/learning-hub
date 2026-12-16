@@ -23,10 +23,11 @@ import { apiFailure } from '../../../../lib/api-error';
 import { requireExpectedViewer, resolveLearner } from '../../../../lib/access';
 import { parseSubjectPatch } from '../../../../lib/subjects/policy';
 import { usesAdaptivePlan } from '../../../../lib/subjects/sql';
-import { getSubject, subjectWithRoadmap, toView, updateSubject } from '../../../../lib/subjects/service';
+import { getSubject, subjectWithRoadmap, privateSubjectView, updateSubject } from '../../../../lib/subjects/service';
 import { profileCandidate, profileSpeakingConfig } from '../../../../lib/speaking/profile-access';
 import { readySpeakingLocale, resolveSpeakingNotebook } from '../../../../lib/speaking/store';
 
+import { canonicalProfileAccess } from '../../../../lib/subjects/canonical-profile-access';
 import { showOwnerProfile } from '../../../../lib/subjects/learn-profile-choice';
 
 export const dynamic = 'force-dynamic';
@@ -50,7 +51,7 @@ export async function GET(req: Request, context: Context) {
       const mismatch = requireExpectedViewer(req, user);
       if (mismatch) return mismatch;
       const row = await getSubject(db, learnerId, id);
-      const subject = toView(row);
+      const subject = await privateSubjectView(db,row,await canonicalProfileAccess(db,env,req,user,learnerId));
       subject.learnProfile = await showOwnerProfile(db, env, req, user, row) || undefined;
       const now = new Date();
       const day = berlinDay(now);
@@ -92,7 +93,8 @@ export async function GET(req: Request, context: Context) {
         archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },
         { headers: { ...headers, "Server-Timing": timing.header(), "X-LH-Profile": user.id } });
     }
-    const {subject,steps}=await subjectWithRoadmap(db,learnerId,id);
+    const {subject,steps}=await subjectWithRoadmap(db,learnerId,id,view==='overview'?null:
+      await canonicalProfileAccess(db,env,req,user,learnerId));
     const progress=await readRoadmapProgress(db,learnerId,id,steps);
     if (view === 'overview') {
       const now = new Date();
@@ -143,7 +145,8 @@ export async function PATCH(req: Request, context: Context) {
       if (JSON.stringify(patch.limits.itemKinds) !== JSON.stringify(previous) && user.role !== 'admin')
         return Response.json({ error: 'Chỉ quản trị viên có thể đổi dạng câu.' }, { status: 403, headers });
     }
-    const subject = await updateSubject(db, learnerId, id, patch);
+    const subject = await updateSubject(db, learnerId, id, patch,new Date(),
+      await canonicalProfileAccess(db,env,req,user,learnerId));
     subject.learnProfile = await showOwnerProfile(db, env, req, user, { id, learner_id: learnerId }) || undefined;
     return Response.json({ subject }, { headers: { ...headers, "X-LH-Profile": user.id } });
   } catch (error) {

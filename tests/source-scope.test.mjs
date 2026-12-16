@@ -468,3 +468,33 @@ for (const existing of [false,true]) test(`stale source hold rechecks the same r
   assert.equal(current.lease_count,1);
   assert.deepEqual(JSON.parse(current.context_snapshot).ownedSourceIds,['scope-source-0']);
 });
+
+test('notebook API does not expose protected Profile to the shared picker or delegated guardian; stale goal saves are rejected',async t=>{
+  const db=await setup(t);
+  const marker='PRIVATE_CANONICAL_OWNER_ONLY';
+  db.sqlite.prepare(`UPDATE subjects SET profile_text=?,profile_private_layout=1 WHERE id=?`)
+    .run('Mục tiêu học:\nGoal\n\nLưu ý riêng:\n'+marker,subject);
+  const own=(path,method='GET',body)=>new Request('http://localhost'+path,{method,headers:{
+    origin:'http://localhost','content-type':'application/json','X-LH-Profile':learner,
+  },...(body===undefined?{}:{body:JSON.stringify(body)})});
+  const personalPicker=await ok(await notebook.GET(own('/api/subjects/'+subject+'?view=book'),args(subject)),200);
+  assert.doesNotMatch(JSON.stringify(personalPicker),new RegExp(marker));
+  const selfPatch=await notebook.PATCH(own('/api/subjects/'+subject,'PATCH',{revision:rowFor(db,subject).revision,goal:'unsafe plain editor'}),args(subject));
+  assert.equal(selfPatch.status,403);
+  db.sqlite.prepare(`INSERT INTO guardians(learner_id,guardian_id,created_by,created_at) VALUES(?,?,?,?)`)
+    .run(learner,otherLearner,otherLearner,now.toISOString());
+  await asProfile(otherLearner);
+  const delegated=await ok(await notebook.GET(request('/api/subjects/'+subject+'?view=book&learner='+learner),args(subject)),200);
+  const shelf=await ok(await subjects.GET(request('/api/subjects?learner='+learner)),200);
+  assert.doesNotMatch(JSON.stringify([delegated,shelf]),new RegExp(marker));
+  const foreign=await notebook.PATCH(request('/api/subjects/'+subject+'?learner='+learner,'PATCH',
+    {revision:rowFor(db,subject).revision,goal:'overwrite someone else’s profile'}),args(subject));
+  assert.equal(foreign.status,403);
+  assert.match(rowFor(db,subject).profile_text,new RegExp(marker));
+  db.sqlite.prepare(`UPDATE subjects SET profile_text=NULL,profile_private_layout=0 WHERE id=?`).run(subject);
+  const spoof=await notebook.PATCH(request('/api/subjects/'+subject+'?learner='+learner,'PATCH',
+    {revision:rowFor(db,subject).revision,goal:'ordinary learning aim\n\n## ĐÁNH GIÁ GẦN ĐÂY:\nNOT OWNER ENTERED'}),args(subject));
+  assert.equal(spoof.status,403);
+  assert.equal(rowFor(db,subject).profile_text,null);
+
+});

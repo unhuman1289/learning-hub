@@ -1,3 +1,5 @@
+import type { CanonicalProfileAccess } from './canonical-profile-access.ts';
+import { canonicalStorageAdmission,editCanonicalNotebookProfile } from './canonical-profile.mjs';
 import { normalizeNotebookSourceScope } from './source-scope-store.ts';
 import { detectNotebookOnly, type SourceScope } from './source-scope.ts';
 import { itemPolicy } from './item-kinds.ts';
@@ -26,12 +28,12 @@ export type SubjectView = {
   skillCount: number; createdAt: string; updatedAt: string;
 };
 
-export function toView(row: SubjectRow & { skill_count?: number }): SubjectView {
+export function toView(row: SubjectRow & { skill_count?: number },seePrivate=false): SubjectView {
   const framework: SubjectView['framework'] = row.framework ? JSON.parse(row.framework) :
     (row.setup_protocol === 2 || row.opening_protocol === 1) ? frameworkFor({key:'milestones'}, '', '', '') : inferFramework(row.title,row.goal,row.curriculum);
   const { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, itemKinds } = JSON.parse(row.limits) as SubjectLimits;
   return {
-    id: row.id, title: row.title, template: row.template, sensitivity: row.sensitivity, goal: row.goal, level: row.level,
+    id: row.id, title: row.title, template: row.template, sensitivity: row.sensitivity, goal: seePrivate ? row.profile_text ?? row.goal : row.goal, level: row.level,
     curriculum: row.curriculum, openingBrief: row.opening_brief, instructions: row.instructions ?? '', limits: { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, ...(itemKinds ? { itemKinds } : {}) }, weight: row.weight, status: row.status, systemKind: row.system_kind ?? null,
     roadmap: JSON.parse(row.roadmap ?? '[]'),
     framework, setupProtocol: row.setup_protocol ?? 1, learningPurpose: row.learning_purpose ?? null, targetLanguage: row.target_language ?? null,
@@ -59,8 +61,12 @@ export async function getSubject(db: Db, learnerId: string, id: string) {
   return row;
 }
 
-export async function subjectWithRoadmap(db:Db,learnerId:string,id:string){
-  const [subject,steps]=await Promise.all([getSubject(db,learnerId,id).then(toView),listSteps(db,learnerId,id)]);
+export async function privateSubjectView(db: Db,row: SubjectRow & {skill_count?:number}, access:CanonicalProfileAccess|null) {
+  const seePrivate=!!(access&&await db.prepare(`SELECT 1 WHERE ${access.sql}`).bind(...access.params).first());
+  return toView(row,seePrivate);
+}
+export async function subjectWithRoadmap(db:Db,learnerId:string,id:string,access:CanonicalProfileAccess|null=null){
+  const [subject,steps]=await Promise.all([getSubject(db,learnerId,id).then(row=>privateSubjectView(db,row,access)),listSteps(db,learnerId,id)]);
   if(steps.length)subject.roadmap=steps.filter(step=>step.status!=='retired');
   return {subject,steps};
 }
@@ -102,7 +108,7 @@ const columns: Record<string, string> = {
 };
 
 /** Optimistic concurrency: the patch applies only to the revision the editor saw. */
-export async function updateSubject(db: Db, learnerId: string, id: string, patch: SubjectPatch, now = new Date()) {
+export async function updateSubject(db: Db, learnerId: string, id: string, patch: SubjectPatch, now = new Date(), access:CanonicalProfileAccess|null=null) {
   const current = await getSubject(db, learnerId, id);
   if (current.revision !== patch.revision) throw new ApiError(409, 'Sổ đã thay đổi ở nơi khác. Tải lại rồi sửa tiếp.');
   if (patch.status && current.opening_protocol === 1 && (patch.status === 'active' || patch.status === 'setup')) {
@@ -120,7 +126,9 @@ export async function updateSubject(db: Db, learnerId: string, id: string, patch
     if (current.status !== 'paused') throw new ApiError(409, 'Sổ cần có bài đầu tiên trước khi mở.');
     patch = { ...patch, status: 'setup' };
   }
-  if (!patch.sourceScope && !current.source_scope && detectNotebookOnly([patch.goal, patch.instructions].filter(Boolean).join('\n')))
+  const profileChange=patch.goal===undefined?null:
+    editCanonicalNotebookProfile(patch.goal,current.profile_auto_assessment??null,current.profile_private_layout===1);
+  if (!patch.sourceScope && !current.source_scope && detectNotebookOnly([profileChange?.guidance, patch.instructions].filter(Boolean).join('\n')))
     patch = { ...patch, sourceScope: 'notebook' };
   const view = toView(current);
   const framework = patch.framework
@@ -131,27 +139,44 @@ export async function updateSubject(db: Db, learnerId: string, id: string, patch
     throw new ApiError(400, 'Chuẩn học này cần ít nhất hai dạng câu.');
   const sets: string[] = [];
   const values: unknown[] = [];
+  let protectedEdit=false, needsAdmission=false;
   // A deleted notebook keeps its history but frees its name, so the same title can be opened again.
   if (patch.status === 'archived' && current.status !== 'archived')
     patch = { ...patch, title: `${current.title.slice(0, 50)} (đã xoá ${now.toISOString().slice(0, 10)} ${id.slice(-4)})` };
   for (const [key, column] of Object.entries(columns)) {
     if (!(key in patch)) continue;
+    if(key==='goal'){
+      const change=profileChange!;
+      protectedEdit=change.privateLayout||current.profile_private_layout===1||current.profile_auto_assessment!=null;
+      if(protectedEdit&&!access)throw new ApiError(403,'Hãy xác minh trên chính hồ sơ này để sửa nội dung riêng.','profile_personal_sign_in');
+      const existingPrivate=current.profile_text!=null;
+      const admit=existingPrivate||!!await db.prepare(`SELECT 1 WHERE ${canonicalStorageAdmission}`).bind().first();
+      if(protectedEdit&&!admit)throw new ApiError(409,'Chưa thể lưu nội dung riêng ở bản này.','profile_admission_off');
+      if(admit){
+        needsAdmission=!existingPrivate;
+        sets.push('profile_text = ?','goal = ?','profile_private_layout = ?','profile_auto_assessment = ?','profile_edited = 1');
+        values.push(change.text,change.guidance,Number(change.privateLayout),change.autoAssessment);
+      }else{
+        sets.push('goal = ?','profile_edited = 1'); values.push(change.guidance);
+      }
+      continue;
+    }
     const value = (patch as Record<string, unknown>)[key];
     sets.push(`${column} = ?`);
     values.push(key === 'limits' ? JSON.stringify(value) : key === 'aiEnabled' ? (value ? 1 : 0) : value);
   }
-  if (patch.goal !== undefined) sets.push('profile_edited = 1');
   if(patch.framework){
     sets.push('framework = ?','topic_key = ?','roadmap_replan = 1');
     values.push(JSON.stringify(framework),framework.topicKey);
   }
   try {
-    const result = await db.prepare(`UPDATE subjects SET ${sets.join(', ')}, revision = revision + 1, updated_at = ? WHERE id = ? AND learner_id = ? AND revision = ?`)
-      .bind(...values, now.toISOString(), id, learnerId, patch.revision).run();
+    const result = await db.prepare(`UPDATE subjects SET ${sets.join(', ')}, revision = revision + 1, updated_at = ?
+      WHERE id = ? AND learner_id = ? AND revision = ?${protectedEdit ? ' AND '+access!.sql : ''}${needsAdmission ? ' AND '+canonicalStorageAdmission : ''}`)
+      .bind(...values, now.toISOString(), id, learnerId, patch.revision,...(protectedEdit ? access!.params : [])).run();
     if (!result.meta.changes) throw new ApiError(409, 'Sổ đã thay đổi ở nơi khác. Tải lại rồi sửa tiếp.');
   } catch (error) {
     if (String(error).includes('UNIQUE')) throw new ApiError(409, 'Đã có sổ cùng tên.');
     throw error;
   }
-  return toView(await getSubject(db, learnerId, id));
+  return privateSubjectView(db,await getSubject(db, learnerId, id),access);
 }

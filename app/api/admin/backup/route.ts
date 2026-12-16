@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { getHubUser } from '../../../../lib/auth/session';
-import { createStoredBackup, getLatestStoredBackup } from '../../../../lib/backup-store';
+import { backupForUiDownload,createStoredBackup,getLatestStoredBackup,type LearningBackup } from '../../../../lib/backup-store';
 import { apiFailure } from '../../../../lib/api-error';
 import { storage } from '../../../../db/storage';
 
@@ -23,12 +23,22 @@ export async function GET() {
     const environment = (env as unknown as Cloudflare.Env).ENVIRONMENT ?? 'unknown';
     const latest = await getLatestStoredBackup(access.bucket, environment);
     if (!latest) return Response.json({ error: 'Chưa có bản sao trong R2.' }, { status: 404, headers });
-    return new Response(latest.object.body, {
+    // This route only looks under backups/, never the protected recovery
+    // namespace. Stream copies explicitly stamped by our redacting writer.
+    // Unknown legacy objects are scrubbed before any bytes are returned.
+    const stamped=latest.object.customMetadata?.uiProjection==='canonical-redaction-v1';
+    if(!stamped && latest.object.size>8*1024*1024)
+      return Response.json({error:'Bản cũ quá lớn để kiểm tra. Hãy tạo bản xuất mới.'},{status:409,headers});
+    const download=stamped?null:backupForUiDownload(await new Response(latest.object.body).json() as LearningBackup);
+    const scope=(stamped?latest.object.customMetadata?.downloadScope:download?.downloadScope)==='redacted-ui-download'
+      ?'redacted-ui-download':undefined;
+    return new Response(download?JSON.stringify(download):latest.object.body, {
       headers: {
         ...headers,
-        'Content-Type': latest.object.httpMetadata?.contentType ?? 'application/json; charset=utf-8',
-        'Content-Disposition': `attachment; filename="learning-hub-r2-${latest.uploadedAt?.slice(0, 10) ?? 'latest'}.json"`,
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Disposition': `attachment; filename="learning-hub-${scope?'r2-export-redacted':'r2'}-${latest.uploadedAt?.slice(0, 10) ?? 'latest'}.json"`,
         'X-Content-Type-Options': 'nosniff',
+        ...(scope?{'X-LH-Backup-Scope':scope}:{}),
       },
     });
   } catch (error) {

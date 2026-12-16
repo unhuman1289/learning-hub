@@ -14,11 +14,27 @@ export type LearningBackup = {
   deploymentId: string;
   exportedAt: string;
   backupId: string;
+  downloadScope?: 'redacted-ui-download';
   tables: Record<string, Record<string, unknown>[]>;
 };
 
 const tableNames = Object.keys(backupColumns);
 const backupPrefix = (environment: string) => `learning-hub/${environment}/backups/`;
+/** Old downloaders list only backups/. Full protected objects never enter it. */
+const recoveryPrefix = (environment:string) => `learning-hub/${environment}/protected-profile-recovery/`;
+const privateSubjectColumns=new Set(['profile_text','profile_private_layout','profile_auto_assessment','profile_review_week']);
+
+export function backupForUiDownload(snapshot:LearningBackup):LearningBackup {
+  let redacted=snapshot.downloadScope==='redacted-ui-download';
+  const subjects=(snapshot.tables.subjects??[]).map(row=>Object.fromEntries(Object.entries(row)
+    .filter(([key,value])=>{
+      if(!privateSubjectColumns.has(key))return true;
+      if(value!=null && (key!=='profile_private_layout'||Number(value)!==0))redacted=true;
+      return false;
+    })));
+  return {...snapshot,tables:{...snapshot.tables,subjects},...(redacted&&{downloadScope:'redacted-ui-download' as const})};
+}
+
 
 async function snapshotQueries(db: BackupDb) {
   // Old backup formats retain empty entries after a legacy table is retired.
@@ -63,7 +79,7 @@ async function readConsistentSnapshot(
   };
 }
 
-/** Admin download; preserves the existing one-batch audit record behavior. */
+/** Full internal snapshot; UI callers must use createUiBackup. */
 export async function createBackup(
   db: BackupDb,
   userId: string,
@@ -88,6 +104,10 @@ export async function createBackup(
     backupId,
     tables: Object.fromEntries(tableNames.map((table, index) => [table, results[index + 1].results!])),
   };
+}
+
+export async function createUiBackup(db:BackupDb,userId:string,now=new Date(),deploymentId='learning-hub'){
+  return backupForUiDownload(await createBackup(db,userId,now,deploymentId));
 }
 
 async function pruneBackups(bucket: R2Bucket, prefix: string, keep = 30): Promise<number> {
@@ -138,19 +158,25 @@ export async function createStoredBackup(
   const now = options.now ?? new Date();
   const backupId = options.backupId ?? crypto.randomUUID();
   const prefix = backupPrefix(options.environment);
-  const key = `${prefix}${now.toISOString().replaceAll(':', '-')}-${backupId}.json`;
+  const filename=`${now.toISOString().replaceAll(':', '-')}-${backupId}.json`;
+  const key=prefix+filename;
   const snapshot = await readConsistentSnapshot(db, options.deploymentId ?? 'learning-hub', now, backupId);
-
-  await bucket.put(key, JSON.stringify(snapshot), {
-    httpMetadata: { contentType: 'application/json; charset=utf-8' },
-    customMetadata: { environment: options.environment, backupId },
-  });
+  const download=backupForUiDownload(snapshot);
+  const protectedRecovery=download.downloadScope==='redacted-ui-download';
+  const putOptions={
+    httpMetadata:{contentType:'application/json; charset=utf-8'},
+    customMetadata:{environment:options.environment,backupId},
+  };
+  if(protectedRecovery)await bucket.put(recoveryPrefix(options.environment)+filename,JSON.stringify(snapshot),putOptions);
+  await bucket.put(key,JSON.stringify(download),{...putOptions,customMetadata:{...putOptions.customMetadata,
+    uiProjection:'canonical-redaction-v1',...(protectedRecovery?{downloadScope:'redacted-ui-download'}:{})}});
   await db.prepare('INSERT OR IGNORE INTO backup_events(id,created_at,created_by) VALUES(?,?,?)')
     .bind(backupId, snapshot.exportedAt, options.createdBy).run();
 
   let retentionWarning = false;
   try {
     await pruneBackups(bucket, prefix);
+    if(protectedRecovery)await pruneBackups(bucket,recoveryPrefix(options.environment));
   } catch {
     retentionWarning = true;
   }

@@ -1,3 +1,4 @@
+import { canonicalStorageAdmission,makeInitialNotebookProfile,profileLearningGuidance } from '../../subjects/canonical-profile.mjs';
 import type { GuidedPlanSnapshot } from '../learn-profile-author.ts';
 import { bindPlanLessonSources } from './source-citation.ts';
 import { skillIdForKey } from '../../hash.ts';
@@ -548,15 +549,24 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       );
     }
     if (job.purpose === 'initial' && current.status === 'setup' && s.primaryLesson) {
+      // Preserve the original request when this older/result format has no
+      // draft. Only the exact untouched setup can acquire a private profile.
+      const draft=setup?.goal?.trim() ? makeInitialNotebookProfile(setup.goal,setup.level) : null;
       statements.push(db.prepare(
         `UPDATE subjects SET template=coalesce(?,template),
-           goal=CASE WHEN profile_edited=0 AND goal=opening_brief THEN coalesce(nullif(?,''),goal) ELSE goal END,
+           profile_text=CASE WHEN profile_edited=0 AND profile_text IS NULL AND goal=opening_brief AND ${canonicalStorageAdmission} THEN ? ELSE profile_text END,
+           profile_private_layout=CASE WHEN ?=1 AND profile_edited=0 AND profile_text IS NULL AND goal=opening_brief AND ${canonicalStorageAdmission} THEN 1 ELSE profile_private_layout END,
+           profile_auto_assessment=CASE WHEN profile_edited=0 AND profile_text IS NULL AND goal=opening_brief AND ${canonicalStorageAdmission} THEN ? ELSE profile_auto_assessment END,
+           goal=CASE WHEN profile_edited=0 AND profile_text IS NULL AND goal=opening_brief
+             THEN coalesce(nullif(CASE WHEN ${canonicalStorageAdmission} THEN ? ELSE ? END,''),goal) ELSE goal END,
            level=coalesce(nullif(level,''),?,level), curriculum=coalesce(nullif(curriculum,''),?,curriculum),
            instructions=coalesce(nullif(instructions,''),?,instructions)
            ${intent ? ",learning_purpose=?,target_language=?,status='active'" : goalOpening ? ",status='active'" : ''}
          WHERE id=? AND learner_id=? AND revision=? AND ${gate}
            AND EXISTS(SELECT 1 FROM learning_lessons WHERE origin_job_id=? AND user_id=? AND subject_id=? AND slot='primary')`,
-      ).bind(setup?.template ?? null, setup?.goal?.trim() ?? null, setup?.level.trim() ?? null, setup?.curriculum.trim() ?? null, setup?.instructions.trim() ?? null,
+      ).bind(setup?.template ?? null, draft?.text ?? null,Number(!!draft),draft?.autoAssessment ?? null,
+        draft?.guidance ?? (setup?.goal ? profileLearningGuidance(setup.goal) : null), setup?.goal?.trim() ?? null,
+        setup?.level.trim() ?? null, setup?.curriculum.trim() ?? null, setup?.instructions.trim() ?? null,
         ...(intent ? [intent.purpose, intent.targetLanguage] : []),
         s.subjectId, job.learner_id, s.expectedRevision+1, ...gateValues, job.id, job.learner_id, s.subjectId));
       if (intent) statements.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid)

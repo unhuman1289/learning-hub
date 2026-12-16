@@ -25,6 +25,7 @@ const args = argumentsFrom(process.argv);
 const database = configuredDatabase(args.env);
 if (args.confirm !== database) throw new Error('Database confirmation does not match the Wrangler staging configuration.');
 const snapshot = JSON.parse(readFileSync(resolve(args.file), 'utf8'));
+if(snapshot.downloadScope==='redacted-ui-download')throw new Error('Use an operator recovery object; redacted admin exports are not restorable.');
 const legacyOwnerId = readActiveAdminId(args.env, database);
 const importId = `sites-import-${createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')}`;
 const importBy = `system:sites-import:${importId.slice('sites-import-'.length)}`;
