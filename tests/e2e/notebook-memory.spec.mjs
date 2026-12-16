@@ -184,7 +184,10 @@ test('shared weekly progress is read-only in the one profile editor',async ({pag
   expect((await response.json()).recent).toEqual({from:expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     through:expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),attempts:6,correct:4,partial:1,incorrect:1});
   const panel=page.getByRole('dialog',{name:'Hồ sơ học'});
-  await expect(panel.getByText('Tuần trước: 6 câu tự làm · 4 đúng · 1 đúng một phần · 1 chưa đúng')).toBeVisible();
+  const field=panel.locator('[data-profile-field]');
+  await expect(field.getByText('Đánh giá tự động · chỉ đọc')).toBeVisible();
+  await expect(field.getByText('Tuần trước: 6 câu tự làm · 4 đúng · 1 đúng một phần · 1 chưa đúng')).toBeVisible();
+  await expect(field.getByRole('textbox')).toHaveCount(1);
   await expect(panel.getByRole('textbox')).toHaveCount(1);
   await expect(panel.getByRole('textbox')).not.toHaveValue(/Tuần trước/);
   const stale=await page.request.get(routePath,{headers:{'X-LH-Profile':'stale-other-learner'}});

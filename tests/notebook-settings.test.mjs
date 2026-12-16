@@ -127,6 +127,11 @@ test('shared profile summary stays a read-only line, and a switched profile cann
   const shown=tree();
   assert.match(text(summary(shown)),/6 câu tự làm/);
   assert.equal(shown.filter(n=>n.type==='textarea').length,1);
+  const fieldContainer=shown.find(n=>'data-profile-field' in n.props);
+  const within=elements(fieldContainer);
+  assert.ok(within.some(n=>n.type==='textarea'));
+  assert.ok(summary(within));
+  assert.ok(within.some(n=>n.props.id===within.find(n=>n.type==='textarea').props['aria-describedby']));
   shown.find(n=>n.type==='textarea').props.onChange({target:{value:'Mục tiêu đã sửa'}});
   tree().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
   await flush();

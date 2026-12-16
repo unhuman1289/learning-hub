@@ -46,7 +46,7 @@ function seed(t){
     if(disputed)sql.prepare("INSERT INTO disputes(id,attempt_id,grade_id,learner_id,raised_by,reason,message,status,created_at) VALUES(?,?,?,?,?,'other','PRIVATE_DISPUTE','open',?)")
       .run(id+'d',id+'a',id+'g',who,who,stamp);
   }
-  const read=(who,request,id=book(1))=>readSharedProfileProgress(db,who,request,id,' legacy-owner ',now);
+  const read=(who,request,id=book(1),currentAuth)=>readSharedProfileProgress(db,who,request,id,' legacy-owner ',now,currentAuth);
   return {db,sql,evidence,read};
 }
 test('real local counts use only same-book finalized first attempts, never send draft, change grades or invent missing data',async t=>{
@@ -72,7 +72,7 @@ test('missing/stale actor, mismatched books, other profile and generic household
   assert.deepEqual(await read(actor(child),req(child),book(2)),{status:404});
   assert.deepEqual(await read(actor(child),req(child,'&learner='+child)),{status:404});
   assert.deepEqual(await read(actor(guardian),req(guardian,'&learner='+child+'&learner='+sibling)),{status:404});
-  assert.deepEqual(await read(actor(verified),req(verified),book(4)),{status:404});
+  assert.deepEqual(await read(actor(verified),req(verified),book(2),async()=>true),{status:404});
   assert.deepEqual(await read(actor(hidden),req(hidden),book(5)),{status:404});
 });
 
@@ -86,4 +86,13 @@ test('explicit guardian is limited to the exact active child/book and removal im
   assert.deepEqual(await read(actor(guardian),req(guardian,'&learner='+child)),{status:404});
   sql.prepare("UPDATE user SET status='disabled' WHERE id=?").run(child);
   assert.deepEqual(await read(actor(child),req(child)),{status:404});
+});
+
+
+test('same-account learner sees local progress as picker only; current private owner keeps the protected editor view',async t=>{
+  const {evidence,read}=seed(t);
+  for(let i=0;i<6;i++)evidence(4,verified,i);
+  assert.deepEqual(await read(actor(verified),req(verified),book(4),async()=>false),{status:200,recent:expected});
+  assert.deepEqual(await read(actor(verified),req(verified),book(4),async()=>true),{status:200,recent:null});
+  assert.deepEqual(await read(actor(verified,'admin'),req(verified),book(4),async()=>false),{status:404});
 });

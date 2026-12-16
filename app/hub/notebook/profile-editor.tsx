@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { apiJson } from "../api";
 import { fieldClass, labelClass } from "../paper-dialog";
 import { paperAction } from "../paper-bits";
@@ -12,6 +12,8 @@ export function NotebookProfileEditor({ subject, viewer, learner, showWeekly, sa
   refreshProfile:()=>Promise<ShelfSubject|undefined>;
   saveProfile?:(revision:number,goal:string)=>Promise<ShelfSubject>;
 }) {
+  const fieldId=useId();
+  const summaryId=fieldId+'-auto';
   const [base,setBase]=useState({revision:subject.revision,goal:subject.goal});
   const [draft,setDraft]=useState(subject.goal);
   const [error,setError]=useState("");
@@ -37,19 +39,34 @@ export function NotebookProfileEditor({ subject, viewer, learner, showWeekly, sa
   const [lastProgress,setLastProgress]=useState<{key:string;recent:SharedProfileProgress|null}|null>(null);
   useEffect(()=>{
     if(subject.status!=="active")return;
-    const controller=new AbortController();
+    let request:AbortController|undefined;
     const scope=new URLSearchParams({view:"profile-progress"});
     if(learner)scope.set("learner",learner);
-    apiJson<{recent:SharedProfileProgress|null}>("/api/subjects/"+subject.id+"?"+scope,
-      {headers:{"X-LH-Profile":viewer},signal:controller.signal})
-      .then(({recent})=>{if(!controller.signal.aborted)setLastProgress({key:progressKey,recent});})
-      .catch(()=>{});
-    return ()=>controller.abort();
-  },[subject.id,subject.status,viewer,learner,progressKey]);
+    const refresh=()=>{
+      request?.abort();
+      const controller=request=new AbortController();
+      // Revalidate the live scope rather than retain stale results after
+      // returning to a tab with a changed identity or a late dispute.
+      setLastProgress(current=>current?.key===progressKey?null:current);
+      apiJson<{recent:SharedProfileProgress|null}>("/api/subjects/"+subject.id+"?"+scope,
+        {headers:{"X-LH-Profile":viewer},signal:controller.signal})
+        .then(({recent})=>{if(!controller.signal.aborted)setLastProgress({key:progressKey,recent});})
+        .catch(()=>{});
+    };
+    refresh();
+    if(typeof window!=="undefined")window.addEventListener("focus",refresh);
+    return ()=>{
+      request?.abort();
+      if(typeof window!=="undefined")window.removeEventListener("focus",refresh);
+    };
+  },[subject.id,subject.status,subject.revision,viewer,learner,progressKey]);
   const recent=subject.status==="active"&&lastProgress?.key===progressKey?lastProgress.recent:null;
-  const progressLine=recent?<p className="text-sm text-muted">
-    Tuần trước: {recent.attempts} câu tự làm · {recent.correct} đúng · {recent.partial} đúng một phần · {recent.incorrect} chưa đúng
-  </p>:null;
+  const progressSection=recent?<div id={summaryId} className="space-y-1 border-t border-rule px-3 py-2 text-sm text-muted">
+    <p className="font-semibold">Đánh giá tự động <span className="font-normal">· chỉ đọc</span></p>
+    <p>
+      Tuần trước: {recent.attempts} câu tự làm · {recent.correct} đúng · {recent.partial} đúng một phần · {recent.incorrect} chưa đúng
+    </p>
+  </div>:null;
 
   async function save() {
     if (!saveProfile || pending.current || stale || latest || draft===base.goal) return;
@@ -76,12 +93,18 @@ export function NotebookProfileEditor({ subject, viewer, learner, showWeekly, sa
     <p className="mt-4 text-sm text-muted">Learn dùng phần này khi soạn bài mới và điều chỉnh giáo án. Đừng nhập thông tin riêng tư.</p>
     {subject.status==="setup" && <p className="mt-3 text-sm text-muted">Learn đang chuẩn bị hồ sơ từ yêu cầu mở sổ.</p>}
     {saveProfile ? <form className="mt-4 grid gap-3" onSubmit={event=>{event.preventDefault();void save();}}>
-      <label className={labelClass}>Cách học trong sổ
-        <textarea className={fieldClass} value={draft} maxLength={2000} rows={7} disabled={busy}
-          onChange={event=>{setDraft(event.target.value);setSaved(false);}}
-          placeholder="Ví dụ: Đọc được ở mức B1; muốn luyện nghe ngày giờ trong hội thoại." />
-      </label>
-      {progressLine ?? (weekly?.weekly && <p className="text-sm text-muted">{weekly.weekly} {weekly.approach}</p>)}
+      <div className="grid gap-1">
+        <label className={labelClass} htmlFor={fieldId}>Cách học trong sổ</label>
+        <div data-profile-field className={"rounded-md border border-rule bg-paper focus-within:ring-2 focus-within:ring-accent/30"}>
+          <textarea id={fieldId} aria-describedby={recent?summaryId:undefined}
+            className={fieldClass+" !m-0 !border-0 !bg-transparent !shadow-none !ring-0 focus-visible:!ring-0"}
+            value={draft} maxLength={2000} rows={7} disabled={busy}
+            onChange={event=>{setDraft(event.target.value);setSaved(false);}}
+            placeholder="Ví dụ: Đọc được ở mức B1; muốn luyện nghe ngày giờ trong hội thoại." />
+          {progressSection}
+        </div>
+      </div>
+      {!recent && weekly?.weekly && <p className="text-sm text-muted">{weekly.weekly} {weekly.approach}</p>}
       {(stale || latest) && <div role="alert" className="text-sm">
         <p>Sổ đã thay đổi ở nơi khác. Nội dung bạn đang gõ vẫn còn.</p>
         <p className="mt-1 whitespace-pre-wrap">Bản đang lưu: {(latest && latest.revision > subject.revision ? latest : subject).goal || "Chưa có nội dung."}</p>
@@ -97,6 +120,6 @@ export function NotebookProfileEditor({ subject, viewer, learner, showWeekly, sa
         {saved && <p role="status" className="text-sm">Đã lưu.</p>}
         <button type="submit" className={paperAction} disabled={busy||stale||!!latest||draft===base.goal}>{busy?"Đang lưu…":"Lưu"}</button>
       </div>
-    </form> : <div className="mt-3 space-y-3"><p className="whitespace-pre-wrap">{subject.goal||"Chưa có nội dung."}</p>{progressLine}</div>}
+    </form> : <div data-profile-field className="mt-3 rounded-md border border-rule bg-paper"><p className="whitespace-pre-wrap px-3 py-2">{subject.goal||"Chưa có nội dung."}</p>{progressSection}</div>}
   </>;
 }

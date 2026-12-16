@@ -48,7 +48,8 @@ export async function GET(req: Request, context: Context) {
     const query = new URL(req.url).searchParams;
     const view = query.get('view');
     if(view==='profile-progress'){
-      const data=await readSharedProfileProgress(db,user,req,id,env.HOUSEHOLD_LEGACY_PROFILE_IDS);
+      const data=await readSharedProfileProgress(db,user,req,id,env.HOUSEHOLD_LEGACY_PROFILE_IDS,undefined,
+        async()=>!!await canonicalProfileAccess(db,env,req,user,user.id));
       return Response.json(data.status===200?{recent:data.recent}:{error:data.status===403?'Hồ sơ đang dùng đã thay đổi.':'Not found'},
         {status:data.status,headers:{...headers,'X-LH-Profile':user.id}});
     }
