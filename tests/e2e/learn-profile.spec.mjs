@@ -71,7 +71,7 @@ for (const width of [390, 1280]) {
       await openBook(page, title);
       const tabs = page.getByRole('navigation', { name: 'Trang trong sổ' });
       await expect(tabs.getByRole('link', { name: 'Bài học' })).toHaveAttribute('aria-current', 'page');
-      await tabs.getByRole('link', { name: 'Đường học' }).click();
+      await tabs.getByRole('link', { name: 'Giáo án' }).click();
       await settings.click();
       await expect(dialog).toBeVisible();
     };
@@ -190,7 +190,7 @@ test('Hồ sơ học offers standalone email verification before showing review'
   await page.getByRole('button', {name:'Người học thử'}).click();
   await deskReady(page);
   await openBook(page,'Đọc về hệ thống');
-  await page.getByRole('navigation',{name:'Trang trong sổ'}).getByRole('link',{name:'Đường học'}).click();
+  await page.getByRole('navigation',{name:'Trang trong sổ'}).getByRole('link',{name:'Giáo án'}).click();
   await page.getByRole('link',{name:'Sửa mục tiêu trong Cài đặt sổ',exact:true}).click();
   const card = page.getByRole('region',{name:'Hồ sơ học'});
   const verification = card.getByRole('group',{name:'Xác minh riêng cho Hồ sơ học'});

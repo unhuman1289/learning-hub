@@ -417,6 +417,6 @@ export function errorRevisitWrites(db: EvidenceDb, job: Job, token: string, revi
       SELECT ?,NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE ${deliveryScope}
         AND NOT EXISTS(SELECT 1 FROM lesson_error_revisits r WHERE r.lesson_id=l.id AND r.job_id=l.origin_job_id))
         ${consent ? 'AND EXISTS(' + liveTransferConsentSql + ')' : ''}
-      WHERE ${gate}`).bind(token+suffix+':saved',...deliveryParams,job.id,token),
+      WHERE ${gate}`).bind(token+suffix+':saved',...deliveryParams,...(consent ? consentParams(consent) : []),job.id,token),
   };
 }

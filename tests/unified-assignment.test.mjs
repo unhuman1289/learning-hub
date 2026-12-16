@@ -910,7 +910,7 @@ test('standalone exploration stays extra-only and uses the same scoped receipt',
 
 for (const [familyId,family] of Object.entries(transferPilotCases)) {
   for (const mode of ['spaced','confirmed','verified unconfirmed','uncertain unconfirmed','disabled at lease','other notebook','wrong owner','no consent','admin owner','wrong reason',
-    'free form','partial then correct','wrong malformed wrong','ordinary fallback','stale before save','revoked before save','revoked in batch','paused before save','no suitable lesson']) {
+    'free form','partial then correct','wrong malformed wrong','ordinary fallback','stale before save','revoked before save','revoked in batch','missing receipt in batch','paused before save','no suitable lesson']) {
     test(`independent transfer for ${familyId} keeps evidence scoped (${mode})`,async t=>{
       const db=memoryDb({through:'0070'}); t.after(()=>db.sqlite.close()); seedHistorical(db);
       const agent=familyId==='agent-verification';
@@ -1055,8 +1055,21 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
           };
         }
         const stale=index===1 && mode==='stale before save';
-        const fallback=index===1 && (mode==='ordinary fallback' || paused || stale || revoked);
-        if (!fallback || paused || stale || revoked) result.errorRevisit={itemId:last.id,prompt:variant.prompt,solution:variant.solution};
+        const missingReceipt=index===1 && mode==='missing receipt in batch';
+        if (missingReceipt) {
+          db.batch=async statements=>{
+            const verify=statements.find(statement=>statement.params?.[0]?.endsWith?.(':error-revisit:saved'));
+            if (!verify) return batch(statements);
+            db.batch=batch;
+            assert.equal(verify.params.length,(verify.sql.match(/\?/g) ?? []).length);
+            assert.deepEqual(verify.params.slice(-6,-2),[learner,target,consent.activation,consent.revision]);
+            // D1 must abort this first batch if a transfer lesson got no exact receipt.
+            await assert.rejects(batch(statements.filter(statement=>!statement.sql.startsWith('INSERT INTO lesson_error_revisits'))),/CHECK/);
+            throw new Error('CHECK: synthetic missing receipt');
+          };
+        }
+        const fallback=index===1 && (mode==='ordinary fallback' || paused || stale || revoked || missingReceipt);
+        if (!fallback || paused || stale || revoked || missingReceipt) result.errorRevisit={itemId:last.id,prompt:variant.prompt,solution:variant.solution};
         if (stale) db.sqlite.prepare(`UPDATE grades SET result='correct',score=1,errors='[]'
           WHERE attempt_id IN (SELECT id FROM attempts WHERE subject_id=? AND day='2026-03-23')`).run(target);
         const saved=await applyResult(db,client,id,lease.leaseToken,result,false,at,undefined,undefined,[],
@@ -1090,7 +1103,7 @@ for (const [familyId,family] of Object.entries(transferPilotCases)) {
           db.sqlite.prepare('DELETE FROM tutor_turns WHERE id=?').run('tur_pilot_'+index);
         } else {
           assert.ok(!view.items.some(item=>family.cases.some(entry=>entry.prompt===item.prompt)));
-          assert.equal(saved.outcome.errorRevisit.reason,stale?'incompatible_or_stale':'omitted');
+          assert.equal(saved.outcome.errorRevisit.reason,missingReceipt?'changed_during_write':stale?'incompatible_or_stale':'omitted');
         }
 
         const wrong=['wrong reason','wrong malformed wrong'].includes(mode) || (mode==='partial then correct' && index===0);
