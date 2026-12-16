@@ -36,6 +36,7 @@ import { goalBankPublishRoute } from '../lib/qa/goal-bank-publish';
 
 import { learnProfilePin } from '../lib/subjects/learn-profile-scope';
 import { reviewWeeklyLearnProfile } from '../lib/subjects/learn-profile';
+import { refreshCanonicalNotebookProfiles } from '../lib/subjects/canonical-profile-weekly';
 
 const berlinHour = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Berlin", hour: "2-digit", hourCycle: "h23" });
 
@@ -137,6 +138,10 @@ export default {
             .catch(()=>console.error('Owner first Speak not saved.')));
         if (isBerlinCalibrationTime(scheduledAt))
           ctx.waitUntil(enqueueCalibration(db, env, 'weekly:' + berlinDay(scheduledAt), scheduledAt));
+      }
+      if (db && env.NOTEBOOK_CANONICAL_PROFILE_WEEKLY === '1' && isBerlinKnowledgeWeeklyTime(scheduledAt)) {
+        ctx.waitUntil(refreshCanonicalNotebookProfiles(db,scheduledAt,{enabled:true})
+          .catch(() => console.error({ event:'canonical_profile_weekly',status:'unconfirmed' })));
       }
       if (db && learnProfilePin(env) && env.NOTEBOOK_LEARN_PROFILE_WEEKLY === '1' &&
           isBerlinKnowledgeWeeklyTime(scheduledAt)) {

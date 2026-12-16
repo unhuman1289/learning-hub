@@ -2,6 +2,7 @@ declare namespace Cloudflare {
   interface Env {
     NOTEBOOK_LEARN_PROFILE?: string;
     NOTEBOOK_LEARN_PROFILE_WEEKLY?: string;
+    NOTEBOOK_CANONICAL_PROFILE_WEEKLY?: string;
     NOTEBOOK_LEARN_PROFILE_CHOICE?: string;
     NOTEBOOK_LEARN_PROFILE_MANUAL?: string;
     NOTEBOOK_LEARN_PROFILE_AUTHOR?: string;
