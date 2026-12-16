@@ -9,6 +9,7 @@ import { discussionTopic, practiceTopic } from '../../lib/speaking/contracts.ts'
 import { berlinDay } from '../../lib/daily-policy.ts';
 import { addDays } from '../../lib/learner-model/rules.ts';
 import { previousProfileWeek } from '../../lib/subjects/notebook-memory-evidence.ts';
+import { childFractionFixture } from './local-fraction-review-fixture.mjs';
 import { memoryEvidenceFixture } from '../notebook-memory-evidence-fixture.mjs';
 
 import { appointmentStep,journeyBook,journeyId,readId,scenario,skillId,writeId } from '../fixtures/language-journey.mjs';
@@ -22,6 +23,8 @@ runLocalD1(['execute', 'learning-hub', '--command', `
  SELECT id,1,0,'e2e-fixture','2026-01-01T00:00:00Z' FROM subjects WHERE id='sub_55555555555555555555';
  INSERT OR IGNORE INTO ai_control_initialization(id,initialized_at) VALUES(1,'2026-01-01T00:00:00Z');
 `]);
+if (process.env.E2E_CHILD_FRACTIONS === '1')
+  runLocalD1(['execute','learning-hub','--command',childFractionFixture()]);
 if (process.env.E2E_NOTEBOOK_VISUAL === '1') {
   runLocalD1(['execute', 'learning-hub', '--command', `
     INSERT INTO subjects(id,learner_id,title,template,status,legacy_track,created_by,created_at,updated_at)

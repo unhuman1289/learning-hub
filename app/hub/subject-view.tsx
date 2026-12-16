@@ -22,6 +22,7 @@ import type { NotebookOverview } from "../../lib/learner-model/overview";
 import { prefetchLesson } from "./lesson/prefetch";
 import type { NotebookReport } from "../../lib/notebook-report";
 
+const FractionReview = lazy(() => import("./notebook/fraction-review").then(module => ({ default: module.FractionReview })));
 const ProfileSettings = lazy(() => import("./notebook/subject-settings").then(module => ({ default: module.NotebookProfileSettings })));
 const LearningPermissions = lazy(() => import("./notebook/subject-settings").then(module => ({ default: module.NotebookLearningPermissions })));
 
@@ -150,6 +151,9 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canUseMemor
         </> : <>
           <NotebookToday subject={subject} book={book} selection={selection} learner={shelf.learner} go={go}
             refresh={refreshBook} daily={daily} plan={plan} panels={panels} opening={opening} openError={openError} openAction={openAction} />
+          {!shelf.learner && book.localFractionReview && <Suspense>
+            <FractionReview key={book.localFractionReview.id} exercise={book.localFractionReview} />
+          </Suspense>}
           {!shelf.learner && book.weeklyAiReferences &&
             <WeeklyAiReferencesPanel state={book.weeklyAiReferences} subjectId={id} viewerId={ownerId} refresh={refreshBook} />}
           <details className="lh-folio-parent" open={historyOpen}>

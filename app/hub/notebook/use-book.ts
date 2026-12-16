@@ -7,6 +7,7 @@ import type { NotebookKnowledgeCoverage } from "../../../lib/knowledge/service";
 import type { TodayItem } from "../../../lib/today";
 import type { readDailyNotebookPlan } from "../../../lib/ai-jobs/request-daily-plan";
 import type { readLanguageDayPlan } from "../../../lib/ai-jobs/request-language-plan";
+import type { LocalFractionExercise } from "../../../lib/lesson-v2/local-fraction-review-question";
 import type { NotebookLessonRow } from "../../../lib/lesson-v2/notebook-list";
 import type { SubjectView } from "../../../lib/subjects/service";
 import type { listRequests } from "../../../lib/requests/service";
@@ -23,6 +24,7 @@ export type BookLessons = {
   week?: { assigned: number; completed: number } | null;
   speakingNotebook?:boolean;
   speakingAvailable?:boolean;
+  localFractionReview?:LocalFractionExercise;
   transferReview?: {enabled:boolean; revision:string} | {personalSignInRequired:true};
 };
 export type BookData = {

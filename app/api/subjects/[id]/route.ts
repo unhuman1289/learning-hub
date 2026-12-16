@@ -1,6 +1,7 @@
 import { readTransferPilotStatus, transferPersonalActor, transferPilotPin } from '../../../../lib/ai-jobs/transfer-consent';
 import { readWeeklyAiReferences, weeklyAiPilotNotebook, weeklyAiReferencesEnabled } from '../../../../lib/knowledge/weekly-ai-references';
 import { notebookKnowledgeCoverage } from '../../../../lib/knowledge/service';
+import { dueLocalFractionReview, localFractionPin } from '../../../../lib/lesson-v2/local-fraction-review';
 import { readNotebookBook } from '../../../../lib/lesson-v2/notebook-book';
 import { readLanguageDayPlan } from '../../../../lib/ai-jobs/language-receipt';
 import { dailyNotebookRequestEligible, goalRequestEligible, readAssignmentDayPlan, usesGoalDailyRequest } from '../../../../lib/ai-jobs/request-daily-plan';
@@ -78,6 +79,9 @@ export async function GET(req: Request, context: Context) {
         active && user.id===learnerId ? notebookKnowledgeCoverage(db,learnerId,id) : null,
         user.id === learnerId && weeklyAiReferencesEnabled(env) ? readWeeklyAiReferences(db, learnerId, id, weeklyAiPilotNotebook(env)) : null,
       ]);
+      const localPin = user.id===learnerId && user.role==='learner' && !query.has('learner')
+        ? localFractionPin(env.LEARN_LOCAL_FRACTION_REVIEW,user.id,id) : undefined;
+      const localFractionReview = localPin ? await dueLocalFractionReview(db,localPin,now) : undefined;
       const transferPin = user.id===learnerId && user.role==='learner' && !query.has('learner')
         ? transferPilotPin(env,user.id,id) : undefined;
       const transferStatus = transferPin ? await readTransferPilotStatus(db,transferPin) : undefined;
@@ -85,7 +89,7 @@ export async function GET(req: Request, context: Context) {
         ? transferStatus : { personalSignInRequired: true });
       const setupAvailable=ownSpeaking && active && !!speakingNotebook && !!profileSpeakingConfig(env) &&
         !!await profileCandidate(db,env,learnerId,req);
-      return Response.json({ subject, book: { ...book, knowledgeCoverage, transferReview, weeklyAiReferences, week: active ? {
+      return Response.json({ subject, book: { ...book, knowledgeCoverage, transferReview, weeklyAiReferences, localFractionReview, week: active ? {
         assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
       } : null, speakingNotebook: user.id===learnerId && !!speakingNotebook, speakingAvailable: !!speakingLocale || setupAvailable }, languagePlan: assignmentPlan && !("skills" in assignmentPlan) ? null : languagePlan, requests, today,
         ...(goalWriter ? {assignmentPlan,goalWriter} : {}),

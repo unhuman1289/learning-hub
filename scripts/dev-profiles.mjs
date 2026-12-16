@@ -257,6 +257,12 @@ if (testAiDesignation) {
     throw new Error('AI designation fixtures require isolated local state.');
   args.push('--var','LH_WEEKLY_AI_REFERENCES:true');
 }
+if (process.env.E2E_CHILD_FRACTIONS === '1') {
+  if (!state.startsWith('.wrangler/e2e-')) throw new Error('Child fraction fixture needs isolated local state.');
+  args.push('--var','LEARN_LOCAL_FRACTION_REVIEW:'+JSON.stringify({
+    guardian:'demo-admin',learner:'demo-ech',subject:'sub_07100000000000000011',linkedAt:'2026-03-19T15:00:00.000Z',
+  }));
+}
 if (process.env.E2E_TRANSFER_OWNER === '1') {
   if (!state.startsWith('.wrangler/e2e-')) throw new Error('Transfer fixtures require isolated local state.');
   args.push('--var','INDEPENDENT_TRANSFER_PILOT:true',
