@@ -76,18 +76,24 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
     return () => window.removeEventListener("beforeunload", leave);
   }, [unsaved]);
 
-  // Time with a notebook open counts as study time; nothing has to be logged by hand.
+  // Loading a lesson only supplies today’s totals. Readers separately signal a live attempt.
   const [lessonClock,setLessonClock]=useState<{id:string;subjectId:string;study:StudyDay}|null>(null);
   const onLessonLoaded=useCallback((id:string,subjectId:string,study:StudyDay)=>setLessonClock({id,subjectId,study}),[]);
   const onLessonClosed = useCallback((id: string) => {
     setLessonClock(current => current?.id === id ? null : current);
   }, []);
+  const [studyAttempt,setStudyAttempt]=useState<{key:string;subjectId:string}|null>(null);
+  const onStudyAttempt=useCallback((key:string,subjectId:string|null)=>{
+    setStudyAttempt(current=>subjectId ? current?.key === key && current.subjectId === subjectId
+      ? current : {key,subjectId} : current?.key === key ? null : current);
+  },[]);
+  const attemptKey = route.view === "lesson" ? "lesson:" + route.id
+    : route.view === "speaking" ? "speaking:" + route.id
+      : route.view === "practice-speaking" ? "practice-speaking:" + route.id : null;
   const deskStudy = room;
   const clock = useStudyClock(
     userId,
-    viewingId === null && route.view === "lesson" && lessonClock?.id === route.id
-      ? lessonClock.subjectId
-      : route.view === "notebook" ? route.track : route.view === "book" && viewingId === null ? route.id : null,
+    viewingId === null && studyAttempt && studyAttempt.key === attemptKey ? studyAttempt.subjectId : null,
     routeReady && !deskStudy && route.view !== "admin" && route.view !== "lesson" && route.view !== "speaking" && route.view !== "practice-speaking",
     deskStudy && viewingId === null ? shelf.today?.study : undefined,
     deskStudy && viewingId === null ? shelf.load : undefined,
@@ -132,11 +138,11 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
           />
         )}
         <Suspense fallback={<p role="status">Đang mở sổ…</p>}>
-          {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, viewingId, route.id, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} returnTo={route.journey ? {view:"journey",id:route.journey} : studyOrigin} onLoaded={onLessonLoaded} onClosed={onLessonClosed}/>}
+          {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, viewingId, route.id, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} returnTo={route.journey ? {view:"journey",id:route.journey} : studyOrigin} onLoaded={onLessonLoaded} onClosed={onLessonClosed} onStudyAttempt={onStudyAttempt}/>}
           {route.view === "journey" && <JourneyPage key={JSON.stringify([viewingId,route.id])} id={route.id} learner={viewingId} go={go} />}
           {route.view === "book" && <SubjectView ownerId={userId} drafts={draftValues} id={route.id} page={route.page} shelf={shelf} canUseMemory={!profileMode || !isAdmin} go={go} returnTo={bookReturnTo} />}
-          {route.view === "speaking" && <SpeakingBriefing key={JSON.stringify([userId,viewingId,route.id])} id={route.id} learner={viewingId} profileId={userId} go={go} returnTo={route.journey ? {view:"journey",id:route.journey} : studyOrigin} />}
-          {route.view === "practice-speaking" && <SpeakingBriefing key={JSON.stringify([userId,viewingId,"topic",route.id])} id={route.id} learner={viewingId} profileId={userId} topic go={go} returnTo={studyOrigin} />}
+          {route.view === "speaking" && <SpeakingBriefing key={JSON.stringify([userId,viewingId,route.id])} id={route.id} learner={viewingId} profileId={userId} onStudyAttempt={onStudyAttempt} go={go} returnTo={route.journey ? {view:"journey",id:route.journey} : studyOrigin} />}
+          {route.view === "practice-speaking" && <SpeakingBriefing key={JSON.stringify([userId,viewingId,"topic",route.id])} id={route.id} learner={viewingId} profileId={userId} topic onStudyAttempt={onStudyAttempt} go={go} returnTo={studyOrigin} />}
           {route.view === "notebook" && (route.page || shelf.subjects
             ? <NotebookView track={route.track} tab={route.tab} pageId={route.page} go={go} />
             : <p role="status">{shelf.error || "Đang mở sổ…"}</p>)}

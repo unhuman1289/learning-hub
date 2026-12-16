@@ -12,10 +12,11 @@ type Corner = "top" | "bottom";
 /** A swipe this far (px) turns the page; shorter pulls spring back. */
 const SWIPE = 64;
 
-export function LessonFlow({ initialItem, positions, onPosition, groups: groupedPages, deferGrouping, count, subject, materials, page, status, workError, locked: blocked, help, hint = false, onHintSeen = () => {} }: {
+export function LessonFlow({ initialItem, positions, onPosition, onWorkStart, groups: groupedPages, deferGrouping, count, subject, materials, page, status, workError, locked: blocked, help, hint = false, onHintSeen = () => {} }: {
   initialItem: () => { number: number; resume?: boolean };
   positions: string[];
   onPosition?: (position: string) => void;
+  onWorkStart?: () => void;
   groups: number[][];
   deferGrouping: boolean;
   count: number;
@@ -56,6 +57,11 @@ export function LessonFlow({ initialItem, positions, onPosition, groups: grouped
   const current = pages[index];
   const first = current[0];
   const question = index > 0 && !end;
+
+  useEffect(() => {
+    // Includes an unfinished question restored directly after reopening.
+    if (question) onWorkStart?.();
+  }, [question, target, onWorkStart]);
 
   useLayoutEffect(() => { performance.mark("f3:flow-commit"); }, []);
   useLayoutEffect(() => { pendingTurn.current = false; }, [selected]);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { feedbackForItems } from "../../../lib/feedback-history";
 import { formatChemicalText, isChemistryNotebook } from "../../../lib/chemistry";
 import { hasLessonAnswer } from "../../../lib/lesson-v2/answer";
@@ -40,7 +40,7 @@ function LocalAnswers({ answers }: { answers: import("../../../lib/lesson-v2/act
 }
 
 export function LessonReader({
-  id, ownerId, correction = false, learner, drafts, onLoaded, onClosed, onCompleted, go, returnTo,
+  id, ownerId, correction = false, learner, drafts, onLoaded, onClosed, onStudyAttempt, onCompleted, go, returnTo,
 }: {
   id: string;
   ownerId: string;
@@ -49,6 +49,7 @@ export function LessonReader({
   correction?: boolean;
   onLoaded?: (id: string, subject: string, study: StudyDay) => void;
   onClosed?: (id: string) => void;
+  onStudyAttempt?: (key: string, subject: string|null) => void;
   returnTo?: Route;
   go: (route: Route) => void;
   onCompleted?: () => Promise<void>;
@@ -56,6 +57,16 @@ export function LessonReader({
   performance.mark("f3:reader-render-start");
   const session = useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClosed, onCompleted });
   const { lesson, answers, history, readonly, busy, pending, error, feedbackError, state } = session;
+  const [working,setWorking]=useState(false);
+  const startWork=useCallback(()=>setWorking(true),[]);
+  const workSubject=working && lesson && !readonly && !lesson.completedAt && !pending &&
+    !session.verification && !session.checking && !session.workChoices.length && !session.offline
+    ? lesson.subjectId : null;
+  useEffect(()=>{
+    const key="lesson:" + id;
+    onStudyAttempt?.(key,workSubject);
+    return ()=>onStudyAttempt?.(key,null);
+  },[id,onStudyAttempt,workSubject]);
   const [repairing, setRepairing] = useState<string | null>(null);
   const itemCount = lesson?.items.length ?? 0;
   const questionPages = useMemo(() => Array.from({ length: itemCount }, (_, index) => [index + 1]), [itemCount]);
@@ -176,7 +187,7 @@ export function LessonReader({
       </div>
     </details>}
     {hasListening && <ListeningBrowserNotice />}
-    <LessonFlow initialItem={initialItem} positions={positions} onPosition={remember} groups={questionPages} deferGrouping={false} count={lesson.items.length} subject={subject} materials={materials}
+    <LessonFlow initialItem={initialItem} positions={positions} onPosition={remember} onWorkStart={frozen ? undefined : startWork} groups={questionPages} deferGrouping={false} count={lesson.items.length} subject={subject} materials={materials}
       locked={busy || uploadingPhotos.length > 0} status={state} hint={session.pageEdgeHint} onHintSeen={session.pageEdgeHintSeen}
       workError={comparison ? "" : workError}
       help={(current, questions) => <LessonHelp current={current} questions={questions} items={lesson.items}
@@ -204,20 +215,23 @@ export function LessonReader({
               showSubmit && !session.conflict?.canResolve && session.conflict?.reason !== "lesson_completed" && <button type="button" className={buttonClass(confirmFinish || !!lesson.completedAt ? "secondary" : "primary")} disabled={busy || (session.waitingForGrade && !pending) || savingPlays.length > 0}
                 onClick={() => {
                   if (showRepair && !pending) { setRepairing(repairAttempt); jump(repairIndex + 1); }
-                  else void session.submit(!!session.conflict);
+                  else { setWorking(false); void session.submit(!!session.conflict); }
                 }}>
                 {pending ? busy ? "Đang kiểm tra lượt nộp…" : session.conflict ? "Kiểm tra lượt nộp" : "Thử nộp lại" :
                   showRepair ? "Sửa bài" : blankCount ? `Nộp bài · còn ${blankCount} câu trống` : "Nộp bài"} <span aria-hidden="true">→</span>
             </button>}
             finish={primary => canFinish && (!pending || !!lesson.completedAt) && <button type="button" className={buttonClass(lesson.completedAt ? "ghost" : primary && !confirmFinish ? "primary" : "secondary")}
-                disabled={busy || !!session.verification} onClick={() => void session.complete().then(done => { if (done === false) jump(0); })}>
+                disabled={busy || !!session.verification} onClick={() => {
+                  if (!session.unanswered) setWorking(false);
+                  void session.complete().then(done => { if (done === false) jump(0); });
+                }}>
                 {lesson.completedAt ? words.action.reopen : words.action.finish}
               </button>}>
             {(lesson.assignment?.output || lesson.output) && <p>{words.place.product} · {lesson.assignment?.output ?? lesson.output}</p>}
           </LessonSummary>
           <PaperConfirm open={confirmFinish}
             message={blankCount ? `Còn ${blankCount} câu chưa làm. Bạn vẫn muốn đánh dấu xong bài này?` : `Còn ${session.unanswered} câu chưa nộp. Bạn vẫn muốn đánh dấu xong bài này?`} confirmLabel={words.action.finish}
-            onCancel={() => session.setConfirmFinish(false)} onConfirm={() => void session.complete(true)} />
+            onCancel={() => session.setConfirmFinish(false)} onConfirm={() => { setWorking(false); void session.complete(true); }} />
           {reflection && <LessonReflection key={id} submissionId={reflection.id} lessonId={id} />}
         </>;
 

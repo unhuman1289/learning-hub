@@ -8,8 +8,8 @@ import type { StudyClock } from "./use-study-clock";
 const presets = [30, 45, 60, 90, 120];
 
 /**
- * Minutes studied today on the oak bar in the top bar. Counted automatically while a notebook
- * is open. Hover or focus shows the breakdown; pressing it lets the learner change the daily target.
+ * Minutes studied today: only while doing a started lesson. Hover or focus shows the
+ * breakdown; pressing it lets the learner change the daily target.
  */
 export function StudyMeter({ clock, labelFor }: { clock: StudyClock; labelFor: (key: string) => string }) {
   const { minutes, byTrack, targetMinutes, counting } = clock;
@@ -59,9 +59,9 @@ export function StudyMeter({ clock, labelFor }: { clock: StudyClock; labelFor: (
                 <li key={item.track} className="flex justify-between gap-3"><span>{labelFor(item.track)}</span><span className="tabular-nums">{item.minutes} phút</span></li>
               ))}
             </ul>
-          ) : <p className="mt-1 font-hand text-base leading-5 opacity-80">Chưa mở cuốn sổ nào hôm nay.</p>}
+          ) : <p className="mt-1 font-hand text-base leading-5 opacity-80">Chưa có phút học hôm nay.</p>}
           <p className="mt-2 border-t border-postit-ink/20 pt-2 text-xs leading-5 opacity-80">
-            Đồng hồ chạy khi bạn mở sổ. Bấm để đổi mục tiêu.
+            Chỉ tính thời gian đang làm bài. Bấm để đổi mục tiêu.
           </p>
           {clock.error && <p className="mt-1 text-xs font-semibold text-brick">{clock.error} Sẽ thử lưu lại.</p>}
         </div>

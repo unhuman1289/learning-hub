@@ -26,7 +26,7 @@ export async function GET(req: Request) {
   }
 }
 
-/** Adds seconds measured while a notebook was open: {batchId, learnerId, track, seconds}. */
+/** Adds client-measured active study seconds: {batchId, learnerId, track, seconds}. */
 export async function POST(req: Request) {
   const user = await getHubUser();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401 });

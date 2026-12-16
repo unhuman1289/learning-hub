@@ -20,7 +20,8 @@ type Briefing = Omit<NonNullable<Awaited<ReturnType<typeof readSpeakingAssignmen
 };
 const SpeakingPractice=lazy(()=>import("./speaking-practice").then(module=>({default:module.SpeakingPractice})));
 
-export function SpeakingBriefing({ id, learner, profileId, go, returnTo, topic=false }: { id:string; learner:string|null; profileId:string; go:(route:Route)=>void; returnTo?:Route; topic?:boolean }) {
+export function SpeakingBriefing({ id, learner, profileId, onStudyAttempt, go, returnTo, topic=false }: { id:string; learner:string|null; profileId:string; onStudyAttempt?:(key:string,subject:string|null)=>void; go:(route:Route)=>void; returnTo?:Route; topic?:boolean }) {
+  const studyKey=(topic?"practice-speaking:":"speaking:")+id;
   const key=JSON.stringify([id,learner,topic]);
   const [loaded,setLoaded]=useState<{key:string;briefing?:Briefing;error?:string}|null>(null);
   const briefing=loaded?.key===key ? loaded.briefing : undefined;
@@ -74,7 +75,7 @@ export function SpeakingBriefing({ id, learner, profileId, go, returnTo, topic=f
         {(briefing.callAvailable || briefing.callBlocked?.reason==="setup") && !briefing.completedAt && !learner
           ? <Suspense fallback={<p role="status">Đang tải…</p>}>
             <SpeakingPractice key={JSON.stringify([key,briefing.subjectId,task.locale,task.goal])} subjectId={briefing.subjectId} assignmentId={topic ? null : id} owner={briefing.owner} latestCall={briefing.latestCall}
-              profileLeaving={profileLeaving}
+              profileLeaving={profileLeaving} studyKey={studyKey} onStudyAttempt={onStudyAttempt}
               assessmentAvailable={!!briefing.assessmentAvailable} completable={!!briefing.completable}
               brief={{title:task.title,goal:task.goal,locale:task.locale,language,aid:task.aid}} />
           </Suspense>

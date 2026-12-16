@@ -29,9 +29,10 @@ const openSettings=()=>window.dispatchEvent(new CustomEvent(OPEN_SPEAKING_SETTIN
  * call cannot start). On the owner pilot, consent and the browser sign-in live in Settings; a missing setup shows one
  * link there instead of Start. After a call: the saved observations from the call.
  */
-export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,completable=assessmentAvailable,brief,owner,latestCall,profileLeaving}:{
+export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,completable=assessmentAvailable,brief,owner,latestCall,profileLeaving,studyKey,onStudyAttempt}:{
   subjectId:string;assignmentId:string|null;assessmentAvailable:boolean;completable?:boolean;brief:CallBrief;
   owner?:OwnerSetup;latestCall?:LatestCall;profileLeaving:boolean;
+  studyKey?:string;onStudyAttempt?:(key:string,subject:string|null)=>void;
 }) {
   // A refusal at Start (consent withdrawn or sign-in ended meanwhile) holds until Settings reports a change, which
   // reloads the exercise and so brings a new `owner` object.
@@ -41,6 +42,12 @@ export function SpeakingPractice({subjectId,assignmentId,assessmentAvailable,com
   const needSetup=useCallback(()=>setRefusedFor(currentOwner.current ?? null),[]);
   const setupNeeded=!!owner && (!owner.ready || refusedFor===owner);
   const {ui:call,audio,remoteLevel}=useSpeakingCall(subjectId,assignmentId,brief.locale,owner ? needSetup : undefined);
+  const connected=call.phase==="active" && !call.unstable && !profileLeaving;
+  useEffect(()=>{
+    if (!studyKey || !onStudyAttempt) return;
+    onStudyAttempt(studyKey,connected ? subjectId : null);
+    return ()=>onStudyAttempt(studyKey,null);
+  },[studyKey,onStudyAttempt,subjectId,connected]);
   // Household path only (switched off in production): it has no Settings consent, so it keeps its one box.
   const [consent,setConsent]=useState(false);
   const [answer,setAnswer]=useState<string|null>(null);

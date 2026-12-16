@@ -281,12 +281,15 @@ test('study clock retries the exact hidden-page batch and reports new time separ
   await page.clock.runFor(10_000);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
   await expect.poll(() => reports.length).toBe(1);
+  await page.clock.runFor(7_000); // hidden interval is not part of either batch
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow')));
   await page.clock.runFor(10_000);
   await page.getByRole('button', { name: 'Rời sổ' }).click();
   await expect.poll(() => reports.length).toBe(3);
   expect(reports[1]).toEqual(reports[0]);
   expect(reports[2].batchId).not.toBe(reports[0].batchId);
-  expect(reports[2].seconds).toBeGreaterThan(0);
+  expect(reports[2].seconds).toBeGreaterThanOrEqual(10);
+  expect(reports[2].seconds).toBeLessThan(12);
   expect(reports[2].learnerId).toBe('demo');
 });
 

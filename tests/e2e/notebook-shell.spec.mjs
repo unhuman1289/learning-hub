@@ -270,3 +270,61 @@ test("other lessons retain real review work without the skill-count shortcut",as
   await expect(page.getByText("Ôn lại 3 kỹ năng")).toHaveCount(0);
   await expect(tabs(page).getByRole("link",{name:"Giáo án"})).toHaveAttribute("href",/trang=tien-do/);
 });
+
+test("study minute reports start at editable lesson work and stop on leaving", async ({page}) => {
+  const reported=new Map();
+  await page.route("**/api/study",async route=>{
+    if (route.request().method()==="POST") {
+      const body=route.request().postDataJSON();
+      reported.set(body.batchId,body);
+    }
+    await route.fulfill({json:{day:"2026-12-16",targetMinutes:45,
+      seconds:{[bookId]:[...reported.values()].reduce((total,body)=>total+body.seconds,0)}}});
+  });
+  const seconds=()=>[...reported.values()].reduce((total,body)=>total+body.seconds,0);
+  const studyMeter=page.getByRole("button",{name:/Đã học hôm nay.*Đổi mục tiêu/});
+  await page.clock.install();
+  await enter(page);
+  await page.clock.fastForward(35000);
+  await openBook(page,bookTitle);
+  await page.clock.fastForward(35000);
+  await page.getByRole("button",{name:"Hồ sơ học",exact:true}).click();
+  await page.clock.fastForward(35000);
+  await page.keyboard.press("Escape");
+  expect(seconds()).toBe(0);
+  await page.goto("/?bai2="+archivedId);
+  await expect(page.getByRole("heading",{name:"Tổng kết bài"})).toBeVisible();
+  await page.clock.fastForward(35000);
+  expect(seconds()).toBe(0);
+  await page.goto("/?bai2="+readerId);
+  await expect(page.getByRole("heading",{name:lessonTitle,exact:true})).toBeVisible();
+  await page.clock.fastForward(35000);
+  expect(seconds()).toBe(0);
+  await expect(studyMeter).not.toHaveAccessibleName(/đang tính giờ/);
+  await page.getByRole("button",{name:"Bắt đầu bài"}).first().click();
+  await expect(studyMeter).toHaveAccessibleName(/đang tính giờ/);
+  await page.clock.runFor(7200);
+  await page.evaluate(()=>{
+    Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});
+    Object.defineProperty(document,"hidden",{configurable:true,value:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(seconds).toBeGreaterThanOrEqual(7);
+  const initial=seconds();
+  await page.clock.runFor(35000);
+  expect(seconds()).toBe(initial);
+  await page.evaluate(()=>{
+    Reflect.deleteProperty(document,"visibilityState");
+    Reflect.deleteProperty(document,"hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(studyMeter).toHaveAccessibleName(/đang tính giờ/);
+  await page.clock.runFor(3400);
+  await page.getByRole("link",{name:"Learning Hub · Bàn học"}).click();
+  await expect.poll(seconds).toBeGreaterThanOrEqual(initial+3);
+  const final=seconds();
+  expect(final).toBeLessThan(14);
+  await page.clock.fastForward(35000);
+  expect(seconds()).toBe(final);
+  expect([...reported.values()].every(item=>item.track===bookId && item.learnerId==="demo-adult")).toBe(true);
+});

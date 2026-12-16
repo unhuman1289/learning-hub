@@ -1,25 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { studyElapsedSeconds, STUDY_IDLE_MS, STUDY_TICK_MS } from "./study-clock-window";
 /** A legacy track name or a notebook id (`sub_…`), as accepted by /api/study. */
 type TrackId = string;
 type StudyBatch = { batchId: string; seconds: number };
 
 type StudyDay = { day: string; targetMinutes: number; seconds: Partial<Record<TrackId, number>> };
 
-/** Measure in small steps so the ruler grows steadily. */
-const TICK_MS = 5_000;
-/** Report to the server about every 30 seconds, and whenever the notebook is closed or the tab hidden. */
+/** Report about every 30 seconds, and at the end of an attempt segment. */
 const FLUSH_MS = 30_000;
-/** No mouse, key, scroll or touch for this long: the open notebook is no longer being studied. */
-const IDLE_MS = 10 * 60_000;
 /** The server accepts at most two minutes per report. */
 const MAX_REPORT = 120;
 
 /**
- * Counts study time automatically while a notebook is open, the tab is visible and the learner
- * has interacted within the last ten minutes, and stores it on the server per account and Berlin
- * day. Seconds not yet confirmed by the server are shown too and retried on the next report.
+ * Counts only a live attempt while visible, online and recently active. Keeps prior confirmed
+ * history and retries verified local segments with the same idempotency key.
  */
 export function useStudyClock(
   learnerId: string, track: TrackId | null, loadStudy = true, deskStudy?: StudyDay, refreshDesk?: () => Promise<void>, lessonStudy?: StudyDay,
@@ -29,9 +25,8 @@ export function useStudyClock(
   const [counting, setCounting] = useState(false);
   const [error, setError] = useState("");
   const pendingRef = useRef<Partial<Record<TrackId, number>>>({});
-  const lastActivity = useRef(0);
-  const lastTick = useRef(0);
   const flushing = useRef(false);
+  const flushAgain = useRef(false);
   const batches = useRef(new Map<TrackId, StudyBatch>());
 
   const load = useCallback(async () => {
@@ -57,9 +52,13 @@ export function useStudyClock(
     setPending(next);
   }, []);
 
-  const flush = useCallback(async () => {
-    if (flushing.current) return;
+  const flush = useCallback(async function report() {
+    if (flushing.current) {
+      flushAgain.current=true;
+      return;
+    }
     flushing.current = true;
+    let acknowledged=false;
     try {
       for (const [id, total] of Object.entries(pendingRef.current) as [TrackId, number][]) {
         let left = Math.floor(total);
@@ -82,10 +81,15 @@ export function useStudyClock(
         }
       }
       setError("");
+      acknowledged=true;
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
       flushing.current = false;
+      const again=flushAgain.current;
+      flushAgain.current=false;
+      // A closing segment can arrive while a heartbeat is in flight.
+      if (again && acknowledged) void report();
     }
   }, [addPending, learnerId]);
 
@@ -93,55 +97,69 @@ export function useStudyClock(
     const report = () => void flush();
     const flusher = window.setInterval(report, FLUSH_MS);
     window.addEventListener("online", report);
-    window.addEventListener("pagehide", report);
     return () => {
       window.clearInterval(flusher);
       window.removeEventListener("online", report);
-      window.removeEventListener("pagehide", report);
     };
   }, [flush]);
-
-  useEffect(() => {
-    const touch = () => {
-      lastActivity.current = Date.now();
-    };
-    touch();
-    const events = ["pointermove", "pointerdown", "keydown", "wheel", "scroll", "touchstart"] as const;
-    for (const name of events) window.addEventListener(name, touch, { passive: true });
-    return () => {
-      for (const name of events) window.removeEventListener(name, touch);
-    };
-  }, []);
 
   useEffect(() => {
     if (!track) {
       void Promise.resolve().then(() => setCounting(false));
       return;
     }
-    lastTick.current = Date.now();
-    const tick = () => {
-      const now = Date.now();
-      const active = document.visibilityState === "visible" && now - lastActivity.current < IDLE_MS;
-      // A long gap means the computer slept or the tab was throttled; never count more than two steps.
-      const elapsed = Math.min(now - lastTick.current, TICK_MS * 2) / 1000;
-      lastTick.current = now;
-      setCounting(active);
-      if (active && elapsed > 0) addPending(track, elapsed);
+    const availableNow=()=>document.visibilityState==="visible" && navigator.onLine;
+    let previous=performance.now();
+    let lastActivity=previous;
+    let pageAway=false;
+    let available=availableNow();
+    const update=(now:number)=>{
+      const seconds=studyElapsedSeconds(previous,now,lastActivity,available);
+      previous=now;
+      if (seconds > 0) addPending(track,seconds);
     };
-    const ticker = window.setInterval(tick, TICK_MS);
-    const onHide = () => {
-      tick();
-      if (document.visibilityState === "hidden") void flush();
+    const tick=()=>{
+      const now=performance.now();
+      update(now);
+      setCounting(available && now-lastActivity < STUDY_IDLE_MS);
     };
-    document.addEventListener("visibilitychange", onHide);
-    void Promise.resolve().then(() => setCounting(document.visibilityState === "visible"));
-    return () => {
-      tick();
+    const boundary=()=>{
+      const now=performance.now();
+      // Settle just the visible, connected side of a boundary, never the gap on its other side.
+      update(now);
+      available=!pageAway && availableNow();
+      setCounting(available && now-lastActivity < STUDY_IDLE_MS);
+      void flush();
+    };
+    const hide=()=>{pageAway=true;boundary();};
+    const show=()=>{pageAway=false;boundary();};
+    const touch=()=>{
+      if (!available) return;
+      const now=performance.now();
+      if (now-lastActivity >= STUDY_IDLE_MS) update(now);
+      lastActivity=now;
+    };
+    const events=["pointermove","pointerdown","keydown","wheel","scroll","touchstart"] as const;
+    for (const name of events) window.addEventListener(name,touch,{passive:true});
+    const ticker=window.setInterval(tick,STUDY_TICK_MS);
+    document.addEventListener("visibilitychange",boundary);
+    window.addEventListener("online",boundary);
+    window.addEventListener("offline",boundary);
+    window.addEventListener("pagehide",hide);
+    window.addEventListener("pageshow",show);
+    void Promise.resolve().then(()=>setCounting(available));
+    return ()=>{
+      update(performance.now());
       void flush();
       window.clearInterval(ticker);
-      document.removeEventListener("visibilitychange", onHide);
+      document.removeEventListener("visibilitychange",boundary);
+      window.removeEventListener("online",boundary);
+      window.removeEventListener("offline",boundary);
+      window.removeEventListener("pagehide",hide);
+      window.removeEventListener("pageshow",show);
+      for (const name of events) window.removeEventListener(name,touch);
     };
-  }, [track, addPending, flush]);
+  },[track,addPending,flush]);
 
   const setTarget = useCallback(async (targetMinutes: number) => {
     const response = await fetch("/api/study", {
@@ -155,10 +173,11 @@ export function useStudyClock(
     await refreshDesk?.();
   }, [refreshDesk]);
 
-  const confirmed = deskStudy ?? server;
-  const ids = new Set([...Object.keys(confirmed?.seconds ?? {}), ...Object.keys(pending)]) as Set<TrackId>;
+  const sameDay=!!deskStudy && deskStudy.day===server?.day;
+  const confirmed = !deskStudy || (server && deskStudy.day < server.day) ? server : deskStudy;
+  const ids = new Set([...Object.keys(confirmed?.seconds ?? {}), ...Object.keys(sameDay ? server?.seconds ?? {} : {}), ...Object.keys(pending)]) as Set<TrackId>;
   const secondsByTrack = [...ids]
-    .map((id) => ({ track: id, seconds: (confirmed?.seconds[id] ?? 0) + Math.max(0, pending[id] ?? 0) }))
+    .map((id) => ({ track: id, seconds: Math.max(confirmed?.seconds[id] ?? 0, sameDay ? server?.seconds[id] ?? 0 : 0) + Math.max(0, pending[id] ?? 0) }))
     .filter((item) => item.seconds >= 1)
     .sort((a, b) => b.seconds - a.seconds);
   const seconds = secondsByTrack.reduce((total, item) => total + item.seconds, 0);
