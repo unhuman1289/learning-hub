@@ -1,5 +1,7 @@
 # Hồ sơ học cho một sổ do chủ sổ chọn
 
+A browser that already has an active, individually verified device for the exact same Hub account and current household selection does not request another code. A shared profile selection, email-verified account field alone, old permit, unbound device, or another linked mailbox never unlocks this route. Browser sign-out, profile change, expiry, and verification revocation invalidate reuse. Verification still creates no Profile or transfer enrollment. Each feature retains its own explicit notebook consent and withdrawal. A browser without an eligible personal device uses the Profile-only email challenge after deciding to verify.
+
 Tắt mặc định. Chỉ áp dụng cho một hồ sơ người lớn được duyệt, sau cổng gia đình bằng mật khẩu. Không đổi vai trò. Không cấp quyền cho người quản lý xem hộ. Không cần bật Bài Nói, không dùng sự đồng ý ghi âm để cho phép rà soát và không gửi đề xuất sang mô hình. Đợt thử chỉ có rà soát thủ công.
 
 ## Điều kiện trước khi mở

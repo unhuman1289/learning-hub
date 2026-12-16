@@ -2,7 +2,8 @@ import { sha256Hex } from '../hash.ts';
 import { ApiError } from '../api-error.ts';
 import type { Db } from '../subjects/service.ts';
 import { reviewedRevisitScope, type RevisitScope } from './error-revisit-cases.ts';
-import { profileActorGuard, profileIdentity, type ProfileBindings, type SqlGuard } from '../speaking/profile-access.ts';
+import { sameAccountPersonalGuard } from '../auth/same-account-personal.ts';
+import type { ProfileBindings, SqlGuard } from '../speaking/profile-access.ts';
 import { isTransferPilot } from './transfer-pilot-cases.ts';
 
 export const transferPreference = 'independentTransferConsent';
@@ -36,7 +37,8 @@ const eligible = `
     AND s.status='active' AND s.legacy_track IS NULL AND s.system_kind IS NULL
     AND s.template='skill' AND s.sensitivity='normal' AND coalesce(s.source_scope,'supplemental')='supplemental'
     AND coalesce(s.source_scope_review_pending,0)=0
-    AND u.status='active' AND u.role IN ('admin','learner') AND cfg.role='adult'`;
+    AND u.status='active' AND u.role IN ('admin','learner') AND cfg.role='adult'
+    AND NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=u.id)`;
 
 async function consentRow(db: Db, pin: Pin) {
   const row = await db.prepare(`SELECT s.learning_purpose,s.target_language,s.framework,s.instructions,s.level,s.curriculum,
@@ -64,8 +66,7 @@ export async function readTransferConsent(db: Db, pin: Pin | undefined): Promise
 export async function transferPersonalActor(db: Db, env: ProfileBindings, ownerId: string, request: Request,
   profileMode: boolean | undefined): Promise<SqlGuard | null> {
   if (!profileMode) return {sql:'1',params:[]}; // getHubUser already verified the personal Hub account session.
-  const identity = await profileIdentity(db,env,ownerId,request);
-  return identity?.verifiedAt != null ? profileActorGuard(ownerId,identity,Date.now()) : null;
+  return sameAccountPersonalGuard(db,env,request,ownerId);
 }
 
 export const liveTransferConsentSql = `SELECT 1 ${eligible}

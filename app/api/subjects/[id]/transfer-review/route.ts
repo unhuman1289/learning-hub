@@ -19,6 +19,8 @@ export async function PATCH(req: Request, context: {params: Promise<{id:string}>
     if (!user) return Response.json({error:'Cần đăng nhập.'},{status:401,headers});
     const mismatch = requireExpectedViewer(req,user);
     if (mismatch) return mismatch;
+    if (req.headers.get('X-LH-Profile')!==user.id)
+      return Response.json({error:'Cần xác nhận hồ sơ đang dùng.'},{status:403,headers});
     if (req.headers.get('origin') !== new URL(req.url).origin)
       return Response.json({error:'Yêu cầu ngoài trang.'},{status:403,headers});
     const {id} = await context.params;

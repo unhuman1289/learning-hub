@@ -2,9 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { memoryDb } from './d1-adapter.mjs';
-import { signValue } from '../lib/household.ts';
+import { householdSessionKey, signValue } from '../lib/household.ts';
+import { sha256Hex } from '../lib/hash.ts';
+import { changeDeclarationContext, selectionDigest } from '../lib/speaking/self-declaration-context.ts';
+import { sameAccountPersonalGuard } from '../lib/auth/same-account-personal.ts';
 import { issueOwnerStepUp, ownerPermitHash } from '../lib/speaking/owner.ts';
-import { enrollmentGuard } from '../lib/speaking/owner-device.ts';
+import { enrollmentGuard, issueProfileDevice } from '../lib/speaking/owner-device.ts';
 import { showOwnerProfile } from '../lib/subjects/learn-profile-choice.ts';
 
 const env = globalThis.choiceFixture = {};
@@ -82,7 +85,7 @@ async function setup(t,role='admin',verified=true) {
   };
   const visible=id=>showOwnerProfile(db,env,new Request(origin,{headers:{cookie:cookies}}),
     {id:owner,role:'admin',profileMode:true},{id,learner_id:owner});
-  return {sql,call,visible,get cookies(){return cookies},manage,device,profile,email,mail,code,authenticate,base,house};
+  return {db,sql,call,visible,get cookies(){return cookies},manage,device,profile,email,mail,code,authenticate,base,house};
 }
 
 for (const role of ['admin','learner']) test('one verified '+role+' owner chooses explicitly and the other tab loses the pilot',async t=>{
@@ -325,4 +328,39 @@ test('valid Speaking permits and Profile email sessions work only for their own 
   await f.authenticate(a);
   assert.equal((await f.call(a)).status,200);
   assert.equal(await ownerPermitHash(env.DB,f.cookies,secret,speaking,owner),null);
+});
+
+
+test('a current same-account device reuses verification without sending email or enabling a notebook',async t=>{
+  const f=await setup(t,'admin',false);
+  const identity=await changeDeclarationContext(f.db,f.base,secret,owner,true);
+  const base=f.base+'; '+cookiePair(identity);
+  const req=(cookie=base)=>new Request(origin,{headers:{cookie}});
+  const house=await householdSessionKey(req(),env);
+  const current=await selectionDigest(base,secret);
+  f.sql.prepare('INSERT INTO speaking_profile_verifications(learner_id,account_id,generation,verified_at) VALUES(?,?,1,?)').run(owner,owner,Date.now());
+  const issue=async (account,householdHash,selection)=>cookiePair(await issueProfileDevice(f.db,secret,{
+    learner:owner,account,project:'proj_SyntheticFixture01',generation:1,householdHash,selection,guard:{sql:'1',params:[]},
+  },true,true));
+  const good=base+'; '+await issue(owner,await sha256Hex(house),current);
+  const differentHouse=base+'; '+await issue(owner,'0'.repeat(64),current);
+  const borrowed=base+'; '+await issue(other,await sha256Hex(house),current);
+  for (const cookies of [f.base,base,differentHouse,borrowed])
+    assert.equal((await f.call(a,'GET',null,{cookies})).status,404);
+  assert.equal((await f.call(third,'GET',null,{cookies:good})).status,409);
+  assert.equal((await f.email(a,{send:true},{cookies:good})).status,409);
+  const profile=await (await f.call(a,'GET',null,{cookies:good})).json();
+  assert.equal(profile.choosing,true);
+  assert.equal(profile.optedIn,false);
+  assert.equal(f.mail.length,0);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM notebook_learn_profiles').get().n,0);
+  const guard=await sameAccountPersonalGuard(f.db,env,req(good),owner);
+  assert.ok(guard);
+  assert.equal((await f.call(a,'PATCH',{...profile,optedIn:true},{cookies:good})).status,200);
+
+  await changeDeclarationContext(f.db,good,secret,other,true);
+  assert.equal(await f.db.prepare('SELECT 1 WHERE '+guard.sql).bind(...guard.params).first(),null);
+  assert.equal((await f.call(a,'GET',null,{cookies:good})).status,404);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM notebook_learn_profiles').get().n,1);
+  assert.equal(f.mail.length,0);
 });

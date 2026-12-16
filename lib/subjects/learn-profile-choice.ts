@@ -1,5 +1,6 @@
 import { sha256Hex } from '../hash.ts';
 import { householdSessionKey, type HouseholdBindings } from '../household.ts';
+import { sameAccountPersonalGuard } from '../auth/same-account-personal.ts';
 import { identityGuard, verifyEmail } from '../auth/learn-profile-email.ts';
 import { ApiError } from '../api-error.ts';
 import type { ResendBindings } from '../auth/email.ts';
@@ -13,7 +14,7 @@ const ownVerifiedAccount = `u.status='active' AND u.role IN ('admin','learner')
   AND l.role='adult' AND u.email_verified=1 AND u.email LIKE '_%@_%' AND u.email NOT LIKE '%@local.invalid'
   AND NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=u.id)`;
 
-// Only the current Hồ sơ học email proof is identity evidence.
+// Require a live same-account browser proof or a fresh Hồ sơ học email proof.
 // A shared passphrase, management mode, legacy permit or audio consent never suffices.
 async function resolveScope(db: Db, env: Bindings, req: Request, viewer: Viewer, owner: string, id: string, discovery: boolean) {
   if (viewer.id !== owner) return null;
@@ -42,7 +43,7 @@ async function resolveScope(db: Db, env: Bindings, req: Request, viewer: Viewer,
     .bind(owner).first<Account>();
   if (!current) return null;
   const accountVersion = await sha256Hex(JSON.stringify([owner,current.email,current.created_at,current.updated_at]));
-  const proof = discovery ? null : await identityGuard(env,req,accountVersion);
+  const proof = discovery ? null : (await sameAccountPersonalGuard(db,env,req,owner) ?? await identityGuard(env,req,accountVersion));
   if (!discovery && !proof) return null;
   const linked = `EXISTS(SELECT 1 FROM user u JOIN learner_settings l ON l.user_id=u.id
     WHERE u.id=s.learner_id AND u.email=? AND u.created_at=? AND u.updated_at=? AND ${ownVerifiedAccount})`;
@@ -85,5 +86,7 @@ export async function confirmOwnerEmail(db: Db, env: Bindings, req: Request, vie
   };
   if (!await db.prepare('SELECT 1 WHERE '+guard.sql).bind(...guard.params).first())
     throw new ApiError(404,'Không tìm thấy Hồ sơ học.');
+  if ('send' in action && await sameAccountPersonalGuard(db,env,req,viewer.id))
+    throw new ApiError(409,'Trình duyệt này đã xác minh. Hãy mở lại Hồ sơ học.');
   return verifyEmail(db,env,req,viewer.id,scope.accountVersion,id,guard,action);
 }

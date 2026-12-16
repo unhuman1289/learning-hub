@@ -24,7 +24,7 @@ test('the signed-in adult owner controls just the pinned notebook', async ({page
     return (await response.json()).book.transferReview;
   };
   const origin=new URL(page.url()).origin;
-  const patch=(at,data,request=page.request)=>request.patch(at,{headers:{origin},data});
+  const patch=(at,data,request=page.request,actor='demo-adult')=>request.patch(at,{headers:{origin,'X-LH-Profile':actor},data});
   await expect(control).toHaveCount(0);
   expect(await read()).toEqual({personalSignInRequired:true});
   expect((await patch(path+'/transfer-review',{enabled:true,revision:'a'.repeat(64)})).status()).toBe(403);
@@ -67,7 +67,7 @@ test('the signed-in adult owner controls just the pinned notebook', async ({page
   const child=await browser.newContext({baseURL:origin,serviceWorkers:'block'});
   try {
     await signIn(await child.newPage(),'Ếch thử');
-    expect((await patch(path+'/transfer-review',{enabled:false,revision:active.revision},child.request)).status()).toBe(404);
+    expect((await patch(path+'/transfer-review',{enabled:false,revision:active.revision},child.request,'demo-ech')).status()).toBe(404);
   } finally { await child.close(); }
   await page.reload();
   await expect(control).toBeChecked();
