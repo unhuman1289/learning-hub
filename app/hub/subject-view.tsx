@@ -61,7 +61,8 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
   const previousPage = useRef(page);
   useEffect(() => {
     if (previousPage.current === "cai-dat" && page === "tien-do") {
-      document.getElementById("folio-settings-link")?.focus({preventScroll:true});
+      settingsFromPath.current = false;
+      memoryButton.current?.focus({preventScroll:true});
     }
     previousPage.current = page;
   }, [page]);
@@ -141,22 +142,10 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
       <div className="lh-folio">
         <i className="lh-folio-ribbon" aria-hidden="true" />
         {showPath ? <>
-          <section className="lh-folio-goal" aria-label="Mục tiêu của sổ">
-            <p className="lh-task-label">Mục tiêu của sổ</p>
-            <h2>{subject.goal || "Chưa đặt mục tiêu"}</h2>
-            <div className="lh-folio-goal-meta">
-              <p>{[subject.level, subject.framework.key !== "milestones" && subject.framework.label].filter(Boolean).join(" · ")}</p>
-              <RouteLink route={{view:"book", id, page:"cai-dat"}} go={route => {
-                if (page !== "tien-do") return;
-                settingsFromPath.current = true;
-                go(route);
-              }} id="folio-settings-link" className="lh-text-button" aria-haspopup="dialog"
-                aria-label="Sửa mục tiêu trong Cài đặt sổ">Sửa mục tiêu</RouteLink>
-              {canUseMemory && !shelf.learner && subject.status !== "archived" &&
-                <button ref={memoryButton} type="button" className="lh-text-button" aria-haspopup="dialog"
-                  onClick={() => setMemoryOpen(true)}>Hồ sơ học</button>}
-            </div>
-          </section>
+          <div className="lh-folio-profile">
+            <button ref={memoryButton} type="button" className="lh-text-button" aria-haspopup="dialog"
+              onClick={() => setMemoryOpen(true)}>Hồ sơ học</button>
+          </div>
           <FolioPath subjectId={id} learner={shelf.learner} onChange={refreshBook} onPractice={practice} />
         </> : <>
           <NotebookToday subject={subject} book={book} selection={selection} learner={shelf.learner} go={go}
@@ -175,9 +164,17 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
         </>}
       </div>
     </article>
-    {page === "tien-do" && memoryOpen && canUseMemory && !shelf.learner && subject.status !== "archived" &&
+    {page === "tien-do" && memoryOpen &&
       <Suspense fallback={<p role="status">Đang mở Hồ sơ học…</p>}>
-        <Memory id={id} viewer={ownerId} title={subject.title} onClose={closeMemory} />
+        <Memory id={id} viewer={ownerId} title={subject.title}
+          allowNote={canUseMemory && !shelf.learner && subject.status !== "archived"} onClose={closeMemory}
+          settings={<RouteLink route={{view:"book",id,page:"cai-dat"}} go={route => {
+            settingsFromPath.current = true;
+            setMemoryOpen(false);
+            go(route);
+          }} className="lh-text-button" aria-haspopup="dialog">
+            Mục tiêu và cài đặt sổ
+          </RouteLink>} />
       </Suspense>}
     {page === "cai-dat" && <Suspense fallback={<p role="status">Đang mở cài đặt…</p>}>
       <Settings subject={subject} shelf={shelf} viewer={ownerId} canEdit canDelete transferReview={book?.transferReview} ownerId={ownerId}

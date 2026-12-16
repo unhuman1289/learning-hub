@@ -180,6 +180,8 @@ if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
   `]);
 }
 if (process.env.E2E_NOTEBOOK_MEMORY_EVIDENCE === '1') {
+  runLocalD1(['execute','learning-hub','--command',
+    "UPDATE subjects SET goal='Mục tiêu riêng được giữ nguyên.' WHERE id='sub_88888888888888888888' AND learner_id='demo-adult'"]);
   const day=addDays(berlinDay(),-1), previous=addDays(day,-1);
   runLocalD1(['execute','learning-hub','--command',memoryEvidenceFixture({
     learner:'demo-adult',book:'sub_88888888888888888888',days:[previous,previous,previous,day,day,day],

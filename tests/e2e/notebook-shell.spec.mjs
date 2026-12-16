@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { deskReady, openBook, openShelf } from "./room.mjs";
+import { deskReady, openBook, openShelf, openNotebookSettings } from "./room.mjs";
 
 const bookId = "sub_88888888888888888888";
 const readerId = "les_88888888888888888888";
@@ -77,14 +77,14 @@ test("one primary, lazy archive and keyboard navigation at 320, 390, 1366 and do
   await expect(page.locator(".lh-folio").getByText(/^(Nguồn học|Chương trình|Lời dặn|Ngày đã học|Đúng ngay)/)).toHaveCount(0);
   await noOverflow(page);
   await expect(page.getByRole("dialog", {name:"Giáo án"})).toHaveCount(0);
-  await page.getByRole("link", {name:"Cài đặt sổ"}).press("Enter");
+  await openNotebookSettings(page);
   await expect(page).toHaveURL(/trang=cai-dat/);
   const settings = page.getByRole("dialog", {name:"Cài đặt sổ"});
   await expect(settings).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(settings).toBeHidden();
   await expect(page).toHaveURL(/trang=tien-do/);
-  await expect(page.getByRole("link", {name:"Cài đặt sổ"})).toBeFocused();
+  await expect(page.getByRole("button", {name:"Hồ sơ học",exact:true})).toBeFocused();
   await tabs(page).getByRole("link", {name:"Bài học"}).press("Enter");
   await expect(active(page)).toBeVisible();
 
@@ -183,6 +183,20 @@ test("guardian can view a lesson without using owner drafts or receiving learner
   await page.getByLabel("Chọn sổ của người học").selectOption("demo-adult");
   await openBook(page, bookTitle);
   await expect(active(page)).toHaveAccessibleName("Xem bài · " + lessonTitle);
+  const memoryReads=[];
+  page.on("request",request=>{if(new URL(request.url()).pathname.endsWith("/memory")) memoryReads.push(request.url());});
+  await tabs(page).getByRole("link",{name:"Giáo án"}).click();
+  const entry=page.getByRole("button",{name:"Hồ sơ học",exact:true});
+  await expect(entry).toHaveCount(1);
+  await entry.click();
+  const profile=page.getByRole("dialog",{name:"Hồ sơ học",exact:true});
+  await expect(profile.getByRole("textbox")).toHaveCount(0);
+  await profile.getByRole("link",{name:"Mục tiêu và cài đặt sổ"}).click();
+  const settings=page.getByRole("dialog",{name:"Cài đặt sổ",exact:true});
+  await expect(settings).toBeVisible();
+  expect(memoryReads).toEqual([]);
+  await page.keyboard.press("Escape");
+  await tabs(page).getByRole("link",{name:"Bài học"}).click();
   await expect(page.getByRole("button", {name:/Để mai|Xin bài|Luyện nói/})).toHaveCount(0);
   await active(page).click();
   await expect(page).toHaveURL(/bai2=/);

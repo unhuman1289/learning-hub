@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { apiJson } from "../api";
 import { fieldClass, labelClass } from "../paper-dialog";
 import { paperAction } from "../paper-bits";
@@ -16,7 +16,16 @@ const reasons = {
   too_long:"Ghi nhớ đã gần đầy. Rút ngắn trước khi thêm kết quả.",
 };
 
-export function NotebookMemory({ id, viewer, title, onClose }: { id:string; viewer:string; title:string; onClose:()=>void }) {
+export function NotebookMemory({ id, viewer, title, allowNote, onClose, settings }: {
+  id:string; viewer:string; title:string; allowNote:boolean; onClose:()=>void; settings:ReactNode;
+}) {
+  return <NotebookSettings title={title} heading="Hồ sơ học" closeLabel="Đóng Hồ sơ học" onClose={onClose}>
+    {allowNote && <MemoryEditor id={id} viewer={viewer} />}
+    <div className="mt-5 border-t border-rule pt-3">{settings}</div>
+  </NotebookSettings>;
+}
+
+function MemoryEditor({ id, viewer }: { id:string; viewer:string }) {
   const [saved,setSaved] = useState<Memory|null>(null);
   const [draft,setDraft] = useState("");
   const [reading,reload] = useState(0);
@@ -89,7 +98,7 @@ export function NotebookMemory({ id, viewer, title, onClose }: { id:string; view
     }
   }
 
-  return <NotebookSettings title={title} heading="Hồ sơ học" closeLabel="Đóng Hồ sơ học" onClose={onClose}>
+  return <>
     <p className="mt-4 text-sm text-muted">Ghi những điều sổ này cần nhớ về cách học của bạn.</p>
     {!saved && !error && <p role="status" className="mt-3 text-sm">Đang mở Hồ sơ học…</p>}
     {saved && <form className="mt-4 grid gap-4" onSubmit={event => { event.preventDefault(); void save(); }}>
@@ -119,5 +128,5 @@ export function NotebookMemory({ id, viewer, title, onClose }: { id:string; view
         Tải bản đã lưu
       </button>
     </div>}
-  </NotebookSettings>;
+  </>;
 }

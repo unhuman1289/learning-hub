@@ -24,12 +24,17 @@ test('one notebook Memory editor saves no settings, hides on landing and fences 
   async function editor() {
     await page.getByRole('navigation',{name:'Trang trong sổ'}).getByRole('link',{name:'Giáo án'}).click();
     await expect(page.getByRole('heading',{name:'Các bước học'})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Hồ sơ học',exact:true})).toHaveCount(1);
+    await expect(page.getByText('Mục tiêu riêng được giữ nguyên.',{exact:true})).toHaveCount(0);
+    await expect(page.getByRole('region',{name:'Mục tiêu của sổ'})).toHaveCount(0);
+    await expect(page.getByRole('link',{name:'Mục tiêu và cài đặt sổ'})).toHaveCount(0);
     await page.getByRole('button',{name:'Hồ sơ học',exact:true}).click();
     return page.getByRole('dialog',{name:'Hồ sơ học'});
   }
   let memory = await editor();
   await expect(memory.getByRole('alert')).toContainText('Không cần bật Bài Nói');
   await expect(memory.getByRole('textbox')).toHaveCount(0);
+  await expect(memory.getByRole('link',{name:'Mục tiêu và cài đặt sổ'})).toBeVisible();
   await memory.getByRole('button',{name:'Đóng Hồ sơ học'}).click();
 
   await resetMail(page.request); // reset only the synthetic browser mailbox and its local rate window
@@ -83,8 +88,13 @@ test('one notebook Memory editor saves no settings, hides on landing and fences 
   await preview.click();
   await expect(memory.getByText('Kết quả này đã có trong ghi nhớ.',{exact:true})).toBeVisible();
   await expect(apply).toHaveCount(0);
-  await memory.getByRole('button',{name:'Đóng Hồ sơ học'}).click();
+  await memory.getByRole('link',{name:'Mục tiêu và cài đặt sổ'}).click();
+  const settings=page.getByRole('dialog',{name:'Cài đặt sổ',exact:true});
+  await expect(settings.getByRole('textbox',{name:'Mục tiêu',exact:true})).toHaveValue('Mục tiêu riêng được giữ nguyên.');
+  await expect(settings.getByRole('textbox',{name:'Ghi nhớ',exact:true})).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('button',{name:'Hồ sơ học',exact:true})).toBeFocused();
+  await expect(page.getByText('Mục tiêu riêng được giữ nguyên.',{exact:true})).toHaveCount(0);
   await page.getByRole('link',{name:'Bài học',exact:true}).click();
   await expect(page.getByRole('dialog',{name:'Hồ sơ học'})).toHaveCount(0);
   await expect(page.getByText(note,{exact:true})).toHaveCount(0);

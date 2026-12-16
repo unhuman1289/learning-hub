@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { mailbox } from './speaking-owner-fixture.mjs';
-import { deskReady } from './room.mjs';
+import { deskReady, openNotebookSettings } from './room.mjs';
 
 const bookId='sub_45454545454545454545';
 const path='/api/subjects/'+bookId;
@@ -15,7 +15,7 @@ async function signIn(page,name) {
 test('the signed-in adult owner controls just the pinned notebook', async ({page,browser}) => {
   await signIn(page,'Người học thử');
   await page.goto('/?sach='+bookId+'&trang=tien-do');
-  await page.getByRole('link',{name:'Sửa mục tiêu trong Cài đặt sổ'}).click();
+  await openNotebookSettings(page);
   const control=page.getByRole('checkbox',{name:'Thử câu ôn tự làm trong sổ này'});
 
   const read=async()=> {

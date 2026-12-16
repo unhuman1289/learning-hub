@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
-import { deskReady, openBook } from './room.mjs';
+import { deskReady, openBook, openNotebookSettings } from './room.mjs';
 
 const id = 'sub_77777777777777777777';
 const subject = '/api/subjects/' + id;
@@ -66,14 +66,14 @@ for (const width of [390, 1280]) {
     expect(await (await get()).json()).toEqual(before);
 
     const dialog = page.getByRole('dialog', { name: 'Cài đặt sổ' });
-    const settings = page.getByRole('link', { name: 'Sửa mục tiêu trong Cài đặt sổ', exact: true });
+    const settingsEntry = page.getByRole('button', { name: 'Hồ sơ học', exact: true });
     const enterSettings = async title => {
       await openBook(page, title);
       const tabs = page.getByRole('navigation', { name: 'Trang trong sổ' });
       await expect(tabs.getByRole('link', { name: 'Bài học' })).toHaveAttribute('aria-current', 'page');
       await tabs.getByRole('link', { name: 'Giáo án' }).click();
       await expect(page.getByRole('button', { name: 'Hồ sơ học' })).toBeVisible();
-      await settings.click();
+      await openNotebookSettings(page);
       await expect(dialog).toBeVisible();
     };
     await enterSettings('Sổ Đức thử');
@@ -85,7 +85,7 @@ for (const width of [390, 1280]) {
     await expect(dialog.getByRole('button', { name: 'Cập nhật giáo án ngay' })).toHaveCount(0);
     expect((await page.request.get('/api/subjects/sub_88888888888888888888/learn-profile', { headers })).status()).toBe(404);
     await page.keyboard.press('Escape');
-    await expect(settings).toBeFocused();
+    await expect(settingsEntry).toBeFocused();
     await page.goto('/');
     await deskReady(page);
     await enterSettings('Đọc về hệ thống');
@@ -195,7 +195,7 @@ test('Hồ sơ học offers standalone email verification before showing review'
   await deskReady(page);
   await openBook(page,'Đọc về hệ thống');
   await page.getByRole('navigation',{name:'Trang trong sổ'}).getByRole('link',{name:'Giáo án'}).click();
-  await page.getByRole('link',{name:'Sửa mục tiêu trong Cài đặt sổ',exact:true}).click();
+  await openNotebookSettings(page);
   const card = page.getByRole('region',{name:'Thiết lập sổ'});
   const verification = card.getByRole('group',{name:'Xác minh riêng cho Hồ sơ học'});
   await expect(verification).toBeVisible();
@@ -227,7 +227,7 @@ test('basic Hồ sơ học stays available in two books without advanced consent
     await page.getByRole('navigation', {name:'Trang trong sổ'}).getByRole('link', {name:'Giáo án'}).click();
     const local = page.getByRole('button', {name:'Hồ sơ học'});
     await expect(local).toBeVisible();
-    await page.getByRole('link', {name:'Sửa mục tiêu trong Cài đặt sổ', exact:true}).click();
+    await openNotebookSettings(page);
     const dialog = page.getByRole('dialog', {name:'Cài đặt sổ'});
     const goal = dialog.getByRole('textbox', {name:'Mục tiêu', exact:true});
     const old = await goal.inputValue();
