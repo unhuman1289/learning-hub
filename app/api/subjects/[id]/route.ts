@@ -1,6 +1,7 @@
 import { readTransferPilotStatus, transferPersonalActor, transferPilotPin } from '../../../../lib/ai-jobs/transfer-consent';
 import { readWeeklyAiReferences, weeklyAiPilotNotebook, weeklyAiReferencesEnabled } from '../../../../lib/knowledge/weekly-ai-references';
 import { notebookKnowledgeCoverage } from '../../../../lib/knowledge/service';
+import {localFractionGrant} from '../../../../lib/lesson-v2/local-fraction-grant';
 import { dueLocalFractionReview, localFractionPin } from '../../../../lib/lesson-v2/local-fraction-review';
 import { readNotebookBook } from '../../../../lib/lesson-v2/notebook-book';
 import { readLanguageDayPlan } from '../../../../lib/ai-jobs/language-receipt';
@@ -86,8 +87,12 @@ export async function GET(req: Request, context: Context) {
         active && user.id===learnerId ? notebookKnowledgeCoverage(db,learnerId,id) : null,
         user.id === learnerId && weeklyAiReferencesEnabled(env) ? readWeeklyAiReferences(db, learnerId, id, weeklyAiPilotNotebook(env)) : null,
       ]);
-      const localPin = user.id===learnerId && user.role==='learner' && !query.has('learner')
-        ? localFractionPin(env.LEARN_LOCAL_FRACTION_REVIEW,user.id,id) : undefined;
+      const ownLocal=user.id===learnerId && user.role==='learner' && !query.has('learner');
+      const grant=ownLocal ? localFractionGrant(env.LEARN_LOCAL_FRACTION_GRANT) : undefined;
+      // A configured scoped mode never falls back to the full-link pilot.
+      const localPin = env.LEARN_LOCAL_FRACTION_GRANT !== undefined
+        ? grant?.learner===user.id && grant.subject===id ? grant : undefined
+        : ownLocal ? localFractionPin(env.LEARN_LOCAL_FRACTION_REVIEW,user.id,id) : undefined;
       const localFractionReview = localPin ? await dueLocalFractionReview(db,localPin,now) : undefined;
       const transferPin = user.id===learnerId && user.role==='learner' && !query.has('learner')
         ? transferPilotPin(env,user.id,id) : undefined;

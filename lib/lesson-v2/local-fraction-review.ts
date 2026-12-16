@@ -2,6 +2,8 @@ import {addDays,normalizeErrorLabel} from '../learner-model/rules.ts';
 import {berlinDay} from '../daily-policy.ts';
 import type {Db} from '../subjects/service.ts';
 import type {LocalFractionExercise} from './local-fraction-review-question.ts';
+import {detectNotebookOnly} from '../subjects/source-scope.ts';
+import {hasLocalFractionConsent,type LocalFractionGrant} from './local-fraction-grant.ts';
 import {promptHash} from './store.ts';
 
 /** First-party, fixed content only; nothing in this module creates a job or calls a provider. */
@@ -36,19 +38,25 @@ function questionText(c:FractionCase) {
 }
 
 /** Placement uses finalized unaided evidence for the same skill and literal reviewed error, on two completed Berlin days. */
-export async function dueLocalFractionReview(db:Db,pin:Pin,now=new Date()):Promise<LocalFractionExercise|undefined> {
+export async function dueLocalFractionReview(db:Db,pin:Pin|LocalFractionGrant,now=new Date()):Promise<LocalFractionExercise|undefined> {
   const day=berlinDay(now);
-  const scope=await db.prepare(`SELECT 1 FROM subjects s JOIN learner_settings cfg ON cfg.user_id=s.learner_id
+  const exactGrant='adult' in pin;
+  if (exactGrant && !await hasLocalFractionConsent(db,pin)) return;
+  const scope=await db.prepare(`SELECT s.source_scope,s.opening_brief,s.goal,s.instructions
+    FROM subjects s JOIN learner_settings cfg ON cfg.user_id=s.learner_id
     JOIN user k ON k.id=s.learner_id AND k.status='active'
-    JOIN guardians link ON link.learner_id=s.learner_id AND link.guardian_id=? AND link.created_at=?
-    JOIN user guard ON guard.id=link.guardian_id AND guard.status='active'
-    JOIN learner_settings parent ON parent.user_id=guard.id AND parent.role='adult'
+    ${exactGrant?'':`JOIN guardians link ON link.learner_id=s.learner_id AND link.guardian_id=? AND link.created_at=?
+      JOIN user guard ON guard.id=link.guardian_id AND guard.status='active'
+      JOIN learner_settings parent ON parent.user_id=guard.id AND parent.role='adult'`}
     WHERE s.learner_id=? AND s.id=? AND cfg.role='child' AND s.status='active'
       AND s.system_kind IS NULL AND s.legacy_track IS NULL AND s.template='skill'
-      AND s.sensitivity='normal' AND s.learning_purpose='knowledge' AND s.target_language IS NULL
-      AND s.source_scope='supplemental' AND coalesce(s.source_scope_review_pending,0)=0`)
-    .bind(pin.guardian,pin.linkedAt,pin.learner,pin.subject).first();
-  if (!scope) return;
+      AND s.sensitivity='normal' AND s.target_language IS NULL AND coalesce(s.source_scope_review_pending,0)=0
+      ${exactGrant?`AND (s.learning_purpose='knowledge' OR s.learning_purpose IS NULL)
+        AND (s.source_scope='supplemental' OR s.source_scope IS NULL)`:
+        "AND s.learning_purpose='knowledge' AND s.source_scope='supplemental'"}`)
+    .bind(...(exactGrant?[]:[pin.guardian,pin.linkedAt]),pin.learner,pin.subject)
+    .first<{source_scope:string|null;opening_brief:string|null;goal:string;instructions:string|null}>();
+  if (!scope || (!scope.source_scope && detectNotebookOnly([scope.opening_brief,scope.goal,scope.instructions].filter(Boolean).join('\n')))) return;
   const {results}=await db.prepare(`SELECT p.skill_id AS skill,a.day,g.errors
     FROM error_patterns p
     JOIN skills sk ON sk.id=p.skill_id AND sk.subject_id=p.subject_id AND sk.learner_id=p.learner_id AND sk.status='active'
@@ -84,7 +92,7 @@ export async function dueLocalFractionReview(db:Db,pin:Pin,now=new Date()):Promi
     .bind(pin.learner,pin.subject,JSON.stringify(hashes)).all<{prompt_hash:string}>();
   const used=new Set((existing ?? []).map(row=>row.prompt_hash));
   const options=fractionCases.filter((_,i)=>!used.has(hashes[i]));
-  if (!options.length) return;
+  if (!options.length || (exactGrant && !await hasLocalFractionConsent(db,pin))) return;
   // Stable inside the same ISO day; no analytics or independent mastery is derived from this preview.
   return options[Number(day.replaceAll('-','')) % options.length];
 }

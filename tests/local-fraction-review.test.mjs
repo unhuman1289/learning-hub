@@ -1,3 +1,5 @@
+import {parseSettingsPatch,readSettings} from '../lib/learners/settings.ts';
+import {changeLocalFractionConsent,localFractionAuthority,localFractionConsentKey,localFractionConsentStatus,localFractionGrant} from '../lib/lesson-v2/local-fraction-grant.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {memoryDb} from './d1-adapter.mjs';
@@ -62,4 +64,45 @@ test('first-party practice picks fixed material only with two genuine prior days
   db.sqlite.prepare("UPDATE subjects SET source_scope='supplemental' WHERE id=?").run(subject);
   db.sqlite.prepare("UPDATE guardians SET created_at='2026-03-23T12:00:00.000Z' WHERE learner_id=?").run(learner);
   assert.equal(await local(),undefined);
+});
+
+test('scoped grant on a legacy notebook does not create guardian access or bypass owner proof',async t=>{
+  const db=memoryDb({through:'0070'});t.after(()=>db.sqlite.close());seedHistorical(db);
+  const grant=localFractionGrant(JSON.stringify({learner,adult:otherLearner,subject,activation:'a'.repeat(32)}));
+  db.sqlite.prepare("UPDATE user SET role='admin' WHERE id=?").run(otherLearner);
+  for(const [id,role] of [[learner,'child'],[otherLearner,'adult']]) {
+    db.sqlite.prepare("INSERT INTO learner_settings(user_id,role,updated) VALUES(?,?,'t') ON CONFLICT(user_id) DO UPDATE SET role=excluded.role").run(id,role);
+  }
+  assert.equal(await localFractionAuthority(db,grant),true);
+  assert.equal(await dueLocalFractionReview(db,grant,now),undefined);
+  const original=await localFractionConsentStatus(db,grant);
+  assert.equal(original.enabled,false);
+  await assert.rejects(changeLocalFractionConsent(db,grant,true,original.revision,{sql:'0',params:[]}),{status:409});
+  const proof={sql:'1',params:[]};
+  const admitted=await changeLocalFractionConsent(db,grant,true,original.revision,proof);
+  assert.equal(admitted.enabled,true);
+  assert.equal(await dueLocalFractionReview(db,grant,now),undefined,'no evidence may not produce an exercise');
+  const skill='sk_fraction-scoped';
+  db.sqlite.prepare("INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at) VALUES(?,?,?,'fraction','Phân số','active','user','t','t')").run(skill,subject,learner);
+  for (const day of ['2026-03-20','2026-03-23']) {
+    const draft=appointmentStep('write',{skill}).lesson;
+    draft.items[0].prompt='Bài giả lập về so sánh phân số khác mẫu.';
+    const id=await insertLessonV2(db,{learnerId:learner,subjectId:subject,day,lesson:draft});
+    seedErrorEvidence(db,{learner,subject,skill,lessonId:id,itemId:'i1',day,label:'So sánh phân số chỉ theo tử số'});
+  }
+  await recomputeSkill(db,learner,skill,now);
+  assert.ok(await dueLocalFractionReview(db,grant,now));
+  assert.equal(await dueLocalFractionReview(db,{...grant,activation:'b'.repeat(32)},now),undefined);
+  assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM guardians").get().n,0);
+  assert.equal(Object.keys((await readSettings(db,otherLearner)).preferences).includes(localFractionConsentKey),false);
+  assert.throws(()=>parseSettingsPatch({preferences:{[localFractionConsentKey]:{enabled:true}}}),{status:400});
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook' WHERE id=?").run(subject);
+  assert.equal(await dueLocalFractionReview(db,grant,now),undefined);
+  db.sqlite.prepare("UPDATE subjects SET source_scope=NULL,opening_brief='Chỉ dùng tài liệu đã gắn với sổ này' WHERE id=?").run(subject);
+  assert.equal(await dueLocalFractionReview(db,grant,now),undefined);
+  db.sqlite.prepare("UPDATE subjects SET opening_brief=NULL WHERE id=?").run(subject);
+  assert.ok(await dueLocalFractionReview(db,grant,now));
+  await assert.rejects(changeLocalFractionConsent(db,grant,false,original.revision,proof),{status:409});
+  assert.equal((await changeLocalFractionConsent(db,grant,false,admitted.revision,proof)).enabled,false);
+  assert.equal(await dueLocalFractionReview(db,grant,now),undefined);
 });

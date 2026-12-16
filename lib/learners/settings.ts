@@ -1,3 +1,4 @@
+import {localFractionConsentKey} from '../lesson-v2/local-fraction-grant.ts';
 import { transferPreference } from '../ai-jobs/transfer-consent.ts';
 import { ApiError } from '../api-error.ts';
 import { DEFAULT_TARGET_MINUTES, MAX_TARGET_MINUTES, MIN_TARGET_MINUTES } from '../study-sql.ts';
@@ -39,6 +40,7 @@ export async function readSettings(db: Db, learnerId: string): Promise<LearnerSe
     .first<Row>();
   const preferences = row ? JSON.parse(row.preferences) : {};
   delete preferences[transferPreference];
+  delete preferences[localFractionConsentKey];
   return {
     dailyTargetMinutes: row?.daily_target_minutes ?? DEFAULT_TARGET_MINUTES,
       displayName: row?.display_name ?? null,
@@ -75,7 +77,7 @@ export function parseSettingsPatch(body: unknown): SettingsPatch {
   }
   if ('preferences' in body) {
     if (!isRecord(body.preferences) || JSON.stringify(body.preferences).length > 2048) throw bad('Sở thích học tối đa 2 KB.');
-    if (Object.hasOwn(body.preferences, transferPreference)) throw bad('Thay đổi tùy chọn này trong cài đặt của sổ.');
+    if ((Object.hasOwn(body.preferences, transferPreference) || Object.hasOwn(body.preferences,localFractionConsentKey))) throw bad('Thay đổi tùy chọn này trong cài đặt của sổ.');
     patch.preferences = body.preferences;
   }
   if ('aiBudget' in body) {
@@ -126,7 +128,7 @@ export function parseSettingsRequest(body: unknown) {
 
 export async function updateSettings(db: Db, learnerId: string, patch: SettingsPatch, now = new Date(), expected?: ProfileExpected) {
   const preferences = patch.preferences && { ...patch.preferences };
-  if (preferences) for (const key of [...Object.values(SEEN_HINTS), transferPreference]) delete preferences[key];
+  if (preferences) for (const key of [...Object.values(SEEN_HINTS), transferPreference, localFractionConsentKey]) delete preferences[key];
   const fields = [
     ['daily_target_minutes', patch.dailyTargetMinutes],
     ['display_name', patch.displayName],
@@ -202,6 +204,6 @@ export async function setListeningVoice(db: Db, learnerId: string, voice: 'f' | 
 /** Learning preferences without UI bookkeeping, for model context. */
 export function learningPreferences(preferences: unknown) {
   if (!isRecord(preferences)) return preferences;
-  const hidden = new Set<string>([...Object.values(SEEN_HINTS), transferPreference]);
+  const hidden = new Set<string>([...Object.values(SEEN_HINTS), transferPreference, localFractionConsentKey]);
   return Object.fromEntries(Object.entries(preferences).filter(([key]) => !hidden.has(key)));
 }

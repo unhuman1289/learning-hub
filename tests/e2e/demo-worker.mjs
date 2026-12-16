@@ -23,8 +23,15 @@ runLocalD1(['execute', 'learning-hub', '--command', `
  SELECT id,1,0,'e2e-fixture','2026-01-01T00:00:00Z' FROM subjects WHERE id='sub_55555555555555555555';
  INSERT OR IGNORE INTO ai_control_initialization(id,initialized_at) VALUES(1,'2026-01-01T00:00:00Z');
 `]);
-if (process.env.E2E_CHILD_FRACTIONS === '1')
+if (process.env.E2E_CHILD_FRACTIONS === '1') {
   runLocalD1(['execute','learning-hub','--command',childFractionFixture()]);
+  if (process.env.E2E_CHILD_FRACTIONS_GRANT === '1') runLocalD1(['execute','learning-hub','--command',`
+    DELETE FROM guardians WHERE learner_id='demo-ech';
+    UPDATE user SET role='admin' WHERE id='demo-adult';
+    INSERT OR IGNORE INTO speaking_profile_verifications(learner_id,account_id) VALUES('demo-adult','demo-adult');
+    UPDATE subjects SET learning_purpose=NULL,source_scope=NULL WHERE id='sub_07100000000000000011';
+  `]);
+}
 if (process.env.E2E_NOTEBOOK_VISUAL === '1') {
   runLocalD1(['execute', 'learning-hub', '--command', `
     INSERT INTO subjects(id,learner_id,title,template,status,legacy_track,created_by,created_at,updated_at)

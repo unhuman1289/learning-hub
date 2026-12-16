@@ -259,7 +259,10 @@ if (testAiDesignation) {
 }
 if (process.env.E2E_CHILD_FRACTIONS === '1') {
   if (!state.startsWith('.wrangler/e2e-')) throw new Error('Child fraction fixture needs isolated local state.');
-  args.push('--var','LEARN_LOCAL_FRACTION_REVIEW:'+JSON.stringify({
+  if (process.env.E2E_CHILD_FRACTIONS_GRANT === '1') args.push('--var','LEARN_LOCAL_FRACTION_GRANT:'+JSON.stringify({
+    adult:'demo-adult',learner:'demo-ech',subject:'sub_07100000000000000011',activation:'a'.repeat(32),
+  }));
+  else args.push('--var','LEARN_LOCAL_FRACTION_REVIEW:'+JSON.stringify({
     guardian:'demo-admin',learner:'demo-ech',subject:'sub_07100000000000000011',linkedAt:'2026-03-19T15:00:00.000Z',
   }));
 }

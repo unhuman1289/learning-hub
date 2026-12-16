@@ -5,6 +5,7 @@ import { changeOfflineProfile } from "../app/hub/offline-client";
 import { SketchIcon } from "../app/hub/sketch-icons";
 import { PaperDialog } from "../app/hub/paper-dialog";
 import { LazyProfileSettings, LazySpeakingSettings } from "../app/hub/profile-settings-loader";
+import { LocalFractionConsent } from "../app/hub/local-fraction-consent";
 import { OPEN_SPEAKING_SETTINGS } from "../lib/speaking/events";
 
 type Profile = { id: string; displayName: string; avatar: string };
@@ -334,6 +335,7 @@ export function ProfileControls({ name, manage, initialAvatar, settingsLearner }
       )}
       {settings && settingsLearner && <PaperDialog title="Hồ sơ" labelId={editorId + "-settings"} onClose={closeSettings}>
         <div className="text-ink"><LazyProfileSettings learner={settingsLearner} title="Cài đặt cá nhân" /></div>
+        {!manage && <LocalFractionConsent key={settingsLearner} owner={settingsLearner} />}
         {!manage && <LazySpeakingSettings key={settingsLearner} ownProfile={settingsLearner} ownName={name} focus={speakingFocus} />}
       </PaperDialog>}
       <span className="hidden max-w-40 truncate text-sm opacity-80 md:inline">

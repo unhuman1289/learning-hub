@@ -1,0 +1,60 @@
+import {expect,test} from '@playwright/test';
+import {deskReady,openBook} from './room.mjs';
+import {mailbox,resetMail} from './speaking-owner-fixture.mjs';
+import {childFractionBook} from './local-fraction-review-fixture.mjs';
+
+const path='/api/learners/me/local-fraction-consent';
+const actor='demo-adult';
+test('exact personal adult opts in only for one child book and revocation immediately hides it',async({page,browser,baseURL})=>{
+  const origin=new URL(baseURL).origin;
+  const book='/api/subjects/'+childFractionBook+'?view=book';
+  await page.goto('/');
+  await page.getByRole('button',{name:'Người học thử'}).click();
+  await deskReady(page);
+  const headers={'X-LH-Profile':actor,origin};
+  const get=()=>page.request.get(path,{headers});
+  const save=(data)=>page.request.patch(path,{headers,data});
+  expect(await (await get()).json()).toEqual({available:true,verify:true});
+  expect((await save({enabled:true,revision:'a'.repeat(64)})).status()).toBe(403);
+  expect((await page.request.get(book+'&learner=demo-ech')).status()).toBe(404);
+
+  await resetMail(page.request);
+  const identityPath='/api/speaking/owner';
+  const identity=await (await page.request.get(identityPath)).json();
+  const verify=data=>page.request.post(identityPath,{headers:{origin},data:{scope:identity.scope,revision:identity.revision,...data}});
+  const sent=await verify({action:'send'});
+  expect(sent.ok(),await sent.text()).toBe(true);
+  expect((await verify({action:'verify',code:(await mailbox(page.request)).code})).ok()).toBe(true);
+  expect((await (await page.request.get(identityPath)).json()).granted).toBe(false);
+  const initial=await (await get()).json();
+  expect(initial).toMatchObject({available:true,title:'Phân số thử',enabled:false});
+  await page.getByRole('button',{name:'Đổi biểu tượng hồ sơ'}).click();
+  await page.getByRole('button',{name:'Hồ sơ',exact:true}).click();
+  const toggle=page.getByRole('button',{name:'Cho phép ôn phân số trong sổ này'});
+  await expect(toggle).toBeVisible();
+  const child=await browser.newContext({baseURL,serviceWorkers:'block'});
+  try {
+    const childPage=await child.newPage();
+    await childPage.goto('/');
+    await childPage.getByRole('button',{name:'Ếch thử'}).click();
+    await deskReady(childPage);
+    expect((await childPage.request.get(path,{headers:{'X-LH-Profile':'demo-ech'}})).status()).toBe(404);
+    const read=async()=> (await (await childPage.request.get(book)).json()).book;
+    expect(await read()).not.toHaveProperty('localFractionReview');
+    const changing=page.waitForResponse(resp=>new URL(resp.url()).pathname===path && resp.request().method()==='PATCH');
+    await toggle.click();
+    const changed=await changing;
+    expect(changed.ok(),await changed.text()).toBe(true);
+    await openBook(childPage,'Phân số thử');
+    await expect(childPage.getByText('Ôn lỗi phân số',{exact:true})).toBeVisible();
+    expect((await page.request.get(book+'&learner=demo-ech')).status()).toBe(404);
+    expect((await save({enabled:false,revision:initial.revision})).status()).toBe(409);
+    const stopping=page.waitForResponse(resp=>new URL(resp.url()).pathname===path && resp.request().method()==='PATCH');
+    await page.getByRole('button',{name:'Tắt ôn phân số cho sổ này'}).click();
+    const stopped=await stopping;
+    expect(stopped.ok(),await stopped.text()).toBe(true);
+    await childPage.reload();
+    await expect(childPage.getByText('Ôn lỗi phân số',{exact:true})).toHaveCount(0);
+    expect(await read()).not.toHaveProperty('localFractionReview');
+  } finally {await child.close();}
+});
