@@ -5,6 +5,7 @@ import {updateSubject,subjectWithRoadmap} from '../lib/subjects/service.ts';
 import {makeInitialNotebookProfile} from '../lib/subjects/canonical-profile.mjs';
 import {refreshCanonicalNotebookProfiles} from '../lib/subjects/canonical-profile-weekly.ts';
 import {loadWorker,tick} from './fixtures/weekly-worker.mjs';
+import {householdMode} from '../lib/household.ts';
 import * as weeklySchedule from '../lib/knowledge/weekly-schedule.mjs';
 
 const scheduled=new Date('2026-12-20T03:10:00.000Z'), weekly=(db,extra={})=>refreshCanonicalNotebookProfiles(db,scheduled,{enabled:true,clock:()=>scheduled,...extra});
@@ -76,25 +77,98 @@ test('canonical weekly is local and repeatable; actual last closed week scores u
   assert.equal((await weekly(db)).changed,0);
 });
 
-test('manual assessment overwrite, deleted section, explicit blank, private source and cross-profile proof do not auto-refresh',async t=>{
+test('manual assessment overwrite, deleted section, explicit blank and cross-profile proof do not auto-refresh',async t=>{
   const {db,book,fill,evidence,row,draft}=data(t);
   const a=book('one','owner'), b=book('two','owner'), c=book('three','owner'),
-    privateBook=book('private','owner',{scope:'notebook'}), clinicalBook=book('clinical','owner',{sensitivity:'clinical'}), peer=book('peer','peer');
-  for(const scope of [a,b,c,privateBook,clinicalBook,peer])await draft(scope);
-  for(const scope of [a,b,c,privateBook,clinicalBook])fill(scope);
+    peer=book('peer','peer');
+  for(const scope of [a,b,c,peer])await draft(scope);
+  for(const scope of [a,b,c])fill(scope);
   await updateSubject(db,a.owner,a.id,{revision:row(a).revision,goal:row(a).profile_text.replace(row(a).profile_auto_assessment,manual)},scheduled,personal);
   await updateSubject(db,b.owner,b.id,{revision:row(b).revision,goal:row(b).profile_text.replace(row(b).profile_auto_assessment,'')},scheduled,personal);
   await updateSubject(db,c.owner,c.id,{revision:row(c).revision,goal:''},scheduled,personal);
-  const snapshot=[a,b,c,privateBook,clinicalBook,peer].map(row);
+  const snapshot=[a,b,c,peer].map(row);
   assert.equal((await weekly(db)).changed,0);
-  assert.deepEqual([a,b,c,privateBook,clinicalBook,peer].map(scope=>row(scope).profile_text),snapshot.map(x=>x.profile_text));
+  assert.deepEqual([a,b,c,peer].map(scope=>row(scope).profile_text),snapshot.map(x=>x.profile_text));
   assert.equal(row(a).profile_auto_assessment,'');
   assert.equal(row(b).profile_auto_assessment,'');
   assert.equal(row(c).profile_text,'');
 });
 
+test('local weekly evidence covers owner books across source, clinical, legacy and learning profile policies; delegated books require adoption',async t=>{
+  const {db,sql,book,fill,row,draft}=data(t);
+  const local=book('local','private-owner',{scope:'notebook'}),
+    sensitive=book('sensitive','clinical-owner',{scope:'notebook',sensitivity:'clinical'}),
+    child=book('child','young-owner',{scope:null}),
+    legacy=book('legacy-linked','legacy-owner'),
+    guardian=book('guardian-home','guardian-owner'),
+    adopted=book('adopted','adopting-owner'),
+    unadopted=book('unadopted','other-owner'),
+    delegatedPlain=book('plain','other-owner'),
+    paused=book('paused','legacy-owner'),
+    system=book('system','legacy-owner'),
+    inactive=book('inactive','inactive-owner');
+  for(const scope of [local,sensitive,child,legacy,guardian,adopted,unadopted,delegatedPlain,paused,system,inactive]) {
+    if(scope!==delegatedPlain)await draft(scope);
+    fill(scope);
+  }
+  sql.exec(`UPDATE subjects SET ai_enabled=0,source_scope_review_pending=1 WHERE id='local';
+    UPDATE subjects SET legacy_track='Deutsch' WHERE id='legacy-linked';
+    UPDATE learner_settings SET role='child' WHERE user_id='young-owner';
+    UPDATE subjects SET created_by='guardian-owner' WHERE id IN ('adopted','unadopted','plain');
+    UPDATE subjects SET status='paused' WHERE id='paused';
+    UPDATE subjects SET system_kind='connect' WHERE id='system';
+    UPDATE user SET status='archived' WHERE id='inactive-owner';
+    INSERT INTO guardians(guardian_id,learner_id,created_by,created_at)
+      VALUES('guardian-owner','young-owner','guardian-owner','t');`);
+  await updateSubject(db,delegatedPlain.owner,delegatedPlain.id,{revision:row(delegatedPlain).revision,goal:initial+' More.'},scheduled);
+  await assert.rejects(updateSubject(db,adopted.owner,adopted.id,{revision:row(adopted).revision,goal:row(adopted).profile_text+' owner note'},scheduled),{status:403});
+  await updateSubject(db,adopted.owner,adopted.id,{revision:row(adopted).revision,goal:row(adopted).profile_text+' owner note'},scheduled,personal);
+  const before=Object.fromEntries([local,sensitive,child,legacy,guardian,adopted,unadopted,delegatedPlain,paused,system,inactive].map(scope=>[scope.id,row(scope)]));
+  const result=await weekly(db);
+  assert.equal(result.changed,6);
+  for(const scope of [local,sensitive,child,legacy,guardian,adopted]) {
+    const saved=row(scope);
+    assert.match(saved.profile_text,/6 câu tự làm lần đầu/);
+    assert.ok(saved.profile_text.endsWith(scope===adopted?privacy+' owner note':privacy));
+    for(const key of ['goal','source_scope','source_scope_review_pending','ai_enabled','sensitivity','created_by'])
+      assert.equal(saved[key],before[scope.id][key],scope.id+' '+key);
+    assert.equal((await subjectWithRoadmap(db,scope.owner,scope.id)).subject.goal,before[scope.id].goal);
+    assert.equal((await subjectWithRoadmap(db,scope.owner,scope.id,personal)).subject.goal,saved.profile_text);
+    if(scope!==guardian)await assert.rejects(subjectWithRoadmap(db,'guardian-owner',scope.id),{status:404});
+  }
+  for(const scope of [unadopted,delegatedPlain,paused,system,inactive])assert.deepEqual(row(scope),before[scope.id],scope.id);
+});
+
+test('shared weekly requires genuine same-account verification and fences revocation at save',async t=>{
+  const {db,sql,book,fill,row,draft}=data(t);
+  const own=book('own','self'), child=book('child','young'), other=book('other','unverified'),
+    cross=book('cross','not-owner'), revoked=book('revoked','no-longer');
+  for(const scope of [own,child,other,cross,revoked]){ await draft(scope);fill(scope); }
+  sql.exec(`UPDATE user SET email_verified=1;
+    UPDATE learner_settings SET role='child' WHERE user_id='young';
+    INSERT INTO speaking_profile_verifications(learner_id,account_id,generation,verified_at)
+      VALUES('self','self',1,1),('young','young',1,1),('not-owner','self',1,1),('no-longer','no-longer',1,1);`);
+  const original=Object.fromEntries([own,child,other,cross,revoked].map(scope=>[scope.id,row(scope)]));
+  let raced=false;
+  const wrapped={...db,prepare(query){
+    if(query.includes('UPDATE subjects AS s SET profile_review_week')&&!raced){
+      raced=true;
+      sql.exec("UPDATE speaking_profile_verifications SET verified_at=NULL WHERE learner_id='no-longer'");
+      // 'own' orders first; revocation between scanning and the second
+      // proof read must still prevent an update to 'revoked'.
+    }
+    return db.prepare(query);
+  }};
+  const applied=await weekly(wrapped,{sharedHousehold:true});
+  assert.equal(applied.changed,1);
+  assert.equal(applied.conflicts,1);
+  assert.match(row(own).profile_text,/6 câu tự làm lần đầu/);
+  for(const who of [child,other,cross,revoked])assert.deepEqual(row(who),original[who.id],who.id);
+  assert.equal((await subjectWithRoadmap(db,own.owner,own.id)).subject.goal,initial);
+});
+
 test('owner revision and evidence dispute changed after the read invalidate the atomic update',async t=>{
-  for(const reason of ['owner','evidence']){
+  for(const reason of ['owner','evidence','admission']){
     const {db,sql,book,fill,row,draft}=data(t);
     const a=book('one','owner');await draft(a);fill(a);
     let raced=false;
@@ -102,6 +176,7 @@ test('owner revision and evidence dispute changed after the read invalidate the 
       if(query.includes('UPDATE subjects AS s SET profile_review_week')&&!raced){
         raced=true;
         if(reason==='owner')sql.prepare("UPDATE subjects SET profile_text=profile_text||?,revision=revision+1 WHERE id=?").run('\nowner wrote',a.id);
+        else if(reason==='admission')sql.prepare('UPDATE notebook_profile_storage_gate SET enabled=0 WHERE id=1').run();
         else sql.prepare("INSERT INTO disputes(id,attempt_id,grade_id,learner_id,raised_by,reason,message,status,created_at) VALUES('d','one-0a','one-0g','owner','owner','other','private','open',?)").run(scheduled.toISOString());
       }
       return db.prepare(query);
@@ -118,9 +193,10 @@ test('default-off actual Worker, bounded pass, next tick resumes without changin
   for(let i=0;i<15;i++)book('book-'+i,'one-owner');
   const called=[];
   const worker=await loadWorker({runWeeklyKnowledgeMaintenance:async()=>({status:'verified'})},weeklySchedule,{
+    '../lib/household':{householdMode},
     '../lib/subjects/canonical-profile-weekly':{refreshCanonicalNotebookProfiles(...args){
-      called.push(args[1].toISOString());
-      return refreshCanonicalNotebookProfiles(args[0],args[1],{enabled:args[2].enabled,clock:()=>args[1]});
+      called.push({at:args[1].toISOString(),shared:args[2].sharedHousehold});
+      return refreshCanonicalNotebookProfiles(args[0],args[1],{...args[2],clock:()=>args[1]});
     }},
   });
   const marked=()=>sql.prepare('SELECT count(*) n FROM subjects WHERE profile_review_week IS NOT NULL').get().n;
@@ -128,17 +204,22 @@ test('default-off actual Worker, bounded pass, next tick resumes without changin
   await tick(worker,db,scheduled.toISOString(),'*/5 * * * *',{NOTEBOOK_CANONICAL_PROFILE_WEEKLY:'true'});
   assert.equal(called.length,0);
   assert.equal(marked(),0);
-  await tick(worker,db,scheduled.toISOString(),'*/5 * * * *',{NOTEBOOK_CANONICAL_PROFILE_WEEKLY:'1'});
+  await tick(worker,db,scheduled.toISOString(),'*/5 * * * *',{NOTEBOOK_CANONICAL_PROFILE_WEEKLY:'1',HOUSEHOLD_GATE:''});
   assert.equal(called.length,1);
   assert.equal(marked(),12);
-  await tick(worker,db,'2026-12-20T03:20:00.000Z','*/5 * * * *',{NOTEBOOK_CANONICAL_PROFILE_WEEKLY:'1'});
+  await tick(worker,db,'2026-12-20T03:20:00.000Z','*/5 * * * *',{NOTEBOOK_CANONICAL_PROFILE_WEEKLY:'1',HOUSEHOLD_GATE:''});
   assert.equal(marked(),15);
+  await tick(worker,db,'2026-12-20T03:30:00.000Z','*/5 * * * *',{NOTEBOOK_CANONICAL_PROFILE_WEEKLY:'1',HOUSEHOLD_GATE:'passphrase'});
+  assert.equal(called.at(-1).shared,true);
   assert.equal(sql.prepare('SELECT count(*) n FROM subjects WHERE profile_text IS NOT NULL OR revision<>0').get().n,0);
 });
 
 test('actual Workerd D1 week gate persists private evidence without modifying guidance',async t=>{
-  const local=data(t), a=local.book('workerd-book','owner');
-  await local.draft(a);local.fill(a);
+  const local=data(t), a=local.book('workerd-book','owner'), c=local.book('unverified-book','child');
+  for(const scope of [a,c]){await local.draft(scope);local.fill(scope);}
+  local.sql.exec(`UPDATE user SET email_verified=1 WHERE id='owner';
+    UPDATE learner_settings SET role='child' WHERE user_id='child';
+    INSERT INTO speaking_profile_verifications(learner_id,account_id,generation,verified_at) VALUES('owner','owner',1,1);`);
   const {Miniflare}=await import('miniflare');
   const mf=new Miniflare({modules:true,script:'export default {fetch:()=>new Response()}',
     d1Databases:{DB:'canonical-profile-weekly-fixture'},compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat']});
@@ -147,12 +228,13 @@ test('actual Workerd D1 week gate persists private evidence without modifying gu
   const defs=local.sql.prepare(`SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL
     ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,rowid`).all();
   await db.batch(defs.map(entry=>db.prepare(entry.sql)));
-  for(const tbl of ['user','learner_settings','notebook_profile_storage_gate','subjects','learning_lessons','lesson_items','submissions','attempts','grades']){
+  for(const tbl of ['user','learner_settings','speaking_profile_verifications','notebook_profile_storage_gate','subjects','learning_lessons','lesson_items','submissions','attempts','grades']){
     const rows=local.sql.prepare('SELECT * FROM "'+tbl+'"').all();
     if(rows.length)await db.batch(rows.map(row=>db.prepare('INSERT INTO "'+tbl+'"('+
       Object.keys(row).map(x=>'"'+x+'"').join(',')+') VALUES('+Object.keys(row).map(()=>'?').join(',')+')').bind(...Object.values(row))));
   }
-  assert.equal((await weekly(db)).changed,1);
+  assert.equal((await weekly(db,{sharedHousehold:true})).changed,1);
+  assert.equal(await db.prepare("SELECT 1 FROM subjects WHERE id='unverified-book' AND profile_review_week IS NOT NULL").first(),null);
   const saved=await db.prepare("SELECT goal,profile_text FROM subjects WHERE id='workerd-book'").first();
   assert.equal(saved.goal,initial);
   assert.match(saved.profile_text,/6 câu tự làm lần đầu/);

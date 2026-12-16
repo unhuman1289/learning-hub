@@ -140,7 +140,7 @@ export default {
           ctx.waitUntil(enqueueCalibration(db, env, 'weekly:' + berlinDay(scheduledAt), scheduledAt));
       }
       if (db && env.NOTEBOOK_CANONICAL_PROFILE_WEEKLY === '1' && isBerlinKnowledgeWeeklyTime(scheduledAt)) {
-        ctx.waitUntil(refreshCanonicalNotebookProfiles(db,scheduledAt,{enabled:true})
+        ctx.waitUntil(refreshCanonicalNotebookProfiles(db,scheduledAt,{enabled:true,sharedHousehold:!!householdMode(env)})
           .catch(() => console.error({ event:'canonical_profile_weekly',status:'unconfirmed' })));
       }
       if (db && learnProfilePin(env) && env.NOTEBOOK_LEARN_PROFILE_WEEKLY === '1' &&
