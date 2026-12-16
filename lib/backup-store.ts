@@ -1,3 +1,4 @@
+import {withoutLocalFractionConsent} from './lesson-v2/local-fraction-consent-key.mjs';
 import { backupColumns, nonRestorableProfileTables } from './backup-contract.mjs';
 
 type Statement = {
@@ -22,6 +23,15 @@ const tableNames = Object.keys(backupColumns);
 const backupPrefix = (environment: string) => `learning-hub/${environment}/backups/`;
 /** Old downloaders list only backups/. Full protected objects never enter it. */
 const recoveryPrefix = (environment:string) => `learning-hub/${environment}/protected-profile-recovery/`;
+export const backupUiProjection='canonical-redaction-v2';
+function removeLocalConsent(rows:Record<string,unknown>[]|undefined) {
+  return rows?.map(row=>Object.hasOwn(row,'preferences')
+    ? {...row,preferences:withoutLocalFractionConsent(row.preferences)} : row);
+}
+function withoutLocalConsent(tables:LearningBackup['tables']) {
+  const cleaned=removeLocalConsent(tables.learner_settings);
+  return cleaned ? {...tables,learner_settings:cleaned} : tables;
+}
 const privateSubjectColumns=new Set(['profile_text','profile_private_layout','profile_auto_assessment','profile_review_week']);
 
 export function backupForUiDownload(snapshot:LearningBackup):LearningBackup {
@@ -32,7 +42,7 @@ export function backupForUiDownload(snapshot:LearningBackup):LearningBackup {
       if(value!=null && (key!=='profile_private_layout'||Number(value)!==0))redacted=true;
       return false;
     })));
-  return {...snapshot,tables:{...snapshot.tables,subjects},...(redacted&&{downloadScope:'redacted-ui-download' as const})};
+  return {...snapshot,tables:{...withoutLocalConsent(snapshot.tables),subjects},...(redacted&&{downloadScope:'redacted-ui-download' as const})};
 }
 
 
@@ -75,7 +85,7 @@ async function readConsistentSnapshot(
     deploymentId,
     exportedAt: now.toISOString(),
     backupId,
-    tables: Object.fromEntries(tableNames.map((table, index) => [table, results[index].results!])),
+    tables: withoutLocalConsent(Object.fromEntries(tableNames.map((table, index) => [table, results[index].results!]))),
   };
 }
 
@@ -102,7 +112,7 @@ export async function createBackup(
     deploymentId,
     exportedAt: createdAt,
     backupId,
-    tables: Object.fromEntries(tableNames.map((table, index) => [table, results[index + 1].results!])),
+    tables: withoutLocalConsent(Object.fromEntries(tableNames.map((table, index) => [table, results[index + 1].results!]))),
   };
 }
 
@@ -169,7 +179,7 @@ export async function createStoredBackup(
   };
   if(protectedRecovery)await bucket.put(recoveryPrefix(options.environment)+filename,JSON.stringify(snapshot),putOptions);
   await bucket.put(key,JSON.stringify(download),{...putOptions,customMetadata:{...putOptions.customMetadata,
-    uiProjection:'canonical-redaction-v1',...(protectedRecovery?{downloadScope:'redacted-ui-download'}:{})}});
+    uiProjection:backupUiProjection,...(protectedRecovery?{downloadScope:'redacted-ui-download'}:{})}});
   await db.prepare('INSERT OR IGNORE INTO backup_events(id,created_at,created_by) VALUES(?,?,?)')
     .bind(backupId, snapshot.exportedAt, options.createdBy).run();
 

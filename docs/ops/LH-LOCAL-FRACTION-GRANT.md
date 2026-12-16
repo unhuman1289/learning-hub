@@ -29,3 +29,7 @@ nhà cung cấp bên ngoài. Chấm câu ôn tại trình duyệt; không ghi đ
 Nút chỉ thay đúng một bản đồng ý riêng trong thiết lập của người lớn, được che
 khỏi API thiết lập chung và ngữ cảnh soạn bài. Không thay bất kỳ gói quyền nào,
 không cần liên kết bảng gia đình.
+
+Quyền đồng ý ôn phân số không đi theo bản tải xuống hay bản sao mới. Trình
+phục hồi bỏ bản đồng ý cũ dù đầu vào là bản phục hồi nội bộ cũ; sau khi phục hồi
+giữ tính năng tắt, cấp mã mới và xin lại sự đồng ý trước khi mở.

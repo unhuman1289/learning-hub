@@ -263,6 +263,13 @@ test('both actual admin download routes redact canonical profile; protected R2 r
   await as(learner,true);
   const marker='PRIVATE_CANONICAL_RECOVERY_CANARY', privateText='Mục tiêu học:\nLearn range\n\nLưu ý riêng:\n'+marker;
   db.sqlite.prepare(`UPDATE subjects SET profile_text=?,profile_private_layout=1,goal='Learn range' WHERE id=?`).run(privateText,subject);
+  const consent={subject:'sub_fixture_private',learner:'child-consent-canary',activation:'1'.repeat(32),enabled:true,revision:'old'};
+  const prefCanary={seniority:'existing',localFractionNotebookConsent:consent};
+  db.sqlite.prepare('INSERT INTO learner_settings(user_id,updated,preferences) VALUES(?,1,?)').run(learner,JSON.stringify(prefCanary));
+  const scrubbed=snapshot=>{
+    const row=snapshot.tables.learner_settings.find(row=>row.user_id===learner);
+    assert.deepEqual(JSON.parse(row.preferences),{seniority:'existing'});
+  };
   const objects=new Map();
   runtime.env.BUCKET={
     async put(key,value,opts){objects.set(key,{value:String(value),opts});},
@@ -278,6 +285,7 @@ test('both actual admin download routes redact canonical profile; protected R2 r
   const snapshot=await exportResult.json();
   assert.doesNotMatch(JSON.stringify(snapshot),new RegExp(marker));
   assert.equal(snapshot.tables.subjects[0].profile_text,undefined);
+  scrubbed(snapshot);
   const {buildRestoreSql}=await import('../lib/backup-contract.mjs');
   assert.throws(()=>buildRestoreSql(snapshot),/Redacted admin download/);
   const stored=await adminBackup.POST(new Request('http://localhost/api/admin/backup',{method:'POST',headers:{origin:'http://localhost'}}));
@@ -292,15 +300,32 @@ test('both actual admin download routes redact canonical profile; protected R2 r
   const result=await adminBackup.GET();
   assert.equal(result.status,200);
   assert.equal(result.headers.get(headers),'redacted-ui-download');
-  assert.doesNotMatch(await result.text(),new RegExp(marker));
-  // Older/misplaced unmarked payloads get scrubbed too, never blindly streamed.
-  objects.set('learning-hub/local/backups/zz-old-shape.json',{value:recovery.value});
-  const old=await adminBackup.GET();
-  assert.equal(old.headers.get(headers),'redacted-ui-download');
-  assert.doesNotMatch(await old.text(),new RegExp(marker));
+  const resultSnapshot=await result.json();
+  assert.doesNotMatch(JSON.stringify(resultSnapshot),new RegExp(marker));
+  scrubbed(resultSnapshot);
+  scrubbed(JSON.parse(recovery.value));
+  // Older/misplaced objects get scrubbed despite v1 metadata or no stamp.
+  const legacyRecovery=JSON.parse(recovery.value);
+  legacyRecovery.tables.learner_settings.find(row=>row.user_id===learner).preferences=JSON.stringify(prefCanary);
+  const legacyExport=structuredClone(resultSnapshot);
+  legacyExport.tables.learner_settings.find(row=>row.user_id===learner).preferences=JSON.stringify(prefCanary);
+  for(const [stamp,oldSnapshot] of [
+    [undefined,legacyRecovery],
+    [{uiProjection:'canonical-redaction-v1',downloadScope:'redacted-ui-download'},legacyExport],
+  ]){
+    objects.set('learning-hub/local/backups/zz-old-shape.json',{value:JSON.stringify(oldSnapshot),opts:{customMetadata:stamp}});
+    const old=await adminBackup.GET();
+    assert.equal(old.headers.get(headers),'redacted-ui-download');
+    const oldResult=await old.json();
+    assert.doesNotMatch(JSON.stringify(oldResult),new RegExp(marker));
+    scrubbed(oldResult);
+  }
+  objects.set('learning-hub/local/backups/zz-old-shape.json',{value:' '.repeat(8*1024*1024+1),opts:{customMetadata:{uiProjection:'canonical-redaction-v1'}}});
+  assert.equal((await adminBackup.GET()).status,409);
   const restored=memoryDb({through:'0097'});t.after(()=>restored.sqlite.close());
   restored.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo','restore@invalid.test','learner','active',1)").run(learner);
-  restored.sqlite.exec(buildRestoreSql(JSON.parse(recovery.value)));
+  restored.sqlite.exec(buildRestoreSql(legacyRecovery));
+  assert.deepEqual(JSON.parse(restored.sqlite.prepare("SELECT preferences FROM learner_settings WHERE user_id=?").get(learner).preferences),{seniority:"existing"});
   assert.equal(restored.sqlite.prepare('SELECT profile_text FROM subjects WHERE id=?').get(subject).profile_text,privateText);
   await as(learner);
   assert.equal((await adminBackup.GET()).status,403);

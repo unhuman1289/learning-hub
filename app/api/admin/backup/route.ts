@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { getHubUser } from '../../../../lib/auth/session';
-import { backupForUiDownload,createStoredBackup,getLatestStoredBackup,type LearningBackup } from '../../../../lib/backup-store';
+import { backupForUiDownload,backupUiProjection,createStoredBackup,getLatestStoredBackup,type LearningBackup } from '../../../../lib/backup-store';
 import { apiFailure } from '../../../../lib/api-error';
 import { storage } from '../../../../db/storage';
 
@@ -25,8 +25,8 @@ export async function GET() {
     if (!latest) return Response.json({ error: 'Chưa có bản sao trong R2.' }, { status: 404, headers });
     // This route only looks under backups/, never the protected recovery
     // namespace. Stream copies explicitly stamped by our redacting writer.
-    // Unknown legacy objects are scrubbed before any bytes are returned.
-    const stamped=latest.object.customMetadata?.uiProjection==='canonical-redaction-v1';
+    // Old stamps and unmarked objects are scrubbed before any bytes are returned.
+    const stamped=latest.object.customMetadata?.uiProjection===backupUiProjection;
     if(!stamped && latest.object.size>8*1024*1024)
       return Response.json({error:'Bản cũ quá lớn để kiểm tra. Hãy tạo bản xuất mới.'},{status:409,headers});
     const download=stamped?null:backupForUiDownload(await new Response(latest.object.body).json() as LearningBackup);

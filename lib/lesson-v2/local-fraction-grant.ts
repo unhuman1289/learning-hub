@@ -3,7 +3,8 @@ import {sha256Hex} from '../hash.ts';
 import type {Db} from '../subjects/service.ts';
 import type {SqlGuard} from '../speaking/profile-access.ts';
 
-export const localFractionConsentKey='localFractionNotebookConsent';
+import {localFractionConsentKey} from './local-fraction-consent-key.mjs';
+export {localFractionConsentKey};
 const path='$.'+localFractionConsentKey;
 export type LocalFractionGrant={adult:string;learner:string;subject:string;activation:string};
 const account=/^[a-zA-Z0-9_-]{1,128}$/;
