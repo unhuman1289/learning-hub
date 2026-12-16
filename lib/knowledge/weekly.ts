@@ -1,8 +1,9 @@
 import type { EvidenceDb as Db } from '../evidence/submit.ts';
 import { parse, requirePublicText, sourceSchema, text, validateSource } from './policy.ts';
-import { builtInPublicBundle, bundlePrincipal, publicBundleFamilies, publicBundleFamily, publicBundleIds, publicBundleRevision, publicBundles,
+import { builtInPublicBundle, bundlePrincipal, publicBundleFamilies, publicBundleFamily, publicBundleIds, publicBundleRevision, publicSharedBundleIds, publicBundles,
   publicEditionRevision, publicReferenceAllowedSql, publicReferenceTopicSql, type PublicBundleId } from './public-bundles.ts';
 import { coverageNotebooksSql, selectedPublicEditions } from './service.ts';
+import { evaluateWeeklyRotations } from './weekly-rotation.ts';
 import { berlinKnowledgeWeek } from './weekly-schedule.mjs';
 
 /**
@@ -142,7 +143,7 @@ async function savedLessonCitations(db:Db, id:PublicBundleId) {
     savedLessonIds:results.slice(0,20).map(row=>row.id)};
 }
 
-type Options = {now?:()=>Date; families?:Readonly<Record<string, FamilyPolicy>>};
+type Options = {now?:()=>Date; families?:Readonly<Record<string, FamilyPolicy>>; permitNotebookRotationWrites?:boolean};
 
 /** Claim this week's run, adopt reviewed editions, verify by re-reading, and save the receipt. */
 export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, options:Options = {}) {
@@ -182,7 +183,7 @@ export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, opt
 
     const families = [];
     for (const family of publicBundleFamilies) {
-      const editions = publicBundleIds.filter(id => publicBundleFamily(id) === family)
+      const editions = publicSharedBundleIds.filter(id => publicBundleFamily(id) === family)
         .sort((a, b) => publicBundleRevision(b) - publicBundleRevision(a));
       const topic = publicBundles[editions[0]].topicKey as string;
       const checks = editions.map(id => ({id, check:checkEdition(id, Object.hasOwn(policies, family) ? policies[family] : undefined, checkedAt)}));
@@ -249,6 +250,8 @@ export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, opt
     const topicCounts = new Map<string, number>();
     for (const {row} of items) if (row.topic && !row.custom) topicCounts.set(row.topic, (topicCounts.get(row.topic) ?? 0)+1);
     const unfinished = familyReceipts.some(entry => entry.state === 'failed');
+    const rotation=await evaluateWeeklyRotations(db,{books:notebooks,shared:[...after.values()],week,lease,now:checkedAt,
+      permitWrites:options.permitNotebookRotationWrites===true && !paused});
     const receipt = {
       contract:'knowledge-weekly/2', week, scheduledAt:scheduledAt.toISOString(), checkedAt:checkedAt.toISOString(),
       measures:{
@@ -270,6 +273,7 @@ export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, opt
         customDistinct:new Set(items.filter(({row}) => row.custom).map(({row}) => row.topic)).size,
       },
       publicSourcesPaused:paused,
+      rotation,
       families:familyReceipts,
       // Work this job does not do (no fetch, no model, no inference from notebook text).
       remaining:[

@@ -7,6 +7,8 @@ export type WeeklyRun = {
     outcomes:Record<string,number>;
     topics:{customDistinct:number};
     publicSourcesPaused:boolean;
+    rotation?: {checked:number;noActiveSource:number;belowThreshold:number;passedThreshold:number;needsReview:number;
+      reviewedCandidates:number;rotated:number;writesEnabled:boolean};
     families?:{family:string;state:string;selectedEdition:string|null;previousEdition:string|null;refreshDue:boolean;
       wantedNotebooks:number;reason?:string;citations:{id:string;savedLessons:number}[]}[];
     remaining:string[];
@@ -47,6 +49,9 @@ export function WeeklyMaintenance({run}:{run:WeeklyRun|null|undefined}) {
           <li>Ấn bản đổi tuần này: {run.receipt.measures.editionsChangedThisWeek}</li>
           <li>Bài đã lưu trích đúng ấn bản đang dùng: {run.receipt.measures.savedLessonsCitingEditions}</li>
         </ul>
+        {run.receipt.rotation && <p>Đổi nguồn riêng từng sổ: {run.receipt.rotation.passedThreshold}/{run.receipt.rotation.checked} sổ đủ
+          bằng chứng; {run.receipt.rotation.rotated} nguồn đã đổi.
+          {!run.receipt.rotation.writesEnabled && " Đang kiểm tra, chưa tự ghi nguồn."}</p>}
         <p>Bốn số trên đo các việc khác nhau: khớp chủ đề hoặc đổi ấn bản không có nghĩa là bài đã dùng nguồn.</p>
         <ul>{Object.entries(run.receipt.outcomes).filter(([,n])=>n>0).map(([key,n])=><li key={key}>{outcomeLabels[key] ?? key} · {n} sổ</li>)}</ul>
         <ul>{run.receipt.families?.map(entry=><li key={entry.family}>

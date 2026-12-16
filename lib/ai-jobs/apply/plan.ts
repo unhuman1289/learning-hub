@@ -516,7 +516,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
             ),
         );
       if (goalAssignment && scenario)
-        statements.push(...await goalAssignmentWrites(db,job,id,resolved,scenario,resolve,token,issue,path+'/goalAssignment'));
+        statements.push(...await goalAssignmentWrites(db,job,id,resolved,scenario,resolve,token,issue,path+'/goalAssignment',context));
       // An optional Speak exercise follows the saved Goal lesson in the same batch; it never replaces the lesson.
       if (goalAssignment && scenario && job.purpose==='daily' && slotKind==='primary' && result.goalAssignment?.speaking) {
         const spoken = await goalSpeakingWrite(db,speaking,job,context,result.goalAssignment.speaking,id,token,now,issue);

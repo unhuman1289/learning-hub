@@ -6,7 +6,7 @@ import type { LessonPackageV3 } from '../../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
 import { sha256Hex } from '../../hash.ts';
 import { readExcerptSources } from '../../knowledge/service.ts';
-import { isPublicReferenceId, publicReferenceAllowedSql, publicReferenceSource, publicReferenceTopicSql, selectedPublicEditionsSql } from '../../knowledge/public-bundles.ts';
+import { isPublicReferenceId, publicReferenceAllowedSql, publicReferenceNote, publicReferenceSource, publicReferenceTopicSql, notebookSelectedPublicEditionsSql } from '../../knowledge/public-bundles.ts';
 import type { Job } from '../context/common.ts';
 import type { GoalListenReference } from '../goal-listen.ts';
 import { dueGoalRecall, guardGoalRecall } from '../language-recall.ts';
@@ -48,13 +48,14 @@ export async function goalLessonInput(db: EvidenceDb, context: PlanContext, job:
     const reference = sources.map(source=>publicReferenceSource(source.id)).find(Boolean);
     const editions = [...new Set(sources.filter(source=>isPublicReferenceId(source.id)).map(source=>source.id))];
     const stored = sources.some(source=>!isPublicReferenceId(source.id));
-    guards.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid) SELECT ?,
+    guards.push(db.prepare(`WITH scope AS (SELECT ? AS subject_id,? AS learner_id,? AS topic)
+      INSERT INTO ai_apply_guards(token,valid) SELECT ?,
       ${stored ? "EXISTS(SELECT 1 FROM knowledge_versions WHERE seq=? AND status='active')" : '1'}
       AND ${reference ? `EXISTS(SELECT 1 FROM subjects subject WHERE subject.id=? AND ${publicReferenceTopicSql('subject')}=? AND ${publicReferenceAllowedSql('subject')})
-      AND EXISTS(SELECT 1 FROM (SELECT count(*) AS n FROM (${selectedPublicEditionsSql}) selected
-        WHERE 'reviewed-public:'||selected.edition IN (SELECT value FROM json_each(?))) chosen WHERE chosen.n=?)` : '1'}
+      AND (SELECT count(*) FROM (${notebookSelectedPublicEditionsSql('(SELECT subject_id FROM scope)','(SELECT learner_id FROM scope)','(SELECT topic FROM scope)')}) selected
+        WHERE 'reviewed-public:'||selected.edition IN (SELECT value FROM json_each(?)))=?` : '1'}
       WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
-      .bind(token+':goal-source',...(stored ? [excerpt!.versionSeq] : []),
+      .bind(job.subject_id,job.learner_id,reference?.topicKey??null,token+':goal-source',...(stored ? [excerpt!.versionSeq] : []),
         ...(reference ? [job.subject_id,reference.topicKey,JSON.stringify(editions),editions.length] : []),job.id,token));
   }
   const audioItems = input.items.filter(item => item.audio);
@@ -103,10 +104,39 @@ export async function goalLessonInput(db: EvidenceDb, context: PlanContext, job:
 }
 
 type SavedGoalLesson = Pick<LessonPackageV3,'template'|'sources'> & {
-  items: {id:string;skills:string[];input:string;solution:string;audio?:unknown;rubric?:readonly unknown[]}[];
+  items: {id:string;skills:string[];input:string;solution:string;prompt:string;audio?:unknown;rubric?:readonly unknown[]}[];
 };
+const canonicalPassage=(value:string)=>value.normalize('NFC').replace(/\s+/gu,' ').trim();
+/** Deterministic server receipt only when the exact complete reviewed passage
+ * is part of the actual question seen by a learner, with no second opened or
+ * cited source to muddy attribution. This does not read answers or accept a
+ * source-to-item declaration from a provider. */
+export function trustedReadingProvenance(context:PlanContext, lesson:SavedGoalLesson, meta:GoalAssignmentMetadata) {
+  const opened=context.goalAssignment?.openedSources;
+  if (lesson.template!=='reading'||lesson.sources.length!==1||opened?.length!==1||meta.sourceIds.length!==1||
+    opened[0].id!==meta.sourceIds[0]||lesson.sources[0].url!==opened[0].url||
+    lesson.sources[0].retrievedAt!==opened[0].retrievedAt) return [];
+  const source=publicReferenceSource(opened[0].id);
+  if(!source || source.url!==lesson.sources[0].url || source.title!==lesson.sources[0].title) return [];
+  const candidates=(context.knowledge?.notes??[]).flatMap(note=>{
+    const ref=note.sourceId===source.id?publicReferenceNote(note.id):undefined;
+    return ref && ref.note.sourceId===source.id && canonicalPassage(note.body)===canonicalPassage(ref.note.body)
+      && canonicalPassage(ref.note.body).length>=60 ? [ref] : [];
+  });
+  const readingItems=new Set(meta.steps.flatMap(step=>step.items).filter(item=>item.modality==='read'&&item.competency==='read')
+    .map(item=>item.id));
+  return lesson.items.flatMap(item=>{
+    if(!readingItems.has(item.id)||item.audio||!['short','long'].includes(item.input))return [];
+    const prompt=item.prompt.replace(/\r\n/g,'\n');
+    const material=/^(?:Ngữ liệu|Lesetext|Reading passage|阅读材料):[ \t]*\n?([\s\S]+?)\n[ \t]*\n(?:Câu hỏi|Frage|Question|问题):[ \t]*\n?([\s\S]+)$/iu.exec(prompt);
+    if(!material||canonicalPassage(material[2]).length<8)return [];
+    const matching=candidates.filter(ref=>canonicalPassage(material[1])===canonicalPassage(ref.note.body));
+    return matching.length===1 ? [{item,editionId:matching[0].bundleId,noteId:matching[0].note.id}] : [];
+  });
+}
+
 export async function goalAssignmentWrites(db: EvidenceDb, job: Job, lessonId: string, lesson: SavedGoalLesson,
-  meta: GoalAssignmentMetadata, resolve: (ref: string) => string | undefined, token: string, issue: Issue, path: string) {
+  meta: GoalAssignmentMetadata, resolve: (ref: string) => string | undefined, token: string, issue: Issue, path: string, context:PlanContext) {
   const entries = meta.steps.flatMap(step=>step.items);
   const itemOrder = lesson.items.map(item=>item.id);
   if (new Set(meta.steps.map(step=>step.id)).size!==meta.steps.length || entries.length!==itemOrder.length ||
@@ -134,6 +164,11 @@ export async function goalAssignmentWrites(db: EvidenceDb, job: Job, lessonId: s
   return [
     db.prepare(`INSERT INTO goal_assignments(lesson_id,learner_id,subject_id,job_id,metadata,metadata_hash)
       SELECT ?,?,?,?,?,? WHERE ${gate}`).bind(lessonId,job.learner_id,job.subject_id,job.id,metadata,hash,job.id,token),
+    ...trustedReadingProvenance(context,lesson,meta).map(({item,editionId,noteId})=>db.prepare(`INSERT INTO notebook_reference_exercise_provenance
+      (lesson_id,item_id,learner_id,subject_id,edition_id,note_id,prompt_hash)
+      SELECT i.lesson_id,i.item_id,i.learner_id,i.subject_id,?,?,i.prompt_hash FROM lesson_items i
+      WHERE i.lesson_id=? AND i.item_id=? AND i.learner_id=? AND i.subject_id=? AND json_extract(i.payload,'$.prompt')=? AND ${gate}`)
+      .bind(editionId,noteId,lessonId,item.id,job.learner_id,job.subject_id,item.prompt,job.id,token)),
     db.prepare(`INSERT INTO ai_apply_guards(token,valid) SELECT ?,EXISTS(SELECT 1 FROM goal_assignments
       WHERE lesson_id=? AND learner_id=? AND subject_id=? AND job_id=? AND metadata_hash=?) WHERE ${gate}`)
       .bind(token+':goal-delivery',lessonId,job.learner_id,job.subject_id,job.id,hash,job.id,token),

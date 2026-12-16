@@ -265,7 +265,7 @@ export async function prepareExplorations(
           ),
       );
     if (context.goalAssignment && scenario)
-      statements.push(...await goalAssignmentWrites(db,job,id,resolved,scenario,resolve,token,issue,path+'/goalAssignment'));
+      statements.push(...await goalAssignmentWrites(db,job,id,resolved,scenario,resolve,token,issue,path+'/goalAssignment',context));
     statements.push(
       db
         .prepare(

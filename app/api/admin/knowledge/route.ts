@@ -7,7 +7,7 @@ import { apiFailure } from '../../../../lib/api-error';
 import { countNotebookKnowledgeCoverage, history, inventory, listGaps, recordGap, selectedPublicEditions } from '../../../../lib/knowledge/service';
 import { callKnowledgeTool } from '../../../../lib/knowledge/tools';
 import { latestKnowledgeWeekly } from '../../../../lib/knowledge/weekly';
-import { bundlePrincipal, publicBundleIds, publicBundles } from '../../../../lib/knowledge/public-bundles';
+import { bundlePrincipal, publicBundles, publicSharedBundleIds } from '../../../../lib/knowledge/public-bundles';
 import { identifier, parse, text } from '../../../../lib/knowledge/policy';
 
 const headers = {'Cache-Control':'private, no-store'};
@@ -32,7 +32,7 @@ export async function GET() {
       countNotebookKnowledgeCoverage(db),latestKnowledgeWeekly(db),selectedPublicEditions(db)]);
     const ownerReady=Boolean(await bundleOwnerSetup(db,user,env.KNOWLEDGE_BUNDLE_OWNER));
     const [bundleProfiles,publicSourcesPaused]=await Promise.all([ownerReady ? bundleGrantProfiles(db) : [],bundleUsePaused(db)]);
-    const publicBundleCatalog=publicBundleIds.map(id=>({id,title:publicBundles[id].source.title,url:publicBundles[id].source.url,
+    const publicBundleCatalog=publicSharedBundleIds.map(id=>({id,title:publicBundles[id].source.title,url:publicBundles[id].source.url,
       publisher:publicBundles[id].source.publisher,version:publicBundles[id].source.versionLabel,topicKey:publicBundles[id].topicKey,
       selected:selected.has(bundlePrincipal(id))}));
     const since=new Date(Date.now()-7*86400000).toISOString();

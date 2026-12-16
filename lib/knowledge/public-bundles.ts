@@ -1,5 +1,6 @@
 import { normalizeSearchText, terms } from './terms.ts';
 import { publicBundles } from './public-bundle-catalog.ts';
+import { publicRotationReviews } from './public-rotation-reviews.ts';
 
 export { publicBundles };
 export type PublicBundleId = keyof typeof publicBundles;
@@ -13,8 +14,14 @@ export const publicBundleIds = Object.keys(publicBundles) as [PublicBundleId, ..
 const edition = /^([a-z0-9]+(?:-[a-z0-9]+)*)-r([1-9][0-9]{0,3})$/;
 export const publicBundleFamily = (id: string) => edition.exec(id)?.[1] ?? null;
 export const publicBundleRevision = (id: string) => Number(edition.exec(id)?.[2] ?? 0);
-export const publicBundleFamilies = [...new Set(publicBundleIds.map(id => publicBundleFamily(id)!))];
-export const builtInPublicBundle = (family: string) => publicBundleIds
+export const publicEditionRotationOnly = (id:PublicBundleId) => {
+  const bundle=publicBundles[id];
+  return 'rotationOnly' in bundle && bundle.rotationOnly===true;
+};
+export const publicSharedBundleIds = publicBundleIds.filter(id=>!publicEditionRotationOnly(id));
+export const publicSelectableBundleIds = publicBundleIds.filter(id=>!publicEditionRotationOnly(id)||Object.hasOwn(publicRotationReviews,id));
+export const publicBundleFamilies = [...new Set(publicSharedBundleIds.map(id => publicBundleFamily(id)!))];
+export const builtInPublicBundle = (family: string) => publicSharedBundleIds
   .filter(id => publicBundleFamily(id) === family)
   .sort((a, b) => publicBundleRevision(a) - publicBundleRevision(b))[0];
 if (publicBundleIds.some(id => !publicBundleFamily(id))) throw new Error('Reviewed bundle ids need a -r<revision> suffix.');
@@ -105,7 +112,7 @@ export function publicReferenceMatches(query: string, topicKey: string): Referen
 }
 
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
-const editionRows = publicBundleIds.map(id => {
+const editionRows = publicSharedBundleIds.map(id => {
   const row = publicEditionRevision(id);
   return `(${[row.editionId,row.family].map(quote).join(',')},${row.revision},${[row.topicKey,row.sourceUrl,row.retrievedAt,row.versionLabel].map(quote).join(',')},${Number(builtInPublicBundle(row.family)===id)})`;
 }).join(',');
@@ -120,10 +127,24 @@ export const selectedPublicEditionsSql = `SELECT catalog.column1 AS edition,cata
       AND adopted.revision=catalog.column3 AND adopted.topic_key=catalog.column4 AND adopted.source_url=catalog.column5
       AND adopted.retrieved_at=catalog.column6 AND adopted.version_label=catalog.column7)
     ELSE catalog.column8=1 END`;
-/** Catalog note rows of the selected editions for SQL guards (constants from this file, never input). */
-export const publicReferenceRowsSql = `SELECT note.column1,note.column2,note.column3 FROM (VALUES ${referenceNotes.map(entry=>
-  `(${quote(entry.note.id)},${quote(entry.note.sourceId)},${quote(entry.topicKey)},${quote(entry.bundleId)})`).join(',')}) note
-  JOIN (${selectedPublicEditionsSql}) selected ON selected.edition=note.column4`;
+/** Selection for one current owner/structured topic. A reviewed rotation
+ * never updates the shared edition table. Unknown or removed edition IDs fail
+ * closed instead of being served on downgrade. The old shared pool is used
+ * only when there is no scoped snapshot. */
+export const notebookSelectedPublicEditionsSql = (scope:string,learner:string,topic:string) => {
+  const snapshot = `SELECT p.editions FROM notebook_public_source_pools p
+    WHERE p.subject_id=${scope} AND p.learner_id=${learner} AND p.topic_key=${topic}`;
+  return `SELECT global.edition,global.topic_key FROM (${selectedPublicEditionsSql}) global
+    WHERE global.topic_key=${topic} AND NOT EXISTS(${snapshot})
+    UNION ALL SELECT catalog.column1,catalog.column2
+    FROM json_each(coalesce((${snapshot}),'[]')) item
+    JOIN (VALUES ${publicSelectableBundleIds.map(id=>`(${quote(id)},${quote(publicBundles[id].topicKey)})`).join(',')}) catalog
+      ON catalog.column1=item.value AND catalog.column2=${topic}`;
+};
+
+/** No static source metadata here selects a live edition by itself. */
+export const publicReferenceRowsSql = `SELECT note.column1,note.column2,note.column3,note.column4 FROM (VALUES ${referenceNotes.map(entry=>
+  `(${quote(entry.note.id)},${quote(entry.note.sourceId)},${quote(entry.topicKey)},${quote(entry.bundleId)})`).join(',')}) note`;
 
 /** The notebook's recorded topic, or for a language notebook without one (Goal
  * notebooks keep a skill framework), its structured target language. Free text

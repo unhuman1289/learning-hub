@@ -8,7 +8,7 @@ import { terms } from './terms.ts';
 import { lessonSource } from '../contracts/lesson-items.ts';
 import { bundleForPrincipal, bundlePrincipal, isPublicReferenceId, publicBundleAllowedSql, publicBundleQueryMatches, publicBundleTopicSql, publicBundles,
   publicReferenceAllowedSql, publicReferenceMatches, publicReferenceNote, publicReferenceRowsSql, publicReferenceSource, publicReferenceTopicSql, publicReferenceTopics,
-  selectedPublicEditionsSql, type PublicBundleId } from './public-bundles.ts';
+  notebookSelectedPublicEditionsSql, publicSharedBundleIds, selectedPublicEditionsSql, type PublicBundleId } from './public-bundles.ts';
 
 export type KnowledgePrincipal = { clientId: string };
 type Version = { seq: number; id: string; status: string; parent_seq: number | null; created_by: string; created_at: string; check_report: string|null };
@@ -47,7 +47,7 @@ export const jobKnowledgeAllowedSql = `NOT EXISTS(
     UNION ALL
     SELECT json_extract(value,'$.id'),NULL,1
     FROM json_each(ai_jobs.context_snapshot,'$.languagePlan.readingSources')
-  ), public_refs(note_id,source_id,topic_key) AS (${publicReferenceRowsSql}),
+  ), public_refs(note_id,source_id,topic_key,edition) AS (${publicReferenceRowsSql}),
   stored(source_id,note_id,reading) AS (
     SELECT * FROM dependencies d WHERE NOT EXISTS(
       SELECT 1 FROM subjects subject JOIN public_refs r ON r.source_id=d.source_id AND (d.reading=1 OR r.note_id=d.note_id)
@@ -55,6 +55,7 @@ export const jobKnowledgeAllowedSql = `NOT EXISTS(
         CASE WHEN ai_jobs.kind='plan' AND json_array_length(ai_jobs.context_snapshot,'$.subjects')=1
              THEN json_extract(ai_jobs.context_snapshot,'$.subjects[0].subjectId') END)
         AND subject.learner_id=ai_jobs.learner_id AND r.topic_key=${publicReferenceTopicSql('subject')} AND ${publicReferenceAllowedSql('subject')}
+        AND r.edition IN (SELECT edition FROM (${notebookSelectedPublicEditionsSql('subject.id','subject.learner_id','r.topic_key')}))
         AND NOT (ai_jobs.kind='plan' AND json_extract(ai_jobs.context_snapshot,'$.subjects[0].sourceScope') IS 'notebook')
         AND (d.reading=0 OR subject.id=json_extract(ai_jobs.context_snapshot,'$.languagePlan.subjectId')))
   )
@@ -173,6 +174,13 @@ export async function selectedPublicEditions(db: Db) {
   return new Set(results.map(row=>bundlePrincipal(row.edition as PublicBundleId)));
 }
 
+export async function selectedNotebookPublicEditions(db:Db, subjectId:string, learnerId:string, topic:string) {
+  const {results=[]}=await db.prepare(`WITH scope AS (SELECT ? AS subject_id,? AS learner_id,? AS topic)
+    SELECT edition FROM scope JOIN (${notebookSelectedPublicEditionsSql('?1','?2','?3')}) ORDER BY edition`)
+    .bind(subjectId,learnerId,topic).all<{edition:string}>();
+  return new Set(results.map(row=>bundlePrincipal(row.edition as PublicBundleId)));
+}
+
 /** Topic of a notebook that may read the default public references right now. */
 export async function publicReferenceTopic(db: Db, subjectId: string, learnerId: string) {
   const row = await db.prepare(`SELECT ${publicReferenceTopicSql('subject')} AS topic_key FROM subjects subject
@@ -190,7 +198,7 @@ export async function scoreReferences(db: Db, query: string, subjectId: string, 
   const referenceTopic = topic===undefined ? await publicReferenceTopic(db,subjectId,learnerId) : topic;
   if (!referenceTopic) return stored;
   const seen = new Set(stored.map(note=>note.url+'\n'+note.heading));
-  const selected = await selectedPublicEditions(db);
+  const selected = await selectedNotebookPublicEditions(db,subjectId,learnerId,referenceTopic);
   return [...stored,...publicReferenceMatches(query,referenceTopic)
     .filter(note=>selected.has(note.sourceId) && !seen.has(note.url+'\n'+note.heading))].slice(0,limit);
 }
@@ -264,9 +272,9 @@ async function readReferenceSources(db:Db, notes:readonly {id:string;sourceId:st
     return entry && entry.note.sourceId===note.sourceId ? [entry] : [];
   });
   if (!wanted.length) return [];
-  const row = await db.prepare(`SELECT ${publicReferenceTopicSql('subject')} AS topic_key FROM subjects subject WHERE subject.id=? AND ${publicReferenceAllowedSql('subject')}`)
-    .bind(subjectId).first<{topic_key:string|null}>();
-  const selected = row?.topic_key ? await selectedPublicEditions(db) : new Set<string>();
+  const row = await db.prepare(`SELECT subject.learner_id,${publicReferenceTopicSql('subject')} AS topic_key FROM subjects subject WHERE subject.id=? AND ${publicReferenceAllowedSql('subject')}`)
+    .bind(subjectId).first<{topic_key:string|null;learner_id:string}>();
+  const selected = row?.topic_key ? await selectedNotebookPublicEditions(db,subjectId,row.learner_id,row.topic_key) : new Set<string>();
   const ids = new Set(wanted.filter(entry=>entry.topicKey===row?.topic_key && selected.has(entry.note.sourceId)).map(entry=>entry.note.sourceId));
   return [...ids].flatMap(id=>{
     const source = publicReferenceSource(id);
@@ -673,6 +681,7 @@ const publicBundlesRetryLimit=5;
 /** Idempotent publication of a fixed, already reviewed source, after an explicit
  * owner-only action. No notebook data enters the bundle or its audit. */
 export async function publishPublicBundle(db:Db,id:PublicBundleId,actorId:string) {
+  if(!publicSharedBundleIds.includes(id))throw new ApiError(422,'Gói này chỉ dành cho quy trình thay nguồn riêng từng sổ.');
   const bundle=publicBundles[id], principal={clientId:bundlePrincipal(id)};
   const found=async()=>await db.prepare(`${lineageSql("status='active'")} SELECT s.id,s.added_seq AS seq
     FROM knowledge_sources s WHERE s.created_by=? AND s.url=? AND ${visibleSource}`)
@@ -728,7 +737,7 @@ const coverageSql = `CASE
   WHEN ${sourceExists('l.subject_id=subject.id')} THEN 'owned-source'
   WHEN subject.sensitivity IS NOT 'normal' OR subject.source_scope='notebook' OR subject.source_scope_review_pending=1 THEN 'needs-owned-source'
   WHEN ${sourceExists("l.subject_id IS NULL AND l.topic_key=subject.topic_key AND s.created_by NOT LIKE 'reviewed-public:%'")} THEN 'shared-topic-linked'
-  WHEN ${publicReferenceTopicSql('subject')} IN (SELECT topic_key FROM (${selectedPublicEditionsSql})) THEN CASE
+  WHEN EXISTS(SELECT 1 FROM (${notebookSelectedPublicEditionsSql('subject.id','subject.learner_id',publicReferenceTopicSql('subject'))})) THEN CASE
     WHEN EXISTS(SELECT 1 FROM reviewed_public_source_grants WHERE learner_id=subject.learner_id AND approved=0) THEN 'public-sources-off'
     WHEN EXISTS(SELECT 1 FROM reviewed_public_source_control WHERE id=1 AND paused=1) THEN 'public-sources-paused'
     ELSE 'public-reference-default' END

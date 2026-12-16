@@ -576,7 +576,8 @@ test('adopts a recent unqueued legacy attempt and grades the same ID across a ro
     readFileSync(new URL('../drizzle/0051_goal_assignment.sql', import.meta.url), 'utf8') +
     readFileSync(new URL('../drizzle/0054_source_scope.sql', import.meta.url), 'utf8') +
     readFileSync(new URL('../drizzle/0056_reviewed_public_sources.sql', import.meta.url), 'utf8') +
-    readFileSync(new URL('../drizzle/0057_knowledge_weekly.sql', import.meta.url), 'utf8'));
+    readFileSync(new URL('../drizzle/0057_knowledge_weekly.sql', import.meta.url), 'utf8') +
+    readFileSync(new URL('../drizzle/0094_public_reference_rotation.sql', import.meta.url), 'utf8'));
   assert.equal((await (await watch('att_00000000000000000099', 'handoff')).json()).states.att_00000000000000000099, 'handoff');
   assert.equal(n(db, 'assessment_work'), 0);
   const pastHandoff = await submit(input({ i2: { answer: 'Haus' } }));
