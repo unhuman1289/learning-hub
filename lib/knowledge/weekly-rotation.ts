@@ -1,5 +1,5 @@
 import type { EvidenceDb as Db } from '../evidence/submit.ts';
-import { notebookSelectedPublicEditionsSql, publicBundleIds, publicBundles, publicEditionRotationOnly, publicReferenceAllowedSql, publicSelectableBundleIds,
+import { notebookSelectedPublicEditionsSql, publicBundleFamily, publicBundleIds, publicBundleRevision, publicBundles, publicEditionRotationOnly, publicReferenceAllowedSql, publicSelectableBundleIds,
   publicReferenceTopicSql, type PublicBundleId } from './public-bundles.ts';
 import { publicRotationPinnedEditionIds, publicRotationReviews, rotationDiscoveryHosts } from './public-rotation-reviews.ts';
 
@@ -80,6 +80,14 @@ function isCandidate(row:RightsReviewedCandidate,topic:string,now:number,approve
     && now-retrieved<=365*86400000;
 }
 
+// Do not guess whether a different source can replace a notebook's core text.
+// The first scheduled lane only renews a strictly newer revision of the same
+// reviewed supplemental public edition family.
+const isNewerInSameFamily=(next:string,previous:string)=>{
+  const family=publicBundleFamily(previous);
+  return Boolean(family&&family===publicBundleFamily(next)&&publicBundleRevision(next)>publicBundleRevision(previous));
+};
+
 export type RotationDecision={
   current:number; used:number; gate:'blocked'|'empty'|'not-ready'|'ready';
   action:'none'|'review-candidate'|'queue-replacement';
@@ -106,7 +114,7 @@ export function planNotebookRotation(input:{allowed:boolean; topic:string|null; 
     .sort((a,b)=>Date.parse(a.retrievedAt)-Date.parse(b.retrievedAt)||a.id.localeCompare(b.id));
   if(!eligibleVictims.length)return {...counts,gate:'ready',action:'none'};
   for(const retire of eligibleVictims) {
-    const next=candidatesForTopic.find(row=>Date.parse(row.retrievedAt)>Date.parse(retire.retrievedAt)
+    const next=candidatesForTopic.find(row=>isNewerInSameFamily(row.id,retire.id)&&Date.parse(row.retrievedAt)>Date.parse(retire.retrievedAt)
       && !active.some(source=>source.id!==retire.id && source.url===row.url));
     if(next)return {...counts,gate:'ready',action:'queue-replacement',next:next.id,retire:retire.id};
   }
@@ -143,7 +151,7 @@ async function applyApprovedRotation(db:Db, book:Scope, change:Change, week:stri
   const token=crypto.randomUUID();
   const active=change.active.map(row=>row.id).sort();
   const next=active.filter(id=>id!==change.retire).concat(change.next).sort();
-  if(publicRotationPinnedEditionIds.includes(change.retire))return false;
+  if(publicRotationPinnedEditionIds.includes(change.retire)||!isNewerInSameFamily(change.next,change.retire))return false;
   await db.batch([
     db.prepare(`WITH current AS (${notebookSelectedPublicEditionsSql('?1','?2','?3')}),
       verified AS (${editionEvidenceSql('?5','?6','?1')}),
@@ -152,7 +160,7 @@ async function applyApprovedRotation(db:Db, book:Scope, change:Change, week:stri
         completed_count,receipt_token,occurred_at)
       SELECT ?1,?2,?7,?3,?9,?8,json_array_length(?4),(SELECT n FROM used),?10,?6
       WHERE EXISTS(SELECT 1 FROM subjects subject WHERE subject.id=?1 AND subject.learner_id=?2
-        AND subject.status='active' AND ${publicReferenceTopicSql('subject')}=?3 AND ${publicReferenceAllowedSql('subject')})
+        AND subject.status='active' AND subject.source_scope='supplemental' AND ${publicReferenceTopicSql('subject')}=?3 AND ${publicReferenceAllowedSql('subject')})
         AND EXISTS(SELECT 1 FROM knowledge_weekly_runs WHERE week=?7 AND lease=?11 AND status='running')
         AND (SELECT count(*) FROM current)=json_array_length(?4)
         AND NOT EXISTS(SELECT 1 FROM current WHERE edition NOT IN (SELECT value FROM json_each(?4)))

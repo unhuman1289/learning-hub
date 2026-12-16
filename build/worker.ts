@@ -154,7 +154,9 @@ export default {
       if (isBerlinKnowledgeWeeklyTime(scheduledAt, catchUpDeliveredAt)) {
         const event = { event: 'knowledge_weekly', scheduledAt: scheduledAt.toISOString() };
         if (db) {
-          ctx.waitUntil(runWeeklyKnowledgeMaintenance(db, scheduledAt)
+          ctx.waitUntil(runWeeklyKnowledgeMaintenance(db, scheduledAt,{
+            permitNotebookRotationWrites:env.LH_WEEKLY_NOTEBOOK_SOURCE_ROTATION === 'true',
+          })
             .then(result => {
               const { status } = result;
               if (status === 'skipped' && result.current === 'verified') return;

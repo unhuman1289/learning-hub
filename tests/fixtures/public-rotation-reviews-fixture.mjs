@@ -7,7 +7,7 @@ export const publicRotationReviews = {
     reviewedAt:'2026-12-16T12:08:03Z',evidenceUrl:'https://docs.python.org/3/license.html',
     publisherHost:'docs.python.org',permission:'link-and-original-summary',decision:'approved',
   },
-  'python-modules-r1':{
+  'python-numbers-r2':{
     reviewedAt:'2026-12-16T12:08:03Z',evidenceUrl:'https://docs.python.org/3/license.html',
     publisherHost:'docs.python.org',permission:'link-and-original-summary',decision:'approved',
   },

@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
 import {memoryDb} from './d1-adapter.mjs';
+import {loadWorker,tick} from './fixtures/weekly-worker.mjs';
+import * as weeklySchedule from '../lib/knowledge/weekly-schedule.mjs';
 
 const originalCatalog='/lib/knowledge/public-bundle-catalog.ts';
 const originalReviews='/lib/knowledge/public-rotation-reviews.ts';
@@ -19,12 +21,13 @@ const {publicBundles,publicReferenceSource,publicReferenceNote}=await import('..
 const {goalAssignmentWrites,trustedReadingProvenance}=await import('../lib/ai-jobs/apply/goal-assignment.ts');
 const {contextExcerpt,selectedPublicEditions,selectedNotebookPublicEditions,jobKnowledgeAllowedSql}=await import('../lib/knowledge/service.ts');
 const {finalizedEditionUses,planNotebookRotation,approvedRotationDiscovery,evaluateWeeklyRotations}=await import('../lib/knowledge/weekly-rotation.ts');
+const {runWeeklyKnowledgeMaintenance}=await import('../lib/knowledge/weekly.ts');
 hooks.deregister();
 
 const at='2026-12-20T03:10:00.000Z', graded='2026-12-18T12:00:00.000Z',
   week='2026-12-20';
 const originals=['python-control-flow-r1','python-numbers-r1','python-functions-r1','python-classes-r1'];
-const replacement='python-modules-r1';
+const replacement='python-numbers-r2';
 const edition=id=>{
   const {source,topicKey}=publicBundles[id];
   return {id,topic:topicKey,url:source.url,title:source.title,readScope:source.readScope,retrievedAt:source.retrievedAt};
@@ -247,4 +250,71 @@ test('0094 deploys additively after the already applied 0095 profile fence', asy
   assert.deepEqual(sql.prepare("SELECT sql FROM sqlite_schema WHERE name='notebook_learn_epochs'").get(),before);
   assert.equal(sql.prepare("SELECT count(*) n FROM notebook_public_source_pools").get().n,0);
   assert.equal(sql.prepare("SELECT count(*) n FROM notebook_reference_exercise_provenance").get().n,0);
+});
+
+
+test('actual scheduled Week needs exact opt-in, rotates one same-family supplement for 3/4, never 2/4, and remains local',async t=>{
+  const worker=await loadWorker({runWeeklyKnowledgeMaintenance(db,scheduledAt,options){
+    return runWeeklyKnowledgeMaintenance(db,scheduledAt,{...options,now:()=>new Date(at)});
+  }},weeklySchedule);
+  const flag='LH_WEEKLY_NOTEBOOK_SOURCE_ROTATION';
+  async function setup() {
+    const {db,sql,book,finalize}=fixture(t);
+    const ready=book('ready','member'), half=book('half','peer'), privateBook=book('private','private',{scope:'notebook'}),
+      implicit=book('implicit','unset',{scope:null}), declined=book('declined','noref');
+    sql.exec(`INSERT INTO reviewed_public_source_grants(learner_id,approved,acted_by,acted_at) VALUES('noref',0,'owner','t')`);
+    for(const [i,id] of originals.slice(0,3).entries()){
+      await finalize(ready.id,ready.learner_id,id,i);
+      await finalize(privateBook.id,privateBook.learner_id,id,i);
+      await finalize(implicit.id,implicit.learner_id,id,i);
+      await finalize(declined.id,declined.learner_id,id,i);
+      if(i<2)await finalize(half.id,half.learner_id,id,i);
+    }
+    return {db,sql,ready,half};
+  }
+  for(const settings of [{},{[flag]:'1'},{[flag]:'TRUE'}]){
+    const {db,sql}=await setup();
+    await tick(worker,db,at,'*/5 * * * *',settings);
+    assert.equal(sql.prepare('SELECT count(*) n FROM notebook_public_source_rotations').get().n,0);
+    assert.equal(JSON.parse(sql.prepare('SELECT receipt FROM knowledge_weekly_runs').get().receipt).rotation.writesEnabled,false);
+  }
+  const {db,sql,ready,half}=await setup();
+  const prior=sql.prepare(`SELECT (SELECT count(*) FROM learning_lessons) lessons,
+    (SELECT count(*) FROM grades) grades,(SELECT count(*) FROM knowledge_sources) owner_sources`).get();
+  const shared=[...await selectedPublicEditions(db)];
+  await tick(worker,db,at,'*/5 * * * *',{[flag]:'true'});
+  await tick(worker,db,at,'*/5 * * * *',{[flag]:'true'});
+  assert.deepEqual(sql.prepare('SELECT subject_id,previous_edition,next_edition,completed_count,active_count FROM notebook_public_source_rotations').all()
+    .map(x=>({...x})),[{subject_id:'ready',previous_edition:'python-numbers-r1',next_edition:replacement,completed_count:3,active_count:4}]);
+  assert.deepEqual(sql.prepare(`SELECT (SELECT count(*) FROM learning_lessons) lessons,
+    (SELECT count(*) FROM grades) grades,(SELECT count(*) FROM knowledge_sources) owner_sources`).get(),prior);
+  // A compatible flag-off Worker continues using the committed pool and shared defaults have not changed.
+  assert.ok((await selectedNotebookPublicEditions(db,ready.id,ready.learner_id,'python')).has('reviewed-public:'+replacement));
+  assert.ok(!(await selectedNotebookPublicEditions(db,half.id,half.learner_id,'python')).has('reviewed-public:'+replacement));
+  assert.deepEqual([...await selectedPublicEditions(db)],shared);
+  const paused=await setup();
+  paused.sql.exec("INSERT INTO reviewed_public_source_control VALUES(1,1,'owner','t')");
+  await tick(worker,paused.db,at,'*/5 * * * *',{[flag]:'true'});
+  assert.equal(paused.sql.prepare('SELECT count(*) n FROM notebook_public_source_rotations').get().n,0);
+});
+
+test('owner pause arriving after the rotation scan stops the pending receipt atomically',async t=>{
+  const {db,sql,book,finalize,lease}=fixture(t);
+  const a=book('main','member');
+  for(const [i,id] of originals.slice(0,3).entries())await finalize('main','member',id,i);
+  lease();
+  let raced=false;
+  const wrapped={prepare:db.prepare.bind(db),batch:async statements=>{
+    if(!raced&&statements[0]?.sql.includes('INSERT INTO notebook_public_source_rotations')) {
+      raced=true;
+      sql.exec("INSERT INTO reviewed_public_source_control VALUES(1,1,'owner','t')");
+    }
+    return db.batch(statements);
+  }};
+  const shared=[...await selectedPublicEditions(db)].map(x=>x.slice('reviewed-public:'.length));
+  const result=await evaluateWeeklyRotations(wrapped,{books:[a],shared,week,lease:'one-lease',now:new Date(at),permitWrites:true});
+  assert.equal(raced,true);
+  assert.equal(result.passedThreshold,1);
+  assert.equal(result.rotated,0);
+  assert.equal(sql.prepare('SELECT count(*) n FROM notebook_public_source_pools').get().n,0);
 });

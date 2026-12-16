@@ -8,7 +8,7 @@ export const publicBundles={
   ...base, 'python-numbers-r1':source('Fixture numbers','introduction','11'),
   'python-functions-r1':source('Fixture functions','controlflow-functions','12'),
   'python-classes-r1':source('Fixture classes','classes','13'),
-  'python-modules-r1':{...source('Fixture modules','modules','15'),rotationOnly:true},
+  'python-numbers-r2':{...source('Fixture revised numbers','introduction','15'),rotationOnly:true},
   'python-testing-r1':{...source('Fixture testing','testing','15'),topicKey:'python-testing',rotationOnly:true},
   'python-unreviewed-r1':{...source('Fixture unreviewed','never-adopt','15'),topicKey:'python-testing',rotationOnly:true},
 };
