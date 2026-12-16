@@ -620,6 +620,19 @@ test('Workerd closes the target Berlin week before using weekly practice at cont
     const current=weeklyPracticeStatement(db,pinned,'current',after,apply);
     assert.equal((await db.batch([current.guard,current.cleanup]))[0].meta.changes,1);
   }
+  const incompatible=[{...adapted,weeklyPracticeProof:{...adapted.weeklyPracticeProof,policy:'finalized-weekly-practice-v2'}},
+    {...adapted,adaptive:{...adapted.adaptive,listening:{min:1,max:2}}}];
+  for (const [i,snapshot] of incompatible.entries()) {
+    await db.prepare('UPDATE ai_jobs SET context_snapshot=? WHERE id=?').bind(JSON.stringify(snapshot),id).run();
+    const stale=await readJob(db,id);
+    for(const apply of [undefined,'apply-fixture']){
+      const blocked=weeklyPracticeStatement(db,stale,'incompatible-'+i,after,apply);
+      await assert.rejects(db.batch([blocked.guard,blocked.cleanup]),/CHECK constraint failed/);
+    }
+    const blockedStore=weeklyPracticeStatement(db,pinned,'incompatible-stored-'+i,after,'apply-fixture');
+    await assert.rejects(db.batch([blockedStore.guard,blockedStore.cleanup]),/CHECK constraint failed/);
+  }
+  await db.prepare('UPDATE ai_jobs SET context_snapshot=? WHERE id=?').bind(JSON.stringify(adapted),id).run();
   await db.prepare('UPDATE subjects SET source_scope=NULL WHERE id=?').bind(subject).run();
   assert.equal((await adaptFromWeeklyPractice(db,job,context,after)).weeklyPracticeProof,undefined);
   const guard=weeklyPracticeStatement(db,pinned,'null',after,'apply-fixture');
@@ -638,25 +651,26 @@ test('old frozen weekly proof: native Queue rebuilds unspent work, never retries
     }
     assert.fail('native Queue did not settle');
   };
-  const makeLegacy=async(id,calls,applyContext=null)=>{
+  const makeLegacy=async(id,calls,applyContext=null,staleAudio=false)=>{
     const snapshot={
       ...(applyContext??{subjects:[{revision:0}]}),
-      adaptive:{...applyContext?.adaptive,needsScaffold:true},
-      weeklyPracticeProof:{evidence:'[]'},
+      adaptive:{...applyContext?.adaptive,needsScaffold:true,...(staleAudio ? {listening:{min:1,max:2}} : {})},
+      weeklyPracticeProof:{evidence:'[]',...(staleAudio?{policy:'finalized-weekly-practice-v3'}:{})},
     };
     await db.prepare(`UPDATE ai_jobs SET status='leased',lease_client_id='openai-staging',lease_token_sha256=?,
       lease_expires_at=?,lease_count=1,context_hash=?,context_snapshot=?,openai_calls=? WHERE id=?`)
       .bind('a'.repeat(64),new Date(Date.now()+3600_000).toISOString(),
         applyContext?.contextHash??'legacy-weekly-hash',JSON.stringify(snapshot),calls,id).run();
   };
-  for (const calls of [1,0]) {
+  for (const [calls,staleAudio] of [[1,true],[1,false],[0,false]]) {
     const input=parseRequest({subjectId:subject,mode:'learn',clientRequestId:crypto.randomUUID()});
     const request=await createRequest(db,bindings,owner,owner,input);
     const id=await db.prepare("SELECT job_id FROM learner_requests WHERE id=?").bind(request.id).first('job_id');
-    await makeLegacy(id,calls);
+    await makeLegacy(id,calls,null,staleAudio);
     await queue.send({jobId:id});
     const retired=await wait(id,row=>row.lease_token_sha256===null);
     assert.equal(retired.status,calls?'failed':'queued');
+    assert.equal(await db.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').bind(id).first('speech_calls'),0);
     assert.equal(await wireCount(),0);
     assert.equal(await created(id),0);
     if(!calls){
@@ -664,7 +678,7 @@ test('old frozen weekly proof: native Queue rebuilds unspent work, never retries
       await queue.send({jobId:id});
       const retried=await wait(id,row=>['succeeded','failed'].includes(row.status));
       assert.equal(retried.status,'succeeded',retried.error);
-      assert.equal(JSON.parse(retried.context_snapshot).weeklyPracticeProof.policy,'finalized-weekly-practice-v2');
+      assert.equal(JSON.parse(retried.context_snapshot).weeklyPracticeProof.policy,'finalized-weekly-practice-v3');
       assert.equal(await created(id),1);
       assert.equal(await wireCount(),1);
     }

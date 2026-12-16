@@ -16,8 +16,10 @@ import { readJob } from '../lib/ai-jobs/lease.ts';
 import { systemPrompt } from '../lib/ai/job.mjs';
 import { memoryDb } from './d1-adapter.mjs';
 import { seedListeningRequest } from './listening-authoring-fixture.mjs';
+import { previousProfileWeek } from '../lib/subjects/notebook-memory-evidence.ts';
+import { adaptFromWeeklyPractice } from '../lib/ai-jobs/weekly-profile.ts';
 
-async function setupTerraFixture(t, { mutate, speech, put, head, retry } = {}) {
+async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDate } = {}) {
   const raw = JSON.parse(readFileSync(new URL('./fixtures/qwen/l4-listening-sample.json', import.meta.url))).listeningSample;
   raw.explorations[0].lesson = JSON.parse(readFileSync(new URL('../fixtures/lessons/deutsch-listening.json', import.meta.url)));
   const lesson = raw.explorations[0].lesson;
@@ -44,6 +46,26 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry } = {}) {
   const { subject, learner, request } = await seedListeningRequest(db, { at: new Date() });
   db.sqlite.prepare("UPDATE roadmap_steps SET listening=1 WHERE id='time-2'").run();
   const job = db.sqlite.prepare('SELECT job_id FROM learner_requests WHERE id=?').get(request.id);
+  if (weeklyDate) {
+    db.setSqlClock(weeklyDate);
+    db.sqlite.prepare("UPDATE subjects SET source_scope='supplemental' WHERE id=?").run(subject.id);
+    db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role) VALUES(?,60,?,'adult')").run(learner,weeklyDate.toISOString());
+    db.sqlite.prepare("UPDATE learner_requests SET text='Học mới',metadata=json_object('mode','learn') WHERE id=?").run(request.id);
+    const {from,through}=previousProfileWeek('2026-12-16');
+    db.sqlite.prepare(`INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,completed_at,updated,slot,kind,package_version)
+      VALUES('weekly-fixture',?,?,'{}',?,?,?,'extra','review','3')`).run(learner,subject.id,from,through,through);
+    for(let i=0;i<6;i++) {
+      const key='i'+(i+1), day=i<3?from:through, time=day+'T09:00:00Z';
+      db.sqlite.prepare(`INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at)
+        VALUES('weekly-fixture',?,?,?,'independent','recall','short','[]',1,1,'seed','plan','{}',?)`).run(key,learner,subject.id,time);
+      db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,client_submission_id,request_hash,status,created_at,graded_at)
+        VALUES(?,?,'weekly-fixture',?,?,'graded',?,?)`).run(key,learner,key,key,time,time);
+      db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,answer,support,context,status,current_grade_id,day,created_at)
+        VALUES(?,?,?,'weekly-fixture',?,?,'[]','recall',1,'synthetic','none','lesson','graded',?,?,?)`).run(key,key,learner,key,subject.id,key,day,time);
+      db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+        VALUES(?,?,'ai','partial',.5,'',?)`).run(key,key,time);
+    }
+  }
   const objects = new Map();
   const env = {
     OPENAI_ENABLED:'true', ENVIRONMENT: 'staging', DB: db, OPENAI_API_KEY: 'fixture-key',
@@ -112,10 +134,27 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry } = {}) {
       }
       assert.equal(context.adaptive.minutes, 15);
       assert.equal(context.learner.targetMinutes, 15);
-      assert.deepEqual(context.adaptive.listening, { min: 2, max: 3 });
+      assert.deepEqual(context.adaptive.listening, weeklyDate ? {min:1,max:2} : {min:2,max:3});
+      if (weeklyDate) {
+        const jobRow=await readJob(db,job.job_id);
+        assert.equal(context.languagePlan,undefined);
+        assert.equal(context.adaptive.needsScaffold,false);
+        assert.equal(JSON.parse(jobRow.context_snapshot).weeklyPracticeProof,undefined);
+        const textOnly={...context,adaptive:{...context.adaptive,listening:{min:0,max:0}}};
+        assert.ok((await adaptFromWeeklyPractice(db,jobRow,textOnly,weeklyDate)).weeklyPracticeProof,
+          'the same request and six finalized attempts qualify without listening');
+        db.sqlite.prepare(`INSERT INTO disputes(id,attempt_id,grade_id,learner_id,raised_by,reason,message,created_at)
+          VALUES('after-text','i1','i1',?,?,'feedback_wrong','synthetic',?)`).run(learner,learner,weeklyDate.toISOString());
+      }
       assert.deepEqual(context.tts.languages, ['de-DE']);
       assert.equal(context.learner.displayName, 'Người học');
       const result = structuredClone(raw);
+      if (weeklyDate) {
+        const newLesson=result.explorations[0].lesson;
+        newLesson.kind='new';
+        newLesson.sheet={explanation:'Dùng um để chỉ giờ hẹn.',rules:['Đặt um trước giờ.'],examples:[],mistakes:[],tips:[],checklist:[]};
+        newLesson.stages.unshift({stage:'sheet',itemIds:[]});
+      }
       Object.assign(result.subjects[0], {
         subjectId: subject.id, expectedRevision: context.subjects[0].revision, reason: context.adaptive.reason,
       });
@@ -151,6 +190,20 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry } = {}) {
     }, counts: () => ({ terraCalls, acks }),
   };
 }
+
+test('legacy CEFR listening stays ordinary even if eligible weekly work is disputed after the draft',async t=>{
+  const weeklyDate=new Date('2026-12-16T12:00:00Z');
+  t.mock.timers.enable({apis:['Date'],now:weeklyDate});
+  const {db,learner,job,objects,run,counts}=await setupTerraFixture(t,{weeklyDate});
+  await run();
+  const saved=await readJob(db,job.job_id);
+  assert.equal(saved.status,'succeeded',saved.error);
+  assert.deepEqual(counts(),{terraCalls:1,acks:1});
+  assert.equal(db.sqlite.prepare("SELECT speech_calls FROM ai_jobs WHERE id=?").get(job.job_id).speech_calls,12);
+  assert.equal(objects.size,4);
+  const [lessonId]=JSON.parse(saved.outcome).extraLessonIds;
+  assert.equal((await readLessonV2(db,learner,lessonId)).items.filter(item=>item.audio).length,2);
+});
 
 test('Terra API fixture and Queue delivery replay save a Deutsch lesson with four playable AAC files', async t => {
   const { raw, db, subject, learner, job, objects, env, voicesByText, run, counts } = await setupTerraFixture(t);
