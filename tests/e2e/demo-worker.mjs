@@ -7,6 +7,8 @@ import { runLocalD1 } from '../../scripts/local-db.mjs';
 import { pcmWav } from '../../lib/audio/wav.ts';
 import { discussionTopic, practiceTopic } from '../../lib/speaking/contracts.ts';
 import { berlinDay } from '../../lib/daily-policy.ts';
+import { addDays } from '../../lib/learner-model/rules.ts';
+import { memoryEvidenceFixture } from '../notebook-memory-evidence-fixture.mjs';
 
 import { appointmentStep,journeyBook,journeyId,readId,scenario,skillId,writeId } from '../fixtures/language-journey.mjs';
 
@@ -176,6 +178,12 @@ if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
         json_object('title','Bài lưu thử '||i),'2025-09-10','2025-09-11T09:00:00Z','3','skill','review','extra','2025-09-11T09:00:00Z'
       FROM n;
   `]);
+}
+if (process.env.E2E_NOTEBOOK_MEMORY_EVIDENCE === '1') {
+  const day=addDays(berlinDay(),-1), previous=addDays(day,-1);
+  runLocalD1(['execute','learning-hub','--command',memoryEvidenceFixture({
+    learner:'demo-adult',book:'sub_88888888888888888888',days:[previous,previous,previous,day,day,day],
+  })]);
 }
 if (process.env.E2E_SPEAKING_OWNER === '1') {
   runLocalD1(['execute','learning-hub','--command',`

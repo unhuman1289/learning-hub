@@ -6,6 +6,9 @@ import { householdSessionKey, signValue } from '../lib/household.ts';
 import { sha256Hex } from '../lib/hash.ts';
 import { changeDeclarationContext, selectionDigest } from '../lib/speaking/self-declaration-context.ts';
 import { issueProfileDevice } from '../lib/speaking/owner-device.ts';
+import { memoryEvidenceFixture } from './notebook-memory-evidence-fixture.mjs';
+import { berlinDay } from '../lib/daily-policy.ts';
+import { addDays } from '../lib/learner-model/rules.ts';
 
 const env = globalThis.notebookMemoryEnv = {};
 const hooks = registerHooks({ resolve(name,ctx,next) {
@@ -77,10 +80,48 @@ test('selected self only; per-book revision fences concurrent writes, clearing a
   assert.equal((await call(a,'PATCH',{body:'stale resurrect',revision:0})).status,409);
   assert.deepEqual({...sql.prepare('SELECT goal,level,revision FROM subjects WHERE id=?').get(a)},
     {goal:'existing goal',level:'B1',revision:17});
+  const review = (id, value, opts={}) => call(id,'POST',value,opts);
+  const unread = await review(a,{action:'preview',revision:3},{cookie:selected});
+  assert.equal(unread.status,403);
+  const day=berlinDay(), previous=addDays(day,-1);
+  sql.exec(memoryEvidenceFixture({learner:owner,book:a,days:[previous,previous,previous,day,day,day]}));
+  assert.deepEqual(await (await review(b,{action:'preview',revision:0})).json(),{status:'not_enough'});
+  assert.equal((await review(a,{action:'preview',revision:3},{origin:'https://invalid.test'})).status,403);
+  const v=await (await review(a,{action:'preview',revision:3})).json();
+  assert.equal(v.status,'ready');
+  assert.match(v.note,/6 câu tự làm lần đầu trong 2 ngày, 4 đúng, 1 đúng một phần, 1 chưa đúng/);
+  assert.deepEqual(await (await call(a)).json(),{body:'',revision:3});
+  const apply = token => review(a,{action:'apply',revision:3,evidenceKey:token});
+  assert.equal((await apply('b'.repeat(64))).status,409);
+  sql.prepare("UPDATE attempts SET current_grade_id=NULL WHERE id='memory_a_5'").run();
+  assert.equal((await apply(v.evidenceKey)).status,409);
+  sql.prepare("UPDATE attempts SET current_grade_id='memory_grade_5' WHERE id='memory_a_5'").run();
+  assert.equal((await call(a,'PATCH',{body:'note prefix\n ',revision:3})).status,200);
+  assert.equal((await apply(v.evidenceKey)).status,409);
+  const r=await (await review(a,{action:'preview',revision:4})).json();
+  const apply4=()=>review(a,{action:'apply',revision:4,evidenceKey:r.evidenceKey});
+  const rawPrepare=db.prepare.bind(db);
+  let prevented=false;
+  db.prepare=query => {
+    if (!prevented && query.includes('INSERT INTO notebook_memory') && query.includes('memory-review-v1')) {
+      prevented=true;
+      sql.prepare("UPDATE attempts SET current_grade_id=NULL WHERE id='memory_a_5'").run();
+    }
+    return rawPrepare(query);
+  };
+  assert.equal((await apply4()).status,409);
+  assert.equal(prevented,true);
+  db.prepare=rawPrepare;
+  assert.deepEqual(await (await call(a)).json(),{body:'note prefix\n ',revision:4});
+  sql.prepare("UPDATE attempts SET current_grade_id='memory_grade_5' WHERE id='memory_a_5'").run();
+  assert.deepEqual(await (await apply4()).json(),{body:'note prefix\n \n\n'+r.note,revision:5});
+  assert.deepEqual(await (await review(a,{action:'preview',revision:5})).json(),{status:'already_saved'});
+  assert.equal((await apply4()).status,409);
+
   await changeDeclarationContext(db,good,secret,other,true);
   assert.equal((await call(a)).status,403);
   assert.equal((await call(a,'PATCH',{body:'stale selection',revision:3})).status,403);
-  assert.equal(sql.prepare('SELECT revision FROM notebook_memory WHERE subject_id=?').get(a).revision,3);
+  assert.equal(sql.prepare('SELECT revision FROM notebook_memory WHERE subject_id=?').get(a).revision,5);
   const renewedContext=pair(await changeDeclarationContext(db,selected,secret,owner,true));
   const freshSelection=await selectionDigest(renewedContext,secret);
   const renewedDevice=pair(await issueProfileDevice(db,secret,{

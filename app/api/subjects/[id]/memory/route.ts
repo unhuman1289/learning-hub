@@ -3,6 +3,10 @@ import { sameAccountPersonalGuard } from '../../../../../lib/auth/same-account-p
 import { storage } from '../../../../../db/storage';
 import { ApiError, apiFailure } from '../../../../../lib/api-error';
 import { getHubUser } from '../../../../../lib/auth/session';
+import { berlinDay } from '../../../../../lib/daily-policy';
+import { addDays } from '../../../../../lib/learner-model/rules';
+import { sha256Hex } from '../../../../../lib/hash';
+import { appendMemoryEvidenceNote, memoryEvidenceNote, notebookMemoryEvidenceSql } from '../../../../../lib/subjects/notebook-memory-evidence';
 
 export const dynamic = 'force-dynamic';
 type Context = { params: Promise<{id:string}> };
@@ -47,19 +51,63 @@ async function respond(req:Request, context:Context) {
     if (serialized.length > limit) throw new ApiError(413,'Ghi chú quá dài.');
     let body;
     try { body = JSON.parse(serialized); } catch { throw new ApiError(400,'Ghi chú không hợp lệ.'); }
-    if (typeof body?.body !== 'string' || body.body.length > 4000 ||
-      !Number.isSafeInteger(body.revision) || body.revision < 0 || body.revision >= Number.MAX_SAFE_INTEGER)
+    if (!Number.isSafeInteger(body?.revision) || body.revision < 0 || body.revision >= Number.MAX_SAFE_INTEGER)
       throw new ApiError(400,'Ghi chú không hợp lệ.');
+    const revision = body.revision as number;
+    const stale = () => new ApiError(409,'Hồ sơ học vừa đổi ở nơi khác. Bản đang gõ vẫn còn.', 'memory_stale');
+    const changedEvidence = () => new ApiError(409,'Kết quả học vừa thay đổi. Hãy xem lại gợi ý.', 'memory_evidence_stale');
+    const revisionSql = "coalesce((SELECT m.revision FROM notebook_memory m WHERE m.subject_id=s.id AND m.owner_id=s.learner_id),0)";
+    let text: string;
+    let finalizeScope = scope;
+    let finalizeParams: (string|number)[] = bound;
+    if (req.method === 'POST') {
+      if (body.action !== 'preview' && (body.action !== 'apply' || typeof body.evidenceKey !== 'string' || !/^[a-f0-9]{64}$/.test(body.evidenceKey)))
+        throw new ApiError(400,'Yêu cầu xem gợi ý không hợp lệ.');
+      const active = `${scope} AND s.created_by=s.learner_id AND s.status='active' AND s.sensitivity='normal'
+        AND s.legacy_track IS NULL AND s.system_kind IS NULL`;
+      const through = berlinDay();
+      const from = addDays(through,-29);
+      // The window and the membership/consent boundary are validated on both review and apply.
+      // No raw learning evidence or IDs are returned to the browser or sent to a provider.
+      const current = await db.prepare(`SELECT coalesce(m.body,'') body,coalesce(m.revision,0) revision,
+        (${notebookMemoryEvidenceSql}) evidence FROM subjects s LEFT JOIN notebook_memory m
+        ON m.subject_id=s.id AND m.owner_id=s.learner_id WHERE ${active}`)
+        .bind(from,through,...bound).first<Memory & {evidence:string}>();
+      if (!current) {
+        if (!await db.prepare(`SELECT 1 FROM subjects s WHERE ${scope}`).bind(...bound).first()) return await deny();
+        if (body.action === 'preview') return Response.json({status:'unavailable'},{headers:confirmed});
+        throw changedEvidence();
+      }
+      if (current.revision !== revision) throw stale();
+      const proposal = memoryEvidenceNote(JSON.parse(current.evidence));
+      const proposed = proposal && appendMemoryEvidenceNote(current.body,proposal);
+      // The fingerprint is not an authorization credential: same-origin/auth and database checks
+      // still gate every application. It only binds the reviewed aggregate and original note version.
+      const evidenceKey = proposal && await sha256Hex(JSON.stringify([id,user.id,revision,from,through,current.evidence]));
+      if (body.action === 'preview') return Response.json(proposed
+        ? {status:'ready',note:proposal,evidenceKey}
+        : {status:!proposal ? 'not_enough' : current.body.split('\n').includes(proposal) ? 'already_saved' : 'too_long'},
+        {headers:confirmed});
+      if (!proposed || body.evidenceKey !== evidenceKey) throw changedEvidence();
+      text = proposed;
+      // Fence a correction, new result, eligibility loss, or revocation occurring after the snapshot.
+      finalizeScope = `${active} AND (${notebookMemoryEvidenceSql})=?`;
+      finalizeParams = [...bound,from,through,current.evidence];
+    } else {
+      if (typeof body?.body !== 'string' || body.body.length > 4000) throw new ApiError(400,'Ghi chú không hợp lệ.');
+      text = body.body;
+    }
     // Keep an empty row after clearing so stale forms cannot recreate the old text.
     const written = await db.prepare(`INSERT INTO notebook_memory(subject_id,owner_id,body,revision)
-      SELECT s.id,s.learner_id,?,1 FROM subjects s WHERE ${scope}
-        AND ?=coalesce((SELECT m.revision FROM notebook_memory m WHERE m.subject_id=s.id AND m.owner_id=s.learner_id),0)
+      SELECT s.id,s.learner_id,?,1 FROM subjects s WHERE ${finalizeScope} AND ?=${revisionSql}
       ON CONFLICT(subject_id) DO UPDATE SET body=excluded.body,revision=notebook_memory.revision+1
       WHERE notebook_memory.owner_id=excluded.owner_id AND notebook_memory.revision=?
-      RETURNING body,revision`).bind(body.body,...bound,body.revision,body.revision).first<Memory>();
+      RETURNING body,revision`).bind(text,...finalizeParams,revision,revision).first<Memory>();
     if (!written) {
-      if (!await db.prepare(`SELECT 1 FROM subjects s WHERE ${scope}`).bind(...bound).first()) return await deny();
-      throw new ApiError(409,'Hồ sơ học vừa đổi ở nơi khác. Bản đang gõ vẫn còn.', 'memory_stale');
+      const current = await db.prepare(`SELECT ${revisionSql} AS revision FROM subjects s WHERE ${scope}`).bind(...bound).first<{revision:number}>();
+      if (!current) return await deny();
+      if (req.method === 'POST' && current.revision === revision) throw changedEvidence();
+      throw stale();
     }
     return Response.json(written,{headers:confirmed});
   } catch (error) {
@@ -69,4 +117,4 @@ async function respond(req:Request, context:Context) {
   }
 }
 
-export { respond as GET, respond as PATCH };
+export { respond as GET, respond as PATCH, respond as POST };

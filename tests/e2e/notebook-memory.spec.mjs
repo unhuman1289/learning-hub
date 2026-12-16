@@ -50,10 +50,10 @@ test('one notebook Memory editor saves no settings, hides on landing and fences 
   await expect(memory.getByRole('textbox')).toHaveCount(1);
   await expect(memory.getByRole('textbox',{name:'Mục tiêu'})).toHaveCount(0);
   await expect(field).toBeEditable();
-  const note = 'Theo dõi cách nghe ngày giờ.\nGiữ hai dòng.';
   const noteRoute = observed.find(([p]) => p.endsWith('/memory'))[0];
   const headers = {origin,'X-LH-Profile':owner};
   const baseline = await (await page.request.get(noteRoute,{headers})).json();
+  const note = 'Theo dõi cách nghe ngày giờ.\nGiữ hai dòng. ('+baseline.revision+')';
   await field.fill(note);
   await memory.getByRole('button',{name:'Lưu',exact:true}).click();
   await expect(memory.getByText('Đã lưu.',{exact:true})).toBeVisible();
@@ -67,6 +67,22 @@ test('one notebook Memory editor saves no settings, hides on landing and fences 
   await expect(memory.getByRole('button',{name:'Lưu',exact:true})).toBeDisabled();
   await memory.getByRole('button',{name:'Tải bản đã lưu'}).click();
   await expect(field).toHaveValue(note+' Bản mới');
+  const preview=memory.getByRole('button',{name:'Xem gợi ý từ bài đã làm'});
+  const apply=memory.getByRole('button',{name:'Thêm vào ghi nhớ'});
+  await expect(apply).toHaveCount(0);
+  await preview.click();
+  // The standard German fixture contributes one further correct, independently graded result today.
+  const proposal=memory.getByText(/^Kết quả đến .+: 7 câu tự làm lần đầu trong 3 ngày, 5 đúng, 1 đúng một phần, 1 chưa đúng\.$/);
+  await expect(proposal).toBeVisible();
+  const suggested=await proposal.textContent();
+  await expect(apply).toBeVisible();
+  expect(await (await page.request.get(noteRoute,{headers})).json()).toEqual({body:note+' Bản mới',revision:baseline.revision+2});
+  await apply.click();
+  await expect(field).toHaveValue(note+' Bản mới\n\n'+suggested);
+  await expect(memory.getByText('Đã thêm kết quả vào ghi nhớ.',{exact:true})).toBeVisible();
+  await preview.click();
+  await expect(memory.getByText('Kết quả này đã có trong ghi nhớ.',{exact:true})).toBeVisible();
+  await expect(apply).toHaveCount(0);
   await memory.getByRole('button',{name:'Đóng Hồ sơ học'}).click();
   await expect(page.getByRole('button',{name:'Hồ sơ học',exact:true})).toBeFocused();
   await page.getByRole('link',{name:'Bài học',exact:true}).click();
