@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module';
 import assert from 'node:assert/strict';
 import { memoryDb } from './d1-adapter.mjs';
 import { aiReleaseIndex, collectAiReleaseIndex } from '../lib/knowledge/ai-release-index.ts';
-import { readWeeklyAiReferences, runWeeklyAiReferences, setWeeklyAiConsent, setWeeklyAiDesignation } from '../lib/knowledge/weekly-ai-references.ts';
+import { readWeeklyAiReferences, runWeeklyAiReferences, setWeeklyAiConsent, setWeeklyAiDesignation, weeklyAiPilotNotebook, weeklyAiReferencesEnabled } from '../lib/knowledge/weekly-ai-references.ts';
 
 const lastSunday = new Date('2026-12-13T03:10:00Z');
 const sunday = new Date('2026-12-20T03:10:00Z');
@@ -200,17 +200,17 @@ test('Worker calls the reference lane only in the standard Berlin weekly slot wi
   let calls = 0;
   const worker = await loadWorker({runWeeklyKnowledgeMaintenance: async () => ({status: 'skipped', current: 'verified'})}, weeklySchedule, {
     '../lib/knowledge/weekly-ai-references': {
-      runWeeklyAiReferences: (db, at) => runWeeklyAiReferences(db, at, async () => {
+      runWeeklyAiReferences: (db, at, _fetch, _clock, env) => runWeeklyAiReferences(db, at, async () => {
         calls++;
         return response([currentRelease]);
-      }, () => at),
+      }, () => at, env),
     },
   });
   await tick(worker, db, sunday.toISOString());
-  await tick(worker, db, '2026-12-20T03:05:00Z', '*/5 * * * *', { LH_WEEKLY_AI_REFERENCES: 'true' });
+  await tick(worker, db, '2026-12-20T03:05:00Z', '*/5 * * * *', { LH_WEEKLY_AI_REFERENCES: 'true', ENVIRONMENT:'local' });
   assert.equal(calls, 0);
-  await tick(worker, db, sunday.toISOString(), '*/5 * * * *', { LH_WEEKLY_AI_REFERENCES: 'true' });
-  await tick(worker, db, '2026-12-20T03:20:00Z', '*/5 * * * *', { LH_WEEKLY_AI_REFERENCES: 'true' });
+  await tick(worker, db, sunday.toISOString(), '*/5 * * * *', { LH_WEEKLY_AI_REFERENCES: 'true', ENVIRONMENT:'local' });
+  await tick(worker, db, '2026-12-20T03:20:00Z', '*/5 * * * *', { LH_WEEKLY_AI_REFERENCES: 'true', ENVIRONMENT:'local' });
   assert.equal(calls, 1);
   assert.equal((await readWeeklyAiReferences(db, 'adult-a', 'main')).references[0].url, currentRelease.html_url);
 });
@@ -225,7 +225,7 @@ test('consent endpoint binds the write to the current viewer and its own noteboo
   book(designatedBook,'adult-a',null);
   db.sqlite.prepare("UPDATE subjects SET learning_purpose='knowledge' WHERE id=?").run(designatedBook);
   const runtime = globalThis.weeklyAiConsentFixture = {
-    db, user: { id: 'adult-a', role: 'admin' }, env: { LH_WEEKLY_AI_REFERENCES: 'true' },
+    db, user: { id: 'adult-a', role: 'admin' }, env: { LH_WEEKLY_AI_REFERENCES: 'true', ENVIRONMENT:'local' },
   };
   t.after(() => delete globalThis.weeklyAiConsentFixture);
   const extensionless = (specifier, context, next) => {
@@ -278,8 +278,18 @@ test('consent endpoint binds the write to the current viewer and its own noteboo
   assert.equal(saved.status, 200);
   assert.equal(saved.headers.get('Cache-Control'), 'private, no-store');
   assert.equal((await readWeeklyAiReferences(db, runtime.user.id, own)).optedIn, true);
+  runtime.user.role='learner';
+  runtime.env.ENVIRONMENT='production';
+  assert.equal((await command(own)).status,404);
+  runtime.env.LH_WEEKLY_AI_REFERENCE_NOTEBOOK_ID=designatedBook;
+  assert.equal((await command(own,{},'',{action:'consent',enabled:true,version:1})).status,404);
+  assert.equal((await command(own,{},'',{action:'designate',enabled:true,version:1})).status,404);
+  assert.equal((await command(designatedBook,{},'',{action:'designate',enabled:true,version:4})).status,200);
+  assert.equal((await command(designatedBook,{},'',{action:'consent',enabled:true,version:5})).status,200);
   runtime.env.LH_WEEKLY_AI_REFERENCES = 'false';
   assert.equal((await command(own)).status, 404);
+  assert.equal((await command(own,{},'',{action:'consent',enabled:false,version:1})).status,200);
+  assert.equal((await command(designatedBook,{},'',{action:'designate',enabled:false,version:6})).status,200);
 });
 
 test('designation is explicit for one knowledge notebook, not a topic or consent', async t => {
@@ -379,3 +389,60 @@ for (const [label, selected] of [['canonical','main'],['legacy','other'],['desig
     });
   }
 }
+
+test('production enablement requires exactly one valid pinned notebook; invalid never becomes broad', () => {
+  const notebook='sub_77777777777777777777';
+  for (const id of [undefined,'','all',notebook+'\n',notebook+','+notebook,notebook.toUpperCase()]) {
+    const env={ENVIRONMENT:'production',LH_WEEKLY_AI_REFERENCES:'true',LH_WEEKLY_AI_REFERENCE_NOTEBOOK_ID:id};
+    assert.equal(weeklyAiPilotNotebook(env),undefined);
+    assert.equal(weeklyAiReferencesEnabled(env),false);
+  }
+  assert.equal(weeklyAiPilotNotebook({ENVIRONMENT:'local',LH_WEEKLY_AI_REFERENCES:'true'}),null);
+  const scope={ENVIRONMENT:'production',LH_WEEKLY_AI_REFERENCE_NOTEBOOK_ID:notebook};
+  assert.equal(weeklyAiReferencesEnabled(scope),false);
+  assert.equal(weeklyAiReferencesEnabled({...scope,LH_WEEKLY_AI_REFERENCES:'true'}),true);
+});
+
+test('one notebook sees and uses the pilot; revoke the old grant before an immutable deployment scope rotation', async t=>{
+  const {db,sql,book}=fixture(t);
+  const a='sub_77777777777777777777', b='sub_88888888888888888888';
+  book(a,'adult-a',null); book(b,'adult-a',null);
+  sql.prepare("UPDATE subjects SET learning_purpose='knowledge' WHERE id IN (?,?)").run(a,b);
+  sql.exec(`INSERT INTO learning_lessons(id,user_id,track,payload,assigned_date,subject_id,completed_at,updated,package_version)
+    VALUES('fixed-lesson','adult-a','AI','{"text":"already saved"}','2026-12-01','${a}','2026-12-02T00:00:00Z','t','2');`);
+  const baseline=JSON.stringify(sql.prepare('SELECT * FROM learning_lessons ORDER BY rowid').all());
+  const envA=Object.freeze({ENVIRONMENT:'production',LH_WEEKLY_AI_REFERENCES:'true',LH_WEEKLY_AI_REFERENCE_NOTEBOOK_ID:a});
+  const envB=Object.freeze({...envA,LH_WEEKLY_AI_REFERENCE_NOTEBOOK_ID:b});
+  await setWeeklyAiDesignation(db,'adult-a',b,true,0);
+  await setWeeklyAiConsent(db,'adult-a',b,true,1,consentAt);
+  await assert.rejects(setWeeklyAiDesignation(db,'adult-a',b,true,2,a),{status:404});
+  await assert.rejects(setWeeklyAiConsent(db,'adult-a',b,true,2,consentAt,{scope:a}),{status:404});
+  assert.equal(await readWeeklyAiReferences(db,'adult-a',b,a),null);
+  assert.equal((await readWeeklyAiReferences(db,'adult-a',a,a)).canDesignate,true);
+  await setWeeklyAiDesignation(db,'adult-a',a,true,0,a);
+  assert.equal((await readWeeklyAiReferences(db,'adult-a',a,a)).optedIn,false);
+  await runWeeklyAiReferences(db,sunday,()=>assert.fail('Unrelated existing B consent must not claim for A'),()=>sunday,envA);
+  assert.equal(sql.prepare('SELECT count(*) n FROM weekly_ai_reference_runs').get().n,0);
+  await setWeeklyAiConsent(db,'adult-a',a,true,1,consentAt,{scope:a});
+  await runWeeklyAiReferences(db,sunday,async()=>{
+    // Old isolate retains env A all the way through save. B deliberately
+    // keeps historical consent until after this receipt: it cannot rescue A's claim.
+    await setWeeklyAiConsent(db,'adult-a',a,false,2,sunday,{scope:a});
+    assert.equal((await readWeeklyAiReferences(db,'adult-a',a,a)).version,3);
+    assert.equal(await readWeeklyAiReferences(db,'adult-a',a,b),null);
+    assert.equal((await readWeeklyAiReferences(db,'adult-a',b,b)).optedIn,true);
+    return response([currentRelease]);
+  },()=>sunday,envA);
+  assert.equal(sql.prepare('SELECT count(*) n FROM weekly_ai_references').get().n,0);
+  assert.equal(sql.prepare('SELECT status FROM weekly_ai_reference_runs WHERE week=?').get('2026-12-20').status,'cancelled');
+  // The operator clears B's historical consent before enabling the new scope.
+  await setWeeklyAiConsent(db,'adult-a',b,false,2,sunday,{scope:a});
+  assert.equal((await readWeeklyAiReferences(db,'adult-a',b,b)).optedIn,false);
+  await runWeeklyAiReferences(db,nextSunday,()=>assert.fail('No consent under the newly deployed B cohort'),()=>nextSunday,envB);
+  assert.equal(sql.prepare('SELECT count(*) n FROM weekly_ai_reference_runs').get().n,1);
+  await setWeeklyAiConsent(db,'adult-a',b,true,3,sunday,{scope:b});
+  await runWeeklyAiReferences(db,nextSunday,async()=>response([release(70,'v0.32.0','2026-12-26T13:00:00Z')]),()=>nextSunday,envB);
+  assert.deepEqual((await readWeeklyAiReferences(db,'adult-a',b,b)).references.map(row=>row.tag),['v0.32.0']);
+  assert.equal(await readWeeklyAiReferences(db,'adult-a',a,b),null);
+  assert.equal(JSON.stringify(sql.prepare('SELECT * FROM learning_lessons ORDER BY rowid').all()),baseline);
+});

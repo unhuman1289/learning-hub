@@ -144,7 +144,7 @@ export default {
           .catch(() => console.error({ event: 'learn_profile_weekly', status: 'unconfirmed' })));
       }
       if (db && env.LH_WEEKLY_AI_REFERENCES === 'true' && isBerlinKnowledgeWeeklyTime(scheduledAt)) {
-        ctx.waitUntil(runWeeklyAiReferences(db, scheduledAt)
+        ctx.waitUntil(runWeeklyAiReferences(db, scheduledAt, undefined, undefined, env)
           .catch(() => console.error('Weekly AI reference collection failed.')));
       }
       // Sunday internal Knowledge maintenance: catalog editions only, no outbound calls.

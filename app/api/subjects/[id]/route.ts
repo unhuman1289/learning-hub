@@ -1,5 +1,5 @@
 import { readTransferPilotStatus, transferPersonalActor, transferPilotPin } from '../../../../lib/ai-jobs/transfer-consent';
-import { readWeeklyAiReferences, weeklyAiReferencesEnabled } from '../../../../lib/knowledge/weekly-ai-references';
+import { readWeeklyAiReferences, weeklyAiPilotNotebook, weeklyAiReferencesEnabled } from '../../../../lib/knowledge/weekly-ai-references';
 import { notebookKnowledgeCoverage } from '../../../../lib/knowledge/service';
 import { readNotebookBook } from '../../../../lib/lesson-v2/notebook-book';
 import { readLanguageDayPlan } from '../../../../lib/ai-jobs/language-receipt';
@@ -75,7 +75,7 @@ export async function GET(req: Request, context: Context) {
         readArchiveRevision(db, learnerId, id, user.id===learnerId),
         active && goalWriter ? readAssignmentDayPlan(db,env,learnerId,id,day,language) : null,
         active && user.id===learnerId ? notebookKnowledgeCoverage(db,learnerId,id) : null,
-        user.id === learnerId && weeklyAiReferencesEnabled(env) ? readWeeklyAiReferences(db, learnerId, id) : null,
+        user.id === learnerId && weeklyAiReferencesEnabled(env) ? readWeeklyAiReferences(db, learnerId, id, weeklyAiPilotNotebook(env)) : null,
       ]);
       const transferPin = user.id===learnerId && user.role==='learner' && !query.has('learner')
         ? transferPilotPin(env,user.id,id) : undefined;
