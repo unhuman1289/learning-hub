@@ -1,5 +1,26 @@
 # Hồ sơ học / notebook Memory
 
+## Weekly practice candidate (supersedes the old editor description below)
+
+The canonical profile text is edited once in Hồ sơ học and still stored in `subjects.goal`. Migration 0092's private Memory is the old owner-only archive; it is not an authoring input. The verified owner can see a local previous-week evidence summary in the same profile. No profile text, grade or prior lesson is changed by the weekly calculation.
+
+At least six independent first attempts from completed lessons on two different days in a closed Berlin Monday–Sunday week are needed. At least two and one-third non-correct results can select a worked example using the existing `adaptive.needsScaffold` flag. Only the ordinary, already-authorized authoring path uses it: adult, self-created active normal non-legacy notebook, no guardian link, explicit supplemental source scope, and no special listening/speaking or separately governed profile flow. NULL is not permission. Sunday pre-generation of a Monday plan stays ordinary; it cannot use the still-open week. No stats, grade records, or evidence receipt are sent to the provider.
+
+No schema migration is required. Rollback to a worker that does not understand weekly evidence guards requires quiescing new dispatch, then draining or safely rebuilding weekly-adjusted queued, leased and prepared work through the existing job procedures. A prepared result references its parent `ai_jobs.context_snapshot`; do not check only already-written lessons or only `ai_jobs.status='leased'`:
+
+```sql
+SELECT j.id, j.status, j.learning_day, p.job_id IS NOT NULL AS has_prepared_result
+FROM ai_jobs j LEFT JOIN prepared_daily_plans p ON p.job_id=j.id
+WHERE json_valid(j.context_snapshot)
+  AND json_type(j.context_snapshot,'$.weeklyPracticeProof') IS NOT NULL
+  AND (j.status IN ('queued','leased','prepared') OR p.job_id IS NOT NULL);
+```
+
+Wait for an empty result under quiescence. Do not remove the receipt or raw-edit prepared-result rows to bypass a recheck, and never delete saved lessons during a rollback.
+
+## Historical implementation of the private archive
+
+
 Migration 0092 keeps personal notebook Memory in a separate row and revision. It never writes to the subject or modifies lesson or job snapshots. Existing advanced Profile choices from 0088–0089 stay intact under their current scopes; the manual note neither requires nor grants them. This is free-text study guidance, not a password store. In a household, selecting a profile is insufficient: use the same owner's existing, valid personal device verification, with a matching current browser selection. The same proof is rechecked in the D1 write. Verify through Hồ sơ → Cài đặt cá nhân → Bài Nói without enabling calls. If the profile lacks this personal verification path, Memory is unavailable; ordinary notebook settings are unchanged. Delegated or management access never grant access to Memory. Old lesson, shelf, job and portable export payloads contain no Memory. Owner-operated D1 backup and Time Travel still capture the database; preserve the rows during a managed restore into the same authorized environment. Never delete or recreate the database during application rollback.
 
 No assistant, learner prompt, review job, cron or outside provider accesses Memory in this release. The owner-triggered local summary below is not a model. For a later AI evidence-based update, require explicit revocable per-notebook permission before enqueue and revalidate on lease and save. Select bounded counts of qualified first, independently graded attempts for this exact user and book; exclude help, retries, unfinished/superseded grades, legacy data without corroborated provenance and output with inadequate evidence. Do not send note text, raw answers, records, or evidence from another book. Generate a short proposed observation with scope, date, and verified supporting aggregates. Store separately from human notes and accept only by deliberate owner action into the same textbox; add rather than rewrite, deduplicate against the original evidence digest, and use the exact latest-note revision plus active permission; stale or revoked proposals cannot append. Do not read private text into a prompt unless separately agreed. This capability has not been enabled.

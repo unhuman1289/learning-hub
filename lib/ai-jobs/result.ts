@@ -242,7 +242,7 @@ export async function applyResult(
         ...dailyGuard.bindings, ...listenGuard.bindings);
     let saved;
     try {
-      const week=weeklyPracticeStatement(db,job,token);
+      const week=weeklyPracticeStatement(db,job,token,now);
       saved = week ? (await db.batch([week.guard,insert,week.cleanup]) as {meta:{changes?:number}}[])[1] : await insert.run();
     } catch (error) {
       const replay = await rereadGoalAudioCommit();
@@ -416,7 +416,7 @@ export async function applyResult(
   try {
     // Gap descriptions can also carry prose from the reviewed cases.
     const gaps = await jobGapStatements(db, job, planContext?.errorRevisitTarget || profileGuard.sql !== '1' ? [] : parsed.data.knowledgeGaps ?? [], token);
-    const week=weeklyPracticeStatement(db,job,token,token);
+    const week=weeklyPracticeStatement(db,job,token,now,token);
     const results = await db.batch([claim, ...(week ? [week.guard] : []), ...guards, ...(revisitWrites ? [revisitWrites.guard] : []), ...prepared.statements, ...(revisitWrites ? [revisitWrites.receipt, revisitWrites.verify] : []), ...gaps, finish(outcomeParams), ...(internalPreparedJob ? [db.prepare('DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)').bind(id,id,token)] : []), cleanup]) as {meta:{changes?:number}}[];
     claimed = !!results[0]?.meta.changes;
   } catch (error) {

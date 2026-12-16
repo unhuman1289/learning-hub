@@ -167,7 +167,7 @@ export async function leaseJobs(
         ? await guidedPlanSnapshot(db, bindings, job, base) : base;
       const context = internal.nativeProfileAuthor && client.id === openAiLeaseClientId && 'subjects' in scoped &&
         !Object.hasOwn(scoped,'learnProfileReceipt')
-        ? await adaptFromWeeklyPractice(db,job,scoped) : scoped;
+        ? await adaptFromWeeklyPractice(db,job,scoped,now) : scoped;
       // Scope may have changed between the atomic lease and context construction.
       if (!supportsSourceScope && 'ownedSourceIds' in context) {
         await db.prepare(`UPDATE ai_jobs SET status='queued',lease_count=lease_count-1,lease_token_sha256=NULL,lease_expires_at=NULL

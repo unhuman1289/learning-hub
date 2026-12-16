@@ -1,3 +1,4 @@
+import { berlinDay } from '../daily-policy.ts';
 import type { PlanContext } from '../contracts/ai-common.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { previousProfileWeek,weeklyProfileEvidenceSql,weeklyPracticePriority,weeklyPracticeAuthorRoleSql } from '../subjects/notebook-memory-evidence.ts';
@@ -5,12 +6,12 @@ import { contextHash,type Job } from './context/common.ts';
 
 const eligible = `s.id=? AND s.learner_id=? AND s.status='active' AND s.sensitivity='normal'
   AND s.created_by=s.learner_id AND s.legacy_track IS NULL AND s.system_kind IS NULL
-  AND s.source_scope IS NOT 'notebook' AND s.source_scope_review_pending=0 AND s.revision=?
+  AND s.source_scope='supplemental' AND s.source_scope_review_pending=0 AND s.revision=?
   AND ${weeklyPracticeAuthorRoleSql}`;
 type StoredWeek = { evidence:string };
 export type WeeklyPracticeContext = PlanContext & { weeklyPracticeProof?:StoredWeek };
 
-export async function adaptFromWeeklyPractice(db:EvidenceDb,job:Job,context:PlanContext):Promise<WeeklyPracticeContext>{
+export async function adaptFromWeeklyPractice(db:EvidenceDb,job:Job,context:PlanContext,now:Date):Promise<WeeklyPracticeContext>{
   const { adaptive,subjects }=context;
   if (job.kind !== 'plan' || !job.adaptive || !job.subject_id || subjects.length!==1 ||
       subjects[0]?.subjectId!==job.subject_id || context.roadmapProtocol!==2 || context.languagePlan ||
@@ -31,6 +32,9 @@ export async function adaptFromWeeklyPractice(db:EvidenceDb,job:Job,context:Plan
     if (!direct) return context;
   }
   const {from,through} = previousProfileWeek(job.learning_day);
+  // Tomorrow's pre-generated plan cannot treat today's unfinished Berlin
+  // week as closed. It remains an ordinary plan rather than a false review.
+  if (through>=berlinDay(now)) return context;
   const proof=await db.prepare(`SELECT (${weeklyProfileEvidenceSql}) AS evidence FROM subjects s WHERE ${eligible}`)
     .bind(from,through,job.subject_id,job.learner_id,subjects[0].revision).first<StoredWeek>();
   if (!proof || !weeklyPracticePriority(JSON.parse(proof.evidence))) return context;
@@ -40,13 +44,13 @@ export async function adaptFromWeeklyPractice(db:EvidenceDb,job:Job,context:Plan
   return {...next,contextHash:await contextHash({...next,contextHash:undefined}),weeklyPracticeProof:proof};
 }
 
-export function weeklyPracticeStatement(db:EvidenceDb,job:Job,key:string,applyToken?:string){
+export function weeklyPracticeStatement(db:EvidenceDb,job:Job,key:string,now:Date,applyToken?:string){
   const stored=job.kind==='plan' && job.context_snapshot && JSON.parse(job.context_snapshot) as WeeklyPracticeContext;
   if (!stored || !stored.weeklyPracticeProof) return null;
   const {from,through}=previousProfileWeek(job.learning_day);
   const evidence=stored.weeklyPracticeProof.evidence;
   const tag=key+':weekly-practice';
-  const scoped=`EXISTS(SELECT 1 FROM subjects s WHERE ${eligible}
+  const scoped=`?< ? AND EXISTS(SELECT 1 FROM subjects s WHERE ${eligible}
     AND (${weeklyProfileEvidenceSql})=?)
     AND EXISTS(SELECT 1 FROM ai_jobs j WHERE j.id=? AND j.context_hash=?
       AND json_extract(j.context_snapshot,'$.adaptive.needsScaffold')=1)`;
@@ -54,7 +58,7 @@ export function weeklyPracticeStatement(db:EvidenceDb,job:Job,key:string,applyTo
   // provider reservation and apply/prepare claim (D1 expression depth limit).
   const guard=db.prepare(`INSERT INTO ai_apply_guards(token,valid) SELECT ?,(${scoped})
     ${applyToken ? 'WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)' : ''}`)
-    .bind(tag,job.subject_id,job.learner_id,stored.subjects[0].revision,from,through,evidence,
+    .bind(tag,through,berlinDay(now),job.subject_id,job.learner_id,stored.subjects[0].revision,from,through,evidence,
       job.id,job.context_hash,...(applyToken ? [job.id,applyToken] : []));
   return {guard,cleanup:db.prepare('DELETE FROM ai_apply_guards WHERE token=?').bind(tag)};
 }

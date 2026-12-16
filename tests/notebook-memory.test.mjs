@@ -8,6 +8,7 @@ import { changeDeclarationContext, selectionDigest } from '../lib/speaking/self-
 import { issueProfileDevice } from '../lib/speaking/owner-device.ts';
 import { memoryEvidenceFixture } from './notebook-memory-evidence-fixture.mjs';
 import { berlinDay } from '../lib/daily-policy.ts';
+import { previousProfileWeek } from '../lib/subjects/notebook-memory-evidence.ts';
 import { addDays } from '../lib/learner-model/rules.ts';
 
 const env = globalThis.notebookMemoryEnv = {};
@@ -118,7 +119,15 @@ test('selected self only; per-book revision fences concurrent writes, clearing a
   assert.deepEqual(await (await review(a,{action:'preview',revision:5})).json(),{status:'already_saved'});
   assert.equal((await apply4()).status,409);
 
-  await changeDeclarationContext(db,good,secret,other,true);
+  const week=previousProfileWeek(berlinDay());
+  sql.prepare("UPDATE attempts SET day=CASE WHEN id IN ('memory_a_0','memory_a_1','memory_a_2') THEN ? ELSE ? END").run(week.from,week.through);
+  sql.prepare("UPDATE learning_lessons SET completed_at='2026-03-29T12:00:00Z'").run();
+  const weekly=async()=>await (await call(a,'GET',undefined,{query:'?weekly=1'})).json();
+  assert.match((await weekly()).weekly,/6 câu tự làm lần đầu/);
+  assert.equal((await weekly()).approach,null);
+  sql.prepare("UPDATE subjects SET source_scope='supplemental' WHERE id=?").run(a);
+  assert.match((await weekly()).approach,/mở đầu bằng một ví dụ/);
+    await changeDeclarationContext(db,good,secret,other,true);
   assert.equal((await call(a)).status,403);
   assert.equal((await call(a,'PATCH',{body:'stale selection',revision:3})).status,403);
   assert.equal(sql.prepare('SELECT revision FROM notebook_memory WHERE subject_id=?').get(a).revision,5);

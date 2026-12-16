@@ -47,7 +47,7 @@ async function respond(req:Request, context:Context) {
       if (!weekly) return await deny();
       const facts=weekly.evidence ? JSON.parse(weekly.evidence) : null;
       const note=memoryEvidenceNote(facts);
-      const approach=weekly.canAuthor===1 && weekly.source_scope!=='notebook' && !weekly.source_scope_review_pending && weeklyPracticePriority(facts)
+      const approach=weekly.canAuthor===1 && weekly.source_scope==='supplemental' && !weekly.source_scope_review_pending && weeklyPracticePriority(facts)
         ? 'Với bài phù hợp, Learn sẽ mở đầu bằng một ví dụ ngắn rồi cho bạn tự luyện.' : null;
       return Response.json({weekly: note ? 'Tuần trước · ' + note : null,approach},{headers:confirmed});
     }

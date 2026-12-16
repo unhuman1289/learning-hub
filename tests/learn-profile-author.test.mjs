@@ -5,6 +5,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
+import { buildPlanContext } from '../lib/ai-jobs/context/plan.ts';
+import { adaptFromWeeklyPractice,weeklyPracticeStatement } from '../lib/ai-jobs/weekly-profile.ts';
 import { enqueue } from '../lib/ai-jobs/queue.ts';
 import { berlinDay } from '../lib/daily-policy.ts';
 import { previousProfileWeek } from '../lib/subjects/notebook-memory-evidence.ts';
@@ -95,7 +97,7 @@ async function setup(t, mode) {
       VALUES('grade_fixture','att_fixture','ai','partial',.5,'PRIVATE_FEEDBACK','t')`),
   ]);
   if (mode.startsWith('ordinary-week')) {
-    const {from,through}=previousProfileWeek(berlinDay());
+    const {from,through}=previousProfileWeek(mode==='ordinary-week-boundary'?'2026-03-30':berlinDay());
     if (mode !== 'ordinary-week-incomplete')
       await db.prepare("UPDATE learning_lessons SET completed_at=? WHERE id=?").bind(through,prior).run();
     await db.batch(Array.from({length:6},(_,i)=>{
@@ -523,7 +525,7 @@ test('manual deployment exposes controls only, preserves prior grants and requir
 });
 
 for (const mode of ['ordinary-week-eligible','ordinary-week-daily','ordinary-week-curriculum','ordinary-week-custom','ordinary-week-incomplete',
-  'ordinary-week-strong','ordinary-week-guardian','ordinary-week-before','ordinary-week-edit-before','ordinary-week-after']) test('weekly practice via ordinary Queue: '+mode,async t=>{
+  'ordinary-week-strong','ordinary-week-null-scope','ordinary-week-guardian','ordinary-week-before','ordinary-week-edit-before','ordinary-week-after']) test('weekly practice via ordinary Queue: '+mode,async t=>{
   const {db,queue,bindings}=await setup(t,mode);
   const old=await db.prepare("SELECT payload,completed_at FROM learning_lessons WHERE id=?").bind(prior).first();
   const noCall=mode==='ordinary-week-before'||mode==='ordinary-week-edit-before';
@@ -533,6 +535,7 @@ for (const mode of ['ordinary-week-eligible','ordinary-week-daily','ordinary-wee
       BEGIN ${mode==='ordinary-week-edit-before'
         ? "UPDATE subjects SET goal='Ý định học mới',revision=revision+1;"
         : "UPDATE grades SET result='incorrect' WHERE id='g_i2';"} END`).run();
+  if (mode==='ordinary-week-null-scope') await db.prepare('UPDATE subjects SET source_scope=NULL').run();
   if (mode==='ordinary-week-guardian') {
     await db.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES('guardian','Demo','guardian@example.test','guardian','active',1)").run();
     await db.prepare("INSERT INTO guardians(guardian_id,learner_id,created_by,created_at) VALUES('guardian',?,'admin','t')").bind(owner).run();
@@ -587,4 +590,32 @@ for (const mode of ['ordinary-week-eligible','ordinary-week-daily','ordinary-wee
     assert.equal(results.length,3);
     assert.ok(results.every(row=>row.objective==='Tập đếm sau một ví dụ có hướng dẫn.'));
   }
+});
+
+test('Workerd closes the target Berlin week before using weekly practice at context, reservation or save',async t=>{
+  const {db,bindings}=await setup(t,'ordinary-week-boundary');
+  await db.prepare("UPDATE learning_lessons SET slot='extra' WHERE id=?").bind(prior).run();
+  const after=new Date('2026-03-29T22:01:00Z'); // Mon 00:01 Berlin after DST
+  const before=new Date('2026-03-29T21:59:00Z'); // Sun 23:59 Berlin
+  const {id}=await enqueue(db,bindings,{kind:'plan',purpose:'daily',learnerId:owner,subjectId:subject},after);
+  const job=await readJob(db,id);
+  const context=await buildPlanContext(db,job,'local',true);
+  assert.equal(context.adaptive.needsScaffold,false);
+  assert.equal(job.learning_day,'2026-03-30');
+  assert.equal((await adaptFromWeeklyPractice(db,job,context,before)).weeklyPracticeProof,undefined);
+  const adapted=await adaptFromWeeklyPractice(db,job,context,after);
+  assert.equal(adapted.adaptive.needsScaffold,true);
+  await db.prepare('UPDATE ai_jobs SET context_snapshot=?,context_hash=?,apply_token=? WHERE id=?')
+    .bind(JSON.stringify(adapted),adapted.contextHash,'apply-fixture',id).run();
+  const pinned=await readJob(db,id);
+  for (const apply of [undefined,'apply-fixture']) {
+    const early=weeklyPracticeStatement(db,pinned,'early',before,apply);
+    await assert.rejects(db.batch([early.guard,early.cleanup]),/CHECK constraint failed/);
+    const current=weeklyPracticeStatement(db,pinned,'current',after,apply);
+    assert.equal((await db.batch([current.guard,current.cleanup]))[0].meta.changes,1);
+  }
+  await db.prepare('UPDATE subjects SET source_scope=NULL WHERE id=?').bind(subject).run();
+  assert.equal((await adaptFromWeeklyPractice(db,job,context,after)).weeklyPracticeProof,undefined);
+  const guard=weeklyPracticeStatement(db,pinned,'null',after,'apply-fixture');
+  await assert.rejects(db.batch([guard.guard,guard.cleanup]),/CHECK constraint failed/);
 });

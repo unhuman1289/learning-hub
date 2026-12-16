@@ -218,7 +218,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
           ${transfer ? 'AND EXISTS(' + liveTransferConsentSql + ')' : ''}`)
           .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...profileGuard.bindings, ...(planGuard?.bindings ?? []),
             ...(transfer ? consentParams(transfer) : []));
-        const week=weeklyPracticeStatement(db,active,crypto.randomUUID());
+        const week=weeklyPracticeStatement(db,active,crypto.randomUUID(),new Date());
         const counted=week ? (await db.batch([week.guard,reservation,week.cleanup]))[1] : await reservation.run();
         if (!counted.meta.changes) {
           await assertJobKnowledgeScope(db,active);
