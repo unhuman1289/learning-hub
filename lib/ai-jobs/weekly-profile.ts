@@ -44,7 +44,10 @@ export async function adaptFromWeeklyPractice(db:EvidenceDb,job:Job,context:Plan
   return {...next,contextHash:await contextHash({...next,contextHash:undefined}),weeklyPracticeProof:proof};
 }
 
-export function weeklyPracticeStatement(db:EvidenceDb,job:Job,key:string,now:Date,applyToken?:string){
+export function weeklyPracticeStatement<T>(
+  db:{prepare(sql:string):{bind(...values:unknown[]):T}},
+  job:Job,key:string,now:Date,applyToken?:string,
+):{guard:T;cleanup:T}|null {
   const stored=job.kind==='plan' && job.context_snapshot && JSON.parse(job.context_snapshot) as WeeklyPracticeContext;
   if (!stored || !stored.weeklyPracticeProof) return null;
   const {from,through}=previousProfileWeek(job.learning_day);
