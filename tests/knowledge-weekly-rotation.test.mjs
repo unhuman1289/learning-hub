@@ -632,3 +632,45 @@ test('actual versioned Worker uses two shared fixed tag feeds, verified cached S
     lookupOptions(()=>assert.fail('each feed is shared at most once in a Berlin week')));
   assert.equal(cached.feeds[0].verifiedProposalNotebooks,2);
 });
+
+test('versioned transport rechecks clock after held D1: tick cutoff and exact grant expiry both send zero requests',async t=>{
+  for(const [scenario,releaseAt,expires] of [
+    ['scheduled tick cutoff','2026-12-20T03:20:00.000Z','2026-12-31T13:00:00.000Z'],
+    ['grant expiry','2026-12-20T03:10:30.000Z','2026-12-20T03:10:30.000Z'],
+    ['regressing clock','2026-12-20T03:10:00.000Z','2026-12-31T13:00:00.000Z'],
+    ['still authorized','2026-12-20T03:10:29.000Z','2026-12-20T03:10:30.000Z'],
+  ]){
+    const {db,sql,book,finalize}=fixture(t);loadDiscoverySchema(sql);
+    const a=book(bookLookup,ownerLookup);selectPythonFeedEdition(sql,a);
+    for(const [i,id] of ['python-control-flow-r2',...originals.slice(1,3)].entries())
+      await finalize(a.id,a.learner_id,id,i);
+    approveFeed(sql,pythonFeed);
+    sql.prepare('UPDATE public_rotation_lookup_approvals SET expires_at=? WHERE adapter_id=?').run(expires,pythonFeed.id);
+    let clock=new Date('2026-12-20T03:10:01.000Z'), calls=0;
+    const entered=Promise.withResolvers(), release=Promise.withResolvers();
+    const heldDb={...db,prepare(query){
+      const statement=db.prepare(query);
+      if(!query.includes('AS authorized_until'))return statement;
+      const wrapped={...statement,bind(...parameters){statement.bind(...parameters);return wrapped;},async first(){
+        const row=await statement.first();
+        assert.equal(row?.authorized_until,expires,'D1 did authorize at its earlier instant');
+        entered.resolve();
+        await release.promise;
+        return row;
+      }};
+      return wrapped;
+    }};
+    const work=collectEligibleVersionedFeed(heldDb,pythonFeed,versionedScope(a),stampLookup,{
+      enabled:true,clock:()=>clock,fetcher:async()=>{calls++;return Response.json([syntheticFeedTag('v3.14.13')]);},
+    });
+    try { await Promise.race([entered.promise,work.then(()=>assert.fail('preflight did not reach held D1'))]); }
+    finally {clock=new Date(releaseAt);release.resolve();}
+    const result=await work, expected=scenario==='still authorized'?'verified':'cancelled';
+    assert.equal(result.status,expected,scenario);
+    assert.equal(calls,expected==='verified'?1:0,scenario);
+    const journal=sql.prepare('SELECT status,metadata FROM public_rotation_lookup_runs WHERE adapter_id=?').get(pythonFeed.id);
+    assert.equal(journal?.status,expected,scenario);
+    if(expected==='cancelled')assert.equal(journal.metadata,null,scenario);
+    else assert.equal(result.proposals[0].retrievedAt,releaseAt,'receipt records true dispatch time');
+  }
+});

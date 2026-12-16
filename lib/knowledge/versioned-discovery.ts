@@ -76,16 +76,28 @@ export async function collectEligibleVersionedFeed(db:Db,feed:PublisherFeed,scop
   }
   if(started.request_token!==token)return {status:'blocked'};
   const before=input.clock();
-  if(!windowMatches(scheduled,before)||!await db.prepare(`${checks} SELECT 1 WHERE (${ready}) AND ${held}`).bind(...bind(before)).first()){
+  const authorization=windowMatches(scheduled,before)
+    ? await db.prepare(`${checks}
+        SELECT approval.expires_at AS authorized_until FROM public_rotation_lookup_approvals approval
+        WHERE approval.adapter_id=?6 AND (${ready}) AND ${held}`)
+      .bind(...bind(before)).first<{authorized_until:string}>()
+    : null;
+  // D1 may have checked an earlier tick and returned after that tick or grant
+  // expired. Recheck a fresh clock after the last await; do not await anything
+  // between this positive fence and dispatching the fixed transport.
+  const dispatchAt=input.clock();
+  const authorizedUntil=authorization ? Date.parse(authorization.authorized_until) : NaN;
+  if(!windowMatches(scheduled,dispatchAt)||+dispatchAt<+before||!Number.isFinite(authorizedUntil)||+dispatchAt>=authorizedUntil){
     await db.prepare(`UPDATE public_rotation_lookup_runs SET status='cancelled',finished_at=?
-      WHERE adapter_id=? AND week=? AND request_token=? AND status='started'`).bind(now.toISOString(),feed.id,week,token).run();
+      WHERE adapter_id=? AND week=? AND request_token=? AND status='started'`)
+      .bind((Number.isFinite(+dispatchAt)?dispatchAt:now).toISOString(),feed.id,week,token).run();
     return {status:'cancelled'};
   }
   let proposals:VersionedSourceProposal[]=[];
-  try{ proposals=await collect(db,feed,before,input.fetcher??fetch); }catch{
+  try{ proposals=await collect(db,feed,dispatchAt,input.fetcher??fetch); }catch{
     // One claim/no retry; a timeout or transport failure may still have sent it.
   }
-  const done=input.clock(), eligibleWindow=windowMatches(scheduled,done);
+  const done=input.clock(), eligibleWindow=windowMatches(scheduled,done)&&+done>=+dispatchAt;
   const result=await db.prepare(`${checks},
     allowed AS (SELECT 1 WHERE ${held} AND (${ready}) AND ?13=1)
     UPDATE public_rotation_lookup_runs SET status=CASE
@@ -93,7 +105,7 @@ export async function collectEligibleVersionedFeed(db:Db,feed:PublisherFeed,scop
       WHEN ?12 IS NULL THEN 'unavailable' ELSE 'verified' END,
       metadata=CASE WHEN EXISTS(SELECT 1 FROM allowed) THEN ?12 END, finished_at=?5
     WHERE adapter_id=?6 AND week=?9 AND request_token=?10 AND status='started' RETURNING status`)
-    .bind(...bind(eligibleWindow?done:before),proposals.length?JSON.stringify({version:1,proposals}):null,Number(eligibleWindow))
+    .bind(...bind(eligibleWindow?done:dispatchAt),proposals.length?JSON.stringify({version:1,proposals}):null,Number(eligibleWindow))
     .first<{status:Result['status']}>();
   const status=result?.status??'cancelled';
   return status==='verified'?{status,proposals}:{status};
