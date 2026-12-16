@@ -10,6 +10,10 @@ import { adaptFromWeeklyPractice,weeklyPracticeStatement } from '../lib/ai-jobs/
 import { enqueue } from '../lib/ai-jobs/queue.ts';
 import { berlinDay } from '../lib/daily-policy.ts';
 import { previousProfileWeek } from '../lib/subjects/notebook-memory-evidence.ts';
+import { refreshCanonicalNotebookProfiles } from '../lib/subjects/canonical-profile-weekly.ts';
+import { makeInitialNotebookProfile } from '../lib/subjects/canonical-profile.mjs';
+import { updateSubject } from '../lib/subjects/service.ts';
+import { isBerlinKnowledgeWeeklyTime } from '../lib/knowledge/weekly-schedule.mjs';
 import { memoryDb } from './d1-adapter.mjs';
 import { createRequest, parseRequest } from '../lib/requests/service.ts';
 import { readJob } from '../lib/ai-jobs/lease.ts';
@@ -618,4 +622,132 @@ test('Workerd closes the target Berlin week before using weekly practice at cont
   assert.equal((await adaptFromWeeklyPractice(db,job,context,after)).weeklyPracticeProof,undefined);
   const guard=weeklyPracticeStatement(db,pinned,'null',after,'apply-fixture');
   await assert.rejects(db.batch([guard.guard,guard.cleanup]),/CHECK constraint failed/);
+});
+
+test('offline profile A/B: persisted lesson from real Queue, prospective note and teaching proof are separate',async t=>{
+  // The actual Queue uses today. Pick its last closed week and its Sunday
+  // review slot; inject the clock only into the local canonical-note updater.
+  const {through}=previousProfileWeek(berlinDay());
+  const sunday=new Date(through+'T00:00:00Z');
+  sunday.setUTCDate(sunday.getUTCDate()+7);
+  const reviewSlot=[2,3].map(h=>new Date(sunday.getTime()+(h*60+10)*60_000))
+    .find(stamp=>isBerlinKnowledgeWeeklyTime(stamp));
+  assert.ok(reviewSlot);
+  const goal='Đếm đồ vật theo nhóm', topic='fixture-math-counting', personal={sql:'1=1',params:[]};
+  const manual='MANUAL_PRIVATE_EDIT_CANARY';
+  async function seedMixed(db){
+    // Six otherwise creditable-but-low outcomes: 2 genuine, 4 open disputes.
+    // Two additional real submissions used a hint; they cannot qualify anywhere.
+    for(const n of [4,5,6,7])
+      await db.prepare(`INSERT INTO disputes(id,attempt_id,grade_id,learner_id,raised_by,reason,message,status,created_at)
+        SELECT ?,a.id,a.current_grade_id,a.learner_id,a.learner_id,'other','SYNTHETIC_DISPUTE','open',a.created_at
+        FROM attempts a WHERE a.id=?`).bind('d-i'+n,'att_i'+n).run();
+    for(const [old,fresh] of [['i2','i8'],['i5','i9']]){
+      await db.batch([
+        db.prepare(`INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,
+          difficulty,auto_gradable,prompt_hash,origin,payload,created_at) SELECT lesson_id,?,learner_id,subject_id,stage,activity,
+          input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at FROM lesson_items WHERE lesson_id=? AND item_id=?`)
+          .bind(fresh,prior,old),
+        db.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,client_submission_id,request_hash,status,created_at,graded_at)
+          SELECT ?,learner_id,lesson_id,?,request_hash,status,created_at,graded_at FROM submissions WHERE id=?`)
+          .bind('sub_'+fresh,fresh,'sub_'+old),
+        db.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,answer,support,
+          context,status,current_grade_id,day,created_at) SELECT ?,?,learner_id,lesson_id,?,subject_id,skill_ids,activity,attempt_no,answer,
+          'hint1',context,status,?,day,created_at FROM attempts WHERE id=?`)
+          .bind('att_'+fresh,'sub_'+fresh,fresh,'g_'+fresh,'att_'+old),
+        db.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+          SELECT ?,?,grader,result,score,feedback,created_at FROM grades WHERE id=?`)
+          .bind('g_'+fresh,'att_'+fresh,'g_'+old),
+      ]);
+    }
+  }
+  async function check(arm){
+    const {db,queue,bindings}=await setup(t,'ordinary-week-profile-e2e');
+    await db.prepare('INSERT INTO notebook_profile_storage_gate VALUES(1,1)').run();
+    const scope=arm==='notebook-only'?'notebook':'supplemental';
+    const draft=makeInitialNotebookProfile(goal,'Cơ bản');
+    await db.prepare(`UPDATE subjects SET topic_key=?,source_scope=?,profile_text=?,profile_auto_assessment=?,profile_private_layout=1,ai_enabled=1 WHERE id=?`)
+      .bind(topic,scope,draft.text,draft.autoAssessment,subject).run();
+    await updateSubject(db,owner,subject,{revision:0,goal:draft.text+'\n'+manual},new Date(),personal);
+    if(arm==='B'){
+      await seedMixed(db);
+    }else{
+      await db.batch([
+        db.prepare("UPDATE grades SET result='correct',score=1 WHERE id IN ('g_i2','g_i3')"),
+        db.prepare("UPDATE grades SET result='incorrect',score=0 WHERE id IN ('g_i6','g_i7')"),
+      ]);
+    }
+    const before=await db.prepare("SELECT goal,topic_key,profile_text,revision,source_scope FROM subjects WHERE id=?").bind(subject).first();
+    const rows=async (table,col,val)=>((await db.prepare(`SELECT * FROM ${table} WHERE ${col}=? ORDER BY rowid`).bind(val).all()).results);
+    const oldGrades=await rows('grades','id','grade_fixture');
+    const oldWeeklyGrades=(await db.prepare("SELECT * FROM grades ORDER BY id").all()).results;
+    const oldLesson=(await rows('learning_lessons','id',prior))[0];
+    const sources=async()=>await Promise.all(['knowledge_sources','public_reference_editions','notebook_public_source_pools'].map(table=>
+      db.prepare(`SELECT count(*) n FROM ${table}`).first('n')));
+    const originalSources=await sources();
+    const proof=await db.prepare(`SELECT count(*) attempted,
+      count(CASE WHEN a.support<>'none' THEN 1 END) assisted,
+      count(CASE WHEN EXISTS(SELECT 1 FROM disputes d WHERE d.attempt_id=a.id AND d.status='open') THEN 1 END) disputed,
+      count(CASE WHEN a.support='none' AND NOT EXISTS(SELECT 1 FROM disputes d WHERE d.attempt_id=a.id AND d.status='open') THEN 1 END) finalized_unaided,
+      count(DISTINCT a.day) days
+      FROM attempts a WHERE a.id<>'att_fixture' AND a.subject_id=? AND a.learner_id=?`).bind(subject,owner).first();
+    assert.deepEqual(proof,arm==='B'
+      ?{attempted:8,assisted:2,disputed:4,finalized_unaided:2,days:2}
+      :{attempted:6,assisted:0,disputed:0,finalized_unaided:6,days:2});
+    const noteRun=arm==='A-no-note-run'?null:
+      await refreshCanonicalNotebookProfiles(db,reviewSlot,{enabled:true,clock:()=>reviewSlot});
+    const noted=await db.prepare("SELECT profile_text,revision,profile_review_week FROM subjects WHERE id=?").bind(subject).first();
+    assert.equal(noteRun?.changed??0,Number(arm==='A'));
+    assert.equal(noted.revision,before.revision+Number(arm==='A'));
+    if(arm==='A') assert.match(noted.profile_text,/6 câu tự làm lần đầu trong 2 ngày, 2 đúng, 2 đúng một phần, 2 chưa đúng/);
+    else assert.equal(noted.profile_text,before.profile_text);
+    assert.ok(noted.profile_text.endsWith(manual));
+
+    const input=parseRequest({subjectId:subject,mode:'learn',clientRequestId:crypto.randomUUID()});
+    const request=await createRequest(db,bindings,owner,owner,input);
+    const admitted=await db.prepare("SELECT job_id,status FROM learner_requests WHERE id=?").bind(request.id).first();
+    let job=null;
+    if(admitted.job_id){
+      await queue.send({jobId:admitted.job_id});
+      for(let i=0;i<160;i++){
+        job=await readJob(db,admitted.job_id);
+        if(['succeeded','failed','cancelled','expired'].includes(job.status))break;
+        await delay(50);
+      }
+    }
+    const snapshot=JSON.parse(job?.context_snapshot??'null');
+    const wires=(await db.prepare('SELECT wire FROM mock_provider').all()).results;
+    const lessons=admitted.job_id?await rows('learning_lessons','origin_job_id',admitted.job_id):[];
+    const firstPrompt=lessons[0]?JSON.parse(lessons[0].payload).items[0].prompt:null;
+    const outgoing=wires.map(({wire})=>{
+      assert.doesNotMatch(wire,/MANUAL_PRIVATE|PRIVATE_WEEK_(ANSWER|FEEDBACK)|weeklyPracticeProof|memory-review-v1|câu tự làm lần đầu/);
+      const input=JSON.parse(JSON.parse(wire).input.split('<context>\n')[1].split('\n</context>')[0]);
+      assert.equal(input.subjects[0].goal,goal);
+      return input.adaptive.needsScaffold;
+    });
+    const after=await db.prepare('SELECT goal,topic_key,profile_text,source_scope FROM subjects WHERE id=?').bind(subject).first();
+    assert.deepEqual(after,{goal,topic_key:topic,profile_text:noted.profile_text,source_scope:scope});
+    assert.deepEqual((await rows('learning_lessons','id',prior))[0],oldLesson);
+    assert.deepEqual(await rows('grades','id','grade_fixture'),oldGrades);
+    assert.deepEqual((await db.prepare("SELECT * FROM grades ORDER BY id").all()).results,oldWeeklyGrades);
+    assert.deepEqual(await sources(),originalSources);
+    const receipt={arm,...proof,canonicalNotesReplaced:noteRun?.changed??0,verifiedScope:scope,
+      modelFixtureCalls:wires.length,scaffoldInContext:Boolean(snapshot?.adaptive?.needsScaffold),wireScaffold:outgoing[0]??null,
+      oldTeachingProofCount:snapshot?.weeklyPracticeProof?JSON.parse(snapshot.weeklyPracticeProof.evidence)[1]:null,
+      newLessons:lessons.length,firstPromptExample:Boolean(firstPrompt?.startsWith('Đọc ví dụ')),
+      jobStatus:job?.status??null,reason:JSON.parse(job?.outcome??'null')?.reason??null,
+      oldGradesUnchanged:oldWeeklyGrades.length,oldLessonUnchanged:true,ownerEditPreserved:true,sourceTablesUnchanged:true};
+    console.info('CANONICAL_TEACHING_SYNTHETIC',JSON.stringify(receipt));
+    return receipt;
+  }
+  const a=await check('A');
+  const b=await check('B');
+  const restricted=await check('notebook-only');
+  const noNote=await check('A-no-note-run');
+  assert.deepEqual([a.canonicalNotesReplaced,a.wireScaffold,a.firstPromptExample,a.newLessons],[1,true,true,1]);
+  // Capture the current disconnect, not the desired behavior: four open
+  // disputes inflate the legacy teaching evidence despite no private note.
+  assert.deepEqual([b.canonicalNotesReplaced,b.oldTeachingProofCount,b.wireScaffold,b.firstPromptExample,b.newLessons],[0,6,true,true,1]);
+  assert.deepEqual([restricted.canonicalNotesReplaced,restricted.modelFixtureCalls,restricted.scaffoldInContext,restricted.newLessons],[0,0,false,0]);
+  assert.deepEqual([noNote.canonicalNotesReplaced,noNote.wireScaffold,noNote.firstPromptExample,noNote.newLessons],[0,true,true,1]);
 });
