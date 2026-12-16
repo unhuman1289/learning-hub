@@ -191,7 +191,7 @@ test("guardian can view a lesson without using owner drafts or receiving learner
   await entry.click();
   const profile=page.getByRole("dialog",{name:"Hồ sơ học",exact:true});
   await expect(profile.getByRole("textbox")).toHaveCount(0);
-  await profile.getByRole("link",{name:"Mục tiêu và cài đặt sổ"}).click();
+  await profile.getByRole("link",{name:"Cài đặt sổ"}).click();
   const settings=page.getByRole("dialog",{name:"Cài đặt sổ",exact:true});
   await expect(settings).toBeVisible();
   expect(memoryReads).toEqual([]);

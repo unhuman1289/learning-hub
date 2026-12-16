@@ -28,7 +28,7 @@ export type SubjectView = {
 
 export function toView(row: SubjectRow & { skill_count?: number }): SubjectView {
   const framework: SubjectView['framework'] = row.framework ? JSON.parse(row.framework) :
-    (row.setup_protocol === 2 || row.opening_protocol === 1) ? frameworkFor({key:'milestones'}, '', '', '') : inferFramework(row.title,row.opening_brief??row.goal,row.curriculum);
+    (row.setup_protocol === 2 || row.opening_protocol === 1) ? frameworkFor({key:'milestones'}, '', '', '') : inferFramework(row.title,row.goal,row.curriculum);
   const { maxDifficulty, allowNewTopics, maxNewSkillsPerWeek, itemKinds } = JSON.parse(row.limits) as SubjectLimits;
   return {
     id: row.id, title: row.title, template: row.template, sensitivity: row.sensitivity, goal: row.goal, level: row.level,
@@ -124,7 +124,7 @@ export async function updateSubject(db: Db, learnerId: string, id: string, patch
     patch = { ...patch, sourceScope: 'notebook' };
   const view = toView(current);
   const framework = patch.framework
-    ? frameworkFor(patch.framework, current.title, current.opening_brief ?? current.goal, patch.curriculum ?? current.curriculum)
+    ? frameworkFor(patch.framework, current.title, current.goal, patch.curriculum ?? current.curriculum)
     : view.framework;
   const kinds = patch.limits?.itemKinds ?? view.limits.itemKinds;
   if (kinds && kinds.length < itemPolicy(framework.key).minimum)
@@ -140,6 +140,7 @@ export async function updateSubject(db: Db, learnerId: string, id: string, patch
     sets.push(`${column} = ?`);
     values.push(key === 'limits' ? JSON.stringify(value) : key === 'aiEnabled' ? (value ? 1 : 0) : value);
   }
+  if (patch.goal !== undefined) sets.push('profile_edited = 1');
   if(patch.framework){
     sets.push('framework = ?','topic_key = ?','roadmap_replan = 1');
     values.push(JSON.stringify(framework),framework.topicKey);

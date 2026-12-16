@@ -94,7 +94,7 @@ async function setup(t, acknowledgeLatest) {
   const submit = () => renderForm().props.onSubmit({preventDefault(){}});
   return {
     renderBook,tree,goal,level,saveButton,submit,release,patches,
-    editWithB:()=>{server={...server,revision:3,goal:'Goal B'};},
+    editWithB:()=>{server={...server,revision:3,instructions:'Goal B'};},
     server:()=>server,
   };
 }
@@ -133,7 +133,7 @@ test('settings review a newer PATCH response and save only edits made while wait
   const ui = await setup(t,true);
   ui.goal().props.onChange({target:{value:'Goal A'}});
   ui.submit();
-  assert.deepEqual(ui.patches,[{revision:1,goal:'Goal A'}]);
+  assert.deepEqual(ui.patches,[{revision:1,instructions:'Goal A'}]);
 
   ui.level().props.onChange({target:{value:'Level A'}});
   ui.editWithB();
@@ -152,7 +152,7 @@ test('settings review a newer PATCH response and save only edits made while wait
   ui.submit();
   await flush();
   assert.deepEqual(ui.patches[1],{revision:3,level:'Level A'});
-  assert.equal(ui.server().goal,'Goal B');
+  assert.equal(ui.server().instructions,'Goal B');
   assert.equal(ui.server().level,'Level A');
 });
 
@@ -172,12 +172,12 @@ test('settings keep the CAS revision when a newer GET beats an older acknowledge
   await flush();
   assert.deepEqual(ui.patches[1],{revision:2,level:'Level A'});
   assert.match(ui.tree().find(node=>node.props.role==='alert').props.children,/Tải lại/);
-  assert.equal(ui.server().goal,'Goal B');
+  assert.equal(ui.server().instructions,'Goal B');
   assert.equal(ui.level().props.value,'Level A');
 });
 
 test('notebook settings have no listening knob, even for a cached response from the button candidate', async t => {
-  const subject = {id:'sub_00000000000000000001', title:'Deutsch', status:'active', revision:4, goal:'Học tiếng Đức'};
+  const subject = {id:'sub_00000000000000000001', title:'Deutsch', status:'active', revision:4, instructions:'Học tiếng Đức'};
   t.mock.method(globalThis, 'fetch', async () => assert.fail('opening settings must not write'));
   for (const learner of [null, 'other-owner']) {
     const tree = elements(SubjectSettings({

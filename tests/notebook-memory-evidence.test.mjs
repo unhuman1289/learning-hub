@@ -50,3 +50,12 @@ test('appending tentative evidence preserves the human prefix, refuses duplicate
   assert.equal(memoryEvidenceNote(['memory-review-v1',6,1,'2026-12-15',6,0,0]),null);
   assert.equal(memoryEvidenceNote(['memory-review-v1',6,2,'2026-12-15',6,1,0]),null);
 });
+
+test('weekly profile uses the previous complete Berlin week across DST', async () => {
+  const { berlinDay }=await import('../lib/daily-policy.ts');
+  const { previousProfileWeek }=await import('../lib/subjects/notebook-memory-evidence.ts');
+  assert.deepEqual(previousProfileWeek(berlinDay(new Date('2026-03-29T22:01:00Z'))),
+    {from:'2026-03-23',through:'2026-03-29'});
+  assert.deepEqual(previousProfileWeek(berlinDay(new Date('2026-03-29T21:59:00Z'))),
+    {from:'2026-03-16',through:'2026-03-22'});
+});

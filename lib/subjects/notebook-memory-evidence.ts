@@ -12,6 +12,12 @@ export const notebookMemoryEvidenceSql = `SELECT json_array('memory-review-v1',
   AND sub.status='graded' AND a.current_grade_id=g.id AND g.superseded_by IS NULL
   AND g.result IN ('correct','partial','incorrect')`;
 
+// The automatic weekly profile uses only final work from completed lessons, within
+// the same notebook and owner; the older private-note proposal retains its scope.
+export const weeklyProfileEvidenceSql = notebookMemoryEvidenceSql + `
+  AND EXISTS(SELECT 1 FROM learning_lessons l WHERE l.id=a.lesson_id
+    AND l.user_id=a.learner_id AND l.subject_id=a.subject_id AND l.completed_at IS NOT NULL)`;
+
 const minAttempts = 6;
 const minDays = 2;
 
@@ -30,4 +36,15 @@ export function appendMemoryEvidenceNote(human: string, proposal: string): strin
   if (!proposal || human.split('\n').includes(proposal)) return null;
   const joined = human ? human+'\n\n'+proposal : proposal;
   return joined.length<=4000 ? joined : null;
+}
+
+/** ISO dates computed from the Berlin calendar day rather than a fixed 168-hour subtraction. */
+export function previousProfileWeek(day: string) {
+  function offset(days:number) {
+    const date=new Date(day+'T00:00:00Z');
+    date.setUTCDate(date.getUTCDate()+days);
+    return date.toISOString().slice(0,10);
+  }
+  const elapsed=(new Date(day+'T00:00:00Z').getUTCDay()+6)%7;
+  return {from:offset(-elapsed-7),through:offset(-elapsed-1)};
 }

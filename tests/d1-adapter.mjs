@@ -1,6 +1,6 @@
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
-export function memoryDb({ through = "0054", weeklyEditions = true } = {}){
+export function memoryDb({ through = "0054", weeklyEditions = true, profileEditFence = true } = {}){
  const sqlite=new DatabaseSync(':memory:');
  let clock;
  for(const file of readdirSync(new URL('../drizzle/',import.meta.url)).filter(f=>f.endsWith('.sql')&&f.slice(0,4)<=through).sort())sqlite.exec(readFileSync(new URL('../drizzle/'+file,import.meta.url),'utf8'));
@@ -22,6 +22,7 @@ export function memoryDb({ through = "0054", weeklyEditions = true } = {}){
  if(through>='0047' && through<'0078')sqlite.exec(readFileSync(new URL('../drizzle/0078_tutor_attempt_support.sql',import.meta.url),'utf8'));
  if(through>='0047' && through<'0078')sqlite.exec(readFileSync(new URL('../drizzle/0079_tutor_evidence.sql',import.meta.url),'utf8'));
  if(through>='0047' && through<'0078')sqlite.exec(readFileSync(new URL('../drizzle/0080_tutor_confirmation.sql',import.meta.url),'utf8'));
+ if(profileEditFence&&through>='0047'&&through<'0095')sqlite.exec(readFileSync(new URL('../drizzle/0095_notebook_profile_edit_fence.sql',import.meta.url),'utf8'));
  const api={
   sqlite,
   setSqlClock(value){clock=value;},

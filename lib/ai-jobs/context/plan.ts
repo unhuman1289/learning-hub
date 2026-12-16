@@ -228,7 +228,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       : null;
     const savedFramework = s.framework ? JSON.parse(String(s.framework)) as ReturnType<typeof inferFramework> : null;
     const framework = savedFramework ?? (goalAssignment ? frameworkFor({key:'milestones'}, '', '', '') : legacyGermanWithoutIntent(s) ? frameworkFor({key:'de-cefr'}, '', '', '') :
-      opening ? frameworkFor({key:'milestones'}, '', '', '') : inferFramework(String(s.title),String(s.opening_brief??s.goal??""),String(s.curriculum??"")));
+      opening ? frameworkFor({key:'milestones'}, '', '', '') : inferFramework(String(s.title),String(s.goal??""),String(s.curriculum??"")));
     const lang = listeningLanguage(framework.key);
     const legacyRoadmap=JSON.parse(String(s.roadmap??'[]'));
     if (job.adaptive && !languageNotebook) {

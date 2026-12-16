@@ -110,3 +110,26 @@ test('backups carry the new tables and older format-3 snapshots still restore', 
   }
   copy.close(); restored.close();
 });
+
+test('0095 preserves ambiguous old pending profile text and fences old writers', () => {
+  const {sqlite}=memoryDb({through:'0093',profileEditFence:false});
+  sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES('learn','Demo','learn@example.test','learner','active',1)").run();
+  const insert=sqlite.prepare("INSERT INTO subjects(id,learner_id,title,template,sensitivity,goal,opening_brief,status,revision,created_by,created_at,updated_at) VALUES(?,'learn',?,'skill','normal','A','A',?,?,'learn','t','t')");
+  insert.run('old','Old','setup',2);
+  insert.run('pristine','Pristine','setup',0);
+  sqlite.exec(read('0095_notebook_profile_edit_fence.sql'));
+  const check=sqlite.prepare('SELECT profile_edited FROM subjects WHERE id=?');
+  assert.equal(check.get('old').profile_edited,1);
+  assert.equal(check.get('pristine').profile_edited,0);
+  sqlite.exec("UPDATE subjects SET goal='B' WHERE id='pristine'; UPDATE subjects SET goal='A' WHERE id='pristine';");
+  assert.equal(check.get('pristine').profile_edited,1);
+  sqlite.exec("PRAGMA recursive_triggers=ON; UPDATE subjects SET status='active',goal='Old worker draft',level='Keep this too' WHERE id='pristine'");
+  assert.deepEqual({...sqlite.prepare("SELECT goal,status,level,revision FROM subjects WHERE id='pristine'").get()},
+    {goal:'A',status:'active',level:'Keep this too',revision:0});
+
+  insert.run('new','New','setup',0);
+  assert.equal(check.get('new').profile_edited,0);
+  sqlite.exec("UPDATE subjects SET status='active',goal='Draft' WHERE id='new'");
+  assert.equal(check.get('new').profile_edited,0);
+  sqlite.close();
+});

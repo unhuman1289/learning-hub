@@ -6,7 +6,7 @@ import { getHubUser } from '../../../../../lib/auth/session';
 import { berlinDay } from '../../../../../lib/daily-policy';
 import { addDays } from '../../../../../lib/learner-model/rules';
 import { sha256Hex } from '../../../../../lib/hash';
-import { appendMemoryEvidenceNote, memoryEvidenceNote, notebookMemoryEvidenceSql } from '../../../../../lib/subjects/notebook-memory-evidence';
+import { appendMemoryEvidenceNote, memoryEvidenceNote, notebookMemoryEvidenceSql, previousProfileWeek, weeklyProfileEvidenceSql } from '../../../../../lib/subjects/notebook-memory-evidence';
 
 export const dynamic = 'force-dynamic';
 type Context = { params: Promise<{id:string}> };
@@ -37,6 +37,16 @@ async function respond(req:Request, context:Context) {
     const scope = personal ? `${owned} AND ${personal.sql}` : owned;
     const bound = [...params,...(personal?.params ?? [])];
     const confirmed = { ...headers, 'X-LH-Profile': user.id };
+    if (req.method === 'GET' && url.searchParams.get('weekly') === '1') {
+      const {from,through} = previousProfileWeek(berlinDay());
+      const weekly = await db.prepare(`SELECT CASE WHEN s.status='active' AND s.sensitivity='normal'
+        AND s.created_by=s.learner_id AND s.legacy_track IS NULL AND s.system_kind IS NULL
+        THEN (${weeklyProfileEvidenceSql}) END AS evidence FROM subjects s WHERE ${scope}`)
+        .bind(from,through,...bound).first<{evidence:string|null}>();
+      if (!weekly) return await deny();
+      const note=weekly.evidence && memoryEvidenceNote(JSON.parse(weekly.evidence));
+      return Response.json({weekly: note ? 'Tuần trước · ' + note : null},{headers:confirmed});
+    }
     if (req.method === 'GET') {
       const row = await db.prepare(`SELECT coalesce(m.body,'') body,coalesce(m.revision,0) revision
         FROM subjects s LEFT JOIN notebook_memory m ON m.subject_id=s.id AND m.owner_id=s.learner_id WHERE ${scope}`)

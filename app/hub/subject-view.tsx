@@ -166,14 +166,19 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
     </article>
     {page === "tien-do" && memoryOpen &&
       <Suspense fallback={<p role="status">Đang mở Hồ sơ học…</p>}>
-        <Memory id={id} viewer={ownerId} title={subject.title}
+        <Memory subject={subject} viewer={ownerId}
+          saveProfile={subject.status==="archived" ? undefined : async (revision,goal) => {
+            const saved=await shelf.update(id,{revision,goal});
+            acceptSubject(saved);
+            return saved;
+          }}
           allowNote={canUseMemory && !shelf.learner && subject.status !== "archived"} onClose={closeMemory}
           settings={<RouteLink route={{view:"book",id,page:"cai-dat"}} go={route => {
             settingsFromPath.current = true;
             setMemoryOpen(false);
             go(route);
           }} className="lh-text-button" aria-haspopup="dialog">
-            Mục tiêu và cài đặt sổ
+            Cài đặt sổ
           </RouteLink>} />
       </Suspense>}
     {page === "cai-dat" && <Suspense fallback={<p role="status">Đang mở cài đặt…</p>}>

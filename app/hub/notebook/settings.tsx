@@ -40,7 +40,7 @@ export function NotebookSettings({ title, heading = "Cài đặt sổ", closeLab
 }
 
 export function SubjectFacts({ subject }: { subject: ShelfSubject }) {
-  const rows: [string, string][] = [["Mục tiêu", subject.goal], ["Trình độ", subject.level], ["Chương trình", subject.curriculum]];
+  const rows: [string, string][] = [["Trình độ", subject.level], ["Chương trình", subject.curriculum]];
   return (
     <section aria-label="Thông tin sổ" className="mt-4">
       <h3 className="font-semibold">Thông tin sổ</h3>
@@ -62,8 +62,8 @@ const itemLabels: Record<ItemKind, string> = {
   order: "Sắp xếp", code: "Viết mã", table: "Điền bảng", label: "Gắn nhãn", match: "Nối cặp",
 };
 
-type Draft = Partial<Pick<ShelfSubject, "goal" | "level" | "curriculum" | "instructions" | "sourceScope">>;
-const draftFields = ["goal", "level", "curriculum", "instructions", "sourceScope"] as const;
+type Draft = Partial<Pick<ShelfSubject, "level" | "curriculum" | "instructions" | "sourceScope">>;
+const draftFields = ["level", "curriculum", "instructions", "sourceScope"] as const;
 
 export function SubjectForm({ subject, shelf, viewer, canManage = false, onSaved, onRefresh }: {
   subject: ShelfSubject; shelf: ShelfApi; viewer: string; canManage?: boolean; onSaved: (subject: ShelfSubject) => void; onRefresh: () => Promise<void>;
@@ -81,7 +81,7 @@ export function SubjectForm({ subject, shelf, viewer, canManage = false, onSaved
   const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState("");
   const [reviewRevision, setReviewRevision] = useState<number | null>(null);
-  const suggested = !subject.sourceScopeExplicit && detectNotebookOnly([draft.goal, draft.instructions].filter(Boolean).join("\n"));
+  const suggested = !subject.sourceScopeExplicit && detectNotebookOnly([draft.instructions].filter(Boolean).join("\n"));
   const sourceScope = draft.sourceScope ?? (suggested ? "notebook" : subject.sourceScope);
   const scopeChanged = (draft.sourceScope !== undefined && !subject.sourceScopeExplicit) || sourceScope !== subject.sourceScope;
   const dirty = { ...draft };
@@ -113,7 +113,6 @@ export function SubjectForm({ subject, shelf, viewer, canManage = false, onSaved
     saving.current = true;
     const revision = draftRevision.current ?? subject.revision;
     const submitted = {
-      goal: draft.goal ?? subject.goal,
       level: draft.level ?? subject.level,
       curriculum: draft.curriculum ?? subject.curriculum,
       instructions: draft.instructions ?? subject.instructions,
@@ -153,11 +152,6 @@ export function SubjectForm({ subject, shelf, viewer, canManage = false, onSaved
     }
   }
 
-  const goal = (
-      <label className={labelClass}>Mục tiêu
-        <textarea value={draft.goal ?? subject.goal} maxLength={2000} rows={3} onChange={(event) => edit({ goal: event.target.value })} className={fieldClass} />
-      </label>
-  );
   const fields = <>
       <label className={labelClass}>Trình độ hiện tại
         <input value={draft.level ?? subject.level} maxLength={200} onChange={(event) => edit({ level: event.target.value })} className={fieldClass} />
@@ -211,7 +205,6 @@ export function SubjectForm({ subject, shelf, viewer, canManage = false, onSaved
     <form className="mt-4 grid gap-7" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <section aria-label="Thiết lập sổ" className="grid min-w-0 gap-7">
         <h3 className="font-semibold">Thiết lập sổ</h3>
-        {goal}
         {fields}
         {subject.learnProfile === "verify" ? <VerifyLearnProfile key={subject.id + ":" + viewer}
           id={subject.id} viewer={viewer} dirty={changed || state === "saving" || reviewRevision !== null} onRefresh={onRefresh} /> : subject.learnProfile === true ? <LearnProfile key={subject.id + ":" + viewer} id={subject.id} revision={subject.revision} viewer={viewer}

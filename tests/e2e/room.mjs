@@ -21,7 +21,7 @@ export async function openBook(page, title) {
 
 export async function openNotebookSettings(page) {
   await page.getByRole('button', {name:'Hồ sơ học',exact:true}).click();
-  await page.getByRole('dialog',{name:'Hồ sơ học'}).getByRole('link',{name:'Mục tiêu và cài đặt sổ',exact:true}).click();
+  await page.getByRole('dialog',{name:'Hồ sơ học'}).getByRole('link',{name:'Cài đặt sổ',exact:true}).click();
 }
 
 export async function openReader(page, title = 'Deutsch') {

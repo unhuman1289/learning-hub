@@ -50,7 +50,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
   }
   if (goalAssignment) {
     const packages = result.subjects.filter(s=>s.primaryLesson).length + result.explorations.filter(e=>e.lesson).length;
-    if (packages !== Number(Boolean(scenario)) || result.subjects.some(s=>s.reviewSet || s.notebookSetup) ||
+    if (packages !== Number(Boolean(scenario)) || result.subjects.some(s=>s.reviewSet || s.notebookSetup && job.purpose !== 'initial') ||
       (job.purpose==='initial' && !packages) || (job.purpose!=='request' && result.explorations.length>0))
       issue('/goalAssignment','goal_protocol','Lượt soạn lưu đúng một bài trong phạm vi yêu cầu.');
   }
@@ -155,6 +155,11 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     if (setup && (job.purpose !== 'initial' || current.status !== 'setup' ||
         s.action !== 'assign' || !(s.roadmap || s.openingSteps) || s.primaryLesson?.kind !== 'diagnostic'))
       issue(path + '/notebookSetup', 'schema', 'Chỉ điền thiết lập cho sổ mới cùng lộ trình và bài đầu tiên.');
+    if (goalOpening && setup && (setup.template !== 'skill' || !setup.goal?.trim() || setup.framework ||
+        setup.level || setup.curriculum || setup.instructions)) {
+      issue(path + '/notebookSetup', 'schema', 'Lượt này chỉ soạn Hồ sơ học, không đổi chuẩn hoặc cài đặt của sổ.');
+      continue;
+    }
     const task=context.adaptive?.roadmapTask;
     if(initial&&(!s.openingSteps||(!goalOpening&&!setup?.framework)||s.primaryLesson?.kind!=='diagnostic'||
       goalOpening&&(current.opening_protocol!==1||current.status!=='setup'||s.action!=='assign')))
@@ -545,15 +550,15 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     if (job.purpose === 'initial' && current.status === 'setup' && s.primaryLesson) {
       statements.push(db.prepare(
         `UPDATE subjects SET template=coalesce(?,template),
-           goal=CASE WHEN goal=opening_brief THEN coalesce(nullif(?,''),goal) ELSE goal END,
+           goal=CASE WHEN profile_edited=0 AND goal=opening_brief THEN coalesce(nullif(?,''),goal) ELSE goal END,
            level=coalesce(nullif(level,''),?,level), curriculum=coalesce(nullif(curriculum,''),?,curriculum),
            instructions=coalesce(nullif(instructions,''),?,instructions)
            ${intent ? ",learning_purpose=?,target_language=?,status='active'" : goalOpening ? ",status='active'" : ''}
-         WHERE id=? AND learner_id=? AND ${gate}
+         WHERE id=? AND learner_id=? AND revision=? AND ${gate}
            AND EXISTS(SELECT 1 FROM learning_lessons WHERE origin_job_id=? AND user_id=? AND subject_id=? AND slot='primary')`,
       ).bind(setup?.template ?? null, setup?.goal?.trim() ?? null, setup?.level.trim() ?? null, setup?.curriculum.trim() ?? null, setup?.instructions.trim() ?? null,
         ...(intent ? [intent.purpose, intent.targetLanguage] : []),
-        s.subjectId, job.learner_id, ...gateValues, job.id, job.learner_id, s.subjectId));
+        s.subjectId, job.learner_id, s.expectedRevision+1, ...gateValues, job.id, job.learner_id, s.subjectId));
       if (intent) statements.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid)
         SELECT ?,EXISTS(SELECT 1 FROM subjects n JOIN learning_lessons l
           ON l.subject_id=n.id AND l.user_id=n.learner_id AND l.origin_job_id=? AND l.slot='primary' AND l.kind='diagnostic'

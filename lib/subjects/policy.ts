@@ -74,7 +74,7 @@ export function parseSubjectInput(body: unknown): SubjectInput {
     title: text(body.title, 'Tên sổ', 80, 1),
     template: template as SubjectTemplate,
     sensitivity: sensitivity as SubjectSensitivity,
-    goal: text(body.goal ?? '', 'Mục tiêu', 2000),
+    goal: text(body.goal ?? '', 'Yêu cầu mở sổ', 2000),
     level: text(body.level ?? '', 'Trình độ', 200),
     curriculum: text(body.curriculum ?? '', 'Chương trình', 500),
     limits: parseLimits(body.limits),
@@ -93,7 +93,7 @@ export function parseSubjectPatch(body: unknown): SubjectPatch {
   if ('template' in body) { if (!templates.has(body.template as string)) throw bad('Khuôn bài phải là skill hoặc reading.'); patch.template = body.template as SubjectTemplate; }
   if ('sensitivity' in body) { if (!sensitivities.has(body.sensitivity as string)) throw bad('Mức nhạy cảm không hợp lệ.'); patch.sensitivity = body.sensitivity as SubjectSensitivity; }
   if ('sourceScope' in body) patch.sourceScope = parseSourceScope(body.sourceScope);
-  if ('goal' in body) patch.goal = text(body.goal, 'Mục tiêu', 2000);
+  if ('goal' in body) patch.goal = text(body.goal, 'Hồ sơ học', 2000);
   if ('level' in body) patch.level = text(body.level, 'Trình độ', 200);
   if ('curriculum' in body) patch.curriculum = text(body.curriculum, 'Chương trình', 500);
   // The notebook's own prompt for the AI that writes and grades its lessons (L5.5).

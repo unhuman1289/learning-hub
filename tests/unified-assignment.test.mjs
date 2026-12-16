@@ -11,7 +11,7 @@ import { grantVerifiedPlannerSpeaking, verifiedSpeakingPlanner } from './speakin
 import { solReceipt } from './fixtures/sol-receipt.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openNotebook } from '../lib/subjects/service.ts';
+import { openNotebook, updateSubject } from '../lib/subjects/service.ts';
 import { parseSubjectInput } from '../lib/subjects/policy.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { applyPreparedDaily, applyResult } from '../lib/ai-jobs/result.ts';
@@ -91,10 +91,12 @@ const capabilities = ['lesson-v3','roadmap-v2','adaptive-plan','goal-assignment-
 const runner = {name:'synthetic',version:'1',model:'fixture'};
 const leaseInput = {kinds:['plan'],capabilities,max:1,runner};
 
-for (const domain of [false,true]) test(`one initial author and writer for the ${domain?'German-medium domain':'language'} goal`, async t => {
+for (const scenarioType of [false,true,'edited-reverted']) test(`one initial author and writer for the ${scenarioType==='edited-reverted'?'legacy manual edit reverted to original':scenarioType?'German-medium domain':'language'} goal`, async t => {
   const db = memoryDb();
   t.after(() => db.sqlite.close());
   seedHistorical(db);
+  const preservesManual=scenarioType==='edited-reverted';
+  const domain=scenarioType===true;
   const owner = domain ? otherLearner : learner;
   const goal = domain ? domainGoal : languageGoal;
   const created = await openNotebook(db,writer,owner,owner,parseSubjectInput({title:'Deutsch',goal,sensitivity:domain?'clinical':'normal'}),now,{classifyOnOpen:true});
@@ -105,6 +107,10 @@ for (const domain of [false,true]) test(`one initial author and writer for the $
   if (domain) {
     seedDomainSource(db,created.id);
     seedUnpublishedSourceNotes(db,created.id);
+  }
+  if (preservesManual) {
+    await updateSubject(db,owner,created.id,{goal:goal+' tạm',revision:created.revision},now);
+    await updateSubject(db,owner,created.id,{goal,revision:created.revision+1},now);
   }
   const row = db.sqlite.prepare('SELECT id FROM ai_jobs WHERE subject_id=?').get(created.id);
   assert.ok(row);
@@ -117,6 +123,9 @@ for (const domain of [false,true]) test(`one initial author and writer for the $
   assert.equal(context.subjects[0].goal,goal);
   assert.equal(context.goalAssignment.openedSources.length,Number(domain));
   const result = openingResult(context,domain);
+  const profile=domain?'Học cách giải thích căn cứ của chỉ định trong ca tim mạch mô phỏng; diễn giải bằng tiếng Đức.':'Tập viết lời hỏi lại giờ hẹn bằng tiếng Đức; luyện thêm với tình huống tương tự.';
+  result.subjects[0].notebookSetup={template:'skill',goal:profile,level:'',curriculum:'',instructions:''};
+
   assert.deepEqual(context.goalAssignment.languageOpportunities,domain ? [] : ['write']);
   const dry = async body => applyResult(db,client,row.id,lease.leaseToken,body,true,now);
   const bad = structuredClone(result);
@@ -150,7 +159,7 @@ for (const domain of [false,true]) test(`one initial author and writer for the $
     calls++;
     assert.match(system,/goalAssignment protocol 1/);
     assert.ok(schema.required.includes('goalAssignment'));
-    assert.equal(schema.properties.subjects.items.properties.notebookSetup,undefined);
+    assert.ok(schema.properties.subjects.items.properties.notebookSetup.required.includes('goal'));
     assert.ok(user.includes(goal));
     assert.ok(user.includes('listeningLanguages'));
     if (domain) {
@@ -162,6 +171,7 @@ for (const domain of [false,true]) test(`one initial author and writer for the $
   }});
   assert.equal(processed.status,'succeeded',JSON.stringify(processed));
   assert.equal(calls,1);
+  assert.deepEqual({...db.sqlite.prepare('SELECT goal,opening_brief FROM subjects WHERE id=?').get(created.id)},{goal:preservesManual ? goal : profile,opening_brief:goal});
   const {outcome} = await readState(row.id);
   const delivered = outcome.goalAssignment.delivery;
   assert.deepEqual(delivered.itemIds,['i1','i2','i3','i4','i5']);
@@ -192,6 +202,8 @@ for (const domain of [false,true]) test(`one initial author and writer for the $
   corrupt.tables.goal_assignments=[];
   assert.throws(()=>buildRestoreSql(corrupt),/missing goal assignment/);
   restored.sqlite.exec(buildRestoreSql(snapshot));
+  assert.equal(restored.sqlite.prepare('SELECT profile_edited FROM subjects WHERE id=?').get(created.id).profile_edited,Number(preservesManual));
+
   assert.deepEqual(restored.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
   assert.deepEqual(await readLessonV2(restored,owner,delivered.lessonId),saved);
 });
