@@ -29,6 +29,7 @@ import { profileCandidate, profileSpeakingConfig } from '../../../../lib/speakin
 import { readySpeakingLocale, resolveSpeakingNotebook } from '../../../../lib/speaking/store';
 
 import { canonicalProfileAccess } from '../../../../lib/subjects/canonical-profile-access';
+import { readSharedProfileProgress } from '../../../../lib/subjects/shared-profile-progress';
 import { showOwnerProfile } from '../../../../lib/subjects/learn-profile-choice';
 
 export const dynamic = 'force-dynamic';
@@ -46,6 +47,11 @@ export async function GET(req: Request, context: Context) {
     if (!SUBJECT_ID.test(id)) return Response.json({ error: 'Not found' }, { status: 404, headers });
     const query = new URL(req.url).searchParams;
     const view = query.get('view');
+    if(view==='profile-progress'){
+      const data=await readSharedProfileProgress(db,user,req,id,env.HOUSEHOLD_LEGACY_PROFILE_IDS);
+      return Response.json(data.status===200?{recent:data.recent}:{error:data.status===403?'Hồ sơ đang dùng đã thay đổi.':'Not found'},
+        {status:data.status,headers:{...headers,'X-LH-Profile':user.id}});
+    }
     const learnerId = await resolveLearner(db, user, req, view === 'book' ? 'read_work' : 'read_progress');
     if (learnerId instanceof Response) return learnerId;
     if (view === 'book') {

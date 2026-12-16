@@ -6,6 +6,7 @@ import {existsSync,readFileSync} from 'node:fs';
 import {transformSync} from 'esbuild';
 
 let current;
+let effectObserver;
 function state(initial) {
   const instance = current;
   const index = instance.index++;
@@ -18,7 +19,7 @@ globalThis.settingsFixtureHooks = {
   useState:state,
   useRef: value=>state(()=>({current:value}))[0],
   useCallback: callback=>callback,
-  useEffect:()=>{},
+  useEffect:(...args)=>{effectObserver?.(...args);},
   useLayoutEffect:()=>{},
   useId:()=> 'synthetic-id',
 };
@@ -101,6 +102,49 @@ async function setup(t, acknowledgeLatest) {
 }
 
 const flush = () => new Promise(resolve=>setImmediate(resolve));
+
+test('shared profile summary stays a read-only line, and a switched profile cannot see the previous response', async t=>{
+  const instance={values:[]}, effects=[], requests=[], writes=[];
+  const child='first-child', next='another-child', book='sub_01234567890123456789';
+  let viewer=child;
+  const subject={id:book,status:'active',revision:1,goal:'Nội dung muốn học'};
+  effectObserver=effect=>effects.push(effect);
+  t.after(()=>{effectObserver=undefined;});
+  t.mock.method(globalThis,'fetch',(url,init)=>new Promise(resolve=>requests.push({url,init,resolve})));
+  const tree=()=>elements(render(instance,()=>NotebookProfileEditor({subject,viewer,learner:null,showWeekly:false,
+    refreshProfile:async()=>subject,saveProfile:async(revision,goal)=>{writes.push({revision,goal});return {...subject,revision:2,goal};}
+  })));
+  const mountEffects=()=>effects.splice(0).map(effect=>effect());
+  const text=(node)=>[node?.props?.children].flat(Infinity).filter(x=>typeof x==='string'||typeof x==='number').join('');
+  const summary=nodes=>nodes.find(node=>node.type==='p'&&text(node).includes('Tuần trước:'));
+  assert.equal(summary(tree()),undefined);
+  const old=mountEffects();
+  assert.match(requests[0].url,/view=profile-progress/);
+  assert.equal(requests[0].init.headers['X-LH-Profile'],child);
+  const sample={from:'2026-12-07',through:'2026-12-13',attempts:6,correct:2,partial:1,incorrect:3};
+  requests[0].resolve(Response.json({recent:sample},{headers:{'X-LH-Profile':child}}));
+  await flush();
+  const shown=tree();
+  assert.match(text(summary(shown)),/6 câu tự làm/);
+  assert.equal(shown.filter(n=>n.type==='textarea').length,1);
+  shown.find(n=>n.type==='textarea').props.onChange({target:{value:'Mục tiêu đã sửa'}});
+  tree().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+  await flush();
+  assert.deepEqual(writes,[{revision:1,goal:'Mục tiêu đã sửa'}]);
+  effects.splice(0);
+  tree();
+  const preSwitch=mountEffects();
+  viewer=next;
+  assert.equal(summary(tree()),undefined,'old data is hidden before the next request');
+  for(const cleanup of [...old,...preSwitch])cleanup?.();
+  mountEffects();
+  assert.equal(requests.at(-1).init.headers['X-LH-Profile'],next);
+  requests[1].resolve(Response.json({recent:sample},{headers:{'X-LH-Profile':child}}));
+  requests.at(-1).resolve(Response.json({recent:null},{headers:{'X-LH-Profile':next}}));
+  await flush();
+  assert.equal(summary(tree()),undefined,'old response cannot reappear');
+});
+
 
 test('new notebook form sends explicit source choices and accepts a suggested title', async () => {
   const supplemental = 'Please use external sources. Practice reading short notices.';

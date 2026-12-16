@@ -4,10 +4,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { apiJson } from "../api";
 import { fieldClass, labelClass } from "../paper-dialog";
 import { paperAction } from "../paper-bits";
+import type { SharedProfileProgress } from "../../../lib/subjects/shared-profile-progress";
 import type { ShelfSubject } from "../use-shelf";
 
-export function NotebookProfileEditor({ subject, viewer, showWeekly, saveProfile, refreshProfile }: {
-  subject:ShelfSubject; viewer:string; showWeekly:boolean;
+export function NotebookProfileEditor({ subject, viewer, learner, showWeekly, saveProfile, refreshProfile }: {
+  subject:ShelfSubject; viewer:string; learner:string|null; showWeekly:boolean;
   refreshProfile:()=>Promise<ShelfSubject|undefined>;
   saveProfile?:(revision:number,goal:string)=>Promise<ShelfSubject>;
 }) {
@@ -31,6 +32,24 @@ export function NotebookProfileEditor({ subject, viewer, showWeekly, saveProfile
       .catch(()=>{});
     return ()=>controller.abort();
   },[route,viewer,showWeekly]);
+
+  const progressKey=JSON.stringify([subject.id,viewer,learner]);
+  const [lastProgress,setLastProgress]=useState<{key:string;recent:SharedProfileProgress|null}|null>(null);
+  useEffect(()=>{
+    if(subject.status!=="active")return;
+    const controller=new AbortController();
+    const scope=new URLSearchParams({view:"profile-progress"});
+    if(learner)scope.set("learner",learner);
+    apiJson<{recent:SharedProfileProgress|null}>("/api/subjects/"+subject.id+"?"+scope,
+      {headers:{"X-LH-Profile":viewer},signal:controller.signal})
+      .then(({recent})=>{if(!controller.signal.aborted)setLastProgress({key:progressKey,recent});})
+      .catch(()=>{});
+    return ()=>controller.abort();
+  },[subject.id,subject.status,viewer,learner,progressKey]);
+  const recent=subject.status==="active"&&lastProgress?.key===progressKey?lastProgress.recent:null;
+  const progressLine=recent?<p className="text-sm text-muted">
+    Tuần trước: {recent.attempts} câu tự làm · {recent.correct} đúng · {recent.partial} đúng một phần · {recent.incorrect} chưa đúng
+  </p>:null;
 
   async function save() {
     if (!saveProfile || pending.current || stale || latest || draft===base.goal) return;
@@ -62,7 +81,7 @@ export function NotebookProfileEditor({ subject, viewer, showWeekly, saveProfile
           onChange={event=>{setDraft(event.target.value);setSaved(false);}}
           placeholder="Ví dụ: Đọc được ở mức B1; muốn luyện nghe ngày giờ trong hội thoại." />
       </label>
-      {weekly?.weekly && <p className="text-sm text-muted">{weekly.weekly} {weekly.approach}</p>}
+      {progressLine ?? (weekly?.weekly && <p className="text-sm text-muted">{weekly.weekly} {weekly.approach}</p>)}
       {(stale || latest) && <div role="alert" className="text-sm">
         <p>Sổ đã thay đổi ở nơi khác. Nội dung bạn đang gõ vẫn còn.</p>
         <p className="mt-1 whitespace-pre-wrap">Bản đang lưu: {(latest && latest.revision > subject.revision ? latest : subject).goal || "Chưa có nội dung."}</p>
@@ -78,6 +97,6 @@ export function NotebookProfileEditor({ subject, viewer, showWeekly, saveProfile
         {saved && <p role="status" className="text-sm">Đã lưu.</p>}
         <button type="submit" className={paperAction} disabled={busy||stale||!!latest||draft===base.goal}>{busy?"Đang lưu…":"Lưu"}</button>
       </div>
-    </form> : <p className="mt-3 whitespace-pre-wrap">{subject.goal||"Chưa có nội dung."}</p>}
+    </form> : <div className="mt-3 space-y-3"><p className="whitespace-pre-wrap">{subject.goal||"Chưa có nội dung."}</p>{progressLine}</div>}
   </>;
 }
