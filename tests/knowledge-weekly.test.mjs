@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {memoryDb} from './d1-adapter.mjs';
 import {checkEdition, classifyNotebook, latestKnowledgeWeekly, runWeeklyKnowledgeMaintenance, scanWeeklyNotebooks, weeklyAttemptLimit, weeklyFamilies} from '../lib/knowledge/weekly.ts';
 import {berlinKnowledgeWeek, isBerlinKnowledgeWeeklyTime} from '../lib/knowledge/weekly-schedule.mjs';
-import {builtInPublicBundle, publicBundleFamilies, publicBundleFamily, publicBundleIds, publicBundles, publicReferenceId} from '../lib/knowledge/public-bundles.ts';
+import {builtInPublicBundle, publicBundleFamilies, publicBundleFamily, publicBundleIds, publicSharedBundleIds, publicBundles, publicReferenceId} from '../lib/knowledge/public-bundles.ts';
 import {contextExcerpt, countNotebookKnowledgeCoverage, jobKnowledgeAllowedSql, notebookKnowledgeCoverage, publishPublicBundle, readExcerptSources,
   scoreNotes, selectedPublicEditions, stage, upsertSource} from '../lib/knowledge/service.ts';
 import {knowledgePreview} from '../lib/knowledge/preview.ts';
@@ -93,7 +93,7 @@ test('one catalog: every family has a review policy, a built-in first revision a
   for (const family of publicBundleFamilies) assert.equal(builtInPublicBundle(family), family+'-r1');
   const revisions = publicBundleIds.map(id => publicBundles[id].source.url+'\n'+publicBundles[id].source.retrievedAt);
   assert.equal(new Set(revisions).size, revisions.length);
-  for (const id of publicBundleIds) assert.equal(checkEdition(id, weeklyFamilies[publicBundleFamily(id)], sunday).ok, true, id);
+  for (const id of publicSharedBundleIds) assert.equal(checkEdition(id, weeklyFamilies[publicBundleFamily(id)], sunday).ok, true, id);
 });
 
 test('every active notebook of every active profile is scanned with the shared denominator; one edition per topic is recorded', async t => {
@@ -403,5 +403,5 @@ test('backup and restore keep the selected edition and the receipt; an older sna
   t.after(() => fromOlder.sqlite.close());
   fromOlder.sqlite.exec(buildRestoreSql(older));
   assert.deepEqual(editionRows(fromOlder.sqlite), []);
-  assert.deepEqual(await selectedPublicEditions(fromOlder), new Set(publicBundleIds.map(publicReferenceId)), 'built-in editions');
+  assert.deepEqual(await selectedPublicEditions(fromOlder), new Set(publicSharedBundleIds.map(publicReferenceId)), 'built-in editions');
 });

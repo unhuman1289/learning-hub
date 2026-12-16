@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "scope": "public publisher links plus original factual Learn summaries; no upstream prose or code",
+  "receipt": {
+    "python-control-flow-r2": {
+      "editionId": "python-control-flow-r2",
+      "topic": "python",
+      "sourceUrl": "https://docs.python.org/release/3.14.11/tutorial/controlflow.html",
+      "retrievedAt": "2026-12-16T13:41:09Z",
+      "versionLabel": "Python 3.14.11",
+      "predecessor": {
+        "id": "python-control-flow-r1",
+        "exactDigest": "dfcc45e3fea6feccf748b7ac20824d6ab3597f2038e9c2f1a782e38680fa49ce"
+      },
+      "digest": "a779ea76a22cbbb1860c495ffcbdabfd980e2b7353cd2e2ea60190257fbd61f8",
+      "right": "link-and-original-summary",
+      "purpose": "rotation-only",
+      "attribution": "Python Software Foundation",
+      "originalNotice": "Copyright © 2001 Python Software Foundation; All Rights Reserved",
+      "licence": "Python Software Foundation License Version 2 (prose); PSF v2 OR 0BSD (upstream code examples; not reused)",
+      "licenceFiles": [
+        "https://docs.python.org/release/3.14.11/license.html"
+      ],
+      "upstreamPermalink": "https://docs.python.org/release/3.14.11/tutorial/controlflow.html",
+      "releaseBinding": "https://github.com/python/cpython/releases/tag/v3.14.11"
+    },
+    "rotation-python-data-structures-r1": {
+      "editionId": "rotation-python-data-structures-r1",
+      "topic": "python",
+      "sourceUrl": "https://docs.python.org/release/3.14.11/tutorial/datastructures.html",
+      "retrievedAt": "2026-12-16T13:41:09Z",
+      "versionLabel": "Python 3.14.11",
+      "predecessor": null,
+      "digest": "625dbff0183143eedc9c63f19cd524b17867e777b62950ea92a9fda64cf5d9e9",
+      "right": "link-and-original-summary",
+      "purpose": "rotation-only",
+      "attribution": "Python Software Foundation",
+      "originalNotice": "Copyright © 2001 Python Software Foundation; All Rights Reserved",
+      "licence": "Python Software Foundation License Version 2 (prose); PSF v2 OR 0BSD (upstream code examples; not reused)",
+      "licenceFiles": [
+        "https://docs.python.org/release/3.14.11/license.html"
+      ],
+      "upstreamPermalink": "https://docs.python.org/release/3.14.11/tutorial/datastructures.html",
+      "releaseBinding": "https://github.com/python/cpython/releases/tag/v3.14.11"
+    },
+    "rust-control-flow-r2": {
+      "editionId": "rust-control-flow-r2",
+      "topic": "rust",
+      "sourceUrl": "https://doc.rust-lang.org/1.98.0/book/ch03-05-control-flow.html",
+      "retrievedAt": "2026-12-16T13:41:09Z",
+      "versionLabel": "The Rust Book, Rust 1.98.0, ch. 3.5",
+      "predecessor": {
+        "id": "rust-control-flow-r1",
+        "exactDigest": "55987c02d2f24804008b8cf89e9559b342252d0a5f3c5721b1081a640af1337c"
+      },
+      "digest": "1199629e32fc415d90cf669f9df001a512287b00605e1c57e1f1d457c1e48f42",
+      "right": "link-and-original-summary",
+      "purpose": "rotation-only",
+      "attribution": "Steve Klabnik, Carol Nichols and Chris Krycho; contributors from the Rust community",
+      "originalNotice": "Copyright (c) 2010 The Rust Project Developers",
+      "licence": "MIT OR Apache-2.0",
+      "licenceFiles": [
+        "https://github.com/rust-lang/book/blob/05d114287b7d6f6c9253d5242540f00fbd6172ab/COPYRIGHT",
+        "https://github.com/rust-lang/book/blob/05d114287b7d6f6c9253d5242540f00fbd6172ab/LICENSE-MIT",
+        "https://github.com/rust-lang/book/blob/05d114287b7d6f6c9253d5242540f00fbd6172ab/LICENSE-APACHE"
+      ],
+      "upstreamCommit": "05d114287b7d6f6c9253d5242540f00fbd6172ab",
+      "upstreamPermalink": "https://github.com/rust-lang/book/blob/05d114287b7d6f6c9253d5242540f00fbd6172ab/src/ch03-05-control-flow.md",
+      "releaseBinding": "https://api.github.com/repos/rust-lang/rust/contents/src/doc/book?ref=1.98.0",
+      "releaseAnnouncement": "https://blog.rust-lang.org/2026/08/20/Rust-1.98.0/"
+    }
+  }
+}

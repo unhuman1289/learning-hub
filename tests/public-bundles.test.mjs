@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {countNotebookKnowledgeCoverage, contextExcerpt, jobKnowledgeAllowedSql, notebookKnowledgeCoverage, publishPublicBundle, readExcerptSources, rollback, scoreNotes, upsertSource, stage} from '../lib/knowledge/service.ts';
-import {publicBundles, bundlePrincipal, publicReferenceId} from '../lib/knowledge/public-bundles.ts';
+import {publicBundles, publicBundleIds, publicSharedBundleIds, publicEditionRotationOnly, bundlePrincipal, publicReferenceId} from '../lib/knowledge/public-bundles.ts';
 import {bundleGrantProfiles,bundleOwnerSetup,requireBundleOwner,setBundleGrant,setBundleUsePaused} from '../lib/knowledge/public-bundle-owner.ts';
 import {sha256Hex} from '../lib/hash.ts';
 import {knowledgePreview} from '../lib/knowledge/preview.ts';
@@ -119,11 +119,13 @@ test('approval cannot inject a different URL, target a subject, or edit the cata
   assert.equal((await publishPublicBundle(db,'rust-control-flow-r1','owner-admin')).status,'active');
 });
 
-test('all fixed catalog entries activate and persist only public source links',async t=>{
+test('shared catalogue entries activate; rotation-only entries reject legacy publication',async t=>{
   const {db,sql}=fixtures(t);
-  for(const id of Object.keys(publicBundles))
+  for(const id of publicSharedBundleIds)
     assert.equal((await publishPublicBundle(db,id,'owner-admin')).status,'active',id);
-  assert.equal(sql.prepare('SELECT count(*) n FROM knowledge_sources').get().n,Object.keys(publicBundles).length);
+  for(const id of publicBundleIds.filter(publicEditionRotationOnly))
+    await assert.rejects(publishPublicBundle(db,id,'owner-admin'),error=>error.status===422);
+  assert.equal(sql.prepare('SELECT count(*) n FROM knowledge_sources').get().n,publicSharedBundleIds.length);
   assert.equal(sql.prepare('SELECT count(*) n FROM knowledge_links WHERE subject_id IS NOT NULL').get().n,0);
 });
 

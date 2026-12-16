@@ -1,3 +1,5 @@
+import { licensedRotationBundles } from './public-licensed-rotation-catalogue.ts';
+
 /* The reviewed catalog: content only, kept apart from the lookup so that the
  * lookup, the SQL guards and the weekly job all derive from this one object. */
 /** Reviewed public material only. Keys are stable; an updated bundle needs a new revision. */
@@ -61,4 +63,5 @@ export const publicBundles = {
     ],
     probe:'Rust loop while iterator',
   },
+  ...licensedRotationBundles,
 } as const;

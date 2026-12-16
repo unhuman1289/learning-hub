@@ -10,7 +10,7 @@ import {enqueue} from '../lib/ai-jobs/queue.ts';
 import {leaseJobs,readJob} from '../lib/ai-jobs/lease.ts';
 import {applyResult} from '../lib/ai-jobs/result.ts';
 import {createRequest,parseRequest} from '../lib/requests/service.ts';
-import {publicBundles,publicReferenceId} from '../lib/knowledge/public-bundles.ts';
+import {publicBundles,publicSharedBundleIds,publicReferenceId} from '../lib/knowledge/public-bundles.ts';
 import {sha256Hex} from '../lib/hash.ts';
 import {MANAGE_COOKIE,signValue} from '../lib/household.ts';
 
@@ -173,7 +173,7 @@ test('admin Tri thức: the catalog shows without owner setup; only the owner ca
   const before = await (await admin('GET')).json();
   assert.equal(before.ownerReady,false);
   assert.equal(before.publicSourcesPaused,false);
-  assert.deepEqual(before.publicBundleCatalog.map(row=>row.id),Object.keys(publicBundles));
+  assert.deepEqual(before.publicBundleCatalog.map(row=>row.id),publicSharedBundleIds);
   assert.deepEqual(before.bundleProfiles,[]);
   assert.ok(before.coverage.some(row=>row.status==='public-reference-default'));
   const stop = {action:'revoke_reviewed_sources',learnerId:learner,proof};

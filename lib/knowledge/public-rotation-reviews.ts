@@ -1,4 +1,6 @@
-/** Rotation-specific, reviewed additions. There are deliberately none today.
+import { licensedRotationReviews } from './public-licensed-rotation-catalogue.ts';
+
+/** Rotation-specific, reviewed additions.
  * A catalog addition here is never globally installed. A review names concrete
  * rights evidence and grants only public links and original summaries.
  * Proposal/search output cannot populate this immutable server inventory. */
@@ -9,7 +11,7 @@ export type PublicRotationReview = {
   permission: 'link-and-original-summary';
   decision: 'approved';
 };
-export const publicRotationReviews: Readonly<Record<string, PublicRotationReview>> = {};
+export const publicRotationReviews: Readonly<Record<string, PublicRotationReview>> = licensedRotationReviews;
 /** Explicit pins live with catalog review and remain in the denominator. */
 export const publicRotationPinnedEditionIds:readonly string[]=[];
 /** Maintainer-owned input allowlist. It is not expanded by a notebook or output.

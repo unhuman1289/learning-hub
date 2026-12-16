@@ -23,7 +23,7 @@ const hooks = registerHooks({
     }
   },
 });
-const {publicBundles,publicReferenceId,publicReferenceNoteId,selectedPublicEditionsSql} = await import('../lib/knowledge/public-bundles.ts');
+const {publicBundles,publicSharedBundleIds,publicReferenceId,publicReferenceNoteId,selectedPublicEditionsSql} = await import('../lib/knowledge/public-bundles.ts');
 const {contextExcerpt,jobKnowledgeAllowedSql,notebookKnowledgeCoverage,selectedPublicEditions} = await import('../lib/knowledge/service.ts');
 const weekly = await import('../lib/knowledge/weekly.ts');
 const weeklySchedule = await import('../lib/knowledge/weekly-schedule.mjs');
@@ -138,7 +138,7 @@ test('scheduled adoption of a newer reviewed revision reaches a saved lesson wit
   assert.deepEqual([python.state,python.previousEdition,python.selectedEdition,python.changed,python.wantedNotebooks],['adopted',r1,r2,true,1]);
   assert.equal(run.receipt.measures.editionsChangedThisWeek,1);
   assert.deepEqual([run.receipt.outcomes.matched,run.receipt.outcomes['strict-own-sources'],run.receipt.outcomes['unresolved-custom-topic']],[1,1,1]);
-  assert.deepEqual(await selectedPublicEditions(db),new Set([...Object.keys(publicBundles)].filter(id=>id!==r1).map(publicReferenceId)));
+  assert.deepEqual(await selectedPublicEditions(db),new Set(publicSharedBundleIds.filter(id=>id!==r1).map(publicReferenceId)));
   assert.deepEqual(await adminCatalog(new Date(Date.parse(sunday))),{[r1]:false,[r2]:true});
 
   // The job prepared with r1 is stopped safely; nothing is saved.

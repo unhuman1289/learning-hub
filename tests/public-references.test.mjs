@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {contextExcerpt, jobKnowledgeAllowedSql, notebookKnowledgeCoverage, publishPublicBundle, readExcerptSources, scoreNotes} from '../lib/knowledge/service.ts';
-import {publicBundles, publicBundleIds, publicReferenceId, publicReferenceMatches, publicReferenceNoteId, publicReferenceSource} from '../lib/knowledge/public-bundles.ts';
+import {publicBundles, publicBundleIds, publicSharedBundleIds, publicReferenceId, publicReferenceMatches, publicReferenceNoteId, publicReferenceSource} from '../lib/knowledge/public-bundles.ts';
 import {setBundleGrant, setBundleUsePaused} from '../lib/knowledge/public-bundle-owner.ts';
 import {terms} from '../lib/knowledge/terms.ts';
 import {coverageState} from '../lib/roadmap/coverage.ts';
@@ -36,12 +36,12 @@ const counts = sql => sql.prepare(`SELECT
   (SELECT count(*) FROM knowledge_gaps) AS gaps,(SELECT count(*) FROM reviewed_public_source_grants) AS grants,
   (SELECT count(*) FROM reviewed_public_source_control) AS control`).get();
 
-test('the reviewed catalog is pinned: exactly five fixed bundles with stable ids and valid source metadata', () => {
+test('the reviewed shared catalogue is pinned: five defaults and valid metadata in both catalogues', () => {
   // Editing reviewed text or provenance must come with a new bundle revision id
   // and a fresh review; update this digest only in that same change.
-  assert.equal(createHash('sha256').update(JSON.stringify(publicBundles)).digest('hex'),
+  assert.equal(createHash('sha256').update(JSON.stringify(Object.fromEntries(publicSharedBundleIds.map(id=>[id,publicBundles[id]])))).digest('hex'),
     'baef8dd911b9fd28bbdaf6a4ea85625ee0a3507868dd122e18baf28f2713b95c');
-  assert.deepEqual(publicBundleIds, ['german-daily-practice-r1','mandarin-hsk-one-r1','english-present-simple-r1','python-control-flow-r1','rust-control-flow-r1']);
+  assert.deepEqual(publicSharedBundleIds, ['german-daily-practice-r1','mandarin-hsk-one-r1','english-present-simple-r1','python-control-flow-r1','rust-control-flow-r1']);
   for (const id of publicBundleIds) {
     const bundle = publicBundles[id];
     assert.match(publicReferenceId(id), /^[a-zA-Z0-9_:-]{1,120}$/);
