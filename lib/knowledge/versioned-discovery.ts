@@ -1,3 +1,4 @@
+import { notebookCurrentStoredSourceCountSql } from './service.ts';
 import type { EvidenceDb as Db } from '../evidence/submit.ts';
 import { notebookSelectedPublicEditionsSql,publicBundleFamily,publicReferenceAllowedSql,publicReferenceTopicSql } from './public-bundles.ts';
 import { publicRotationEvidenceCatalog,rotationEditionEvidenceSql,type RotationReadyScope } from './weekly-rotation.ts';
@@ -13,7 +14,8 @@ const windowMatches=(scheduled:Date,actual:Date)=>Number.isFinite(+actual)&&Numb
   berlinKnowledgeWeek(actual)===berlinKnowledgeWeek(scheduled);
 const checks=`WITH current AS (SELECT DISTINCT edition FROM (${notebookSelectedPublicEditionsSql('?1','?2','?3')})),
   verified AS (${rotationEditionEvidenceSql('?4','?5','?1')}),
-  used AS (SELECT edition FROM current JOIN verified ON verified.edition_id=current.edition)`;
+  used AS (SELECT edition FROM current JOIN verified ON verified.edition_id=current.edition),
+  extra AS (SELECT ${notebookCurrentStoredSourceCountSql('?1','?2')} n)`;
 const epoch=`(SELECT epoch.epoch FROM public_rotation_lookup_approvals approval
   JOIN public_rotation_lookup_approval_epochs epoch USING(adapter_id)
   WHERE approval.adapter_id=?6 AND approval.policy_version=?7 AND approval.rights_class=?8
@@ -22,8 +24,8 @@ const ready=`
   EXISTS(SELECT 1 FROM subjects subject WHERE subject.id=?1 AND subject.learner_id=?2
     AND subject.status='active' AND subject.source_scope='supplemental'
     AND ${publicReferenceTopicSql('subject')}=?3 AND ${publicReferenceAllowedSql('subject')})
-  AND (SELECT count(*) FROM current) BETWEEN 1 AND 8
-  AND (SELECT count(*) FROM used)*2>(SELECT count(*) FROM current)
+  AND ((SELECT count(*) FROM current)+(SELECT n FROM extra)) BETWEEN 1 AND 8
+  AND (SELECT count(*) FROM used)*2>(SELECT count(*) FROM current)+(SELECT n FROM extra)
   AND EXISTS(SELECT 1 FROM used WHERE edition IN (SELECT value FROM json_each(?11)))`;
 const held=`EXISTS(SELECT 1 FROM public_rotation_lookup_runs WHERE adapter_id=?6 AND week=?9
   AND request_token=?10 AND status='started' AND approval_epoch=${epoch})`;

@@ -87,10 +87,20 @@ function fixture(t) {
     sql.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at) VALUES(?,?,'auto',?,0,'Synthetic feedback',?)`).run(grade,attempt,result,graded);
     return lesson;
   }
+  function stored(id,{subjectId=null,topic=null,seq=1}={}){
+    sql.prepare(`INSERT OR IGNORE INTO knowledge_versions(seq,id,status,created_by,reason,created_at)
+      VALUES(?,?,?,'fixture','synthetic',?)`).run(seq,'fixture-'+seq,seq===1?'active':'staged',graded);
+    sql.prepare(`INSERT INTO knowledge_sources(id,url,title,publisher,source_type,read_scope,retrieved_at,language,added_seq,created_by)
+      VALUES(?,?,'PRIVATE_STORED','Fixture','official_doc','full',?,'en',?,'fixture')`).run(id,'https://fixture.example.test/'+id,graded,seq);
+    for(const n of [id+'-1',id+'-2']){
+      sql.prepare("INSERT INTO knowledge_notes(id,source_id,heading,body,added_seq) VALUES(?,?,'Hidden','PRIVATE_NOTE',?)").run(n,id,seq);
+      sql.prepare('INSERT INTO knowledge_links(note_id,subject_id,topic_key,added_seq) VALUES(?,?,?,?)').run(n,subjectId,topic,seq);
+    }
+  }
   function lease(w=week,id='one-lease'){
     sql.prepare(`INSERT INTO knowledge_weekly_runs(week,scheduled_at,status,attempts,lease,created_at,started_at) VALUES(?,?,'running',1,?,?,?)`).run(w,at,id,at,at);
   }
-  return {db,sql,book,finalize,lease};
+  return {db,sql,book,finalize,lease,stored};
 }
 
 test('only attributable finalized real exercises count; pinned/core stay in the denominator',async t=>{
@@ -266,6 +276,51 @@ test('atomic write rechecks eligibility and majority after the preflight',async 
   assert.equal(sql.prepare('SELECT count(*) n FROM notebook_public_source_rotations').get().n,0);
 });
 
+
+test('stored attached and shared sources count in the complete denominator; exact half does not rotate',async t=>{
+  const {db,sql,book,finalize,lease,stored}=fixture(t);
+  const a=book('main','member'), peer=book('peer','different');
+  for(const [i,id] of originals.slice(0,3).entries())await finalize(a.id,a.learner_id,id,i);
+  stored('direct',{subjectId:a.id});
+  stored('shared',{topic:'python'});
+  stored('foreign',{subjectId:peer.id});
+  stored('staged',{subjectId:a.id,seq:2});
+  lease();
+  const scope={books:[a],shared:[...await selectedPublicEditions(db)].map(x=>x.slice('reviewed-public:'.length)),
+    week,lease:'one-lease',now:new Date(at),permitWrites:true};
+  const held=await evaluateWeeklyRotations(db,scope);
+  assert.equal(held.belowThreshold,1,'3 used of 4 catalogue + 2 distinct visible stored = exactly half');
+  assert.equal(held.passedThreshold,0);
+  assert.equal(held.rotated,0);
+  sql.prepare("DELETE FROM knowledge_links WHERE note_id LIKE 'shared-%'").run();
+  const before=sql.prepare('SELECT * FROM knowledge_sources ORDER BY id').all();
+  const changed=await evaluateWeeklyRotations(db,scope);
+  assert.equal(changed.rotated,1,'3 of 5 passes; staged, foreign and duplicate notes do not count as separate active sources');
+  assert.deepEqual({...sql.prepare('SELECT active_count,completed_count FROM notebook_public_source_rotations').get()},
+    {active_count:5,completed_count:3});
+  assert.deepEqual(sql.prepare('SELECT * FROM knowledge_sources ORDER BY id').all(),before);
+});
+
+test('addition of active sources after a majority forecast fences the atomic rotation',async t=>{
+  const {db,sql,book,finalize,lease,stored}=fixture(t);
+  const a=book('main','member');
+  for(const [i,id] of originals.slice(0,3).entries())await finalize(a.id,a.learner_id,id,i);
+  lease();
+  let raced=false;
+  const wrapped={prepare:db.prepare.bind(db),batch:async statements=>{
+    if(!raced&&statements[0]?.sql.includes('INSERT INTO notebook_public_source_rotations')){
+      raced=true;
+      stored('a',{subjectId:a.id});
+      stored('b',{subjectId:a.id});
+    }
+    return db.batch(statements);
+  }};
+  const scope={books:[a],shared:[...await selectedPublicEditions(db)].map(x=>x.slice('reviewed-public:'.length)),
+    week,lease:'one-lease',now:new Date(at),permitWrites:true};
+  assert.equal((await evaluateWeeklyRotations(wrapped,scope)).rotated,0);
+  assert.ok(raced);
+  assert.equal(sql.prepare('SELECT count(*) n FROM notebook_public_source_pools').get().n,0);
+});
 
 test('0094 deploys additively after the already applied 0095 profile fence', async t=>{
   const db=memoryDb({through:'0093',rotationOverlay:false});
@@ -583,6 +638,29 @@ test('versioned feeds: exact zero/half/ungranted/pinned-family block locally; re
   assert.equal(calls,1);
   assert.equal(sql.prepare("SELECT metadata FROM public_rotation_lookup_runs WHERE adapter_id=?").get(pythonFeed.id).metadata,null);
   assert.equal((await collectEligibleVersionedFeed(db,pythonFeed,versionedScope(a),stampLookup,lookupOptions(fail))).status,'already-claimed');
+});
+
+test('both publisher lanes recheck all current sources: a public-only majority or disputed proof sends zero requests',async t=>{
+  const {db,sql,book,finalize,stored}=fixture(t);loadDiscoverySchema(sql);
+  const a=book(bookLookup,ownerLookup);
+  selectPythonFeedEdition(sql,a);
+  const aLesson=await finalize(a.id,a.learner_id,'python-control-flow-r2',0);
+  await finalize(a.id,a.learner_id,originals[1],1);
+  await finalize(a.id,a.learner_id,originals[2],2);
+  grantLookup(sql);approveFeed(sql,pythonFeed);
+  stored('own-direct',{subjectId:a.id});
+  stored('shared-topic',{topic:'python'});
+  const never=()=>assert.fail('lower-bound evidence must block a real request');
+  const deny=async()=>{
+    assert.equal((await lookupApprovedPublicRotationMetadata(db,lookupScope,stampLookup,lookupOptions(never))).status,'blocked');
+    assert.equal((await collectEligibleVersionedFeed(db,pythonFeed,versionedScope(a),stampLookup,lookupOptions(never))).status,'blocked');
+  };
+  await deny(); // 3 public final results / 6 current sources is exactly half.
+  sql.prepare("DELETE FROM knowledge_links WHERE note_id LIKE 'own-direct-%'").run();
+  sql.prepare(`INSERT INTO disputes(id,attempt_id,grade_id,learner_id,raised_by,reason,message,status,created_at)
+    VALUES('unsafe','attempt-'||?,'grade-'||?, ?,?,'other','synthetic','open',?)`).run(aLesson,aLesson,a.learner_id,a.learner_id,at);
+  await deny(); // An open dispute is not proof even if the cached attempt status says graded.
+  assert.equal(sql.prepare('SELECT count(*) n FROM public_rotation_lookup_runs').get().n,0);
 });
 
 test('actual versioned Worker uses two shared fixed tag feeds, verified cached SDK without network, and leaves sources dormant',async t=>{

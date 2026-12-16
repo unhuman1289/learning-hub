@@ -751,6 +751,18 @@ export async function notebookKnowledgeCoverage(db:Db,learnerId:string,subjectId
     .bind(subjectId,learnerId).first<{status:NotebookKnowledgeCoverage}>();
   return row?.status??null;
 }
+/** All stored sources presently attached/visible to this exact notebook,
+ * counted without loading titles, notes, terms or identifiers into the caller.
+ * A stored source that duplicates a catalogue citation is counted separately
+ * rather than risking a false majority without exact cross-lane attribution. */
+export const notebookCurrentStoredSourceCountSql=(book:string,learner:string)=>`(
+  ${lineageSql("status='active'")}
+  SELECT count(DISTINCT s.id) FROM subjects subject
+  JOIN knowledge_links l ON l.subject_id=subject.id OR l.subject_id IS NULL
+  JOIN knowledge_notes n ON n.id=l.note_id JOIN knowledge_sources s ON s.id=n.source_id
+  WHERE subject.id=${book} AND subject.learner_id=${learner}
+    AND ${notebookLink('subject','l','s')} AND ${visibleLink('l')} AND ${visibleNote('n')} AND ${visibleSource}
+)`;
 /** The internal all-scope denominator: every active, non-Explore notebook of an
  * active profile, strict and sensitive ones included. Shared by the admin
  * overview and the weekly maintenance so their counts cannot drift. */

@@ -1,3 +1,4 @@
+import { notebookCurrentStoredSourceCountSql } from './service.ts';
 import type { EvidenceDb as Db } from '../evidence/submit.ts';
 import { notebookSelectedPublicEditionsSql, publicReferenceAllowedSql, publicReferenceTopicSql } from './public-bundles.ts';
 import { publicRotationEvidenceCatalog, rotationEditionEvidenceSql, type RotationReadyScope } from './weekly-rotation.ts';
@@ -27,7 +28,8 @@ const fixedBook=/^sub_[a-f0-9]{20}$/;
 const fixedOwner=/^[A-Za-z0-9_-]{1,128}$/;
 const fixedDate=/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 const checks = `WITH current AS (${notebookSelectedPublicEditionsSql('?1','?2','?3')}),
-  verified AS (${rotationEditionEvidenceSql('?4','?5','?1')})`;
+  verified AS (${rotationEditionEvidenceSql('?4','?5','?1')}),
+  extra AS (SELECT ${notebookCurrentStoredSourceCountSql('?1','?2')} n)`;
 const approvalEpoch = `(
   SELECT epoch.epoch FROM public_rotation_lookup_approvals approval
   JOIN public_rotation_lookup_approval_epochs epoch USING(adapter_id)
@@ -36,12 +38,12 @@ const approvalEpoch = `(
 )`;
 const eligible = `
   EXISTS(SELECT 1 FROM subjects subject WHERE subject.id=?1 AND subject.learner_id=?2
-     AND subject.status='active' AND ${publicReferenceTopicSql('subject')}=?3 AND ${publicReferenceAllowedSql('subject')})
+     AND subject.status='active' AND subject.source_scope='supplemental' AND ${publicReferenceTopicSql('subject')}=?3 AND ${publicReferenceAllowedSql('subject')})
   AND ${approvalEpoch} IS NOT NULL
-  AND (SELECT count(*) FROM current) BETWEEN 1 AND 8
+  AND ((SELECT count(*) FROM current)+(SELECT n FROM extra)) BETWEEN 1 AND 8
   AND NOT EXISTS(SELECT 1 FROM current JOIN json_each(?4) edition ON current.edition=json_extract(edition.value,'$.id')
     WHERE json_extract(edition.value,'$.url')=?11)
-  AND (SELECT count(*) FROM verified JOIN current ON current.edition=verified.edition_id)*2>(SELECT count(*) FROM current)
+  AND (SELECT count(*) FROM verified JOIN current ON current.edition=verified.edition_id)*2>(SELECT count(*) FROM current)+(SELECT n FROM extra)
 `;
 const heldClaim=`EXISTS(SELECT 1 FROM public_rotation_lookup_runs
   WHERE adapter_id=?6 AND week=?9 AND request_token=?10 AND status='started' AND approval_epoch=${approvalEpoch})`;

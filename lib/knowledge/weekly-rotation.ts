@@ -1,6 +1,7 @@
 import type { EvidenceDb as Db } from '../evidence/submit.ts';
 import { notebookSelectedPublicEditionsSql, publicBundleFamily, publicBundleIds, publicBundleRevision, publicBundles, publicEditionRotationOnly, publicReferenceAllowedSql, publicSelectableBundleIds,
   publicReferenceTopicSql, type PublicBundleId } from './public-bundles.ts';
+import { notebookCurrentStoredSourceCountSql } from './service.ts';
 import { publicRotationPinnedEditionIds, publicRotationReviews, rotationDiscoveryHosts } from './public-rotation-reviews.ts';
 
 /** Only the existing public reading specialty has exact source→exercise attribution.
@@ -44,6 +45,8 @@ export const rotationEditionEvidenceSql=(editions:string,cutoff:string,subjectId
       AND a.status='graded' AND a.context='lesson' AND a.support<>'solution' AND a.created_at<=${cutoff}
       AND (trim(a.answer)<>'' OR json_array_length(CASE WHEN json_valid(a.attachment_ids) THEN a.attachment_ids ELSE '[]' END)>0)
       AND g.superseded_by IS NULL AND g.result IN ('correct','partial','incorrect') AND g.created_at<=${cutoff}
+      AND NOT EXISTS(SELECT 1 FROM disputes d WHERE d.attempt_id=a.id AND d.learner_id=a.learner_id
+        AND d.status IN ('open','rechecking','needs_human','item_void'))
       AND NOT EXISTS(SELECT 1 FROM attempts newer WHERE newer.lesson_id=a.lesson_id AND newer.item_id=a.item_id AND newer.attempt_no>a.attempt_no)
   )`;
 export async function finalizedEditionUses(db:Db, editions:readonly EditionEvidenceInput[], cutoff:string) {
@@ -99,14 +102,18 @@ export type RotationDecision={
  * Only caller-supplied catalog entries with a verified access/reuse review enter
  * the queue. Raw goals, profiles, submissions and model output are not inputs. */
 export function planNotebookRotation(input:{allowed:boolean; topic:string|null; active:readonly ActiveRotationSource[];
-  used:ReadonlySet<string>; candidates:readonly RightsReviewedCandidate[]; approvedHosts:ReadonlySet<string>; now:Date}):RotationDecision {
+  otherActive?:number; used:ReadonlySet<string>; candidates:readonly RightsReviewedCandidate[]; approvedHosts:ReadonlySet<string>; now:Date}):RotationDecision {
   const {allowed,topic,used,candidates,approvedHosts,now}=input;
   const active=[...new Map(input.active.map(row=>[row.id,row])).values()];
   const usedActive=active.filter(row=>used.has(row.id));
-  const counts={current:active.length,used:usedActive.length};
+  const other=input.otherActive??0;
+  const counts={current:active.length+other,used:usedActive.length};
+  // Keep the existing audited pool/receipt bound, now over the full set.
+  // Stored sources do not have validated source-to-exercise proof yet.
+  if(!Number.isSafeInteger(other)||other<0||counts.current>8)return {...counts,gate:'blocked',action:'none'};
   if(!allowed||!topic||!typedTopic.test(topic))return {...counts,gate:'blocked',action:'none'};
-  if(!active.length)return {...counts,gate:'empty',action:'none'};
-  if(usedActive.length*2<=active.length)return {...counts,gate:'not-ready',action:'none'};
+  if(!counts.current)return {...counts,gate:'empty',action:'none'};
+  if(usedActive.length*2<=counts.current)return {...counts,gate:'not-ready',action:'none'};
   const candidatesForTopic=candidates.filter(row=>!active.some(source=>source.id===row.id)
     && isCandidate(row,topic,now.getTime(),approvedHosts))
     .sort((a,b)=>Date.parse(b.retrievedAt)-Date.parse(a.retrievedAt)||a.id.localeCompare(b.id));
@@ -145,7 +152,7 @@ export function approvedRotationDiscovery(topic:string|null){
 
 type Scope={id:string;learner_id:string;topic:string|null;allowed:number};
 export type RotationReadyScope={subjectId:string;learnerId:string;topic:string};
-type Change={active:EditionEvidenceInput[]; next:string; retire:string};
+type Change={active:EditionEvidenceInput[]; otherActive:number; next:string; retire:string};
 async function applyApprovedRotation(db:Db, book:Scope, change:Change, week:string, lease:string, cutoff:string) {
   const match=approvedCandidates().find(row=>row.id===change.next);
   const policy=approvedRotationDiscovery(book.topic);
@@ -158,10 +165,11 @@ async function applyApprovedRotation(db:Db, book:Scope, change:Change, week:stri
   await db.batch([
     db.prepare(`WITH current AS (${notebookSelectedPublicEditionsSql('?1','?2','?3')}),
       verified AS (${rotationEditionEvidenceSql('?5','?6','?1')}),
-      used AS (SELECT count(*) n FROM verified JOIN current ON current.edition=verified.edition_id)
+      used AS (SELECT count(*) n FROM verified JOIN current ON current.edition=verified.edition_id),
+      extra AS (SELECT ${notebookCurrentStoredSourceCountSql('?1','?2')} n)
       INSERT INTO notebook_public_source_rotations(subject_id,learner_id,week,topic_key,previous_edition,next_edition,active_count,
         completed_count,receipt_token,occurred_at)
-      SELECT ?1,?2,?7,?3,?9,?8,json_array_length(?4),(SELECT n FROM used),?10,?6
+      SELECT ?1,?2,?7,?3,?9,?8,json_array_length(?4)+(SELECT n FROM extra),(SELECT n FROM used),?10,?6
       WHERE EXISTS(SELECT 1 FROM subjects subject WHERE subject.id=?1 AND subject.learner_id=?2
         AND subject.status='active' AND subject.source_scope='supplemental' AND ${publicReferenceTopicSql('subject')}=?3 AND ${publicReferenceAllowedSql('subject')})
         AND EXISTS(SELECT 1 FROM knowledge_weekly_runs WHERE week=?7 AND lease=?11 AND status='running')
@@ -169,10 +177,12 @@ async function applyApprovedRotation(db:Db, book:Scope, change:Change, week:stri
         AND NOT EXISTS(SELECT 1 FROM current WHERE edition NOT IN (SELECT value FROM json_each(?4)))
         AND NOT EXISTS(SELECT 1 FROM current WHERE edition=?8)
         AND json_array_length(?4)>0
-        AND (SELECT n FROM used)*2>json_array_length(?4)
+        AND (SELECT n FROM extra)=?12
+        AND json_array_length(?4)+(SELECT n FROM extra) BETWEEN 1 AND 8
+        AND (SELECT n FROM used)*2>json_array_length(?4)+(SELECT n FROM extra)
         AND EXISTS(SELECT 1 FROM verified JOIN current ON current.edition=verified.edition_id WHERE edition_id=?9)
       ON CONFLICT(subject_id,week) DO NOTHING`)
-      .bind(book.id,book.learner_id,policy.topic,JSON.stringify(active),JSON.stringify(change.active),cutoff,week,change.next,change.retire,token,lease),
+      .bind(book.id,book.learner_id,policy.topic,JSON.stringify(active),JSON.stringify(change.active),cutoff,week,change.next,change.retire,token,lease,change.otherActive),
     db.prepare(`INSERT INTO notebook_public_source_pools(subject_id,learner_id,topic_key,editions,updated_at)
       SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM notebook_public_source_rotations WHERE receipt_token=?)
       ON CONFLICT(subject_id) DO UPDATE SET learner_id=excluded.learner_id,topic_key=excluded.topic_key,
@@ -201,9 +211,17 @@ export async function evaluateWeeklyRotations(db:Db, input:{books:readonly Scope
     const active=snapshot?.learner_id===book.learner_id && snapshot.topic_key===book.topic
       ? (JSON.parse(snapshot.editions) as string[]).flatMap(id=>byId.get(id)??[]).filter(row=>row.topic===book.topic)
       : shared.filter(row=>row.topic===book.topic);
+    const extra=await db.prepare(`SELECT ${notebookCurrentStoredSourceCountSql('?1','?2')} n
+      FROM subjects subject WHERE subject.id=?1 AND subject.learner_id=?2
+        AND subject.status='active' AND subject.source_scope='supplemental'
+        AND ${publicReferenceTopicSql('subject')}=?3 AND ${publicReferenceAllowedSql('subject')}`)
+      .bind(book.id,book.learner_id,book.topic).first<{n:number}>();
+    // A changed scope or missing count is never interpreted as zero.
+    if(!extra)continue;
+    const otherActive=extra.n;
     const policy=approvedRotationDiscovery(book.topic);
     const decision=planNotebookRotation({allowed:true,topic:book.topic,active:active.map(activeRow),used:uses.get(book.id)??new Set(),
-      candidates,approvedHosts:new Set(policy?.hosts),now:input.now});
+      otherActive,candidates,approvedHosts:new Set(policy?.hosts),now:input.now});
     if(decision.gate==='empty')measures.noActiveSource++;
     if(decision.gate==='not-ready')measures.belowThreshold++;
     if(decision.gate==='ready'){
@@ -213,7 +231,7 @@ export async function evaluateWeeklyRotations(db:Db, input:{books:readonly Scope
     if(decision.action==='review-candidate')measures.needsReview++;
     if(!decision.next||!decision.retire)continue;
     measures.reviewedCandidates++;
-    if(input.permitWrites)await applyApprovedRotation(db,book,{active,next:decision.next,retire:decision.retire},
+    if(input.permitWrites)await applyApprovedRotation(db,book,{active,otherActive,next:decision.next,retire:decision.retire},
       input.week,input.lease,cutoff);
   }
   // Recover the receipt of a transaction that made it to D1 before a worker
