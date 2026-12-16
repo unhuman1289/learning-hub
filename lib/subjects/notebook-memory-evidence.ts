@@ -48,3 +48,19 @@ export function previousProfileWeek(day: string) {
   const elapsed=(new Date(day+'T00:00:00Z').getUTCDay()+6)%7;
   return {from:offset(-elapsed-7),through:offset(-elapsed-1)};
 }
+
+// Automatic owner-facing evidence stays local. Only ordinary adult notebooks
+// without delegated guardians may change an already authorized authoring flag.
+export const weeklyPracticeAuthorRoleSql = `EXISTS(SELECT 1 FROM user u JOIN learner_settings c ON c.user_id=u.id
+  WHERE u.id=s.learner_id AND u.status='active' AND c.role='adult')
+  AND NOT EXISTS(SELECT 1 FROM guardians g WHERE g.learner_id=s.learner_id)`;
+
+export function weeklyPracticePriority(value:unknown){
+  if (!Array.isArray(value) || !memoryEvidenceNote(value)) return null;
+  // This is a conservative teaching choice, not a level or mastery estimate.
+  // Two or more non-correct attempts and at least one third of the reviewed
+  // work warrants an example without changing the learner's chosen content.
+  if (Number(value[5])+Number(value[6])>=2 && 3*(Number(value[5])+Number(value[6]))>=Number(value[1]))
+    return 'example';
+  return null;
+}

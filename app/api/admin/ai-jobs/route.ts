@@ -25,7 +25,7 @@ export async function GET(req: Request) {
     }
     if (id) {
       const row = await db
-        .prepare('SELECT id,kind,purpose,status,openai_calls,context_snapshot,outcome,usage,cost_usd,error,created_at,finished_at FROM ai_jobs WHERE id=?')
+        .prepare(`SELECT id,kind,purpose,status,openai_calls,CASE WHEN json_valid(context_snapshot) THEN json_remove(context_snapshot,'$.weeklyPracticeProof') ELSE context_snapshot END AS context_snapshot,outcome,usage,cost_usd,error,created_at,finished_at FROM ai_jobs WHERE id=?`)
         .bind(id)
         .first();
       if (!row) throw new ApiError(404, 'Không tìm thấy lượt.');

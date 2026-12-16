@@ -1,3 +1,4 @@
+import { weeklyPracticeStatement } from '../lib/ai-jobs/weekly-profile.ts';
 import { learnProfileAuthorGuard, type GuidedPlanSnapshot } from '../lib/ai-jobs/learn-profile-author.ts';
 import { assertTransferRevisitCurrent } from '../lib/ai-jobs/error-revisit.ts';
 import { consentParams, liveTransferConsentSql } from '../lib/ai-jobs/transfer-consent.ts';
@@ -207,7 +208,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, priceTable: env.AI_PRICE_TABLE, beforeFetch: async lane => {
         const profileGuard = learnProfileAuthorGuard(active, env);
         const transfer = await assertTransferRevisitCurrent(db,active,env,snapshot.errorRevisitTarget);
-        const counted = await db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1
+        const reservation = db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1
           ${active.assignment_protocol===1 ? ',assignment_call_serial=openai_calls+1' : ''}
           WHERE id=? AND openai_calls<${lane === 'assess' ? '1' : openAiCallLimitSql('ai_jobs')}
           AND status='leased' AND lease_token_sha256=? AND ?=1
@@ -216,7 +217,9 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
           ${planGuard ? 'AND ' + planGuard.sql : ''}
           ${transfer ? 'AND EXISTS(' + liveTransferConsentSql + ')' : ''}`)
           .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...profileGuard.bindings, ...(planGuard?.bindings ?? []),
-            ...(transfer ? consentParams(transfer) : [])).run();
+            ...(transfer ? consentParams(transfer) : []));
+        const week=weeklyPracticeStatement(db,active,crypto.randomUUID());
+        const counted=week ? (await db.batch([week.guard,reservation,week.cleanup]))[1] : await reservation.run();
         if (!counted.meta.changes) {
           await assertJobKnowledgeScope(db,active);
           await checkPlan?.();
@@ -228,6 +231,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       } });
       const guidedProfile = typeof (snapshot as GuidedPlanSnapshot).learnProfileReceipt === 'string';
       delete snapshot.learnProfileReceipt;
+      delete snapshot.weeklyPracticeProof;
       const ttsSubjectIds = !goalAssignment && job.kind === 'plan' && bucket
         ? snapshot.subjects?.length === 1 && snapshot.subjects[0].subjectId === job.subject_id
           ? tts ? [job.subject_id] : []

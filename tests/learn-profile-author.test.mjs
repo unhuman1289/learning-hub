@@ -5,6 +5,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
+import { enqueue } from '../lib/ai-jobs/queue.ts';
+import { berlinDay } from '../lib/daily-policy.ts';
+import { previousProfileWeek } from '../lib/subjects/notebook-memory-evidence.ts';
 import { memoryDb } from './d1-adapter.mjs';
 import { createRequest, parseRequest } from '../lib/requests/service.ts';
 import { readJob } from '../lib/ai-jobs/lease.ts';
@@ -57,7 +60,7 @@ async function setup(t, mode) {
     ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,rowid`).all();
   local.sqlite.close();
   const bindings = {...(mode === 'delayed-rollback' ? rollbackEnv : env), FIXTURE_MUTATION:mode};
-  if (mode === 'switch-off') delete bindings.NOTEBOOK_LEARN_PROFILE_AUTHOR;
+  if (mode === 'switch-off' || mode.startsWith('ordinary-week')) delete bindings.NOTEBOOK_LEARN_PROFILE_AUTHOR;
   const unexpectedEgress = [];
   const mf = new Miniflare({modules:true, script:(await bundled).outputFiles[0].text,
     r2Buckets:{UPLOADS:'profile-author-test'}, compatibilityDate:'2026-05-15', compatibilityFlags:['nodejs_compat'],
@@ -78,7 +81,7 @@ async function setup(t, mode) {
       VALUES(?,?,'Đếm đồ vật','skill','active','Đếm đồ vật theo nhóm','PRIVATE_INSTRUCTIONS','supplemental',?,'t','t')`).bind(subject,owner,owner),
     db.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,description,status,origin,created_at,updated_at)
       VALUES(?,?,?,'grouping','Đếm theo nhóm','Tính tổng số đồ vật','active','user','t','t')`).bind(skill,subject,owner),
-    ...Array.from({length:mode==='extend' ? 1 : 4},(_,i)=>db.prepare(`INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,skill_ids,band,status,origin,created_at,updated_at)
+    ...Array.from({length:mode==='extend'||mode==='ordinary-week-curriculum' ? 1 : 4},(_,i)=>db.prepare(`INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,skill_ids,band,status,origin,created_at,updated_at)
       VALUES(?,?,?,?,'Đếm theo nhóm','Tính tổng',json_array(?),1,'planned','user','t','t')`).bind('rs_fixture_'+(i+1),owner,subject,i+1,skill)),
     db.prepare(`INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,completed_at,slot,kind,package_version)
       VALUES(?,?,?,json_object('title','PRIVATE_OLD_LESSON'),date('now','-2 days'),'t',NULL,'primary','review','3')`).bind(prior,owner,subject),
@@ -91,6 +94,26 @@ async function setup(t, mode) {
     db.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
       VALUES('grade_fixture','att_fixture','ai','partial',.5,'PRIVATE_FEEDBACK','t')`),
   ]);
+  if (mode.startsWith('ordinary-week')) {
+    const {from,through}=previousProfileWeek(berlinDay());
+    if (mode !== 'ordinary-week-incomplete')
+      await db.prepare("UPDATE learning_lessons SET completed_at=? WHERE id=?").bind(through,prior).run();
+    await db.batch(Array.from({length:6},(_,i)=>{
+      const item='i'+(i+2), date=i<3?from:through, time=date+'T09:00:00Z';
+      return [
+        db.prepare(`INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at)
+          VALUES(?,?,?,?,'independent','recall','short','[]',1,1,'seed','plan','{}',?)`).bind(prior,item,owner,subject,time),
+        db.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,client_submission_id,request_hash,status,created_at,graded_at)
+          VALUES(?,?,?,?,?,'graded',?,?)`).bind('sub_'+item,owner,prior,item,item,time,time),
+        db.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,answer,support,context,status,current_grade_id,day,created_at)
+          VALUES(?,?,?,?,?,?,'[]','recall',1,'PRIVATE_WEEK_ANSWER','none','lesson','graded',?,?,?)`).bind('att_'+item,'sub_'+item,owner,prior,item,subject,'g_'+item,date,time),
+        db.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+          VALUES(?,?,'ai',?,.5,'PRIVATE_WEEK_FEEDBACK',?)`).bind('g_'+item,'att_'+item,mode==='ordinary-week-strong'?'correct':'partial',time),
+      ];
+    }).flat());
+  }
+
+  if (mode.startsWith('ordinary-week')) return {db,queue:await mf.getQueueProducer('AI_QUEUE'),bindings};
   assert.equal(await visibleLearnProfile(db,env,{id:owner,role:'admin'},{id:subject,learner_id:owner}),false);
   assert.equal(await visibleLearnProfile(db,env,{id:'different-owner',role:'learner'},{id:subject,learner_id:owner}),false);
   const scope = [db,env,owner,subject];
@@ -497,4 +520,71 @@ test('manual deployment exposes controls only, preserves prior grants and requir
   await disable(db,'f'.repeat(32),manual.NOTEBOOK_LEARN_PROFILE_ACTIVATION);
   assert.equal(await visible(manual),false);
   await assert.rejects(saveLearnProfile(...scope,{...withdrawn,optedIn:true}),{status:409});
+});
+
+for (const mode of ['ordinary-week-eligible','ordinary-week-daily','ordinary-week-curriculum','ordinary-week-custom','ordinary-week-incomplete',
+  'ordinary-week-strong','ordinary-week-guardian','ordinary-week-before','ordinary-week-edit-before','ordinary-week-after']) test('weekly practice via ordinary Queue: '+mode,async t=>{
+  const {db,queue,bindings}=await setup(t,mode);
+  const old=await db.prepare("SELECT payload,completed_at FROM learning_lessons WHERE id=?").bind(prior).first();
+  const noCall=mode==='ordinary-week-before'||mode==='ordinary-week-edit-before';
+  if (noCall)
+    await db.prepare(`CREATE TRIGGER mutate_week_proof AFTER UPDATE OF context_snapshot ON ai_jobs
+      WHEN json_extract(NEW.context_snapshot,'$.weeklyPracticeProof') IS NOT NULL
+      BEGIN ${mode==='ordinary-week-edit-before'
+        ? "UPDATE subjects SET goal='Ý định học mới',revision=revision+1;"
+        : "UPDATE grades SET result='incorrect' WHERE id='g_i2';"} END`).run();
+  if (mode==='ordinary-week-guardian') {
+    await db.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES('guardian','Demo','guardian@example.test','guardian','active',1)").run();
+    await db.prepare("INSERT INTO guardians(guardian_id,learner_id,created_by,created_at) VALUES('guardian',?,'admin','t')").bind(owner).run();
+  }
+  const daily=mode==='ordinary-week-daily'||mode==='ordinary-week-curriculum';
+  if (daily) await db.prepare("UPDATE learning_lessons SET slot='extra' WHERE id=?").bind(prior).run();
+  let jobId;
+  if (daily) {
+    ({id:jobId}=await enqueue(db,bindings,{kind:'plan',purpose:'daily',learnerId:owner,subjectId:subject}));
+  } else {
+    const input=parseRequest({subjectId:subject,mode:mode==='ordinary-week-custom'?'personal':'learn',clientRequestId:crypto.randomUUID(),
+      ...(mode==='ordinary-week-custom'?{note:'Dùng câu hỏi về quả táo'}:{})});
+    const request=await createRequest(db,bindings,owner,owner,input);
+    ({job_id:jobId}=await db.prepare("SELECT job_id FROM learner_requests WHERE id=?").bind(request.id).first());
+  }
+  assert.ok(jobId);
+  await queue.send({jobId});
+  let job;
+  for(let i=0;i<160;i++){
+    job=await readJob(db,jobId);
+    if(['succeeded','failed'].includes(job.status))break;
+    await delay(50);
+  }
+  const snapshot=JSON.parse(job.context_snapshot);
+  const {results:wires}=await db.prepare("SELECT wire FROM mock_provider").all();
+  const scaffold=['ordinary-week-eligible','ordinary-week-daily','ordinary-week-curriculum','ordinary-week-before','ordinary-week-edit-before','ordinary-week-after'].includes(mode);
+  assert.equal(snapshot.adaptive.needsScaffold,scaffold);
+  assert.equal(Boolean(snapshot.weeklyPracticeProof),scaffold);
+  assert.equal(Boolean(snapshot.learnProfileReceipt),false);
+  const stale=noCall||mode==='ordinary-week-after';
+  assert.equal(job.status,stale?'failed':'succeeded',job.error);
+  assert.equal(wires.length,noCall?0:1);
+  for(const {wire} of wires){
+    const outbound=JSON.parse(wire);
+    const input=JSON.parse(outbound.input.split('<context>\n')[1].split('\n</context>')[0]);
+    assert.equal(input.adaptive.needsScaffold,scaffold);
+    assert.equal(input.subjects[0].goal,'Đếm đồ vật theo nhóm');
+    assert.doesNotMatch(wire,/weeklyPracticeProof|memory-review-v1|PRIVATE_WEEK_(ANSWER|FEEDBACK)/);
+  }
+  const created=await db.prepare("SELECT payload,roadmap_step_id FROM learning_lessons WHERE origin_job_id=?").bind(jobId).first();
+  if(stale)assert.equal(created,null);
+  else {
+    assert.equal(created.roadmap_step_id,mode==='ordinary-week-custom'?null:step);
+    assert.equal(JSON.parse(created.payload).items[0].prompt.startsWith('Đọc ví dụ'),scaffold);
+  }
+  assert.deepEqual(await db.prepare("SELECT payload,completed_at FROM learning_lessons WHERE id=?").bind(prior).first(),old);
+  assert.equal(await db.prepare("SELECT goal FROM subjects WHERE id=?").bind(subject).first('goal'),
+    mode==='ordinary-week-edit-before'?'Ý định học mới':'Đếm đồ vật theo nhóm');
+  if (mode==='ordinary-week-curriculum'){
+    assert.equal(snapshot.adaptive.roadmapTask,'extend');
+    const {results}=await db.prepare("SELECT objective FROM roadmap_steps WHERE origin_job_id=?").bind(jobId).all();
+    assert.equal(results.length,3);
+    assert.ok(results.every(row=>row.objective==='Tập đếm sau một ví dụ có hướng dẫn.'));
+  }
 });

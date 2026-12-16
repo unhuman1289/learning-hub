@@ -56,6 +56,9 @@ test('one shared learning profile per book, with private legacy notes preserved'
   const verify=data=>page.request.post(identityPath,{headers:{origin},data:{scope:identity.scope,revision:identity.revision,...data}});
   expect((await verify({action:'send'})).ok()).toBe(true);
   expect((await verify({action:'verify',code:(await mailbox(page.request)).code})).ok()).toBe(true);
+  await panel.getByRole('button',{name:'Đóng Hồ sơ học'}).click();
+  await page.getByRole('button',{name:'Hồ sơ học',exact:true}).click();
+  await expect(panel.getByText(/Tuần trước · Kết quả đến .+: 6 câu tự làm lần đầu trong 2 ngày/)).toContainText('mở đầu bằng một ví dụ ngắn');
   let privateNote=await (await page.request.get(memoryPath,{headers})).json();
   expect((await page.request.patch(memoryPath,{headers,data:{body:'PHIEN BAN RIENG',revision:privateNote.revision}})).ok()).toBe(true);
   await panel.getByText('Ghi nhớ riêng đã lưu trước đây').click();
@@ -75,6 +78,7 @@ test('one shared learning profile per book, with private legacy notes preserved'
   await openBook(page,'Đọc về hệ thống');
   panel=await editor();
   await expect(panel.getByRole('textbox',{name:'Cách học trong sổ'})).not.toHaveValue('Bản cập nhật từ nơi khác');
+  await expect(panel.getByText(/Tuần trước · Kết quả/)).toHaveCount(0);
   expect((await page.request.post('/api/profiles',{headers:{origin},data:{action:'select',id:'demo-ech'}})).ok()).toBe(true);
   expect((await page.request.get(memoryPath,{headers:{origin,'X-LH-Profile':'demo-ech'}})).status()).toBe(404);
 });

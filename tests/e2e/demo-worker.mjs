@@ -8,6 +8,7 @@ import { pcmWav } from '../../lib/audio/wav.ts';
 import { discussionTopic, practiceTopic } from '../../lib/speaking/contracts.ts';
 import { berlinDay } from '../../lib/daily-policy.ts';
 import { addDays } from '../../lib/learner-model/rules.ts';
+import { previousProfileWeek } from '../../lib/subjects/notebook-memory-evidence.ts';
 import { memoryEvidenceFixture } from '../notebook-memory-evidence-fixture.mjs';
 
 import { appointmentStep,journeyBook,journeyId,readId,scenario,skillId,writeId } from '../fixtures/language-journey.mjs';
@@ -182,9 +183,9 @@ if (process.env.E2E_LANGUAGE_ASSIGNMENTS === '1') {
 if (process.env.E2E_NOTEBOOK_MEMORY_EVIDENCE === '1') {
   runLocalD1(['execute','learning-hub','--command',
     "UPDATE subjects SET goal='Mục tiêu riêng được giữ nguyên.' WHERE id='sub_88888888888888888888' AND learner_id='demo-adult'"]);
-  const day=addDays(berlinDay(),-1), previous=addDays(day,-1);
+  const {from,through}=previousProfileWeek(berlinDay());
   runLocalD1(['execute','learning-hub','--command',memoryEvidenceFixture({
-    learner:'demo-adult',book:'sub_88888888888888888888',days:[previous,previous,previous,day,day,day],
+    learner:'demo-adult',book:'sub_88888888888888888888',days:[from,from,from,through,through,through],completed:true,
   })]);
 }
 if (process.env.E2E_SPEAKING_OWNER === '1') {

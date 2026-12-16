@@ -178,6 +178,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
       const context = JSON.parse(job.context_snapshot!);
       if (Object.hasOwn(context, 'learnProfileReceipt')) throw new ApiError(403, 'Lượt này chỉ dùng hàng đợi nội bộ.');
       await assertTransferRevisitCurrent(db,job,env,context.errorRevisitTarget);
+      delete context.weeklyPracticeProof;
       return Response.json(context, { headers });
     }
     if (action === 'fail' && req.method === 'POST') {

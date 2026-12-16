@@ -16,15 +16,15 @@ export function NotebookMemory({ subject, viewer, allowNote, onClose, settings, 
   const [error,setError]=useState("");
   const [saved,setSaved]=useState(false);
   const [busy,setBusy]=useState(false);
-  const [weekly,setWeekly]=useState<string|null>(null);
+  const [weekly,setWeekly]=useState<{weekly:string|null;approach:string|null}|null>(null);
   const [legacy,setLegacy]=useState<string|null>(null);
   const pending=useRef(false);
   const route="/api/subjects/"+subject.id+"/memory";
   useEffect(()=>{
     if (!allowNote) return;
     const controller=new AbortController();
-    apiJson<{weekly:string|null}>(route+"?weekly=1",{headers:{"X-LH-Profile":viewer},signal:controller.signal})
-      .then(result=>{ if (!controller.signal.aborted) setWeekly(result.weekly); })
+    apiJson<{weekly:string|null;approach:string|null}>(route+"?weekly=1",{headers:{"X-LH-Profile":viewer},signal:controller.signal})
+      .then(result=>{ if (!controller.signal.aborted) setWeekly(result); })
       .catch(()=>{});
     return ()=>controller.abort();
   },[route,viewer,allowNote]);
@@ -56,7 +56,7 @@ export function NotebookMemory({ subject, viewer, allowNote, onClose, settings, 
           onChange={event=>{setDraft(event.target.value);setSaved(false);}}
           placeholder="Ví dụ: Đọc được ở mức B1; muốn luyện nghe ngày giờ trong hội thoại." />
       </label>
-      {weekly && <p className="text-sm text-muted">{weekly}</p>}
+      {weekly?.weekly && <p className="text-sm text-muted">{weekly.weekly} {weekly.approach}</p>}
       {error && <p role="alert" className="text-sm">{error}</p>}
       <div className="flex items-center justify-end gap-3">
         {saved && <p role="status" className="text-sm">Đã lưu.</p>}

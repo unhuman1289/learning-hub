@@ -6,7 +6,7 @@ import { getHubUser } from '../../../../../lib/auth/session';
 import { berlinDay } from '../../../../../lib/daily-policy';
 import { addDays } from '../../../../../lib/learner-model/rules';
 import { sha256Hex } from '../../../../../lib/hash';
-import { appendMemoryEvidenceNote, memoryEvidenceNote, notebookMemoryEvidenceSql, previousProfileWeek, weeklyProfileEvidenceSql } from '../../../../../lib/subjects/notebook-memory-evidence';
+import { appendMemoryEvidenceNote, memoryEvidenceNote, notebookMemoryEvidenceSql, previousProfileWeek, weeklyProfileEvidenceSql, weeklyPracticePriority, weeklyPracticeAuthorRoleSql } from '../../../../../lib/subjects/notebook-memory-evidence';
 
 export const dynamic = 'force-dynamic';
 type Context = { params: Promise<{id:string}> };
@@ -41,11 +41,15 @@ async function respond(req:Request, context:Context) {
       const {from,through} = previousProfileWeek(berlinDay());
       const weekly = await db.prepare(`SELECT CASE WHEN s.status='active' AND s.sensitivity='normal'
         AND s.created_by=s.learner_id AND s.legacy_track IS NULL AND s.system_kind IS NULL
-        THEN (${weeklyProfileEvidenceSql}) END AS evidence FROM subjects s WHERE ${scope}`)
-        .bind(from,through,...bound).first<{evidence:string|null}>();
+        THEN (${weeklyProfileEvidenceSql}) END AS evidence,s.source_scope,s.source_scope_review_pending,(${weeklyPracticeAuthorRoleSql}) AS canAuthor
+        FROM subjects s WHERE ${scope}`)
+        .bind(from,through,...bound).first<{evidence:string|null;source_scope:string|null;source_scope_review_pending:number;canAuthor:number}>();
       if (!weekly) return await deny();
-      const note=weekly.evidence && memoryEvidenceNote(JSON.parse(weekly.evidence));
-      return Response.json({weekly: note ? 'Tuần trước · ' + note : null},{headers:confirmed});
+      const facts=weekly.evidence ? JSON.parse(weekly.evidence) : null;
+      const note=memoryEvidenceNote(facts);
+      const approach=weekly.canAuthor===1 && weekly.source_scope!=='notebook' && !weekly.source_scope_review_pending && weeklyPracticePriority(facts)
+        ? 'Với bài phù hợp, Learn sẽ mở đầu bằng một ví dụ ngắn rồi cho bạn tự luyện.' : null;
+      return Response.json({weekly: note ? 'Tuần trước · ' + note : null,approach},{headers:confirmed});
     }
     if (req.method === 'GET') {
       const row = await db.prepare(`SELECT coalesce(m.body,'') body,coalesce(m.revision,0) revision

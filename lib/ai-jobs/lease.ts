@@ -1,3 +1,4 @@
+import { adaptFromWeeklyPractice } from './weekly-profile.ts';
 import { guidedPlanSnapshot } from './learn-profile-author.ts';
 import type { BriefBindings } from '../subjects/learn-profile-scope.ts';
 import { fixedGoalListenFocuses } from './fixed-goal-listen.ts';
@@ -162,8 +163,11 @@ export async function leaseJobs(
         ? await buildPlanContext(db, job, environment, roadmapV2, tts, supportsLanguageScenario, bindings,
           bindings.LANGUAGE_RECALL_PAUSED !== 'true', supportsGoalAssignment && !input.textOnly ? internal.goalListenGrant : undefined)
         : await buildAssessContext(db, job, environment, now);
-      const context = internal.nativeProfileAuthor && client.id === openAiLeaseClientId && 'subjects' in base
+      const scoped = internal.nativeProfileAuthor && client.id === openAiLeaseClientId && 'subjects' in base
         ? await guidedPlanSnapshot(db, bindings, job, base) : base;
+      const context = internal.nativeProfileAuthor && client.id === openAiLeaseClientId && 'subjects' in scoped &&
+        !Object.hasOwn(scoped,'learnProfileReceipt')
+        ? await adaptFromWeeklyPractice(db,job,scoped) : scoped;
       // Scope may have changed between the atomic lease and context construction.
       if (!supportsSourceScope && 'ownedSourceIds' in context) {
         await db.prepare(`UPDATE ai_jobs SET status='queued',lease_count=lease_count-1,lease_token_sha256=NULL,lease_expires_at=NULL
