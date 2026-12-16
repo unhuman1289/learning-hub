@@ -7,7 +7,7 @@ import { publicRotationPinnedEditionIds, publicRotationReviews, rotationDiscover
  * A generated citation, multi-source lesson, mere completion, pending/disputed grade,
  * obsolete grade or revealed solution cannot prove attributable source use. */
 export type EditionEvidenceInput={id:string; topic:string; url:string; title:string; readScope:string; retrievedAt:string};
-const editionEvidenceSql=(editions:string,cutoff:string,subjectId?:string)=>`WITH editions AS (
+export const rotationEditionEvidenceSql=(editions:string,cutoff:string,subjectId?:string)=>`WITH editions AS (
     SELECT json_extract(value,'$.id') AS id,json_extract(value,'$.topic') AS topic,
       json_extract(value,'$.url') AS url,json_extract(value,'$.title') AS title,
       json_extract(value,'$.readScope') AS read_scope,json_extract(value,'$.retrievedAt') AS retrieved_at
@@ -48,7 +48,7 @@ const editionEvidenceSql=(editions:string,cutoff:string,subjectId?:string)=>`WIT
   )`;
 export async function finalizedEditionUses(db:Db, editions:readonly EditionEvidenceInput[], cutoff:string) {
   if(!editions.length)return new Map<string,Set<string>>();
-  const {results=[]}=await db.prepare(editionEvidenceSql('?1','?2')).bind(JSON.stringify(editions),cutoff).all<{subject_id:string;edition_id:string}>();
+  const {results=[]}=await db.prepare(rotationEditionEvidenceSql('?1','?2')).bind(JSON.stringify(editions),cutoff).all<{subject_id:string;edition_id:string}>();
   const uses=new Map<string,Set<string>>();
   for (const {subject_id,edition_id} of results){
     const used=uses.get(subject_id)??new Set<string>();
@@ -123,6 +123,8 @@ const evidenceRows = (ids:readonly PublicBundleId[]) => ids.map(id=>{
   const {topicKey:topic,source}=publicBundles[id];
   return {id,topic,url:source.url,title:source.title,readScope:source.readScope,retrievedAt:source.retrievedAt};
 });
+// Review-only typed editions; no notebook data is passed to the probe.
+export const publicRotationEvidenceCatalog = () => evidenceRows(publicSelectableBundleIds);
 const activeRow = ({id,topic,url,retrievedAt}:EditionEvidenceInput):ActiveRotationSource => ({id,topic,url,retrievedAt,pinned:publicRotationPinnedEditionIds.includes(id)});
 
 /** Public discovery boundary. This produces fixed-topic and host inputs for a
@@ -134,6 +136,7 @@ export function approvedRotationDiscovery(topic:string|null){
 }
 
 type Scope={id:string;learner_id:string;topic:string|null;allowed:number};
+export type RotationReadyScope={subjectId:string;learnerId:string;topic:string};
 type Change={active:EditionEvidenceInput[]; next:string; retire:string};
 async function applyApprovedRotation(db:Db, book:Scope, change:Change, week:string, lease:string, cutoff:string) {
   const match=approvedCandidates().find(row=>row.id===change.next);
@@ -146,7 +149,7 @@ async function applyApprovedRotation(db:Db, book:Scope, change:Change, week:stri
   if(publicRotationPinnedEditionIds.includes(change.retire))return false;
   await db.batch([
     db.prepare(`WITH current AS (${notebookSelectedPublicEditionsSql('?1','?2','?3')}),
-      verified AS (${editionEvidenceSql('?5','?6','?1')}),
+      verified AS (${rotationEditionEvidenceSql('?5','?6','?1')}),
       used AS (SELECT count(*) n FROM verified JOIN current ON current.edition=verified.edition_id)
       INSERT INTO notebook_public_source_rotations(subject_id,learner_id,week,topic_key,previous_edition,next_edition,active_count,
         completed_count,receipt_token,occurred_at)
@@ -172,7 +175,7 @@ async function applyApprovedRotation(db:Db, book:Scope, change:Change, week:stri
 }
 
 export async function evaluateWeeklyRotations(db:Db, input:{books:readonly Scope[]; shared:readonly string[];
-  week:string; lease:string; now:Date; permitWrites:boolean}) {
+  week:string; lease:string; now:Date; permitWrites:boolean; onLookupReady?:(scope:RotationReadyScope)=>void}) {
   const cutoff=input.now.toISOString();
   const rows=evidenceRows(publicSelectableBundleIds);
   const byId=new Map<string,EditionEvidenceInput>(rows.map(row=>[row.id,row]));
@@ -195,7 +198,10 @@ export async function evaluateWeeklyRotations(db:Db, input:{books:readonly Scope
       candidates,approvedHosts:new Set(policy?.hosts),now:input.now});
     if(decision.gate==='empty')measures.noActiveSource++;
     if(decision.gate==='not-ready')measures.belowThreshold++;
-    if(decision.gate==='ready')measures.passedThreshold++;
+    if(decision.gate==='ready'){
+      measures.passedThreshold++;
+      input.onLookupReady?.({subjectId:book.id,learnerId:book.learner_id,topic:book.topic});
+    }
     if(decision.action==='review-candidate')measures.needsReview++;
     if(!decision.next||!decision.retire)continue;
     measures.reviewedCandidates++;

@@ -3,7 +3,8 @@ import { parse, requirePublicText, sourceSchema, text, validateSource } from './
 import { builtInPublicBundle, bundlePrincipal, publicBundleFamilies, publicBundleFamily, publicBundleIds, publicBundleRevision, publicSharedBundleIds, publicBundles,
   publicEditionRevision, publicReferenceAllowedSql, publicReferenceTopicSql, type PublicBundleId } from './public-bundles.ts';
 import { coverageNotebooksSql, selectedPublicEditions } from './service.ts';
-import { evaluateWeeklyRotations } from './weekly-rotation.ts';
+import { dispatchWeeklyPublicRotationDiscovery } from './public-rotation-lookup.ts';
+import { evaluateWeeklyRotations, type RotationReadyScope } from './weekly-rotation.ts';
 import { berlinKnowledgeWeek } from './weekly-schedule.mjs';
 
 /**
@@ -18,9 +19,9 @@ import { berlinKnowledgeWeek } from './weekly-schedule.mjs';
  * never stored twice and a row from another release or writer selects nothing.
  * A newer reviewed revision shipped in a release goes live at the next Sunday run.
  *
- * What does not run: new-source discovery and source refresh. Nothing is
- * fetched, no model is called, no notebook text (title, goal, curriculum, custom
- * topic label), answer or identity is read into the receipt or sent anywhere.
+ * Optional gated discovery can issue one fixed public metadata probe; it does not
+ * fetch content, refresh source material, call a model, or ever send a title,
+ * goal, profile, notebook/learner identifier, answer or custom topic label.
  * A new or refreshed source needs a reviewed catalog revision in a release.
  *
  * Scope: every active, non-Explore notebook of every active profile, through the
@@ -143,7 +144,8 @@ async function savedLessonCitations(db:Db, id:PublicBundleId) {
     savedLessonIds:results.slice(0,20).map(row=>row.id)};
 }
 
-type Options = {now?:()=>Date; families?:Readonly<Record<string, FamilyPolicy>>; permitNotebookRotationWrites?:boolean};
+type Options = {now?:()=>Date; families?:Readonly<Record<string, FamilyPolicy>>; permitNotebookRotationWrites?:boolean;
+  permitPublicDiscovery?:boolean; discoveryFetcher?:typeof fetch};
 
 /** Claim this week's run, adopt reviewed editions, verify by re-reading, and save the receipt. */
 export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, options:Options = {}) {
@@ -250,8 +252,11 @@ export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, opt
     const topicCounts = new Map<string, number>();
     for (const {row} of items) if (row.topic && !row.custom) topicCounts.set(row.topic, (topicCounts.get(row.topic) ?? 0)+1);
     const unfinished = familyReceipts.some(entry => entry.state === 'failed');
+    const readyForDiscovery:RotationReadyScope[]=[];
     const rotation=await evaluateWeeklyRotations(db,{books:notebooks,shared:[...after.values()],week,lease,now:checkedAt,
-      permitWrites:options.permitNotebookRotationWrites===true && !paused});
+      permitWrites:options.permitNotebookRotationWrites===true && !paused,onLookupReady:scope=>readyForDiscovery.push(scope)});
+    const discovery=await dispatchWeeklyPublicRotationDiscovery(db,readyForDiscovery,scheduledAt,
+      {enabled:options.permitPublicDiscovery===true&&!paused,clock:now,fetcher:options.discoveryFetcher});
     const receipt = {
       contract:'knowledge-weekly/2', week, scheduledAt:scheduledAt.toISOString(), checkedAt:checkedAt.toISOString(),
       measures:{
@@ -274,10 +279,11 @@ export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, opt
       },
       publicSourcesPaused:paused,
       rotation,
+      discovery,
       families:familyReceipts,
       // Work this job does not do (no fetch, no model, no inference from notebook text).
       remaining:[
-        'new-source-discovery-off',
+        ...(discovery.status==='disabled' ? ['new-source-discovery-off'] : ['discovery-metadata-only']),
         'source-refresh-needs-reviewed-revision',
         ...(count('unresolved-no-curated-source') ? ['fixed-topic-needs-curated-source'] : []),
         ...(count('unresolved-no-topic') + count('unresolved-custom-topic') ? ['notebook-topic-unresolved'] : []),

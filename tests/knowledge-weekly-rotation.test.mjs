@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
 import {memoryDb} from './d1-adapter.mjs';
+import {loadWorker,tick} from './fixtures/weekly-worker.mjs';
+import * as weeklySchedule from '../lib/knowledge/weekly-schedule.mjs';
 
 const originalCatalog='/lib/knowledge/public-bundle-catalog.ts';
 const originalReviews='/lib/knowledge/public-rotation-reviews.ts';
@@ -16,9 +18,11 @@ const hooks=registerHooks({resolve(specifier,context,next){
   return next(specifier,context);
 }});
 const {publicBundles,publicReferenceSource,publicReferenceNote}=await import('../lib/knowledge/public-bundles.ts');
+const {lookupApprovedPublicRotationMetadata,pythonDocsRotationAdapter,dispatchWeeklyPublicRotationDiscovery}=await import('../lib/knowledge/public-rotation-lookup.ts');
 const {goalAssignmentWrites,trustedReadingProvenance}=await import('../lib/ai-jobs/apply/goal-assignment.ts');
 const {contextExcerpt,selectedPublicEditions,selectedNotebookPublicEditions,jobKnowledgeAllowedSql}=await import('../lib/knowledge/service.ts');
 const {finalizedEditionUses,planNotebookRotation,approvedRotationDiscovery,evaluateWeeklyRotations}=await import('../lib/knowledge/weekly-rotation.ts');
+const {runWeeklyKnowledgeMaintenance}=await import('../lib/knowledge/weekly.ts');
 hooks.deregister();
 
 const at='2026-12-20T03:10:00.000Z', graded='2026-12-18T12:00:00.000Z',
@@ -173,7 +177,8 @@ test('actual Workerd D1 rechecks majority and the reading fence, and backup roun
   const {createBackup}=await import('../lib/backup-store.ts');
   const {buildRestoreSql}=await import('../lib/backup-contract.mjs');
   const {db:local,sql,book,finalize,lease}=fixture(t);
-  const a=book('main','member'), b=book('peer','other');
+  const a=book(bookLookup,'member'), b=book('peer','other');
+  sql.exec(readFileSync(new URL('../drizzle/0096_public_rotation_discovery.sql',import.meta.url),'utf8'));
   for(const [i,id] of originals.slice(0,3).entries())await finalize(a.id,a.learner_id,id,i);
   lease();
   const defs=sql.prepare(`SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL
@@ -193,23 +198,34 @@ test('actual Workerd D1 rechecks majority and the reading fence, and backup roun
   const shared=[...await selectedPublicEditions(db)].map(x=>x.slice('reviewed-public:'.length));
   const input={books:[a,b],shared,week,lease:'one-lease',now:new Date(at),permitWrites:true};
   const old=await contextExcerpt(db,{subjectId:a.id,learnerId:a.learner_id,query:'Python for range break'});
+  await db.prepare(`INSERT INTO public_rotation_lookup_approvals(adapter_id,policy_version,rights_class,approved_at,expires_at)
+    VALUES(?,?,?,'2026-12-19T13:00:00.000Z','2026-12-31T13:00:00.000Z')`)
+    .bind(pythonDocsRotationAdapter.id,pythonDocsRotationAdapter.policyVersion,pythonDocsRotationAdapter.rightsClass).run();
+  const found=await lookupApprovedPublicRotationMetadata(db,lookupScope,stampLookup,lookupOptions(async()=>{
+    return new Response(null,{status:200,headers:{'Content-Type':'text/html'}});
+  }));
+  assert.equal(found.status,'verified');
   const settled=await evaluateWeeklyRotations(db,input);
   assert.equal(settled.rotated,1);
   const snapshot=await createBackup(db,'member',new Date('2026-12-20T03:12:00Z'));
   assert.equal(snapshot.tables.notebook_public_source_pools.length,1);
   assert.equal(snapshot.tables.notebook_public_source_rotations.length,1);
   assert.equal(snapshot.tables.notebook_reference_exercise_provenance.length,3);
+  assert.equal(snapshot.tables.public_rotation_lookup_runs.length,1);
+  assert.equal(snapshot.tables.public_rotation_lookup_approvals,undefined);
   const restored=await mf.getD1Database('RESTORED');
   await restore(restored,snapshot);
+  assert.equal((await restored.prepare("SELECT count(*) n FROM public_rotation_lookup_approvals").bind().first()).n,0);
+  assert.equal((await restored.prepare("SELECT count(*) n FROM public_rotation_lookup_runs").bind().first()).n,1);
   const selected=await selectedNotebookPublicEditions(restored,a.id,a.learner_id,a.topic);
   assert.equal(selected.size,4);
   assert.ok(selected.has('reviewed-public:'+replacement));
   assert.ok(!(await selectedNotebookPublicEditions(restored,b.id,b.learner_id,b.topic)).has('reviewed-public:'+replacement));
   const post=await contextExcerpt(restored,{subjectId:a.id,learnerId:a.learner_id,query:'Python for range break'});
   const guard=restored.prepare(`SELECT (${jobKnowledgeAllowedSql}) AS allowed FROM
-    (SELECT ? AS context_snapshot,'main' AS subject_id,'member' AS learner_id,'plan' AS kind) AS ai_jobs`);
-  assert.equal((await guard.bind(JSON.stringify({subjects:[{subjectId:'main'}],knowledge:old})).first()).allowed,0);
-  assert.equal((await guard.bind(JSON.stringify({subjects:[{subjectId:'main'}],knowledge:post})).first()).allowed,1);
+    (SELECT ? AS context_snapshot,? AS subject_id,'member' AS learner_id,'plan' AS kind) AS ai_jobs`);
+  assert.equal((await guard.bind(JSON.stringify({subjects:[{subjectId:a.id}],knowledge:old}),a.id).first()).allowed,0);
+  assert.equal((await guard.bind(JSON.stringify({subjects:[{subjectId:a.id}],knowledge:post}),a.id).first()).allowed,1);
 });
 
 test('atomic write rechecks eligibility and majority after the preflight',async t=>{
@@ -247,4 +263,151 @@ test('0094 deploys additively after the already applied 0095 profile fence', asy
   assert.deepEqual(sql.prepare("SELECT sql FROM sqlite_schema WHERE name='notebook_learn_epochs'").get(),before);
   assert.equal(sql.prepare("SELECT count(*) n FROM notebook_public_source_pools").get().n,0);
   assert.equal(sql.prepare("SELECT count(*) n FROM notebook_reference_exercise_provenance").get().n,0);
+});
+
+
+const ownerLookup='member', bookLookup='sub_12345678901234567890', stampLookup=new Date(at),
+  lookupScope={subjectId:bookLookup,learnerId:ownerLookup};
+function grantLookup(sql, revocation=null) {
+  sql.prepare(`INSERT INTO public_rotation_lookup_approvals(adapter_id,policy_version,rights_class,approved_at,expires_at,revoked_at)
+    VALUES(?,?,?,'2026-12-19T13:00:00.000Z','2026-12-31T13:00:00.000Z',?)`)
+    .run(pythonDocsRotationAdapter.id,pythonDocsRotationAdapter.policyVersion,pythonDocsRotationAdapter.rightsClass,revocation);
+}
+const lookupOptions=fetcher=>({enabled:true,clock:()=>stampLookup,fetcher});
+
+test('direct publisher lookup: 0/0, 0/4, 2/4, wrong owner, revoked rights, and global pause make zero HTTP requests',async t=>{
+  const {db,sql,book,finalize}=fixture(t);
+  sql.exec(readFileSync(new URL('../drizzle/0096_public_rotation_discovery.sql',import.meta.url),'utf8'));
+  const noFetch=()=>assert.fail('readiness and rights must block any request');
+  book(bookLookup,ownerLookup,{topic:'python-testing'});
+  grantLookup(sql);
+  assert.equal((await lookupApprovedPublicRotationMetadata(db,lookupScope,stampLookup,lookupOptions(noFetch))).status,'blocked');
+  sql.prepare("UPDATE subjects SET topic_key='python' WHERE id=?").run(bookLookup);
+  assert.equal((await lookupApprovedPublicRotationMetadata(db,lookupScope,stampLookup,lookupOptions(noFetch))).status,'blocked');
+  for(const [i,id] of originals.slice(0,2).entries())await finalize(bookLookup,ownerLookup,id,i);
+  assert.equal((await lookupApprovedPublicRotationMetadata(db,lookupScope,stampLookup,lookupOptions(noFetch))).status,'blocked');
+  await finalize(bookLookup,ownerLookup,originals[2],2);
+  assert.equal((await lookupApprovedPublicRotationMetadata(db,{...lookupScope,learnerId:'someone-else'},stampLookup,lookupOptions(noFetch))).status,'blocked');
+  sql.prepare("UPDATE public_rotation_lookup_approvals SET revoked_at=?").run(at);
+  assert.equal((await lookupApprovedPublicRotationMetadata(db,lookupScope,stampLookup,lookupOptions(noFetch))).status,'blocked');
+  sql.exec("UPDATE public_rotation_lookup_approvals SET revoked_at=NULL");
+  sql.exec("INSERT INTO reviewed_public_source_control VALUES(1,1,'owner','t')");
+  assert.equal((await lookupApprovedPublicRotationMetadata(db,lookupScope,stampLookup,lookupOptions(noFetch))).status,'blocked');
+  assert.equal(sql.prepare('SELECT count(*) n FROM public_rotation_lookup_runs').get().n,0);
+});
+
+test('3/4 exact finalized results permit one fixed metadata-only lookup across concurrent calls, never admission',async t=>{
+  const {db,sql,book,finalize}=fixture(t);
+  sql.exec(readFileSync(new URL('../drizzle/0096_public_rotation_discovery.sql',import.meta.url),'utf8'));
+  book(bookLookup,ownerLookup);
+  grantLookup(sql);
+  for(const [i,id] of originals.slice(0,3).entries())await finalize(bookLookup,ownerLookup,id,i);
+  let calls=0;
+  const fake=async(url,request)=>{
+    calls++; assert.equal(url,pythonDocsRotationAdapter.url);
+    assert.deepEqual([request.method,request.redirect,request.credentials,request.referrerPolicy],['HEAD','manual','omit','no-referrer']);
+    assert.deepEqual(request.headers,{Accept:'text/html'});
+    return new Response(null,{status:200,headers:{'Content-Type':'text/html; charset=utf-8','Last-Modified':'Thu, 17 Dec 2026 10:00:00 GMT'}});
+  };
+  const pair=await Promise.all(Array.from({length:2},()=>lookupApprovedPublicRotationMetadata(db,lookupScope,stampLookup,lookupOptions(fake))));
+  assert.equal(calls,1);
+  assert.deepEqual(pair.map(row=>row.status).sort(),['already-claimed','verified']);
+  const found=pair.find(row=>row.proposal).proposal;
+  assert.equal(found.disposition,'metadata-proposal');
+  assert.equal(found.rights,'awaiting-reuse-review');
+  assert.equal(found.lastModified,'2026-12-17T10:00:00.000Z');
+  const stored=sql.prepare("SELECT metadata FROM public_rotation_lookup_runs WHERE status='verified'").get().metadata;
+  assert.doesNotMatch(stored,/PRIVATE|learner|sub_/);
+  assert.equal(sql.prepare('SELECT count(*) n FROM notebook_public_source_rotations').get().n,0);
+  assert.equal(sql.prepare('SELECT count(*) n FROM notebook_public_source_pools').get().n,0);
+});
+
+test('revocation after local claim still makes zero HTTP requests; redirect cannot become accepted metadata',async t=>{
+  const {db,sql,book,finalize}=fixture(t);
+  sql.exec(readFileSync(new URL('../drizzle/0096_public_rotation_discovery.sql',import.meta.url),'utf8'));
+  book(bookLookup,ownerLookup); grantLookup(sql);
+  for(const [i,id] of originals.slice(0,3).entries())await finalize(bookLookup,ownerLookup,id,i);
+  let clocks=0;
+  const clock=()=>{
+    if(++clocks===2)sql.prepare("UPDATE public_rotation_lookup_approvals SET revoked_at=?").run(at);
+    return stampLookup;
+  };
+  const noFetch=()=>assert.fail('rights were revoked after claim');
+  assert.equal((await lookupApprovedPublicRotationMetadata(db,lookupScope,stampLookup,{enabled:true,clock,fetcher:noFetch})).status,'cancelled');
+  assert.equal(sql.prepare("SELECT status FROM public_rotation_lookup_runs").get().status,'cancelled');
+  sql.exec("DELETE FROM public_rotation_lookup_runs; UPDATE public_rotation_lookup_approvals SET revoked_at=NULL");
+  let calls=0;
+  const result=await lookupApprovedPublicRotationMetadata(db,lookupScope,stampLookup,lookupOptions(async()=>{
+    calls++;return Response.redirect('https://untrusted.invalid',302);
+  }));
+  assert.deepEqual({result,calls},{result:{status:'unavailable'},calls:1});
+  assert.equal(sql.prepare("SELECT metadata FROM public_rotation_lookup_runs").get().metadata,null);
+});
+
+test('publisher reply cannot persist a proposal after rights are withdrawn in flight',async t=>{
+  const {db,sql,book,finalize}=fixture(t);
+  sql.exec(readFileSync(new URL('../drizzle/0096_public_rotation_discovery.sql',import.meta.url),'utf8'));
+  book(bookLookup,ownerLookup); grantLookup(sql);
+  for(const [i,id] of originals.slice(0,3).entries())await finalize(bookLookup,ownerLookup,id,i);
+  let calls=0;
+  const result=await lookupApprovedPublicRotationMetadata(db,lookupScope,stampLookup,lookupOptions(async()=>{
+    calls++;
+    sql.prepare("UPDATE public_rotation_lookup_approvals SET revoked_at=?").run(at);
+    return new Response(null,{status:200,headers:{'Content-Type':'text/html'}});
+  }));
+  assert.deepEqual({result,calls},{result:{status:'cancelled'},calls:1});
+  assert.equal(sql.prepare("SELECT metadata FROM public_rotation_lookup_runs").get().metadata,null);
+});
+
+
+async function setupDiscoveryWeek(t){
+  const scenario=fixture(t), {db,sql,book,finalize}=scenario;
+  sql.exec(readFileSync(new URL('../drizzle/0096_public_rotation_discovery.sql',import.meta.url),'utf8'));
+  const readyA=book(bookLookup,ownerLookup), readyB=book('sub_22345678901234567890','second-owner'),
+    half=book('sub_32345678901234567890','half-owner'), noConnector=book('sub_42345678901234567890','german-owner',{topic:'de-cefr'});
+  for(const [i,id] of originals.slice(0,3).entries()) {
+    await finalize(readyA.id,readyA.learner_id,id,i);
+    await finalize(readyB.id,readyB.learner_id,id,i);
+    if(i<2)await finalize(half.id,half.learner_id,id,i);
+  }
+  await finalize(noConnector.id,noConnector.learner_id,'german-daily-practice-r1',0);
+  grantLookup(sql);
+  return {...scenario,db,readyA,readyB,half,noConnector};
+}
+test('real weekly dispatcher defaults off; then one public proposal covers two ready books, not half or unsupported connector',async t=>{
+  const offline=await setupDiscoveryWeek(t), live=await setupDiscoveryWeek(t);
+  let calls=0;
+  const worker=await loadWorker({runWeeklyKnowledgeMaintenance(db,scheduledAt,options){
+    return runWeeklyKnowledgeMaintenance(db,scheduledAt,{...options,now:()=>stampLookup,discoveryFetcher:async(url,request)=>{
+      calls++;
+      assert.equal(url,pythonDocsRotationAdapter.url);
+      assert.equal(request.method,'HEAD');
+      return new Response(null,{status:200,headers:{'Content-Type':'text/html'}});
+    }});
+  }},weeklySchedule);
+  const fakeEnv={ENVIRONMENT:'production',OPENAI_ENABLED:'false',LH_WEEKLY_AI_REFERENCES:'false'};
+  const weeklyReceipt=db=>db.sqlite.prepare('SELECT receipt FROM knowledge_weekly_runs WHERE week=?').get(week);
+  const cron = '*/5 * * * *';
+  await tick(worker,offline.db,at,cron,fakeEnv);
+  assert.equal(calls,0);
+  assert.equal(JSON.parse(weeklyReceipt(offline.db).receipt).discovery.status,'disabled');
+  const before=JSON.stringify(live.sql.prepare('SELECT * FROM learning_lessons ORDER BY id').all());
+  await Promise.all(Array.from({length:2},()=>tick(worker,live.db,at,cron,{...fakeEnv,LH_WEEKLY_PUBLIC_DISCOVERY_PROPOSALS:'true'})));
+  assert.equal(calls,1);
+  const {discovery}=JSON.parse(weeklyReceipt(live.db).receipt);
+  assert.deepEqual({ ...discovery, proposal:undefined }, {
+    status:'ready-for-catalogue-review',readyNotebooks:3,noApprovedConnector:1,coveredNotebooks:2,verifiedProposalNotebooks:2,proposal:undefined,
+  });
+  assert.equal(discovery.proposal.disposition,'metadata-proposal');
+  assert.equal(discovery.proposal.rights,'awaiting-reuse-review');
+  assert.doesNotMatch(JSON.stringify(discovery),/PRIVATE|member|sub_123456/);
+  assert.equal(JSON.stringify(live.sql.prepare('SELECT * FROM learning_lessons ORDER BY id').all()),before);
+  assert.equal(live.sql.prepare('SELECT count(*) n FROM notebook_public_source_rotations').get().n,0);
+  const scope=book=>({subjectId:book.id,learnerId:book.learner_id,topic:book.topic});
+  const cached=await dispatchWeeklyPublicRotationDiscovery(live.db,
+    [live.readyB,live.half,live.noConnector].map(scope),stampLookup,
+    {enabled:true,clock:()=>stampLookup,fetcher:()=>assert.fail('share the public metadata without another request')});
+  assert.equal(cached.verifiedProposalNotebooks,1,'even a supplied unready half-book is not cleared to use cached metadata');
+  assert.equal(cached.proposal.url,pythonDocsRotationAdapter.url);
+  assert.equal(calls,1);
 });

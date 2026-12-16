@@ -1,3 +1,5 @@
+import type { WeeklyPublicDiscoveryReceipt } from '../../lib/knowledge/public-rotation-lookup';
+
 /** Admin-only receipt of the Sunday internal Knowledge maintenance. */
 export type WeeklyRun = {
   week:string; status:string; attempts:number; finishedAt:string|null; error:string|null;
@@ -7,6 +9,7 @@ export type WeeklyRun = {
     outcomes:Record<string,number>;
     topics:{customDistinct:number};
     publicSourcesPaused:boolean;
+    discovery?:WeeklyPublicDiscoveryReceipt;
     rotation?: {checked:number;noActiveSource:number;belowThreshold:number;passedThreshold:number;needsReview:number;
       reviewedCandidates:number;rotated:number;writesEnabled:boolean};
     families?:{family:string;state:string;selectedEdition:string|null;previousEdition:string|null;refreshDue:boolean;
@@ -32,6 +35,7 @@ const familyLabels:Record<string,string>={
 };
 const remainingLabels:Record<string,string>={
   'new-source-discovery-off':'Tìm nguồn mới: tắt. Lịch chỉ đưa vào ấn bản đã duyệt có sẵn trong danh mục, không tải trang hay gọi mô hình.',
+  'discovery-metadata-only':'Tìm nguồn chỉ tạo đề xuất liên kết công khai; không tự đưa vào bài.',
   'source-refresh-needs-reviewed-revision':'Làm mới nguồn: cần đọc lại nguồn và thêm bản duyệt mới vào danh mục trong một bản phát hành.',
   'fixed-topic-needs-curated-source':'Có chủ đề cố định chưa có nguồn đã duyệt.',
   'notebook-topic-unresolved':'Sổ chưa có chủ đề hoặc chủ đề tự đặt vẫn chưa giải quyết; lịch không đoán chủ đề từ nội dung sổ.',
@@ -52,6 +56,16 @@ export function WeeklyMaintenance({run}:{run:WeeklyRun|null|undefined}) {
         {run.receipt.rotation && <p>Đổi nguồn riêng từng sổ: {run.receipt.rotation.passedThreshold}/{run.receipt.rotation.checked} sổ đủ
           bằng chứng; {run.receipt.rotation.rotated} nguồn đã đổi.
           {!run.receipt.rotation.writesEnabled && " Đang kiểm tra, chưa tự ghi nguồn."}</p>}
+        {run.receipt.discovery && <div>
+          <p>Tra nguồn: {run.receipt.discovery.coveredNotebooks} sổ đủ bằng chứng có bộ tra đã duyệt;
+            {' '}{run.receipt.discovery.noApprovedConnector} sổ đủ bằng chứng chưa có bộ tra tương ứng.
+            {run.receipt.discovery.status==='disabled' && ' Tra mạng đang tắt.'}
+            {run.receipt.discovery.status==='awaiting-entitlement' && ' Chưa có quyền tra công khai còn hiệu lực.'}
+          </p>
+          {run.receipt.discovery.proposal && <p><a href={run.receipt.discovery.proposal.url}
+            target="_blank" rel="noreferrer">Xem liên kết nguồn công khai</a>
+            {' '}· {run.receipt.discovery.verifiedProposalNotebooks} sổ có thể cùng dùng đề xuất này sau khi rà nguồn. Chưa thêm vào sổ.</p>}
+        </div>}
         <p>Bốn số trên đo các việc khác nhau: khớp chủ đề hoặc đổi ấn bản không có nghĩa là bài đã dùng nguồn.</p>
         <ul>{Object.entries(run.receipt.outcomes).filter(([,n])=>n>0).map(([key,n])=><li key={key}>{outcomeLabels[key] ?? key} · {n} sổ</li>)}</ul>
         <ul>{run.receipt.families?.map(entry=><li key={entry.family}>

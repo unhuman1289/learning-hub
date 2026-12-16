@@ -78,6 +78,7 @@ declare namespace Cloudflare {
     KNOWLEDGE_BUNDLE_OWNER?: string;
     LH_WEEKLY_AI_REFERENCES?: string;
     LH_WEEKLY_AI_REFERENCE_NOTEBOOK_ID?: string;
+    LH_WEEKLY_PUBLIC_DISCOVERY_PROPOSALS?: string;
     KNOWLEDGE_READER_ACCESS_AUD?: string;
   }
 }

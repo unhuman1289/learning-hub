@@ -147,14 +147,17 @@ export default {
         ctx.waitUntil(runWeeklyAiReferences(db, scheduledAt, undefined, undefined, env)
           .catch(() => console.error('Weekly AI reference collection failed.')));
       }
-      // Sunday internal Knowledge maintenance: catalog editions only, no outbound calls.
+      // Sunday Knowledge: local catalogue; explicitly entitled public metadata lookup is independently gated.
       const catchUpDeliveredAt = env.ENVIRONMENT === 'production' && controller.cron === assessmentMaintenanceCron
         ? new Date()
         : undefined;
       if (isBerlinKnowledgeWeeklyTime(scheduledAt, catchUpDeliveredAt)) {
         const event = { event: 'knowledge_weekly', scheduledAt: scheduledAt.toISOString() };
         if (db) {
-          ctx.waitUntil(runWeeklyKnowledgeMaintenance(db, scheduledAt)
+          ctx.waitUntil(runWeeklyKnowledgeMaintenance(db, scheduledAt, {
+            // Search proposals are a separate rollout; no pool-write permission here.
+            permitPublicDiscovery:env.LH_WEEKLY_PUBLIC_DISCOVERY_PROPOSALS==='true',
+          })
             .then(result => {
               const { status } = result;
               if (status === 'skipped' && result.current === 'verified') return;
