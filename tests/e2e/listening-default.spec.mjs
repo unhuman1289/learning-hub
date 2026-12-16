@@ -31,9 +31,9 @@ test('German notebook settings carry no listening knob; opening them never write
   expect(data).not.toHaveProperty('listeningCompetency');
 
   await page.goto('/?sach=' + id + '&trang=cai-dat');
-  const dialog = page.getByRole('dialog', { name: 'Cài đặt sổ' });
+  const dialog = page.getByRole('dialog', { name: 'Hồ sơ học' });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('textbox', { name: 'Mục tiêu', exact: true })).toHaveValue('Học tiếng Đức để giao tiếp hằng ngày');
+  await expect(dialog.getByRole('textbox', { name: 'Cách học trong sổ', exact: true })).toHaveValue('Học tiếng Đức để giao tiếp hằng ngày');
   await expect(dialog.getByRole('button', { name: /Nghe hiểu/ })).toHaveCount(0);
   await expect(dialog.getByText(/kỹ năng Nghe hiểu/)).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);

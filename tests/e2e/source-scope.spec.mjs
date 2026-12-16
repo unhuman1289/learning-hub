@@ -60,20 +60,19 @@ test('new notebook requires intent, honors the edited title and holds without so
   await expect(page.getByText('Sổ chưa có tài liệu để soạn bài.',{exact:true})).toBeVisible();
 
   await page.goto('/?sach='+id+'&trang=cai-dat');
-  const dialog = page.getByRole('dialog',{name:'Cài đặt sổ'});
+  const dialog = page.getByRole('dialog',{name:'Hồ sơ học'});
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('checkbox',{name:scopeLabel})).toBeChecked();
-  await dialog.getByRole('textbox',{name:'Mục tiêu',exact:true}).fill('Mục tiêu đã sửa');
+  await expect(dialog.getByRole('checkbox',{name:scopeLabel})).toHaveCount(0);
+  await dialog.getByRole('textbox',{name:'Cách học trong sổ',exact:true}).fill('Mục tiêu đã sửa');
   const firstSave = page.waitForResponse(response=>response.url().endsWith('/api/subjects/'+id) && response.request().method()==='PATCH');
   await dialog.getByRole('button',{name:'Lưu',exact:true}).tap();
   const first = await firstSave;
   expect(first.status(),await first.text()).toBe(200);
   const firstVersion = (await first.json()).subject;
   expect(firstVersion.sourceScope).toBe('notebook');
-  await dialog.getByRole('checkbox',{name:scopeLabel}).uncheck();
-  const nextSave = page.waitForResponse(response=>response.url().endsWith('/api/subjects/'+id) && response.request().method()==='PATCH');
-  await dialog.getByRole('button',{name:'Lưu',exact:true}).tap();
-  const second = await nextSave;
+  const second=await page.request.patch(url.origin+'/api/subjects/'+id,{
+    headers:{origin:url.origin},data:{revision:firstVersion.revision,sourceScope:'supplemental'},
+  });
   expect(second.status(),await second.text()).toBe(200);
   expect((await second.json()).subject.sourceScope).toBe('supplemental');
   // A stale second tab still cannot overwrite the latest owner choice.
@@ -82,7 +81,7 @@ test('new notebook requires intent, honors the edited title and holds without so
   });
   expect(stale.status()).toBe(409);
   await page.reload();
-  await expect(dialog.getByRole('checkbox',{name:scopeLabel})).not.toBeChecked();
+  await expect(dialog.getByRole('checkbox',{name:scopeLabel})).toHaveCount(0);
 });
 
 test('new notebook saves its suggested title and supplemental permission only after a choice', async ({page}) => {
@@ -176,13 +175,13 @@ test('personal request suggests notebook-only and sends an explicit override whe
   expect(response.request().postDataJSON().sourceScope).toBe('supplemental');
 });
 
-test('two notebook editors keep the newer goal and can save the still-unsent level',async ({page,context})=>{
+test('two notebook editors keep the draft and require review of a newer profile',async ({page,context})=>{
   await signIn(page);
   const {subjects}=await (await page.request.get('/api/subjects')).json();
   const id=subjects.find(s=>s.status==='active' && !s.systemKind && !s.legacyTrack).id;
   const settings='/?sach='+id+'&trang=cai-dat';
   await page.goto(settings);
-  const editor=p=>p.getByRole('dialog',{name:'Cài đặt sổ'});
+  const editor=p=>p.getByRole('dialog',{name:'Hồ sơ học'});
   const committed=Promise.withResolvers(), deliver=Promise.withResolvers();
   let first=true;
   const path='/api/subjects/'+id;
@@ -197,16 +196,15 @@ test('two notebook editors keep the newer goal and can save the still-unsent lev
     await route.fulfill({response,json:newer});
   });
   const a=editor(page);
-  await a.getByRole('textbox',{name:'Mục tiêu',exact:true}).fill('Mục tiêu từ A');
+  await a.getByRole('textbox',{name:'Cách học trong sổ',exact:true}).fill('Mục tiêu từ A');
   await a.getByRole('button',{name:'Lưu',exact:true}).tap();
   const firstCommit=await committed.promise;
   expect(firstCommit.status(),await firstCommit.text()).toBe(200);
-  await a.getByRole('textbox',{name:'Trình độ hiện tại'}).fill('Mức A chưa gửi');
 
   const tabB=await context.newPage();
   await tabB.goto(new URL(settings,page.url()).href);
   const b=editor(tabB);
-  const goalB=b.getByRole('textbox',{name:'Mục tiêu',exact:true});
+  const goalB=b.getByRole('textbox',{name:'Cách học trong sổ',exact:true});
   await expect(goalB).toHaveValue('Mục tiêu từ A');
   await goalB.fill('Mục tiêu mới từ B');
   const saveB=tabB.waitForResponse(r=>new URL(r.url()).pathname===path && r.request().method()==='PATCH');
@@ -216,14 +214,14 @@ test('two notebook editors keep the newer goal and can save the still-unsent lev
   deliver.resolve(await respB.json());
 
   await expect(a.getByRole('button',{name:'Lưu',exact:true})).toBeDisabled();
-  await a.getByRole('button',{name:'Đã xem, tiếp tục sửa'}).tap();
-  await expect(a.getByRole('textbox',{name:'Mục tiêu',exact:true})).toHaveValue('Mục tiêu mới từ B');
-  await expect(a.getByRole('textbox',{name:'Trình độ hiện tại'})).toHaveValue('Mức A chưa gửi');
+  await expect(a.getByText('Bản đang lưu: Mục tiêu mới từ B')).toBeVisible();
+  await a.getByRole('button',{name:'Giữ bản đang gõ'}).tap();
+  await expect(a.getByRole('textbox',{name:'Cách học trong sổ',exact:true})).toHaveValue('Mục tiêu từ A');
   const saveA=page.waitForResponse(r=>new URL(r.url()).pathname===path && r.request().method()==='PATCH');
   await a.getByRole('button',{name:'Lưu',exact:true}).tap();
   const final=await saveA;
   expect(final.status(),await final.text()).toBe(200);
-  expect(final.request().postDataJSON()).not.toHaveProperty('goal');
-  expect((await final.json()).subject).toMatchObject({goal:'Mục tiêu mới từ B',level:'Mức A chưa gửi'});
+  expect(final.request().postDataJSON()).toMatchObject({goal:'Mục tiêu từ A'});
+  expect((await final.json()).subject).toMatchObject({goal:'Mục tiêu từ A'});
   await tabB.close();
 });

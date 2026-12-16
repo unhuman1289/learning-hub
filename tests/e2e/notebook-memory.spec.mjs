@@ -11,7 +11,7 @@ test('one shared learning profile per book, with private legacy notes preserved'
   await page.context().route('**/*',route=>{
     const url=new URL(route.request().url());
     if(url.origin!==origin) return route.abort();
-    if(url.pathname.endsWith('/memory')) observed.push(url.pathname);
+    if(url.pathname.endsWith('/memory')) observed.push(url.pathname+url.search);
     return route.continue();
   });
   await page.goto('/');
@@ -31,7 +31,8 @@ test('one shared learning profile per book, with private legacy notes preserved'
   let panel=await editor();
   const field=panel.getByRole('textbox',{name:'Cách học trong sổ'});
   await expect(panel.getByRole('textbox')).toHaveCount(1);
-  const memoryPath=observed[0];
+  await expect.poll(()=>observed.length).toBeGreaterThan(0);
+  const memoryPath=observed[0].split("?")[0];
   const subjectPath=memoryPath.replace(/\/memory$/,'');
   const headers={origin,'X-LH-Profile':owner};
   expect((await page.request.get(memoryPath,{headers})).status()).toBe(403);
@@ -48,6 +49,10 @@ test('one shared learning profile per book, with private legacy notes preserved'
   await panel.getByRole('button',{name:'Lưu',exact:true}).click();
   await expect(panel.getByRole('alert')).toContainText('Sổ đã thay đổi');
   await expect(field).toHaveValue('Bản đang gõ trong tab cũ');
+  await expect(panel.getByRole('button',{name:'Lưu',exact:true})).toBeDisabled();
+  await expect(panel.getByText(/Bản đang lưu: Bản cập nhật từ nơi khác/)).toBeVisible();
+  await panel.getByRole('button',{name:'Giữ bản đang gõ'}).click();
+  await expect(panel.getByRole('button',{name:'Lưu',exact:true})).toBeEnabled();
   expect((await readSubject()).goal).toBe('Bản cập nhật từ nơi khác');
 
   await resetMail(page.request);
@@ -61,16 +66,23 @@ test('one shared learning profile per book, with private legacy notes preserved'
   await expect(panel.getByText(/Tuần trước · Kết quả đến .+: 6 câu tự làm lần đầu trong 2 ngày/)).toContainText('mở đầu bằng một ví dụ ngắn');
   let privateNote=await (await page.request.get(memoryPath,{headers})).json();
   expect((await page.request.patch(memoryPath,{headers,data:{body:'PHIEN BAN RIENG',revision:privateNote.revision}})).ok()).toBe(true);
-  await panel.getByText('Ghi nhớ riêng đã lưu trước đây').click();
-  await expect(panel.getByText('PHIEN BAN RIENG',{exact:true})).toBeVisible();
+  await expect(panel.getByText(/Ghi nhớ riêng|Nội dung lúc mở sổ|Cài đặt sổ|Lời dặn/)).toHaveCount(0);
+  await expect(panel.getByText('PHIEN BAN RIENG',{exact:true})).toHaveCount(0);
+  await expect(panel.getByRole('textbox')).toHaveCount(1);
+  await expect(panel.locator('input, select, details')).toHaveCount(0);
+  expect((await (await page.request.get(memoryPath,{headers})).json()).body).toBe('PHIEN BAN RIENG');
+  expect(observed.every(path=>path===memoryPath+"?weekly=1")).toBe(true);
   expect((await readSubject()).goal).toBe('Bản cập nhật từ nơi khác');
-  await panel.getByRole('link',{name:'Cài đặt sổ',exact:true}).click();
-  const settings=page.getByRole('dialog',{name:'Cài đặt sổ',exact:true});
-  await expect(settings.getByRole('textbox',{name:'Mục tiêu',exact:true})).toHaveCount(0);
-  await expect(settings.getByRole('textbox',{name:'Cách học trong sổ'})).toHaveCount(0);
-  await settings.getByRole('button',{name:'Đóng cài đặt'}).click();
-  await expect(settings).toHaveCount(0);
-  await expect(page.getByRole('button',{name:'Hồ sơ học',exact:true})).toBeVisible();
+  const remove=panel.getByRole('button',{name:/Xoá sổ/});
+  await remove.click();
+  const confirm=panel.getByRole('alertdialog');
+  await expect(confirm).toBeVisible();
+  expect((await readSubject()).status).toBe(persisted.status);
+  await page.keyboard.press('Escape');
+  await expect(confirm).toHaveCount(0);
+  await expect(remove).toBeFocused();
+  await panel.getByRole('button',{name:'Đóng Hồ sơ học'}).click();
+  await expect(panel).toHaveCount(0);
   await page.getByRole('link',{name:'Bài học',exact:true}).click();
   await expect(page.getByRole('dialog',{name:'Hồ sơ học'})).toHaveCount(0);
   await page.goto('/');
@@ -92,7 +104,6 @@ test('existing painted ribbon is the only keyboard and touch entry from both tab
   const entry=page.getByRole('button',{name:'Hồ sơ học',exact:true});
   const tabs=page.getByRole('navigation',{name:'Trang trong sổ'});
   const profile=page.getByRole('dialog',{name:'Hồ sơ học',exact:true});
-  const settings=page.getByRole('dialog',{name:'Cài đặt sổ',exact:true});
   const dimensions=await ribbon.evaluate(el=>({width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height,
     paint:getComputedStyle(el).backgroundImage,clip:getComputedStyle(el).clipPath}));
   expect(dimensions.width).toBe(18);
@@ -118,10 +129,9 @@ test('existing painted ribbon is the only keyboard and touch entry from both tab
     expect(await entry.evaluate(el=>getComputedStyle(el).outlineStyle)).toBe('solid');
     await entry.press('Enter');
     await expect(profile).toBeVisible();
-    await profile.getByRole('link',{name:'Cài đặt sổ',exact:true}).click();
-    await expect(settings).toBeVisible();
+    await expect(profile.getByRole('link',{name:'Cài đặt sổ',exact:true})).toHaveCount(0);
     await page.keyboard.press('Escape');
-    await expect(settings).toHaveCount(0);
+    await expect(profile).toHaveCount(0);
     await expect(tabs.getByRole('link',{name})).toHaveAttribute('aria-current','page');
     await expect(entry).toBeFocused();
     const overlap=await entry.evaluate(el=>{
@@ -138,6 +148,13 @@ test('existing painted ribbon is the only keyboard and touch entry from both tab
     });
     expect(overlap).toBe(false);
   }
+  const direct=new URL(page.url());
+  direct.searchParams.set('trang','cai-dat');
+  await page.goto(direct.href);
+  await expect(profile.getByRole('textbox')).toHaveCount(1);
+  await expect(profile.getByRole('link')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(tabs.getByRole('link',{name:'Giáo án'})).toHaveAttribute('aria-current','page');
   await page.setViewportSize({width:1366,height:900});
   const desktop=await ribbon.boundingBox();
   expect(desktop.width).toBe(25);

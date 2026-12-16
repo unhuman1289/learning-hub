@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { deskReady, openBook, openShelf, openNotebookSettings } from "./room.mjs";
+import { deskReady, openBook, openShelf } from "./room.mjs";
 
 const bookId = "sub_88888888888888888888";
 const readerId = "les_88888888888888888888";
@@ -77,9 +77,8 @@ test("one primary, lazy archive and keyboard navigation at 320, 390, 1366 and do
   await expect(page.locator(".lh-folio").getByText(/^(Nguồn học|Chương trình|Lời dặn|Ngày đã học|Đúng ngay)/)).toHaveCount(0);
   await noOverflow(page);
   await expect(page.getByRole("dialog", {name:"Giáo án"})).toHaveCount(0);
-  await openNotebookSettings(page);
-  await expect(page).toHaveURL(/trang=cai-dat/);
-  const settings = page.getByRole("dialog", {name:"Cài đặt sổ"});
+  await page.getByRole("button", {name:"Hồ sơ học",exact:true}).click();
+  const settings = page.getByRole("dialog", {name:"Hồ sơ học"});
   await expect(settings).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(settings).toBeHidden();
@@ -199,9 +198,8 @@ test("guardian can view a lesson without using owner drafts or receiving learner
   await entry.click();
   const profile=page.getByRole("dialog",{name:"Hồ sơ học",exact:true});
   await expect(profile.getByRole("textbox")).toHaveCount(0);
-  await profile.getByRole("link",{name:"Cài đặt sổ"}).click();
-  const settings=page.getByRole("dialog",{name:"Cài đặt sổ",exact:true});
-  await expect(settings).toBeVisible();
+  await expect(profile.getByRole("button",{name:/Xoá sổ/})).toHaveCount(0);
+  await expect(profile).toBeVisible();
   expect(memoryReads).toEqual([]);
   await page.keyboard.press("Escape");
   await tabs(page).getByRole("link",{name:"Bài học"}).click();

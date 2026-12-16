@@ -65,7 +65,7 @@ for (const width of [390, 1280]) {
     } })).status()).toBe(409);
     expect(await (await get()).json()).toEqual(before);
 
-    const dialog = page.getByRole('dialog', { name: 'Cài đặt sổ' });
+    const dialog = page.getByRole('dialog', { name: 'Hồ sơ học' });
     const settingsEntry = page.getByRole('button', { name: 'Hồ sơ học', exact: true });
     const enterSettings = async title => {
       await openBook(page, title);
@@ -77,10 +77,10 @@ for (const width of [390, 1280]) {
       await expect(dialog).toBeVisible();
     };
     await enterSettings('Sổ Đức thử');
-    await expect(dialog.getByRole('textbox', { name: 'Mục tiêu', exact: true })).toBeVisible();
-    const german = dialog.getByRole('region', { name: 'Thiết lập sổ' });
+    await expect(dialog.getByRole('textbox', { name: 'Cách học trong sổ', exact: true })).toBeVisible();
+    const german = dialog;
     await expect(german).toBeVisible();
-    await expect(german.getByRole('textbox', { name: 'Mục tiêu', exact: true })).toBeEditable();
+    await expect(german.getByRole('textbox', { name: 'Cách học trong sổ', exact: true })).toBeEditable();
     await expect(german.getByRole('checkbox', { name: 'Cho phép rà soát cách luyện' })).toHaveCount(0);
     await expect(dialog.getByRole('button', { name: 'Cập nhật giáo án ngay' })).toHaveCount(0);
     expect((await page.request.get('/api/subjects/sub_88888888888888888888/learn-profile', { headers })).status()).toBe(404);
@@ -89,10 +89,10 @@ for (const width of [390, 1280]) {
     await page.goto('/');
     await deskReady(page);
     await enterSettings('Đọc về hệ thống');
-    const card = dialog.getByRole('region', { name: 'Thiết lập sổ' });
-    const goal = card.getByRole('textbox', { name: 'Mục tiêu', exact: true });
-    await expect(dialog.getByRole('textbox', { name: 'Mục tiêu', exact: true })).toHaveCount(1);
-    const save = card.getByRole('button', { name: 'Lưu', exact: true });
+    const card = page.locator('details').filter({ has: page.getByText('Quyền dùng kết quả học',{exact:true}) });
+    const goal = dialog.getByRole('textbox', { name: 'Cách học trong sổ', exact: true });
+    await expect(dialog.getByRole('textbox', { name: 'Cách học trong sổ', exact: true })).toHaveCount(1);
+    const save = dialog.getByRole('button', { name: 'Lưu', exact: true });
     const optIn = card.getByRole('checkbox', { name: 'Cho phép rà soát cách luyện' });
     const weekly = card.getByRole('checkbox', { name: 'Rà soát mỗi Chủ nhật' });
     const manual = card.getByRole('button', { name: 'Cập nhật giáo án ngay' });
@@ -102,6 +102,12 @@ for (const width of [390, 1280]) {
       : 'Giải thích hệ thống qua một ví dụ minh họa.';
     const score = card.getByText('1 lượt tự làm lần đầu đã chấm · Trung bình 50%');
     const step = card.getByText('Giải thích một hệ thống');
+    await goal.fill(newGoal);
+    await save.click();
+    await expect(dialog.getByText('Đã lưu.',{exact:true})).toBeVisible();
+    await dialog.getByRole('button',{name:'Đóng Hồ sơ học'}).click();
+    retiredRead = true;
+    await card.locator('summary').click();
     if (manualOnly) {
       await expect(card.getByText(/Bật rà soát để xem/)).toBeVisible();
       await expect(score).toHaveCount(0);
@@ -118,17 +124,6 @@ for (const width of [390, 1280]) {
       await expect(optIn).toBeInViewport();
       await page.screenshot({ path: info.outputPath('profile-off-' + width + '.png') });
     }
-    await card.getByText('Nội dung lúc mở sổ').click();
-    await expect(card.getByText('Nội dung gốc lúc mở sổ.')).toBeVisible();
-
-    await goal.fill(newGoal);
-    await card.getByRole('textbox', { name: 'Trình độ hiện tại' }).fill('Nhập môn');
-    await card.getByRole('textbox', { name: 'Lời dặn' }).fill('Giải thích từng bước.');
-    await expect(optIn).toBeDisabled();
-    retiredRead = true;
-    await save.click();
-    await expect(optIn).toBeEnabled();
-
     const update = (method, act) => {
       const response = page.waitForResponse(item => item.url().endsWith(profile) && item.request().method() === method);
       return act().then(() => response);
@@ -168,7 +163,10 @@ for (const width of [390, 1280]) {
       revision: current.revision,
     } })).status()).toBe(403);
     await page.reload();
+    await openNotebookSettings(page);
     await expect(goal).toHaveValue(newGoal);
+    await dialog.getByRole('button',{name:'Đóng Hồ sơ học'}).click();
+    await card.locator('summary').click();
     if (!manualOnly) await expect(weekly).toBeChecked();
     await expect(guidance).toBeVisible();
     expect((await update('PATCH', () => optIn.click())).ok()).toBe(true);
@@ -195,8 +193,8 @@ test('Hồ sơ học offers standalone email verification before showing review'
   await deskReady(page);
   await openBook(page,'Đọc về hệ thống');
   await page.getByRole('navigation',{name:'Trang trong sổ'}).getByRole('link',{name:'Giáo án'}).click();
-  await openNotebookSettings(page);
-  const card = page.getByRole('region',{name:'Thiết lập sổ'});
+  const card = page.locator('details').filter({has:page.getByText('Quyền dùng kết quả học',{exact:true})});
+  await card.locator('summary').click();
   const verification = card.getByRole('group',{name:'Xác minh riêng cho Hồ sơ học'});
   await expect(verification).toBeVisible();
   await expect(card.getByRole('checkbox',{name:'Cho phép rà soát cách luyện'})).toHaveCount(0);
@@ -228,8 +226,8 @@ test('basic Hồ sơ học stays available in two books without advanced consent
     const local = page.getByRole('button', {name:'Hồ sơ học'});
     await expect(local).toBeVisible();
     await openNotebookSettings(page);
-    const dialog = page.getByRole('dialog', {name:'Cài đặt sổ'});
-    const goal = dialog.getByRole('textbox', {name:'Mục tiêu', exact:true});
+    const dialog = page.getByRole('dialog', {name:'Hồ sơ học'});
+    const goal = dialog.getByRole('textbox', {name:'Cách học trong sổ', exact:true});
     const old = await goal.inputValue();
     const next = old === snippet ? snippet + ' hôm nay' : snippet;
     await goal.fill(next);
@@ -240,7 +238,7 @@ test('basic Hồ sơ học stays available in two books without advanced consent
     await expect(dialog.getByText('Đã lưu.', {exact:true})).toBeVisible();
     const guarded = dialog.getByRole('checkbox', {name:'Cho phép rà soát cách luyện'});
     if (await guarded.count()) await expect(guarded).not.toBeChecked();
-    await dialog.getByRole('button', {name:'Đóng cài đặt'}).click();
+    await dialog.getByRole('button', {name:'Đóng Hồ sơ học'}).click();
     await page.goto('/');
     await deskReady(page);
   }

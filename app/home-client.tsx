@@ -134,7 +134,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
         <Suspense fallback={<p role="status">Đang mở sổ…</p>}>
           {route.view==="lesson"&&<ReadyLessonReader key={JSON.stringify([userId, viewingId, route.id, route.correction])} id={route.id} ownerId={userId} correction={route.correction} learner={viewingId}  drafts={drafts} go={go} returnTo={route.journey ? {view:"journey",id:route.journey} : studyOrigin} onLoaded={onLessonLoaded} onClosed={onLessonClosed}/>}
           {route.view === "journey" && <JourneyPage key={JSON.stringify([viewingId,route.id])} id={route.id} learner={viewingId} go={go} />}
-          {route.view === "book" && <SubjectView ownerId={userId} drafts={draftValues} id={route.id} page={route.page} shelf={shelf} canManage={isAdmin} canUseMemory={!profileMode || !isAdmin} go={go} returnTo={bookReturnTo} />}
+          {route.view === "book" && <SubjectView ownerId={userId} drafts={draftValues} id={route.id} page={route.page} shelf={shelf} canUseMemory={!profileMode || !isAdmin} go={go} returnTo={bookReturnTo} />}
           {route.view === "speaking" && <SpeakingBriefing key={JSON.stringify([userId,viewingId,route.id])} id={route.id} learner={viewingId} profileId={userId} go={go} returnTo={route.journey ? {view:"journey",id:route.journey} : studyOrigin} />}
           {route.view === "practice-speaking" && <SpeakingBriefing key={JSON.stringify([userId,viewingId,"topic",route.id])} id={route.id} learner={viewingId} profileId={userId} topic go={go} returnTo={studyOrigin} />}
           {route.view === "notebook" && (route.page || shelf.subjects

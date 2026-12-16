@@ -25,7 +25,7 @@ globalThis.settingsFixtureHooks = {
 const stub = 'data:text/javascript,export const {useState,useRef,useCallback,useEffect,useLayoutEffect,useId}=globalThis.settingsFixtureHooks';
 const hooks = registerHooks({
   resolve(specifier,context,next) {
-    if (specifier==='react' && /(?:settings\.tsx|subject-settings\.tsx|use-book\.ts|use-live-refresh\.ts|new-notebook\.tsx)$/.test(context.parentURL ?? ''))
+    if (specifier==='react' && /(?:settings\.tsx|subject-settings\.tsx|profile-editor\.tsx|use-book\.ts|use-live-refresh\.ts|new-notebook\.tsx)$/.test(context.parentURL ?? ''))
       return next(stub,context);
     try {return next(specifier,context);}
     catch (error) {
@@ -43,8 +43,8 @@ const hooks = registerHooks({
   },
 });
 const book = await import('../app/hub/notebook/use-book.ts');
-const {SubjectSettings} = await import('../app/hub/notebook/subject-settings.tsx');
-const {SubjectForm} = await import('../app/hub/notebook/settings.tsx');
+const {NotebookProfileSettings} = await import('../app/hub/notebook/subject-settings.tsx');
+const {NotebookProfileEditor} = await import('../app/hub/notebook/profile-editor.tsx');
 const {NewNotebookDialog} = await import('../app/hub/new-notebook.tsx');
 hooks.deregister();
 
@@ -85,16 +85,17 @@ async function setup(t, acknowledgeLatest) {
   };
   const renderForm = () => {
     const {data,acceptSubject,refresh} = renderBook();
-    return render(form,()=>SubjectForm({subject:data.subject,shelf,onSaved:acceptSubject,onRefresh:refresh}));
+    return render(form,()=>NotebookProfileEditor({subject:data.subject,showWeekly:false,
+      saveProfile:async(revision,goal)=>{const saved=await shelf.update(data.subject.id,{revision,goal});acceptSubject(saved);return saved;},
+      refreshProfile:async()=>(await refresh())?.subject}));
   };
   const tree = () => elements(renderForm());
   const goal = () => tree().find(node=>node.type==='textarea');
-  const level = () => tree().find(node=>node.type==='input');
   const saveButton = () => tree().find(node=>node.props.type==='submit');
-  const submit = () => renderForm().props.onSubmit({preventDefault(){}});
+  const submit = () => tree().find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
   return {
-    renderBook,tree,goal,level,saveButton,submit,release,patches,
-    editWithB:()=>{server={...server,revision:3,instructions:'Goal B'};},
+    renderBook,tree,goal,saveButton,submit,release,patches,
+    editWithB:()=>{server={...server,revision:3,goal:'Goal B'};},
     server:()=>server,
   };
 }
@@ -129,63 +130,42 @@ test('new notebook form sends explicit source choices and accepts a suggested ti
   }
 });
 
-test('settings review a newer PATCH response and save only edits made while waiting',async t=>{
-  const ui = await setup(t,true);
+for (const acknowledgeLatest of [true,false]) test(`one profile editor keeps draft when newer revision wins (${acknowledgeLatest?'PATCH':'GET'})`,async t=>{
+  const ui = await setup(t,acknowledgeLatest);
   ui.goal().props.onChange({target:{value:'Goal A'}});
   ui.submit();
-  assert.deepEqual(ui.patches,[{revision:1,instructions:'Goal A'}]);
+  assert.deepEqual(ui.patches,[{revision:1,goal:'Goal A'}]);
 
-  ui.level().props.onChange({target:{value:'Level A'}});
   ui.editWithB();
+  if (!acknowledgeLatest) await ui.renderBook().refresh();
   ui.release();
   await flush();
 
-  assert.equal(ui.goal().props.value,'Goal B');
-  assert.equal(ui.level().props.value,'Level A');
+  assert.equal(ui.goal().props.value,'Goal A');
   assert.equal(ui.saveButton().props.disabled,true);
-  assert.match(ui.tree().find(node=>node.props.role==='alert').props.children[0].props.children,/trong lúc lưu/);
+  assert.match(ui.tree().find(node=>node.props.role==='alert').props.children[0].props.children,/Nội dung bạn đang gõ vẫn còn/);
   ui.submit();
   assert.equal(ui.patches.length,1);
+  assert.equal(ui.server().goal,'Goal B');
 
-  ui.tree().find(node=>node.props.children==='Đã xem, tiếp tục sửa').props.onClick();
+  ui.tree().find(node=>node.props.children==='Giữ bản đang gõ').props.onClick();
   assert.equal(ui.saveButton().props.disabled,false);
   ui.submit();
   await flush();
-  assert.deepEqual(ui.patches[1],{revision:3,level:'Level A'});
-  assert.equal(ui.server().instructions,'Goal B');
-  assert.equal(ui.server().level,'Level A');
-});
-
-test('settings keep the CAS revision when a newer GET beats an older acknowledgement',async t=>{
-  const ui = await setup(t,false);
-  ui.goal().props.onChange({target:{value:'Goal A'}});
-  ui.submit();
-  ui.level().props.onChange({target:{value:'Level A'}});
-  ui.editWithB();
-  await ui.renderBook().refresh();
-  ui.release();
-  await flush();
-
-  assert.equal(ui.goal().props.value,'Goal B');
-  assert.equal(ui.level().props.value,'Level A');
-  ui.submit();
-  await flush();
-  assert.deepEqual(ui.patches[1],{revision:2,level:'Level A'});
-  assert.match(ui.tree().find(node=>node.props.role==='alert').props.children,/Tải lại/);
-  assert.equal(ui.server().instructions,'Goal B');
-  assert.equal(ui.level().props.value,'Level A');
+  assert.deepEqual(ui.patches[1],{revision:3,goal:'Goal A'});
+  assert.equal(ui.server().goal,'Goal A');
 });
 
 test('notebook settings have no listening knob, even for a cached response from the button candidate', async t => {
   const subject = {id:'sub_00000000000000000001', title:'Deutsch', status:'active', revision:4, instructions:'Học tiếng Đức'};
   t.mock.method(globalThis, 'fetch', async () => assert.fail('opening settings must not write'));
   for (const learner of [null, 'other-owner']) {
-    const tree = elements(SubjectSettings({
-      subject, shelf:{learner}, canEdit:true, canDelete:true, canManage:false,
+    const tree = elements(NotebookProfileSettings({
+      subject, shelf:{learner}, canDelete:true,
       listeningCompetency:'available', onSaved(){}, onRefresh:async () => {}, onClose(){}, onDeleted(){},
     }));
     assert.deepEqual(tree.filter(node => typeof node.type === 'function').map(node => node.type.name).sort(),
-      ['DeleteNotebook', 'NotebookSettings', 'SubjectForm']);
+      ['DeleteNotebook', 'NotebookProfileEditor', 'NotebookSettings']);
     assert.ok(tree.every(node => !('listeningCompetency' in node.props) && !/Nghe hiểu/.test(JSON.stringify(node.props.children ?? ''))));
   }
 });

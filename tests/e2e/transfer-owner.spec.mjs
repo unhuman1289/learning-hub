@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { mailbox } from './speaking-owner-fixture.mjs';
-import { deskReady, openNotebookSettings } from './room.mjs';
+import { deskReady } from './room.mjs';
 
 const bookId='sub_45454545454545454545';
 const path='/api/subjects/'+bookId;
@@ -15,7 +15,8 @@ async function signIn(page,name) {
 test('the signed-in adult owner controls just the pinned notebook', async ({page,browser}) => {
   await signIn(page,'Người học thử');
   await page.goto('/?sach='+bookId+'&trang=tien-do');
-  await openNotebookSettings(page);
+  const openPermissions=()=>page.getByText("Quyền dùng kết quả học",{exact:true}).click();
+  await openPermissions();
   const control=page.getByRole('checkbox',{name:'Thử câu ôn tự làm trong sổ này'});
 
   const read=async()=> {
@@ -42,6 +43,7 @@ test('the signed-in adult owner controls just the pinned notebook', async ({page
   expect((await (await page.request.get(identityPath)).json()).granted).toBe(false);
 
   await page.reload();
+  await openPermissions();
   await expect(control).toBeVisible();
   await expect(control).not.toBeChecked();
   const initial=await read();
@@ -61,6 +63,8 @@ test('the signed-in adult owner controls just the pinned notebook', async ({page
     const otherPage=await another.newPage();
     await signIn(otherPage,'Người học thử');
     await otherPage.goto('/?sach='+bookId+'&trang=cai-dat');
+    await otherPage.getByRole("button",{name:"Đóng Hồ sơ học"}).click();
+    await otherPage.getByText("Quyền dùng kết quả học",{exact:true}).click();
     await expect(otherPage.getByRole('checkbox',{name:'Thử câu ôn tự làm trong sổ này'})).toHaveCount(0);
     expect((await patch(path+'/transfer-review',{enabled:false,revision:active.revision},another.request)).status()).toBe(403);
   } finally { await another.close(); }
@@ -70,12 +74,14 @@ test('the signed-in adult owner controls just the pinned notebook', async ({page
     expect((await patch(path+'/transfer-review',{enabled:false,revision:active.revision},child.request,'demo-ech')).status()).toBe(404);
   } finally { await child.close(); }
   await page.reload();
+  await openPermissions();
   await expect(control).toBeChecked();
   await control.click();
   await expect(control).not.toBeChecked();
   expect((await read()).enabled).toBe(false);
   expect((await page.request.delete(identityPath,{headers:{origin}})).ok()).toBe(true);
   await page.reload();
+  await openPermissions();
   await expect(control).toHaveCount(0);
   expect(await read()).toEqual({personalSignInRequired:true});
 });

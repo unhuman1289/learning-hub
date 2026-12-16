@@ -20,6 +20,7 @@ export function PaperConfirm({ open, message, confirmLabel, cancelLabel = words.
     <div role="alertdialog" aria-labelledby={label} className="my-2 max-w-sm basis-full rotate-[-1deg] bg-postit-yellow px-4 py-3 text-postit-ink shadow-page"
       onKeyDown={event => {
         if (event.key === "Escape") {
+          event.preventDefault();
           event.stopPropagation();
           onCancel();
         }
