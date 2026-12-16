@@ -40,7 +40,6 @@ export function NotebookToday({ subject, book, selection, learner, go, refresh, 
   const snoozed = book.lessons.filter(row => !row.completedAt && row.snoozedUntil && row.snoozedUntil > book.day && !unavailable.includes(row.id));
   const writing = [book.nightly?.status, book.initial?.status, plan?.status].some(status => status === "queued" || status === "leased");
   const actionTags = [
-    action?.label === "Học tiếp" && "Đang học",
     action?.item.category === "review" && action.item.lessonId && "Ôn tập",
     action?.item.languageSkill && languageSkillLabels[action.item.languageSkill],
   ].filter(Boolean).join(" · ");
@@ -67,7 +66,6 @@ export function NotebookToday({ subject, book, selection, learner, go, refresh, 
         <p>{action.item.journey.situation}</p>
         <p>{action.item.journey.goal}</p>
       </>}
-      {action.detail && <p>{action.detail}</p>}
       <div className="lh-folio-action">
         <RouteLink route={action.route} go={route => void openAction(route, action)} aria-label={action.label + " · " + action.item.title} aria-disabled={opening || undefined}
           className={buttonClass("primary", "lh-cta")} data-notebook-primary="true">{action.label}
@@ -88,7 +86,6 @@ export function NotebookToday({ subject, book, selection, learner, go, refresh, 
             <span className="min-w-0">
               {other.item.languageSkill && <span className="lh-task-label">{languageSkillLabels[other.item.languageSkill]}</span>}
               <strong>{other.item.title}</strong>
-              {other.detail && <small>{other.detail}</small>}
             </span>
             <span className="lh-task-status">{other.label}</span>
           </>;

@@ -315,7 +315,7 @@ test('Xin bài uses the skill plan only in the classified language notebook',asy
   await page.getByRole('link',{name:'Mở sổ Tim mạch thử'}).click();
   await expect(page.getByRole('heading',{name:'Tim mạch thử',exact:true})).toBeVisible();
   await expect(page.getByRole('list',{name:'Bốn kỹ năng'})).toHaveCount(0);
-  await expect(page.getByText('Chưa đến lượt giao bài chính mới.',{exact:true})).toBeVisible();
+  await expect(page.getByText('Chưa đến lượt giao bài chính mới.',{exact:true})).toHaveCount(0);
   expect((await context.request.get('/api/subjects/'+knowledge+'/daily-plan')).status()).toBe(200);
   expect((await context.request.post('/api/subjects/'+knowledge+'/skill-plan',{headers:{origin:site}})).status()).toBe(404);
 });

@@ -6,7 +6,6 @@ export type NotebookAction = {
   item: TodayItem;
   route: Route;
   label: string;
-  detail: string;
   priority: number;
   snoozeId?: string;
 };
@@ -50,26 +49,23 @@ function describe(item: TodayItem, row: NotebookLessonRow | undefined, lookOnly:
   const route: Route = journey ? {view:"journey", id:item.id} : speakingId ? {view:"speaking", id:speakingId} : lessonId
     ? {view:"lesson", id:lessonId, ...(category === "correction" && !lookOnly ? {correction:true as const} : {})}
     : {view:"book", id:item.subjectId, page:"tien-do"};
-  if (item.speakingSuspended) return {route, label:reason, detail:"", priority:8};
-  if (!journey && !speakingId && !lessonId) return {route, label:"Xem kỹ năng cần ôn", detail:reason, priority:5};
-  if (lookOnly) return {route, label:journey ? "Xem tình huống" : speakingId ? "Xem bài Nói" : "Xem bài", detail:reason, priority:4};
+  if (item.speakingSuspended) return {route, label:reason, priority:8};
+  if (!journey && !speakingId && !lessonId) return {route, label:"Xem kỹ năng cần ôn", priority:5};
+  if (lookOnly) return {route, label:journey ? "Xem tình huống" : speakingId ? "Xem bài Nói" : "Xem bài", priority:4};
   if (journey) {
-    if (journey.status === "submitted") return {route, label:"Xem tình huống", detail:reason, priority:6};
+    if (journey.status === "submitted") return {route, label:"Xem tình huống", priority:6};
     const continuing = category === "correction" || item.hasDraft || item.hasWork;
-    return {route, label:continuing ? "Tiếp tục tình huống" : "Mở tình huống",
-      detail:journey.label || reason, priority:continuing ? 2 : 4};
+    return {route, label:continuing ? "Tiếp tục tình huống" : "Mở tình huống", priority:continuing ? 2 : 4};
   }
-  if (localWork === "receipt") return {route, label:"Kiểm tra lượt nộp", detail:"Lượt nộp trên máy này chưa được xác nhận.", priority:0};
-  if (item.hasDraft || localWork === "draft") return {route, label:"Học tiếp",
-    detail:item.hasDraft ? "Có bản nháp đã lưu." : "Có bản nháp trên máy này.", priority:1};
-  if (category === "correction") return {route, label:"Sửa bài", detail:reason, priority:2};
+  if (localWork === "receipt") return {route, label:"Kiểm tra lượt nộp", priority:0};
+  if (item.hasDraft || localWork === "draft") return {route, label:"Học tiếp", priority:1};
+  if (category === "correction") return {route, label:"Sửa bài", priority:2};
   if (row?.firstSubmittedAt) {
     const partial = row.attempted > 0 && row.attempted < row.total && row.solutionsSeen === 0;
-    return {route, label:partial ? "Học tiếp" : "Xem bài đã nộp",
-      detail:partial ? "Đã nộp một phần." : "Đã nộp bài.", priority:partial ? 3 : 6};
+    return {route, label:partial ? "Học tiếp" : "Xem bài đã nộp", priority:partial ? 3 : 6};
   }
-  if (item.hasWork) return {route, label:"Xem bài", detail:reason, priority:6};
-  return {route, label:speakingId ? "Mở bài Nói" : "Bắt đầu", detail:reason, priority:4};
+  if (item.hasWork) return {route, label:"Xem bài", priority:6};
+  return {route, label:speakingId ? "Mở bài Nói" : "Bắt đầu", priority:4};
 }
 
 export function sameNotebookAction(first: NotebookAction | undefined, next: NotebookAction | undefined) {

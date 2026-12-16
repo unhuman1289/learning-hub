@@ -142,19 +142,23 @@ test("confirmed book signals distinguish due, not due, drafts and partial submis
   const change = async patch => {
     live = {...real, book:{...real.book, nightly:null}, languagePlan:null, assignmentPlan:null, ...patch};
     await page.goto(bookUrl);
+    await expect(page.getByRole("region",{name:"Bài cần học"})).toBeVisible();
   };
   await change({today:[], canRequestDaily:true, dailyRequestBlocked:false});
   await expect(active(page)).toHaveAccessibleName("Xin bài hôm nay");
   await change({today:[], canRequestDaily:false, dailyRequestBlocked:true});
   await expect(active(page)).toHaveCount(0);
-  await expect(page.getByText("Chưa đến lượt giao bài chính mới.", {exact:true})).toBeVisible();
+  await expect(page.getByText("Chưa đến lượt giao bài chính mới.", {exact:true})).toHaveCount(0);
   await change({today:[{...item, hasDraft:true}]});
   await expect(active(page)).toHaveAccessibleName("Học tiếp · " + lessonTitle);
-  await expect(page.getByText("Có bản nháp đã lưu.", {exact:true})).toBeVisible();
+  await expect(page.getByText("Có bản nháp đã lưu.", {exact:true})).toHaveCount(0);
+  await expect(page.getByText("Đang học", {exact:true})).toHaveCount(0);
+  await expect(active(page)).toHaveAttribute("href", "/?bai2=" + readerId);
+  await expect(page.getByRole("button",{name:"Để mai",exact:true})).toBeVisible();
   await change({today:[{...item, hasWork:true}], book:{...real.book, nightly:null,
     lessons:[{...row, firstSubmittedAt:"2026-12-15T08:00:00Z", attempted:1, total:8}]}});
   await expect(active(page)).toHaveAccessibleName("Học tiếp · " + lessonTitle);
-  await expect(page.getByText("Đã nộp một phần.", {exact:true})).toBeVisible();
+  await expect(page.getByText("Đã nộp một phần.", {exact:true})).toHaveCount(0);
   await change({today:[{...item, hasWork:true}], book:{...real.book, nightly:null,
     lessons:[{...row, firstSubmittedAt:"2026-12-15T08:00:00Z", attempted:8, total:8}]}});
   await expect(active(page)).toHaveAccessibleName("Xem bài đã nộp · " + lessonTitle);
@@ -162,17 +166,21 @@ test("confirmed book signals distinguish due, not due, drafts and partial submis
   await change({today:[{...item, id:"jour_33333333333333333333", reason:"Đã nộp · đang chờ lời phê",
     journey:{status:"submitted", situation:"Ở thư viện", goal:"Xác nhận giờ hẹn", label:"Đọc thông báo", ordinal:0, count:2}}]});
   await expect(active(page)).toHaveAccessibleName("Xem tình huống · " + lessonTitle);
-  await expect(page.getByText("Đã nộp · đang chờ lời phê", {exact:true})).toBeVisible();
+  await expect(page.getByText("Đã nộp · đang chờ lời phê", {exact:true})).toHaveCount(0);
 
   const choices = Array.from({length:10}, (_, index) => {
     const id = "les_" + String(100 + index).padStart(20, "0");
-    return {...item, id, lessonId:id, title:"Bài thử " + (index + 1)};
+    return {...item, id, lessonId:id, title:"Bài thử " + (index + 1), reason:"Mô tả phụ của bài khác", hasDraft:index===0};
   });
   await change({today:[{...item, hasDraft:true}, ...choices]});
   await expect(active(page)).toHaveCount(1);
   await expect(page.getByRole("list", {name:"Bài khác trong sổ"})).toBeHidden();
   await page.locator("summary").filter({hasText:"Bài khác trong sổ"}).press("Enter");
-  await expect(page.getByRole("list", {name:"Bài khác trong sổ"}).getByRole("link")).toHaveCount(10);
+  const otherLessons=page.getByRole("list", {name:"Bài khác trong sổ"});
+  await expect(otherLessons.getByRole("link")).toHaveCount(10);
+  await expect(otherLessons.getByText("Mô tả phụ của bài khác",{exact:true})).toHaveCount(0);
+  await expect(otherLessons.getByText("Có bản nháp đã lưu.",{exact:true})).toHaveCount(0);
+  await expect(otherLessons.getByRole("link",{name:"Học tiếp · Bài thử 1",exact:true})).toBeVisible();
 });
 
 test("guardian can view a lesson without using owner drafts or receiving learner actions", async ({page}) => {

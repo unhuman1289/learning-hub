@@ -25,7 +25,7 @@ test("submitted journey waits behind available work, and speaking suspension kee
   const suspended = lesson("disabled", {lessonId:null, speakingId:"call", speakingSuspended:true});
   const result = select([waiting, suspended, lesson("fresh")]);
   assert.equal(result.primary.item.id, "fresh");
-  assert.equal(result.others[0].detail, waiting.reason);
+  assert.equal(result.others[0].item.reason, waiting.reason);
   assert.equal(result.others[1].route.view, "speaking");
   assert.equal(select([suspended]).primary, undefined);
   assert.equal(select([waiting]).primary.route.view, "journey");

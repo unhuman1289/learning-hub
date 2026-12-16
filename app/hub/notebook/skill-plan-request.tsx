@@ -27,9 +27,10 @@ export function NotebookPlanRequest({ subjectId, plan, language, slow, blocked, 
     : plan && "skills" in plan && (plan.journeyId || plan.skills.length)
       ? "Hôm nay đã có bài."
       : plan && "lessonIds" in plan && plan.lessonIds.length ? "Hôm nay đã có bài."
-        : suspended ? speakingUnavailable + "." : plan ? "Lượt hôm nay chưa lưu được bài." : blocked ? "Chưa đến lượt giao bài chính mới." : "";
+        : suspended ? speakingUnavailable + "." : plan ? "Lượt hôm nay chưa lưu được bài." : "";
+  if (blocked && !status && !error) return null;
   return <div>
-    {status ? <p role="status">{status}</p> :
+    {status ? <p role="status">{status}</p> : !blocked &&
       <button type="button" className={buttonClass(primary ? "primary" : "secondary", "lh-cta")} disabled={busy} data-notebook-primary={primary || undefined}
         onClick={() => void send()}>{busy ? "Đang gửi…" : primary ? "Xin bài hôm nay" : "Xin bài"}</button>}
     {error && <p role="alert">{error}</p>}
