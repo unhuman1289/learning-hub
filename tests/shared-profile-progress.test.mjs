@@ -1,6 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {memoryDb} from './d1-adapter.mjs';
+import {readFileSync} from 'node:fs';
+import {recordSharedWeeklyProgress} from '../lib/subjects/shared-profile-progress-weekly.ts';
+import {createBackup} from '../lib/backup-store.ts';
+import {loadWorker,tick} from './fixtures/weekly-worker.mjs';
+import {householdMode} from '../lib/household.ts';
+import * as weeklySchedule from '../lib/knowledge/weekly-schedule.mjs';
 import {readSharedProfileProgress} from '../lib/subjects/shared-profile-progress.ts';
 
 const now=new Date('2026-12-16T13:00:00Z');
@@ -46,7 +52,7 @@ function seed(t){
     if(disputed)sql.prepare("INSERT INTO disputes(id,attempt_id,grade_id,learner_id,raised_by,reason,message,status,created_at) VALUES(?,?,?,?,?,'other','PRIVATE_DISPUTE','open',?)")
       .run(id+'d',id+'a',id+'g',who,who,stamp);
   }
-  const read=(who,request,id=book(1),currentAuth)=>readSharedProfileProgress(db,who,request,id,' legacy-owner ',now,currentAuth);
+  const read=(who,request,id=book(1),currentAuth,useReceipt=false)=>readSharedProfileProgress(db,who,request,id,' legacy-owner ',now,currentAuth,useReceipt);
   return {db,sql,evidence,read};
 }
 test('real local counts use only same-book finalized first attempts, never send draft, change grades or invent missing data',async t=>{
@@ -95,4 +101,92 @@ test('same-account learner sees local progress as picker only; current private o
   assert.deepEqual(await read(actor(verified),req(verified),book(4),async()=>false),{status:200,recent:expected});
   assert.deepEqual(await read(actor(verified),req(verified),book(4),async()=>true),{status:200,recent:null});
   assert.deepEqual(await read(actor(verified,'admin'),req(verified),book(4),async()=>false),{status:404});
+});
+
+const snapshotWeek=new Date('2026-12-20T03:10:00.000Z');
+function snapshotFlags(when=snapshotWeek){
+  return {enabled:true,sharedHousehold:true,householdLegacyIds:' legacy-owner ',clock:()=>when};
+}
+function receiptMigration(db){
+  db.sqlite.exec(readFileSync(new URL('../drizzle/0099_shared_profile_weekly_progress.sql',import.meta.url),'utf8'));
+}
+
+test('weekly snapshot is default-off, writes one latest receipt and cannot export or show stale assessed results',async t=>{
+  const {db,sql,evidence,read}=seed(t);
+  for(let i=0;i<6;i++)evidence(1,child,i);
+  receiptMigration(db);
+  const old=sql.prepare('SELECT * FROM subjects WHERE id=?').get(book(1));
+  assert.deepEqual(await recordSharedWeeklyProgress(db,snapshotWeek,{...snapshotFlags(),enabled:false}),{checked:0,recorded:0});
+  assert.deepEqual(await recordSharedWeeklyProgress(db,snapshotWeek,{...snapshotFlags(),sharedHousehold:false}),{checked:0,recorded:0});
+  assert.deepEqual(await recordSharedWeeklyProgress(db,snapshotWeek,snapshotFlags(new Date('2026-12-20T03:20:00.000Z'))),{checked:0,recorded:0});
+  const run=await recordSharedWeeklyProgress(db,snapshotWeek,snapshotFlags());
+  assert.deepEqual(run,{checked:4,recorded:1});
+  assert.deepEqual(await recordSharedWeeklyProgress(db,snapshotWeek,snapshotFlags()),{checked:0,recorded:0});
+  assert.deepEqual(await read(actor(child),req(child),book(1),undefined,true),{status:200,recent:{...expected,recorded:true}});
+  assert.deepEqual(await read(actor(child),req(child)),{status:200,recent:expected});
+  assert.deepEqual(await read(actor(outsider),req(outsider,'&learner='+child),book(1),undefined,true),{status:404});
+  assert.deepEqual(await read(actor(child),req(child),book(3),undefined,true),{status:200,recent:null});
+  const tally=sql.prepare('SELECT * FROM shared_profile_weekly_progress WHERE subject_id=?').get(book(1));
+  assert.deepEqual({...tally},{subject_id:book(1),learner_id:child,week_from:expected.from,week_through:expected.through,subject_revision:old.revision,
+    checked_at:snapshotWeek.toISOString(),attempts:6,study_days:2,correct:2,partial:1,incorrect:3});
+  const backup=await createBackup(db,'synthetic',snapshotWeek);
+  assert.equal(backup.tables.shared_profile_weekly_progress,undefined);
+  assert.doesNotMatch(JSON.stringify(backup),/shared_profile_weekly_progress|subject_revision/);
+  assert.deepEqual(sql.prepare('SELECT * FROM subjects WHERE id=?').get(book(1)),old);
+  sql.prepare("INSERT INTO disputes(id,attempt_id,grade_id,learner_id,raised_by,reason,message,status,created_at) VALUES('later','fixture-1-0a','fixture-1-0g',?,?,'other','still local','open',?)")
+    .run(child,child,'2026-12-19T13:00:00Z');
+  assert.deepEqual(await read(actor(child),req(child),book(1),undefined,true),{status:200,recent:null});
+  const next=new Date('2026-12-27T03:10:00.000Z');
+  assert.deepEqual(await recordSharedWeeklyProgress(db,next,snapshotFlags(next)),{checked:4,recorded:0});
+  assert.equal(sql.prepare('SELECT count(*) n FROM shared_profile_weekly_progress').get().n,4);
+  assert.equal(sql.prepare('SELECT attempts FROM shared_profile_weekly_progress WHERE subject_id=?').get(book(1)).attempts,null);
+});
+
+test('native Workerd migration and atomic weekly rollup persist only finalized structured counts',async t=>{
+  const {sql,db,evidence}=seed(t);
+  for(let i=0;i<6;i++)evidence(1,child,i);
+  evidence(1,child,10,{disputed:true});
+  receiptMigration(db);
+  const {Miniflare}=await import('miniflare');
+  const mf=new Miniflare({modules:true,script:'export default {fetch:()=>new Response()}',
+    d1Databases:{DB:'shared-profile-progress-fixture'},compatibilityDate:'2026-05-15',compatibilityFlags:['nodejs_compat'],
+    outboundService:()=>{throw new Error('Unexpected outbound request');}});
+  t.after(()=>mf.dispose());
+  const native=await mf.getD1Database('DB');
+  const defs=sql.prepare(`SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL
+    ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,rowid`).all();
+  await native.batch(defs.map(entry=>native.prepare(entry.sql)));
+  for(const tbl of ['user','learner_settings','speaking_profile_verifications','subjects','learning_lessons','lesson_items','submissions','attempts','grades','disputes']){
+    const rows=sql.prepare('SELECT * FROM "'+tbl+'"').all();
+    if(rows.length)await native.batch(rows.map(row=>native.prepare('INSERT INTO "'+tbl+'"('+
+      Object.keys(row).map(x=>'"'+x+'"').join(',')+') VALUES('+Object.keys(row).map(()=>'?').join(',')+')').bind(...Object.values(row))));
+  }
+  assert.deepEqual(await recordSharedWeeklyProgress(native,snapshotWeek,snapshotFlags()),{checked:4,recorded:1});
+  const after=await readSharedProfileProgress(native,actor(child),req(child),book(1),' legacy-owner ',snapshotWeek,undefined,true);
+  assert.deepEqual(after,{status:200,recent:{...expected,recorded:true}});
+});
+
+
+test('actual scheduled worker requires exact flag, household and Sunday window to create receipts',async t=>{
+  const {db,sql,evidence}=seed(t);
+  for(let i=0;i<6;i++)evidence(1,child,i);
+  receiptMigration(db);
+  const called=[];
+  const worker=await loadWorker({runWeeklyKnowledgeMaintenance:async()=>({status:'verified'})},weeklySchedule,{
+    '../lib/household':{householdMode},
+    '../lib/subjects/shared-profile-progress-weekly':{recordSharedWeeklyProgress(...args){
+      called.push(args[1].toISOString());
+      return recordSharedWeeklyProgress(args[0],args[1],{...args[2],clock:()=>args[1]});
+    }},
+  });
+  const stamp=snapshotWeek.toISOString();
+  await tick(worker,db,stamp,'*/5 * * * *',{HOUSEHOLD_GATE:'passphrase'});
+  await tick(worker,db,stamp,'*/5 * * * *',{HOUSEHOLD_GATE:'passphrase',NOTEBOOK_SHARED_PROFILE_SNAPSHOT:'true'});
+  await tick(worker,db,stamp,'*/5 * * * *',{NOTEBOOK_SHARED_PROFILE_SNAPSHOT:'1'});
+  await tick(worker,db,'2026-12-20T03:05:00Z','*/5 * * * *',{HOUSEHOLD_GATE:'passphrase',NOTEBOOK_SHARED_PROFILE_SNAPSHOT:'1'});
+  assert.deepEqual(called,[]);
+  assert.equal(sql.prepare('SELECT count(*) n FROM shared_profile_weekly_progress').get().n,0);
+  await tick(worker,db,stamp,'*/5 * * * *',{HOUSEHOLD_GATE:'passphrase',NOTEBOOK_SHARED_PROFILE_SNAPSHOT:'1'});
+  assert.deepEqual(called,[stamp]);
+  assert.equal(sql.prepare('SELECT attempts FROM shared_profile_weekly_progress WHERE subject_id=?').get(book(1)).attempts,6);
 });

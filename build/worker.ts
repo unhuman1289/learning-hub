@@ -37,6 +37,7 @@ import { goalBankPublishRoute } from '../lib/qa/goal-bank-publish';
 import { learnProfilePin } from '../lib/subjects/learn-profile-scope';
 import { reviewWeeklyLearnProfile } from '../lib/subjects/learn-profile';
 import { refreshCanonicalNotebookProfiles } from '../lib/subjects/canonical-profile-weekly';
+import { recordSharedWeeklyProgress } from '../lib/subjects/shared-profile-progress-weekly';
 
 const berlinHour = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Berlin", hour: "2-digit", hourCycle: "h23" });
 
@@ -142,6 +143,10 @@ export default {
       if (db && env.NOTEBOOK_CANONICAL_PROFILE_WEEKLY === '1' && isBerlinKnowledgeWeeklyTime(scheduledAt)) {
         ctx.waitUntil(refreshCanonicalNotebookProfiles(db,scheduledAt,{enabled:true,sharedHousehold:!!householdMode(env),householdLegacyIds:env.HOUSEHOLD_LEGACY_PROFILE_IDS})
           .catch(() => console.error({ event:'canonical_profile_weekly',status:'unconfirmed' })));
+      }
+      if (db && householdMode(env) && env.NOTEBOOK_SHARED_PROFILE_SNAPSHOT === '1' && isBerlinKnowledgeWeeklyTime(scheduledAt)) {
+        ctx.waitUntil(recordSharedWeeklyProgress(db,scheduledAt,{enabled:true,sharedHousehold:true,householdLegacyIds:env.HOUSEHOLD_LEGACY_PROFILE_IDS})
+          .catch(() => console.error({ event:'shared_profile_weekly_snapshot',status:'unconfirmed' })));
       }
       if (db && learnProfilePin(env) && env.NOTEBOOK_LEARN_PROFILE_WEEKLY === '1' &&
           isBerlinKnowledgeWeeklyTime(scheduledAt)) {

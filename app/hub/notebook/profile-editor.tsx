@@ -62,7 +62,7 @@ export function NotebookProfileEditor({ subject, viewer, learner, showWeekly, sa
   },[subject.id,subject.status,subject.revision,viewer,learner,progressKey]);
   const recent=subject.status==="active"&&lastProgress?.key===progressKey?lastProgress.recent:null;
   const progressSection=recent?<div id={summaryId} className="space-y-1 border-t border-rule px-3 py-2 text-sm text-muted">
-    <p className="font-semibold">Đánh giá tự động <span className="font-normal">· chỉ đọc</span></p>
+    <p className="font-semibold">Đánh giá tự động <span className="font-normal">· chỉ đọc{recent.recorded?' · đã ghi lại':''}</span></p>
     <p>
       Tuần trước: {recent.attempts} câu tự làm · {recent.correct} đúng · {recent.partial} đúng một phần · {recent.incorrect} chưa đúng
     </p>
