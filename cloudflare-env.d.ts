@@ -80,6 +80,7 @@ declare namespace Cloudflare {
     LH_WEEKLY_AI_REFERENCES?: string;
     LH_WEEKLY_AI_REFERENCE_NOTEBOOK_ID?: string;
     LH_WEEKLY_PUBLIC_DISCOVERY_PROPOSALS?: string;
+    LH_WEEKLY_VERSIONED_PUBLIC_FEEDS?: string;
     KNOWLEDGE_READER_ACCESS_AUD?: string;
   }
 }

@@ -23,6 +23,8 @@ const {goalAssignmentWrites,trustedReadingProvenance}=await import('../lib/ai-jo
 const {contextExcerpt,selectedPublicEditions,selectedNotebookPublicEditions,jobKnowledgeAllowedSql}=await import('../lib/knowledge/service.ts');
 const {finalizedEditionUses,planNotebookRotation,approvedRotationDiscovery,evaluateWeeklyRotations}=await import('../lib/knowledge/weekly-rotation.ts');
 const {runWeeklyKnowledgeMaintenance}=await import('../lib/knowledge/weekly.ts');
+const {collectEligibleVersionedFeed,dispatchVersionedPublisherFeeds}=await import('../lib/knowledge/versioned-discovery.ts');
+const {versionedPublisherFeeds,versionedFeedPolicy}=await import('../lib/knowledge/versioned-publisher-feeds.ts');
 hooks.deregister();
 
 const at='2026-12-20T03:10:00.000Z', graded='2026-12-18T12:00:00.000Z',
@@ -177,9 +179,11 @@ test('actual Workerd D1 rechecks majority and the reading fence, and backup roun
   const {createBackup}=await import('../lib/backup-store.ts');
   const {buildRestoreSql}=await import('../lib/backup-contract.mjs');
   const {db:local,sql,book,finalize,lease}=fixture(t);
-  const a=book(bookLookup,'member'), b=book('peer','other');
+  const a=book(bookLookup,'member'), b=book('peer','other'),
+    c=book('sub_72345678901234567890','rust-member',{topic:'rust'});
   loadDiscoverySchema(sql);
   for(const [i,id] of originals.slice(0,3).entries())await finalize(a.id,a.learner_id,id,i);
+  await finalize(c.id,c.learner_id,'rust-control-flow-r1',0);
   lease();
   const defs=sql.prepare(`SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL
     ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,rowid`).all();
@@ -189,7 +193,7 @@ test('actual Workerd D1 rechecks majority and the reading fence, and backup roun
   async function restore(db,snapshot) {
     await db.batch(defs.map(row=>db.prepare(row.sql)));
     await db.prepare(`INSERT INTO user(id,name,email,role,status,updated_at) VALUES
-      ('member','Demo','member@example.test','learner','active',1),('other','Demo','other@example.test','learner','active',1)`).run();
+      ('member','Demo','member@example.test','learner','active',1),('other','Demo','other@example.test','learner','active',1),('rust-member','Demo','rust@example.test','learner','active',1)`).run();
     const commands=buildRestoreSql(snapshot).split('\n').filter(Boolean).map(val=>db.prepare(val));
     await db.batch(commands);
   }
@@ -205,20 +209,29 @@ test('actual Workerd D1 rechecks majority and the reading fence, and backup roun
     return new Response(null,{status:200,headers:{'Content-Type':'text/html'}});
   }));
   assert.equal(found.status,'verified');
+  await db.prepare(`INSERT INTO public_rotation_lookup_approvals(adapter_id,policy_version,rights_class,approved_at,expires_at)
+    VALUES(?,?,?,'2026-12-19T13:00:00.000Z','2026-12-31T13:00:00.000Z')`)
+    .bind(rustFeed.id,versionedFeedPolicy.version,versionedFeedPolicy.rightsClass).run();
+  const confirmed=await collectEligibleVersionedFeed(db,rustFeed,versionedScope(c),stampLookup,lookupOptions(async(endpoint)=>{
+    assert.equal(endpoint,rustFeed.endpoint);
+    return Response.json([syntheticFeedTag('1.99.0'),syntheticFeedTag('1.100.0')]);
+  }));
+  assert.deepEqual(confirmed.proposals?.map(p=>p.version),['1.100.0','1.99.0']);
+
   const settled=await evaluateWeeklyRotations(db,input);
   assert.equal(settled.rotated,1);
   const snapshot=await createBackup(db,'member',new Date('2026-12-20T03:12:00Z'));
   assert.equal(snapshot.tables.notebook_public_source_pools.length,1);
   assert.equal(snapshot.tables.notebook_public_source_rotations.length,1);
-  assert.equal(snapshot.tables.notebook_reference_exercise_provenance.length,3);
-  assert.equal(snapshot.tables.public_rotation_lookup_runs.length,1);
+  assert.equal(snapshot.tables.notebook_reference_exercise_provenance.length,4);
+  assert.equal(snapshot.tables.public_rotation_lookup_runs.length,2);
   assert.equal(snapshot.tables.public_rotation_lookup_approvals,undefined);
   assert.equal(snapshot.tables.public_rotation_lookup_approval_epochs,undefined);
   assert.equal(snapshot.tables.public_rotation_lookup_runs[0].approval_epoch,undefined);
   const restored=await mf.getD1Database('RESTORED');
   await restore(restored,snapshot);
   assert.equal((await restored.prepare("SELECT count(*) n FROM public_rotation_lookup_approvals").bind().first()).n,0);
-  assert.equal((await restored.prepare("SELECT count(*) n FROM public_rotation_lookup_runs").bind().first()).n,1);
+  assert.equal((await restored.prepare("SELECT count(*) n FROM public_rotation_lookup_runs").bind().first()).n,2);
   const selected=await selectedNotebookPublicEditions(restored,a.id,a.learner_id,a.topic);
   assert.equal(selected.size,4);
   assert.ok(selected.has('reviewed-public:'+replacement));
@@ -529,4 +542,93 @@ test('real weekly dispatcher defaults off; then one public proposal covers two r
   assert.equal(cached.verifiedProposalNotebooks,1,'even a supplied unready half-book is not cleared to use cached metadata');
   assert.equal(cached.proposal.url,pythonDocsRotationAdapter.url);
   assert.equal(calls,1);
+});
+
+
+const [pythonFeed,rustFeed,sdkFeed]=versionedPublisherFeeds;
+const syntheticFeedTag=name=>({name,commit:{sha:'ab'.repeat(20)},body:'HIDE_PRIVATE_META'});
+const versionedScope=book=>({subjectId:book.id,learnerId:book.learner_id,topic:book.topic});
+function approveFeed(sql,feed){
+  sql.prepare(`INSERT INTO public_rotation_lookup_approvals(adapter_id,policy_version,rights_class,approved_at,expires_at)
+    VALUES(?,?,?,'2026-12-19T13:00:00.000Z','2026-12-31T13:00:00.000Z')`)
+    .run(feed.id,versionedFeedPolicy.version,versionedFeedPolicy.rightsClass);
+}
+function selectPythonFeedEdition(sql,book) {
+  sql.prepare(`INSERT INTO notebook_public_source_pools(subject_id,learner_id,topic_key,editions,updated_at) VALUES(?,?,'python',?,?)`)
+    .run(book.id,book.learner_id,JSON.stringify(['python-control-flow-r2',...originals.slice(1)]),at);
+}
+
+test('versioned feeds: exact zero/half/ungranted/pinned-family block locally; regrant cannot preserve a response',async t=>{
+  const {db,sql,book,finalize}=fixture(t);loadDiscoverySchema(sql);
+  const a=book(bookLookup,ownerLookup), noSource=book('sub_22345678901234567890','different',{topic:'python-testing'});
+  selectPythonFeedEdition(sql,a);
+  const fail=()=>assert.fail('local denied feed cannot leave Learn');
+  assert.equal((await collectEligibleVersionedFeed(db,pythonFeed,versionedScope(noSource),stampLookup,lookupOptions(fail))).status,'blocked');
+  await finalize(a.id,a.learner_id,'python-control-flow-r2',0);
+  await finalize(a.id,a.learner_id,originals[1],1);
+  approveFeed(sql,pythonFeed);
+  assert.equal((await collectEligibleVersionedFeed(db,pythonFeed,versionedScope(a),stampLookup,lookupOptions(fail))).status,'blocked');
+  await finalize(a.id,a.learner_id,originals[2],2);
+  sql.prepare("UPDATE public_rotation_lookup_approvals SET revoked_at=? WHERE adapter_id=?").run(at,pythonFeed.id);
+  assert.equal((await collectEligibleVersionedFeed(db,pythonFeed,versionedScope(a),stampLookup,lookupOptions(fail))).status,'blocked');
+  sql.prepare("UPDATE public_rotation_lookup_approvals SET revoked_at=NULL WHERE adapter_id=?").run(pythonFeed.id);
+  let calls=0;
+  const result=await collectEligibleVersionedFeed(db,pythonFeed,versionedScope(a),stampLookup,lookupOptions(async()=>{
+    calls++;
+    sql.prepare("UPDATE public_rotation_lookup_approvals SET revoked_at=? WHERE adapter_id=?").run(at,pythonFeed.id);
+    sql.prepare("UPDATE public_rotation_lookup_approvals SET revoked_at=NULL WHERE adapter_id=?").run(pythonFeed.id);
+    return Response.json([syntheticFeedTag('v3.14.12')]);
+  }));
+  assert.deepEqual(result,{status:'cancelled'});
+  assert.equal(calls,1);
+  assert.equal(sql.prepare("SELECT metadata FROM public_rotation_lookup_runs WHERE adapter_id=?").get(pythonFeed.id).metadata,null);
+  assert.equal((await collectEligibleVersionedFeed(db,pythonFeed,versionedScope(a),stampLookup,lookupOptions(fail))).status,'already-claimed');
+});
+
+test('actual versioned Worker uses two shared fixed tag feeds, verified cached SDK without network, and leaves sources dormant',async t=>{
+  const {db,sql,book,finalize}=fixture(t);loadDiscoverySchema(sql);
+  const a=book(bookLookup,ownerLookup), another=book('sub_22345678901234567890','another'),
+    half=book('sub_32345678901234567890','half'), rust=book('sub_42345678901234567890','rust',{topic:'rust'}),
+    sdk=book('sub_52345678901234567890','sdk',{topic:'ai'}), german=book('sub_62345678901234567890','german',{topic:'de-cefr'});
+  for(const py of [a,another,half])selectPythonFeedEdition(sql,py);
+  for(const [i,id] of ['python-control-flow-r2',...originals.slice(1,3)].entries()){
+    for(const py of [a,another])await finalize(py.id,py.learner_id,id,i);
+    if(i<2)await finalize(half.id,half.learner_id,id,i);
+  }
+  await finalize(rust.id,rust.learner_id,'rust-control-flow-r1',0);
+  await finalize(sdk.id,sdk.learner_id,'ai-openai-agents-sdk-basics-r1',0);
+  await finalize(german.id,german.learner_id,'german-daily-practice-r1',0);
+  for(const feed of versionedPublisherFeeds)approveFeed(sql,feed);
+  sql.prepare("INSERT INTO weekly_ai_reference_runs VALUES(?,'verified',?,2)").run(week,'2026-12-19T13:00:00.000Z');
+  for(const [i,v] of ['0.11.0','0.12.0'].entries())
+    sql.prepare("INSERT INTO weekly_ai_references VALUES(?,?,?,?,?)").run(i+1,'v'+v,
+      'https://github.com/openai/openai-agents-python/releases/tag/v'+v,'2026-12-18T12:00:00.000Z','2026-12-19T13:00:00.000Z');
+  const rawBefore=JSON.stringify(sql.prepare('SELECT * FROM notebook_public_source_pools ORDER BY subject_id').all());
+  const requested=[];
+  const fetcher=async url=>{
+    requested.push(url);
+    if(url===pythonFeed.endpoint)return Response.json(['v3.14.12','v3.14.13'].map(syntheticFeedTag));
+    if(url===rustFeed.endpoint)return Response.json(['1.99.0','1.100.0'].map(syntheticFeedTag));
+    return assert.fail('only two fixed endpoints permitted, SDK uses the verified local cache');
+  };
+  const worker=await loadWorker({runWeeklyKnowledgeMaintenance(db,scheduledAt,o){
+    return runWeeklyKnowledgeMaintenance(db,scheduledAt,{...o,now:()=>stampLookup,discoveryFetcher:fetcher});
+  }},weeklySchedule);
+  const flags={LH_WEEKLY_VERSIONED_PUBLIC_FEEDS:'true',LH_WEEKLY_PUBLIC_DISCOVERY_PROPOSALS:'true'};
+  await tick(worker,db,at,'*/5 * * * *',flags);
+  await tick(worker,db,at,'*/5 * * * *',flags);
+  assert.deepEqual(requested,[pythonFeed.endpoint,rustFeed.endpoint]);
+  const receipt=JSON.parse(sql.prepare("SELECT receipt FROM knowledge_weekly_runs WHERE week=?").get(week).receipt);
+  assert.equal(receipt.discovery.status,'disabled','new feed replaces old fixed HEAD path even when both flags were set');
+  assert.deepEqual(receipt.versionedDiscovery.feeds.map(x=>[x.topic,x.forecastNotebooks,x.verifiedProposalNotebooks,x.proposals.map(p=>p.version)]),[
+    ['python',2,2,['3.14.13','3.14.12']],['rust',1,1,['1.100.0','1.99.0']],['ai',1,1,['0.12.0','0.11.0']],
+  ]);
+  assert.equal(receipt.versionedDiscovery.noApprovedConnector,1);
+  assert.equal(receipt.versionedDiscovery.readyNotebooks,5);
+  assert.doesNotMatch(JSON.stringify(receipt.versionedDiscovery),/PRIVATE|sub_|@example/);
+  assert.equal(JSON.stringify(sql.prepare('SELECT * FROM notebook_public_source_pools ORDER BY subject_id').all()),rawBefore);
+  assert.equal(sql.prepare('SELECT count(*) n FROM notebook_public_source_rotations').get().n,0);
+  const cached=await dispatchVersionedPublisherFeeds(db,[a,another,half,german].map(versionedScope),stampLookup,
+    lookupOptions(()=>assert.fail('each feed is shared at most once in a Berlin week')));
+  assert.equal(cached.feeds[0].verifiedProposalNotebooks,2);
 });

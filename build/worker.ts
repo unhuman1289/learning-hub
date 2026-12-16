@@ -157,6 +157,7 @@ export default {
           ctx.waitUntil(runWeeklyKnowledgeMaintenance(db, scheduledAt, {
             permitNotebookRotationWrites:env.LH_WEEKLY_NOTEBOOK_SOURCE_ROTATION==='true',
             permitPublicDiscovery:env.LH_WEEKLY_PUBLIC_DISCOVERY_PROPOSALS==='true',
+            permitVersionedPublicFeeds:env.LH_WEEKLY_VERSIONED_PUBLIC_FEEDS==='true',
           })
             .then(result => {
               const { status } = result;

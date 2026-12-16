@@ -4,6 +4,7 @@ import { builtInPublicBundle, bundlePrincipal, publicBundleFamilies, publicBundl
   publicEditionRevision, publicReferenceAllowedSql, publicReferenceTopicSql, type PublicBundleId } from './public-bundles.ts';
 import { coverageNotebooksSql, selectedPublicEditions } from './service.ts';
 import { dispatchWeeklyPublicRotationDiscovery } from './public-rotation-lookup.ts';
+import { dispatchVersionedPublisherFeeds } from './versioned-discovery.ts';
 import { evaluateWeeklyRotations, type RotationReadyScope } from './weekly-rotation.ts';
 import { berlinKnowledgeWeek } from './weekly-schedule.mjs';
 
@@ -145,7 +146,7 @@ async function savedLessonCitations(db:Db, id:PublicBundleId) {
 }
 
 type Options = {now?:()=>Date; families?:Readonly<Record<string, FamilyPolicy>>; permitNotebookRotationWrites?:boolean;
-  permitPublicDiscovery?:boolean; discoveryFetcher?:typeof fetch};
+  permitPublicDiscovery?:boolean; permitVersionedPublicFeeds?:boolean; discoveryFetcher?:typeof fetch};
 
 /** Claim this week's run, adopt reviewed editions, verify by re-reading, and save the receipt. */
 export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, options:Options = {}) {
@@ -256,7 +257,10 @@ export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, opt
     const rotation=await evaluateWeeklyRotations(db,{books:notebooks,shared:[...after.values()],week,lease,now:checkedAt,
       permitWrites:options.permitNotebookRotationWrites===true && !paused,onLookupReady:scope=>readyForDiscovery.push(scope)});
     const discovery=await dispatchWeeklyPublicRotationDiscovery(db,readyForDiscovery,scheduledAt,
-      {enabled:options.permitPublicDiscovery===true&&!paused,clock:now,fetcher:options.discoveryFetcher});
+      {enabled:options.permitVersionedPublicFeeds!==true&&options.permitPublicDiscovery===true&&!paused,clock:now,fetcher:options.discoveryFetcher});
+    const versionedDiscovery=options.permitVersionedPublicFeeds===true ?
+      await dispatchVersionedPublisherFeeds(db,readyForDiscovery,scheduledAt,
+        {enabled:!paused,clock:now,fetcher:options.discoveryFetcher}) : undefined;
     const receipt = {
       contract:'knowledge-weekly/2', week, scheduledAt:scheduledAt.toISOString(), checkedAt:checkedAt.toISOString(),
       measures:{
@@ -280,10 +284,11 @@ export async function runWeeklyKnowledgeMaintenance(db:Db, scheduledAt:Date, opt
       publicSourcesPaused:paused,
       rotation,
       discovery,
+      ...(versionedDiscovery ? {versionedDiscovery} : {}),
       families:familyReceipts,
       // Work this job does not do (no fetch, no model, no inference from notebook text).
       remaining:[
-        ...(discovery.status==='disabled' ? ['new-source-discovery-off'] : ['discovery-metadata-only']),
+        ...((versionedDiscovery?.status??discovery.status)==='disabled' ? ['new-source-discovery-off'] : ['discovery-metadata-only']),
         'source-refresh-needs-reviewed-revision',
         ...(count('unresolved-no-curated-source') ? ['fixed-topic-needs-curated-source'] : []),
         ...(count('unresolved-no-topic') + count('unresolved-custom-topic') ? ['notebook-topic-unresolved'] : []),

@@ -9,6 +9,8 @@ export const publicBundles={
   'python-functions-r1':source('Fixture functions','controlflow-functions','12'),
   'python-classes-r1':source('Fixture classes','classes','13'),
   'python-numbers-r2':{...source('Fixture revised numbers','introduction','15'),rotationOnly:true},
+  'ai-openai-agents-sdk-basics-r1':{...source('Fixture SDK basics','not-real','11'),topicKey:'ai',
+    source:{...exemplar.source,url:'https://github.com/openai/openai-agents-python/releases/tag/v0.9.0',title:'Fixture SDK basics'}},
   'python-testing-r1':{...source('Fixture testing','testing','15'),topicKey:'python-testing',rotationOnly:true},
   'python-unreviewed-r1':{...source('Fixture unreviewed','never-adopt','15'),topicKey:'python-testing',rotationOnly:true},
 };
