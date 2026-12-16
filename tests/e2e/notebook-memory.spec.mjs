@@ -82,3 +82,64 @@ test('one shared learning profile per book, with private legacy notes preserved'
   expect((await page.request.post('/api/profiles',{headers:{origin},data:{action:'select',id:'demo-ech'}})).ok()).toBe(true);
   expect((await page.request.get(memoryPath,{headers:{origin,'X-LH-Profile':'demo-ech'}})).status()).toBe(404);
 });
+
+test('existing painted ribbon is the only keyboard and touch entry from both tabs', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('button',{name:'Người học thử'}).click();
+  await deskReady(page);
+  await openBook(page,'Sổ Đức thử');
+  const ribbon=page.locator('.lh-folio-ribbon');
+  const entry=page.getByRole('button',{name:'Hồ sơ học',exact:true});
+  const tabs=page.getByRole('navigation',{name:'Trang trong sổ'});
+  const profile=page.getByRole('dialog',{name:'Hồ sơ học',exact:true});
+  const settings=page.getByRole('dialog',{name:'Cài đặt sổ',exact:true});
+  const dimensions=await ribbon.evaluate(el=>({width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height,
+    paint:getComputedStyle(el).backgroundImage,clip:getComputedStyle(el).clipPath}));
+  expect(dimensions.width).toBe(18);
+  expect(dimensions.height).toBe(36);
+  expect(dimensions.paint).toContain('linear-gradient');
+  expect(dimensions.clip).toContain('polygon');
+  for(const name of ['Bài học','Giáo án']){
+    await tabs.getByRole('link',{name}).click();
+    await expect(tabs.getByRole('link',{name})).toHaveAttribute('aria-current','page');
+    await expect(entry).toHaveCount(1);
+    await expect(entry).toHaveText('');
+    await expect(page.getByText('Hồ sơ học',{exact:true})).toHaveCount(0);
+    const target=await entry.boundingBox();
+    expect(target.width).toBeGreaterThanOrEqual(44);
+    expect(target.height).toBeGreaterThanOrEqual(44);
+    const ribbonBox=await ribbon.boundingBox();
+    await entry.tap({position:{x:ribbonBox.x-target.x+ribbonBox.width/2,
+      y:ribbonBox.y-target.y+ribbonBox.height/2}});
+    await expect(profile).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(profile).toHaveCount(0);
+    await expect(entry).toBeFocused();
+    expect(await entry.evaluate(el=>getComputedStyle(el).outlineStyle)).toBe('solid');
+    await entry.press('Enter');
+    await expect(profile).toBeVisible();
+    await profile.getByRole('link',{name:'Cài đặt sổ',exact:true}).click();
+    await expect(settings).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(settings).toHaveCount(0);
+    await expect(tabs.getByRole('link',{name})).toHaveAttribute('aria-current','page');
+    await expect(entry).toBeFocused();
+    const overlap=await entry.evaluate(el=>{
+      const hit=el.getBoundingClientRect();
+      return [...document.querySelectorAll('.lh-folio :is(h1,h2,.lh-cta,[data-notebook-next])')]
+        .flatMap(other=>{
+          if(other.matches('h1,h2')) {
+            const range=document.createRange();
+            range.selectNodeContents(other);
+            return [...range.getClientRects()];
+          }
+          return [other.getBoundingClientRect()];
+        }).some(b=>b.width&&b.height&&hit.left<b.right&&hit.right>b.left&&hit.top<b.bottom&&hit.bottom>b.top);
+    });
+    expect(overlap).toBe(false);
+  }
+  await page.setViewportSize({width:1366,height:900});
+  const desktop=await ribbon.boundingBox();
+  expect(desktop.width).toBe(25);
+  expect(desktop.height).toBe(53);
+});

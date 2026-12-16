@@ -406,10 +406,16 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   color: var(--lh-wine); font-weight: 700; border-block-end-color: currentColor;
 }
 .lh-folio-ribbon {
-  position: absolute; inset: -2px var(--ribbon-offset) auto auto; width: var(--ribbon-width); height: 36px;
+  position: absolute; inset: -2px var(--ribbon-offset) auto auto; width: var(--ribbon-width); height: var(--ribbon-height);
   clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 77%, 0 100%);
   background: linear-gradient(90deg, #613142, #844b5c 15%, var(--lh-wine) 80%, #583040);
   pointer-events: none;
+}
+.lh-folio-ribbon-button {
+  position: absolute;
+  /* Expand mostly toward the outer edge, not over the reading area. */
+  inset: -2px max(0px, calc(var(--ribbon-offset) + var(--ribbon-width) + 8px - 44px)) auto auto;
+  width: 44px; height: max(44px, var(--ribbon-height)); padding: 0; border: 0; appearance: none; background: transparent;
 }
 .lh-folio-primary { display: grid; gap: .55rem; padding: 0 var(--ribbon-clearance) 1.25rem 0; overflow-wrap: anywhere; }
 .lh-folio-primary h2 { font: 700 clamp(1.75rem, 5vw, 2.45rem)/1.15 var(--lh-serif); letter-spacing: -.025em; }
@@ -432,10 +438,11 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   --folio-gutter: 1.06rem;
   --ribbon-offset: 19px;
   --ribbon-width: 18px;
+  --ribbon-height: 36px;
   --ribbon-clearance: max(0px, calc(var(--ribbon-offset) + var(--ribbon-width) + 8px - var(--folio-gutter)));
   position: relative; min-width: 0; padding: 1.35rem var(--folio-gutter) 1.12rem; border-block-start: 1px solid var(--lh-edge); overflow-wrap: anywhere; }
-.lh-folio-work > p, .lh-folio-work > .lh-folio-daily, .lh-folio-profile { padding-inline-end: var(--ribbon-clearance); }
-.lh-folio-profile { margin-block-end: 1rem; }
+.lh-folio-work > p, .lh-folio-work > .lh-folio-daily { padding-inline-end: var(--ribbon-clearance); }
+.lh-folio-profile-space { height: 44px; margin-block-end: 1rem; }
 .lh-path-timeline { margin-inline-start: .45rem; border-inline-start: 1px solid #bca88f; }
 .lh-path-timeline .notebook-step { padding-inline-start: 1.35rem; }
 .lh-path-timeline .notebook-step::before {
@@ -497,10 +504,10 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
     --folio-gutter: clamp(1rem, 4vw, 3.35rem);
     --ribbon-offset: 36px;
     --ribbon-width: 25px;
+    --ribbon-height: 53px;
     border-block-start: 0; border-inline-start: 1px solid var(--lh-edge);
     padding: 2.6rem var(--folio-gutter) 2.25rem; box-shadow: inset 12px 0 15px -15px #8e6d515b;
   }
-  .lh-folio-ribbon { height: 53px; }
   .lh-folio-primary { padding-block-end: 1.7rem; }
   .lh-folio-nav { flex-direction: column; align-items: stretch; margin-block-start: 2.25rem; }
   .lh-folio-nav .lh-text-button { min-height: 52px; justify-content: space-between; border-block-end: 1px solid var(--lh-edge); }

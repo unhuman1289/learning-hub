@@ -60,9 +60,10 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
   const settingsFromPath = useRef(false);
   const previousPage = useRef(page);
   useEffect(() => {
-    if (previousPage.current === "cai-dat" && page === "tien-do") {
+    if (previousPage.current !== page) setMemoryOpen(false);
+    if (previousPage.current === "cai-dat" && page !== "cai-dat") {
       settingsFromPath.current = false;
-      memoryButton.current?.focus({preventScroll:true});
+      requestAnimationFrame(() => memoryButton.current?.focus({preventScroll:true}));
     }
     previousPage.current = page;
   }, [page]);
@@ -141,11 +142,10 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
       </div>
       <div className="lh-folio">
         <i className="lh-folio-ribbon" aria-hidden="true" />
+        <button ref={memoryButton} type="button" className="lh-folio-ribbon-button" aria-label="Hồ sơ học"
+          aria-haspopup="dialog" aria-expanded={memoryOpen} onClick={() => setMemoryOpen(true)} />
         {showPath ? <>
-          <div className="lh-folio-profile">
-            <button ref={memoryButton} type="button" className="lh-text-button" aria-haspopup="dialog"
-              onClick={() => setMemoryOpen(true)}>Hồ sơ học</button>
-          </div>
+          <div className="lh-folio-profile-space" aria-hidden="true" />
           <FolioPath subjectId={id} learner={shelf.learner} onChange={refreshBook} onPractice={practice} />
         </> : <>
           <NotebookToday subject={subject} book={book} selection={selection} learner={shelf.learner} go={go}
@@ -164,7 +164,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
         </>}
       </div>
     </article>
-    {page === "tien-do" && memoryOpen &&
+    {page !== "cai-dat" && memoryOpen &&
       <Suspense fallback={<p role="status">Đang mở Hồ sơ học…</p>}>
         <Memory subject={subject} viewer={ownerId}
           saveProfile={subject.status==="archived" ? undefined : async (revision,goal) => {
