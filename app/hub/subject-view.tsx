@@ -22,19 +22,31 @@ import type { NotebookOverview } from "../../lib/learner-model/overview";
 import { prefetchLesson } from "./lesson/prefetch";
 import type { NotebookReport } from "../../lib/notebook-report";
 
+const Memory = lazy(() => import("./notebook/memory").then(module => ({ default: module.NotebookMemory })));
 const Settings = lazy(() => import("./notebook/subject-settings").then(module => ({ default: module.SubjectSettings })));
 
-export function SubjectView(props: { id: string; ownerId: string; drafts: Record<string, string>; page?: BookPage; shelf: ShelfApi; canManage: boolean; returnTo?: Route; go: (route: Route) => void }) {
+export function SubjectView(props: { id: string; ownerId: string; drafts: Record<string, string>; page?: BookPage; shelf: ShelfApi; canManage: boolean; canUseMemory: boolean; returnTo?: Route; go: (route: Route) => void }) {
   const { ownerId, id, shelf: { learner } } = props;
   return <SubjectBook key={JSON.stringify([ownerId, learner, id])} {...props} />;
 }
 
-function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, go, returnTo }: Parameters<typeof SubjectView>[0]) {
+function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, canUseMemory, go, returnTo }: Parameters<typeof SubjectView>[0]) {
   const { data, error, refresh, plan, acceptPlan, acceptSubject, slow } = useBook(id, shelf.learner, ownerId);
   const subject = data?.subject;
   const panels = useFolioPanels(JSON.stringify([ownerId, shelf.learner, id]), id);
   const historyOpen = panels.isOpen("history", page === "muc-luc");
   const [opening, setOpening] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const memoryButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const close = () => setMemoryOpen(false);
+    window.addEventListener("pagehide", close);
+    return () => window.removeEventListener("pagehide", close);
+  }, []);
+  const closeMemory = () => {
+    setMemoryOpen(false);
+    requestAnimationFrame(() => memoryButton.current?.focus());
+  };
   const [openError, setOpenError] = useState("");
   const selection = data ? notebookActions(data, ownerId, shelf.learner, drafts, plan) : undefined;
   const showPath = page === "tien-do" || page === "cai-dat";
@@ -129,8 +141,8 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
       <div className="lh-folio">
         <i className="lh-folio-ribbon" aria-hidden="true" />
         {showPath ? <>
-          <section className="lh-folio-goal" aria-label="Hồ sơ học">
-            <p className="lh-task-label">Hồ sơ học</p>
+          <section className="lh-folio-goal" aria-label="Mục tiêu của sổ">
+            <p className="lh-task-label">Mục tiêu của sổ</p>
             <h2>{subject.goal || "Chưa đặt mục tiêu"}</h2>
             <div className="lh-folio-goal-meta">
               <p>{[subject.level, subject.framework.key !== "milestones" && subject.framework.label].filter(Boolean).join(" · ")}</p>
@@ -140,6 +152,9 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
                 go(route);
               }} id="folio-settings-link" className="lh-text-button" aria-haspopup="dialog"
                 aria-label="Sửa mục tiêu trong Cài đặt sổ">Sửa mục tiêu</RouteLink>
+              {canUseMemory && !shelf.learner && subject.status !== "archived" &&
+                <button ref={memoryButton} type="button" className="lh-text-button" aria-haspopup="dialog"
+                  onClick={() => setMemoryOpen(true)}>Hồ sơ học</button>}
             </div>
           </section>
           <FolioPath subjectId={id} learner={shelf.learner} onChange={refreshBook} onPractice={practice} />
@@ -160,6 +175,10 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canManage, 
         </>}
       </div>
     </article>
+    {page === "tien-do" && memoryOpen && canUseMemory && !shelf.learner && subject.status !== "archived" &&
+      <Suspense fallback={<p role="status">Đang mở Hồ sơ học…</p>}>
+        <Memory id={id} viewer={ownerId} title={subject.title} onClose={closeMemory} />
+      </Suspense>}
     {page === "cai-dat" && <Suspense fallback={<p role="status">Đang mở cài đặt…</p>}>
       <Settings subject={subject} shelf={shelf} viewer={ownerId} canEdit canDelete transferReview={book?.transferReview} ownerId={ownerId}
         canManage={canManage} onSaved={acceptSubject} onRefresh={refreshBook} onClose={() => { void refresh(); closeSettings(); }} onDeleted={() => go({ view: "desk" })} />

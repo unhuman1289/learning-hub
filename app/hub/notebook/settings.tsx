@@ -14,7 +14,9 @@ import { PaperConfirm } from "../paper-confirm";
 
 import { LearnProfile, VerifyLearnProfile } from "./learn-profile";
 
-export function NotebookSettings({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function NotebookSettings({ title, heading = "Cài đặt sổ", closeLabel = "Đóng cài đặt", onClose, children }: {
+  title: string; heading?: string; closeLabel?: string; onClose: () => void; children: ReactNode;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const headingId = useId();
   useEffect(() => {
@@ -26,11 +28,11 @@ export function NotebookSettings({ title, onClose, children }: { title: string; 
     onCancel={event => { event.preventDefault(); onClose(); }}
     onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <RuledPage>
-      <button type="button" autoFocus onClick={onClose} aria-label="Đóng cài đặt"
+      <button type="button" autoFocus onClick={onClose} aria-label={closeLabel}
         className="absolute right-3 top-3 grid size-11 place-items-center rounded-sm text-accent-paper hover:bg-paper-2">
         <SketchIcon name="close" size={20} />
       </button>
-      <h2 id={headingId} className="pr-9 font-print text-3xl">Cài đặt sổ</h2>
+      <h2 id={headingId} className="pr-9 font-print text-3xl">{heading}</h2>
       <p className="font-hand text-lg text-muted-paper">{title}</p>
       {children}
     </RuledPage>
@@ -40,8 +42,8 @@ export function NotebookSettings({ title, onClose, children }: { title: string; 
 export function SubjectFacts({ subject }: { subject: ShelfSubject }) {
   const rows: [string, string][] = [["Mục tiêu", subject.goal], ["Trình độ", subject.level], ["Chương trình", subject.curriculum]];
   return (
-    <section aria-label="Hồ sơ học" className="mt-4">
-      <h3 className="font-semibold">Hồ sơ học</h3>
+    <section aria-label="Thông tin sổ" className="mt-4">
+      <h3 className="font-semibold">Thông tin sổ</h3>
       <p className="text-sm text-muted">Chỉ xem. Sổ này không chỉnh sửa được từ đây.</p>
       <dl className="mt-4 grid gap-1">
         {rows.map(([label, value]) => (
@@ -207,8 +209,8 @@ export function SubjectForm({ subject, shelf, viewer, canManage = false, onSaved
   </>;
   return (
     <form className="mt-4 grid gap-7" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <section aria-label="Hồ sơ học" className="grid min-w-0 gap-7">
-        <h3 className="font-semibold">Hồ sơ học</h3>
+      <section aria-label="Thiết lập sổ" className="grid min-w-0 gap-7">
+        <h3 className="font-semibold">Thiết lập sổ</h3>
         {goal}
         {fields}
         {subject.learnProfile === "verify" ? <VerifyLearnProfile key={subject.id + ":" + viewer}
