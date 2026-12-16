@@ -18,6 +18,18 @@ export const weeklyProfileEvidenceSql = notebookMemoryEvidenceSql + `
   AND EXISTS(SELECT 1 FROM learning_lessons l WHERE l.id=a.lesson_id
     AND l.user_id=a.learner_id AND l.subject_id=a.subject_id AND l.completed_at IS NOT NULL)`;
 
+/** One strict outcome-free predicate for the canonical review and ordinary teaching.
+ * Other historical review/pilot consumers keep their existing contract. */
+export const finalizedWeeklyPracticeEvidenceSql = (asOf:string) => weeklyProfileEvidenceSql+`
+  AND a.context='lesson' AND julianday(a.created_at)<=julianday(${asOf})
+  AND julianday(g.created_at)<=julianday(${asOf}) AND julianday(sub.graded_at)<=julianday(${asOf})
+  AND (length(trim(coalesce(a.answer,'')))>0 OR json_array_length(
+    CASE WHEN json_valid(a.attachment_ids) THEN a.attachment_ids ELSE '[]' END)>0)
+  AND NOT EXISTS(SELECT 1 FROM disputes d WHERE d.attempt_id=a.id AND d.learner_id=a.learner_id
+    AND d.status IN ('open','rechecking','needs_human','item_void'))
+  AND EXISTS(SELECT 1 FROM learning_lessons l WHERE l.id=a.lesson_id AND l.user_id=a.learner_id
+    AND l.subject_id=a.subject_id AND julianday(l.completed_at)<=julianday(${asOf}))`;
+
 const minAttempts = 6;
 const minDays = 2;
 

@@ -17,6 +17,7 @@ import { isBerlinKnowledgeWeeklyTime } from '../lib/knowledge/weekly-schedule.mj
 import { memoryDb } from './d1-adapter.mjs';
 import { createRequest, parseRequest } from '../lib/requests/service.ts';
 import { readJob } from '../lib/ai-jobs/lease.ts';
+import { applyPreparedDaily } from '../lib/ai-jobs/result.ts';
 import { learnProfilePractice, readLearnProfile, reviewLearnProfile, reviewWeeklyLearnProfile, saveLearnProfile } from '../lib/subjects/learn-profile.ts';
 import { parseSubmission, readSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { confirmTutorHelp } from '../lib/tutor/service.ts';
@@ -560,7 +561,7 @@ for (const mode of ['ordinary-week-eligible','ordinary-week-daily','ordinary-wee
   let job;
   for(let i=0;i<160;i++){
     job=await readJob(db,jobId);
-    if(['succeeded','failed'].includes(job.status))break;
+    if(['succeeded','failed'].includes(job.status)||noCall&&job.status==='queued'&&job.lease_count>0)break;
     await delay(50);
   }
   const snapshot=JSON.parse(job.context_snapshot);
@@ -570,7 +571,8 @@ for (const mode of ['ordinary-week-eligible','ordinary-week-daily','ordinary-wee
   assert.equal(Boolean(snapshot.weeklyPracticeProof),scaffold);
   assert.equal(Boolean(snapshot.learnProfileReceipt),false);
   const stale=noCall||mode==='ordinary-week-after';
-  assert.equal(job.status,stale?'failed':'succeeded',job.error);
+  assert.equal(job.status,noCall?'queued':stale?'failed':'succeeded',job.error);
+  if(noCall)assert.equal(job.lease_token_sha256,null,'unspent stale lease is cleared for a retry');
   assert.equal(wires.length,noCall?0:1);
   for(const {wire} of wires){
     const outbound=JSON.parse(wire);
@@ -622,6 +624,65 @@ test('Workerd closes the target Berlin week before using weekly practice at cont
   assert.equal((await adaptFromWeeklyPractice(db,job,context,after)).weeklyPracticeProof,undefined);
   const guard=weeklyPracticeStatement(db,pinned,'null',after,'apply-fixture');
   await assert.rejects(db.batch([guard.guard,guard.cleanup]),/CHECK constraint failed/);
+});
+
+test('old frozen weekly proof: native Queue rebuilds unspent work, never retries a charge, and prepared daily cannot save',async t=>{
+  const {db,bindings,queue}=await setup(t,'ordinary-week-legacy-frozen');
+  const created=id=>db.prepare("SELECT COUNT(*) AS n FROM learning_lessons WHERE origin_job_id=?").bind(id).first('n');
+  const wireCount=()=>db.prepare("SELECT COUNT(*) AS n FROM mock_provider").first('n');
+  const wait=async(id,predicate)=>{
+    for(let i=0;i<80;i++){
+      const row=await readJob(db,id);
+      if(predicate(row))return row;
+      await delay(50);
+    }
+    assert.fail('native Queue did not settle');
+  };
+  const makeLegacy=async(id,calls,applyContext=null)=>{
+    const snapshot={
+      ...(applyContext??{subjects:[{revision:0}]}),
+      adaptive:{...applyContext?.adaptive,needsScaffold:true},
+      weeklyPracticeProof:{evidence:'[]'},
+    };
+    await db.prepare(`UPDATE ai_jobs SET status='leased',lease_client_id='openai-staging',lease_token_sha256=?,
+      lease_expires_at=?,lease_count=1,context_hash=?,context_snapshot=?,openai_calls=? WHERE id=?`)
+      .bind('a'.repeat(64),new Date(Date.now()+3600_000).toISOString(),
+        applyContext?.contextHash??'legacy-weekly-hash',JSON.stringify(snapshot),calls,id).run();
+  };
+  for (const calls of [1,0]) {
+    const input=parseRequest({subjectId:subject,mode:'learn',clientRequestId:crypto.randomUUID()});
+    const request=await createRequest(db,bindings,owner,owner,input);
+    const id=await db.prepare("SELECT job_id FROM learner_requests WHERE id=?").bind(request.id).first('job_id');
+    await makeLegacy(id,calls);
+    await queue.send({jobId:id});
+    const retired=await wait(id,row=>row.lease_token_sha256===null);
+    assert.equal(retired.status,calls?'failed':'queued');
+    assert.equal(await wireCount(),0);
+    assert.equal(await created(id),0);
+    if(!calls){
+      assert.equal(retired.context_snapshot,null);
+      await queue.send({jobId:id});
+      const retried=await wait(id,row=>['succeeded','failed'].includes(row.status));
+      assert.equal(retried.status,'succeeded',retried.error);
+      assert.equal(JSON.parse(retried.context_snapshot).weeklyPracticeProof.policy,'finalized-weekly-practice-v2');
+      assert.equal(await created(id),1);
+      assert.equal(await wireCount(),1);
+    }
+  }
+  const now=new Date();
+  await db.prepare("UPDATE learning_lessons SET slot='extra' WHERE id=?").bind(prior).run();
+  const {id}=await enqueue(db,bindings,{kind:'plan',purpose:'daily',learnerId:owner,subjectId:subject},now);
+  const ordinaryContext=await buildPlanContext(db,await readJob(db,id),'local',true);
+  await makeLegacy(id,1,ordinaryContext);
+  await db.prepare("INSERT INTO prepared_daily_plans(job_id,result,result_hash,created_at) VALUES(?,'{}','legacy-prepared',?)")
+    .bind(id,now.toISOString()).run();
+  assert.equal((await applyPreparedDaily(db,now)).failed,0);
+  assert.equal(await created(id),0);
+  assert.equal(await wireCount(),1);
+  assert.equal(await db.prepare("SELECT 1 FROM prepared_daily_plans WHERE job_id=?").bind(id).first(),null);
+  const retired=await readJob(db,id);
+  assert.equal(retired.status,'failed');
+  assert.equal(JSON.parse(retired.outcome).reason,'daily_context_changed');
 });
 
 test('offline profile A/B: persisted lesson from real Queue, prospective note and teaching proof are separate',async t=>{
@@ -745,9 +806,8 @@ test('offline profile A/B: persisted lesson from real Queue, prospective note an
   const restricted=await check('notebook-only');
   const noNote=await check('A-no-note-run');
   assert.deepEqual([a.canonicalNotesReplaced,a.wireScaffold,a.firstPromptExample,a.newLessons],[1,true,true,1]);
-  // Capture the current disconnect, not the desired behavior: four open
-  // disputes inflate the legacy teaching evidence despite no private note.
-  assert.deepEqual([b.canonicalNotesReplaced,b.oldTeachingProofCount,b.wireScaffold,b.firstPromptExample,b.newLessons],[0,6,true,true,1]);
+  // The exact same B data now gets an ordinary lesson without a scaffold.
+  assert.deepEqual([b.canonicalNotesReplaced,b.oldTeachingProofCount,b.wireScaffold,b.firstPromptExample,b.newLessons],[0,null,false,false,1]);
   assert.deepEqual([restricted.canonicalNotesReplaced,restricted.modelFixtureCalls,restricted.scaffoldInContext,restricted.newLessons],[0,0,false,0]);
   assert.deepEqual([noNote.canonicalNotesReplaced,noNote.wireScaffold,noNote.firstPromptExample,noNote.newLessons],[0,true,true,1]);
 });

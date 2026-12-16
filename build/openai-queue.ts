@@ -1,4 +1,4 @@
-import { weeklyPracticeStatement } from '../lib/ai-jobs/weekly-profile.ts';
+import { assertWeeklyPracticeCurrent,retireLegacyWeeklyPracticeLease,WeeklyPracticeChanged,weeklyPracticeStatement } from '../lib/ai-jobs/weekly-profile.ts';
 import { learnProfileAuthorGuard, type GuidedPlanSnapshot } from '../lib/ai-jobs/learn-profile-author.ts';
 import { assertTransferRevisitCurrent } from '../lib/ai-jobs/error-revisit.ts';
 import { consentParams, liveTransferConsentSql } from '../lib/ai-jobs/transfer-consent.ts';
@@ -158,6 +158,14 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
     let assessDiagnostic: string | null = null;
     try {
       const leaseAt = new Date();
+      // An incompatible lease may have outlived the previous build. Release its
+      // unspent work for a new snapshot but never recycle a paid attempt.
+      const retired=await retireLegacyWeeklyPracticeLease(db,job,client.id,leaseAt);
+      if(retired){
+        if(retired.status==='queued')message.retry({delaySeconds:30});
+        else message.ack();
+        continue;
+      }
       const goalAssignment = job.assignment_protocol === 1;
       if (goalAssignment) {
         // Listening is optional: a seeding failure leaves the text lesson path intact.
@@ -219,7 +227,13 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
           .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...profileGuard.bindings, ...(planGuard?.bindings ?? []),
             ...(transfer ? consentParams(transfer) : []));
         const week=weeklyPracticeStatement(db,active,crypto.randomUUID(),new Date());
-        const counted=week ? (await db.batch([week.guard,reservation,week.cleanup]))[1] : await reservation.run();
+        let counted;
+        try {
+          counted=week ? (await db.batch([week.guard,reservation,week.cleanup]))[1] : await reservation.run();
+        } catch(error) {
+          if(week&&String(error).includes('CHECK'))await assertWeeklyPracticeCurrent(db,active,new Date());
+          throw error;
+        }
         if (!counted.meta.changes) {
           await assertJobKnowledgeScope(db,active);
           await checkPlan?.();
@@ -359,7 +373,11 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
           message.ack();
         } else if (current?.status === 'leased' && ownedLeaseHash && current.lease_token_sha256 === ownedLeaseHash) {
           const count = await db.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').bind(id).first<{openai_calls:number}>();
-          if ((count?.openai_calls ?? 0) > 0) {
+          if(error instanceof WeeklyPracticeChanged){
+            const after=await failLeasedJob(db,current,(count?.openai_calls??0)===0,new Date(),error.message);
+            if(after.status==='queued')message.retry({delaySeconds:30});
+            else message.ack();
+          } else if ((count?.openai_calls ?? 0) > 0) {
             await failLeasedJob(db, current, false);
             await db.prepare("UPDATE ai_jobs SET error=? WHERE id=? AND status='failed'").bind(assessDiagnostic ?? 'Không hoàn tất được công việc sau khi gọi AI.', id).run();
             message.ack();

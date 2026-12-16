@@ -2,7 +2,7 @@ import { berlinDay } from '../daily-policy.ts';
 import { isBerlinKnowledgeWeeklyTime } from '../knowledge/weekly-schedule.mjs';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { canonicalStorageAdmission,patchCanonicalAssessment } from './canonical-profile.mjs';
-import { memoryEvidenceNote,previousProfileWeek,weeklyPracticeAuthorRoleSql,weeklyProfileEvidenceSql } from './notebook-memory-evidence.ts';
+import { finalizedWeeklyPracticeEvidenceSql,memoryEvidenceNote,previousProfileWeek,weeklyPracticeAuthorRoleSql } from './notebook-memory-evidence.ts';
 
 const batchLimit=12;
 const eligible=`s.status='active' AND s.sensitivity='normal' AND s.created_by=s.learner_id
@@ -11,15 +11,7 @@ const eligible=`s.status='active' AND s.sensitivity='normal' AND s.created_by=s.
   AND ${canonicalStorageAdmission}
   AND (s.profile_review_week IS NULL OR s.profile_review_week<?)
   AND s.profile_auto_assessment IS NOT '' AND length(trim(coalesce(s.profile_text,s.goal)))>0`;
-const evidence=weeklyProfileEvidenceSql+`
-  AND a.context='lesson' AND julianday(a.created_at)<=julianday(?1)
-  AND julianday(g.created_at)<=julianday(?1) AND julianday(sub.graded_at)<=julianday(?1)
-  AND (length(trim(coalesce(a.answer,'')))>0 OR json_array_length(
-    CASE WHEN json_valid(a.attachment_ids) THEN a.attachment_ids ELSE '[]' END)>0)
-  AND NOT EXISTS(SELECT 1 FROM disputes d WHERE d.attempt_id=a.id AND d.learner_id=a.learner_id
-    AND d.status IN ('open','rechecking','needs_human','item_void'))
-  AND EXISTS(SELECT 1 FROM learning_lessons l WHERE l.id=a.lesson_id AND l.user_id=a.learner_id
-    AND l.subject_id=a.subject_id AND julianday(l.completed_at)<=julianday(?1))`;
+const evidence=finalizedWeeklyPracticeEvidenceSql('(SELECT value FROM cutoff)');
 type Candidate = {
   id:string; learner_id:string; goal:string; profile_text:string|null; profile_private_layout:number;
   profile_auto_assessment:string|null; revision:number;

@@ -1,4 +1,4 @@
-import { weeklyPracticeStatement } from './weekly-profile.ts';
+import { assertWeeklyPracticeCurrent,weeklyPracticeStatement } from './weekly-profile.ts';
 import { learnProfileAuthorGuard } from './learn-profile-author.ts';
 import type { BriefBindings } from '../subjects/learn-profile-scope.ts';
 import { isClassifiedOpening } from '../subjects/intent.ts';
@@ -59,6 +59,7 @@ export async function applyResult(
     return { status: 200, outcome: JSON.parse(job.outcome!), replayed: true };
   }
   await assertJobKnowledgeScope(db,job);
+  await assertWeeklyPracticeCurrent(db,job,now);
   const preparingDaily = !internalPreparedJob && job.kind === 'plan' && job.purpose === 'daily' && (job.ref_id || job.journey_version===1) && job.learning_day > berlinDay(now);
   const profileGuard = learnProfileAuthorGuard(job, options.profileAuthor);
   if (profileGuard.sql !== '1' && (internalPreparedJob || preparingDaily ||
@@ -247,6 +248,7 @@ export async function applyResult(
     } catch (error) {
       const replay = await rereadGoalAudioCommit();
       if (replay) return replay;
+      if(String(error).includes('CHECK'))await assertWeeklyPracticeCurrent(db,job,now);
       throw error;
     }
     if (!saved.meta.changes) {
@@ -423,6 +425,7 @@ export async function applyResult(
     const replay = await rereadGoalAudioCommit();
     if (replay) return replay;
     if (!String(error).includes('CHECK') && !String(error).includes('UNIQUE')) throw error;
+    if(String(error).includes('CHECK'))await assertWeeklyPracticeCurrent(db,job,now);
     // The failed D1 batch rolled back, including the claim. Retry the original
     // prepared input once through the same lease and daily guards.
     if (revisitWrites) return applyResult(db,client,id,leaseToken,input,dryRun,now,priceTable,audioBucket,ttsSubjectIds,
