@@ -221,6 +221,9 @@ test('consent endpoint binds the write to the current viewer and its own noteboo
   const other = 'sub_2b000000000000000002';
   book(own, 'adult-a');
   book(other, 'adult-b');
+  const designatedBook = 'sub_2d000000000000000003';
+  book(designatedBook,'adult-a',null);
+  db.sqlite.prepare("UPDATE subjects SET learning_purpose='knowledge' WHERE id=?").run(designatedBook);
   const runtime = globalThis.weeklyAiConsentFixture = {
     db, user: { id: 'adult-a', role: 'admin' }, env: { LH_WEEKLY_AI_REFERENCES: 'true' },
   };
@@ -256,6 +259,21 @@ test('consent endpoint binds the write to the current viewer and its own noteboo
   assert.equal((await command(own, { 'X-LH-Profile': 'adult-b' })).status, 403);
   assert.equal((await command(own, { Origin: 'https://invalid.test' })).status, 403);
   assert.equal((await command(own, {}, '', { enabled: true, version: '0' })).status, 400);
+  runtime.user = {id:'adult-a',role:'admin',profileMode:true};
+  assert.equal((await command(designatedBook,{},'',{action:'designate',enabled:true,version:0})).status,403);
+  runtime.user.role='learner';
+  assert.equal((await command(designatedBook,{},'',{action:'designate',enabled:true,version:0})).status,200);
+  runtime.user.role='admin';
+  for (const action of ['consent', undefined])
+    assert.equal((await command(designatedBook,{},'',{action,enabled:true,version:1})).status,403);
+  assert.equal((await readWeeklyAiReferences(db,'adult-a',designatedBook)).optedIn,false);
+  runtime.user.role='learner';
+  assert.equal((await command(designatedBook,{},'',{action:'consent',enabled:true,version:1})).status,200);
+  runtime.user.role='admin';
+  assert.equal((await command(designatedBook,{},'',{action:'consent',enabled:false,version:2})).status,200);
+  assert.equal((await command(designatedBook,{},'',{action:'designate',enabled:false,version:3})).status,200);
+  assert.equal((await readWeeklyAiReferences(db,'adult-a',designatedBook)).eligible,false);
+  // Preserve the existing canonical behavior for a verified current actor in legacy management flow.
   const saved = await command(own);
   assert.equal(saved.status, 200);
   assert.equal(saved.headers.get('Cache-Control'), 'private, no-store');
@@ -315,3 +333,49 @@ test('designation is explicit for one knowledge notebook, not a topic or consent
   assert.equal((await state()).eligible,false);
   assert.equal(sql.prepare("SELECT count(*) n FROM learning_lessons WHERE id='existing'").get().n,1);
 });
+
+for (const [label, selected] of [['canonical','main'],['legacy','other'],['designated','ordinary-fence']]) {
+  for (const boundary of ['notebook-only source','guardian insertion','guardian reassignment']) {
+    test(`${label}: a transient ${boundary} invalidates the consent captured before fetch`, async t => {
+      const {db,sql,book}=fixture(t);
+      let version=0;
+      if (label==='designated') {
+        book(selected,'adult-a',null);
+        sql.prepare("UPDATE subjects SET learning_purpose='knowledge' WHERE id=?").run(selected);
+        await setWeeklyAiDesignation(db,'adult-a',selected,true,0);
+        version=1;
+      }
+      await setWeeklyAiConsent(db,'adult-a',selected,true,version,consentAt);
+      let fetches=0;
+      await runWeeklyAiReferences(db,sunday,async()=>{
+        fetches++;
+        if (boundary==='notebook-only source') {
+          const scope=sql.prepare('UPDATE subjects SET source_scope=? WHERE id=?');
+          scope.run('notebook',selected);
+          scope.run('supplemental',selected);
+        } else {
+          if (boundary==='guardian insertion')
+            sql.exec("INSERT INTO guardians(learner_id,guardian_id,created_by,created_at) VALUES('adult-a','adult-b','adult-b','t')");
+          else
+            sql.exec("UPDATE guardians SET learner_id='adult-a',guardian_id='adult-b' WHERE learner_id='guarded'");
+          sql.exec("DELETE FROM guardians WHERE learner_id='adult-a'");
+        }
+        return response([currentRelease]);
+      },()=>sunday);
+      assert.equal(fetches,1);
+      assert.equal(sql.prepare('SELECT count(*) n FROM weekly_ai_references').get().n,0);
+      assert.deepEqual({...sql.prepare('SELECT status,added_count FROM weekly_ai_reference_runs').get()},{status:'cancelled',added_count:0});
+      const current=await readWeeklyAiReferences(db,'adult-a',selected);
+      assert.equal(current.eligible,true);
+      assert.equal(current.optedIn,false);
+      assert.equal(current.version,version+2);
+      await assert.rejects(setWeeklyAiConsent(db,'adult-a',selected,true,version+1,sunday),{status:409});
+      await runWeeklyAiReferences(db,nextSunday,()=>{assert.fail('restored eligibility does not restore consent');});
+      await setWeeklyAiConsent(db,'adult-a',selected,true,current.version,sunday);
+      const freshRelease=release(81,'v0.32.0','2026-12-26T13:00:00Z');
+      await runWeeklyAiReferences(db,nextSunday,async()=>response([currentRelease,freshRelease]),()=>nextSunday);
+      // Only a release newer than the fresh, explicit consent becomes visible.
+      assert.deepEqual((await readWeeklyAiReferences(db,'adult-a',selected)).references.map(row=>row.tag),['v0.32.0']);
+    });
+  }
+}

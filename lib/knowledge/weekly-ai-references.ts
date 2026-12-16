@@ -51,12 +51,17 @@ export async function readWeeklyAiReferences(db: Db, learnerId: string, subjectI
     ...(state.designated===1 && {designated:true}), ...(state.canDesignate===1 && {canDesignate:true}) };
 }
 
-export async function setWeeklyAiConsent(db: Db, learnerId: string, subjectId: string, enabled: boolean, version: number, now = new Date()) {
+export async function setWeeklyAiConsent(db: Db, learnerId: string, subjectId: string, enabled: boolean, version: number,
+  now = new Date(), options: { canonicalOnly?: boolean } = {}) {
+  const grant = options.canonicalOnly ? `(${eligible}) AND ${alreadyAi}` : eligible;
   const state = await readWeeklyAiReferences(db, learnerId, subjectId);
   if (!state || (enabled && !state.eligible)) throw new ApiError(404, 'Sổ này chưa hỗ trợ nguồn tham khảo AI hằng tuần.');
+  if (enabled && options.canonicalOnly && !await db.prepare(`SELECT 1 FROM subjects s WHERE s.id=? AND s.learner_id=? AND ${alreadyAi}`)
+    .bind(subjectId,learnerId).first())
+    throw new ApiError(403,'Hãy mở sổ trong hồ sơ đang học để đồng ý.');
   if (state.version === version && state.optedIn === enabled) return;
   const change = await db.prepare(`INSERT INTO weekly_ai_reference_consents(subject_id,learner_id,version,opted_in_at)
-    SELECT s.id,s.learner_id,1,? ${ownerTables} WHERE ${adultOwner} AND s.id=? AND s.learner_id=? AND (?=0 OR (${eligible}))
+    SELECT s.id,s.learner_id,1,? ${ownerTables} WHERE ${adultOwner} AND s.id=? AND s.learner_id=? AND (?=0 OR (${grant}))
       AND coalesce((SELECT c.version FROM weekly_ai_reference_consents c WHERE c.subject_id=s.id AND c.learner_id=s.learner_id),0)=?
     ON CONFLICT(subject_id) DO UPDATE SET version=weekly_ai_reference_consents.version+1,opted_in_at=excluded.opted_in_at
     WHERE weekly_ai_reference_consents.learner_id=excluded.learner_id

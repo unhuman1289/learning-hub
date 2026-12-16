@@ -27,12 +27,12 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     || !('version' in command) || typeof command.version !== 'number' || !Number.isSafeInteger(command.version) || command.version < 0)
     return Response.json({ error: 'Lựa chọn không hợp lệ.' }, { status: 400, headers });
   try {
+    const management = Boolean(user.profileMode && user.role !== 'learner');
     if (action === 'designate') {
-      if (user.profileMode && user.role !== 'learner')
-        return Response.json({ error: 'Hãy mở sổ trong hồ sơ đang học.' }, { status: 404, headers });
+      if (management && command.enabled)
+        return Response.json({ error: 'Hãy mở sổ trong hồ sơ đang học.' }, { status: 403, headers });
       await setWeeklyAiDesignation(db, user.id, id, command.enabled, command.version);
-    }
-    else await setWeeklyAiConsent(db, user.id, id, command.enabled, command.version);
+    } else await setWeeklyAiConsent(db, user.id, id, command.enabled, command.version, new Date(), { canonicalOnly: management });
     return Response.json({ saved: true }, { headers });
   } catch (error) {
     return apiFailure(error, 'Chưa lưu được lựa chọn.', headers);
