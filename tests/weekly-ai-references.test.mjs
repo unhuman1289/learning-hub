@@ -4,7 +4,7 @@ import { registerHooks } from 'node:module';
 import assert from 'node:assert/strict';
 import { memoryDb } from './d1-adapter.mjs';
 import { aiReleaseIndex, collectAiReleaseIndex } from '../lib/knowledge/ai-release-index.ts';
-import { readWeeklyAiReferences, runWeeklyAiReferences, setWeeklyAiConsent } from '../lib/knowledge/weekly-ai-references.ts';
+import { readWeeklyAiReferences, runWeeklyAiReferences, setWeeklyAiConsent, setWeeklyAiDesignation } from '../lib/knowledge/weekly-ai-references.ts';
 
 const lastSunday = new Date('2026-12-13T03:10:00Z');
 const sunday = new Date('2026-12-20T03:10:00Z');
@@ -21,7 +21,8 @@ const currentRelease = release(2, 'v0.27.0', '2026-12-19T13:00:00Z');
 
 function fixture(t) {
   const db = memoryDb({ through: '0080' });
-  db.sqlite.exec(readFileSync(new URL('../drizzle/0090_weekly_ai_references.sql', import.meta.url), 'utf8'));
+  for (const migration of ['0090_weekly_ai_references.sql','0093_weekly_ai_notebook_designation.sql'])
+    db.sqlite.exec(readFileSync(new URL('../drizzle/'+migration, import.meta.url), 'utf8'));
   t.after(() => db.sqlite.close());
   const sql = db.sqlite;
   const person = sql.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,?,?,'learner','active',1)");
@@ -261,4 +262,56 @@ test('consent endpoint binds the write to the current viewer and its own noteboo
   assert.equal((await readWeeklyAiReferences(db, runtime.user.id, own)).optedIn, true);
   runtime.env.LH_WEEKLY_AI_REFERENCES = 'false';
   assert.equal((await command(own)).status, 404);
+});
+
+test('designation is explicit for one knowledge notebook, not a topic or consent', async t => {
+  const {db,sql,book}=fixture(t);
+  book('ordinary','adult-a',null);
+  book('title-only','adult-a','custom:ai');
+  book('foreign-same','adult-b',null);
+  book('restricted','adult-a',null,'notebook');
+  sql.exec(`UPDATE subjects SET learning_purpose='knowledge' WHERE id IN ('ordinary','title-only','foreign-same','restricted');
+    UPDATE subjects SET title='AI & Agent' WHERE id IN ('ordinary','foreign-same');
+    UPDATE subjects SET title='AI & Agent nâng cao' WHERE id='title-only';
+    INSERT INTO learning_lessons(id,user_id,track,payload,assigned_date,subject_id,completed_at,updated,package_version)
+    VALUES('existing','adult-a','AI','{"text":"existing lesson"}','2026-12-01','ordinary','2026-12-02T00:00:00Z','t','2');`);
+  const snapshot = () => JSON.stringify(['subjects','learning_lessons','roadmap_steps','ai_jobs'].map(table=>sql.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()));
+  const before = snapshot();
+  const state=()=>readWeeklyAiReferences(db,'adult-a','ordinary');
+  assert.deepEqual(await state(),{eligible:false,optedIn:false,version:0,references:[],canDesignate:true});
+  await assert.rejects(setWeeklyAiConsent(db,'adult-a','ordinary',true,0,consentAt),{status:404});
+  await assert.rejects(setWeeklyAiDesignation(db,'adult-a','foreign-same',true,0),{status:404});
+  await assert.rejects(setWeeklyAiDesignation(db,'adult-b','ordinary',true,0),{status:404});
+  await assert.rejects(setWeeklyAiDesignation(db,'adult-a','restricted',true,0),{status:404});
+  await setWeeklyAiDesignation(db,'adult-a','ordinary',true,0);
+  assert.deepEqual(await state(),{eligible:true,optedIn:false,version:1,references:[],canDesignate:true,designated:true});
+  assert.equal((await readWeeklyAiReferences(db,'adult-a','title-only')).eligible,false);
+  assert.equal((await readWeeklyAiReferences(db,'adult-b','foreign-same')).eligible,false);
+  assert.equal(snapshot(),before);
+  await runWeeklyAiReferences(db,sunday,()=>{assert.fail('Designation must not authorize the public fetch');});
+  assert.equal(sql.prepare('SELECT count(*) n FROM weekly_ai_reference_runs').get().n,0);
+  sql.exec("UPDATE subjects SET title='Khác hẳn' WHERE id='ordinary'");
+  assert.equal((await state()).eligible,true);
+  await assert.rejects(setWeeklyAiConsent(db,'adult-a','ordinary',true,0,consentAt),{status:409});
+  await setWeeklyAiConsent(db,'adult-a','ordinary',true,1,consentAt);
+  assert.equal((await state()).version,2);
+  assert.equal((await state()).optedIn,true);
+  await runWeeklyAiReferences(db,sunday,async()=>{
+    await setWeeklyAiDesignation(db,'adult-a','ordinary',false,2);
+    await setWeeklyAiDesignation(db,'adult-a','ordinary',true,3);
+    await setWeeklyAiConsent(db,'adult-a','ordinary',true,4,consentAt);
+    return response([currentRelease]);
+  },()=>sunday);
+  assert.equal(sql.prepare('SELECT count(*) n FROM weekly_ai_references').get().n,0);
+  assert.equal((await state()).version,5);
+  sql.exec("UPDATE subjects SET source_scope='notebook' WHERE id='ordinary'");
+  assert.equal((await state()).eligible,false);
+  assert.equal((await state()).optedIn,false);
+  sql.exec("UPDATE subjects SET source_scope='supplemental' WHERE id='ordinary'");
+  assert.equal((await state()).eligible,true);
+  assert.equal((await state()).optedIn,false);
+  await assert.rejects(setWeeklyAiConsent(db,'adult-a','ordinary',true,5,consentAt),{status:409});
+  await setWeeklyAiDesignation(db,'adult-a','ordinary',false,6);
+  assert.equal((await state()).eligible,false);
+  assert.equal(sql.prepare("SELECT count(*) n FROM learning_lessons WHERE id='existing'").get().n,1);
 });

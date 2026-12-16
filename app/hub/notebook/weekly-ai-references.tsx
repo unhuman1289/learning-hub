@@ -10,13 +10,13 @@ export function WeeklyAiReferencesPanel({ state, subjectId, viewerId, refresh }:
 }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  async function toggle() {
+  async function change(action: "designate" | "consent", enabled: boolean) {
     setSaving(true);
     setError("");
     try {
       await apiJson("/api/subjects/" + subjectId + "/weekly-ai-references", {
         method: "PUT", headers: { "Content-Type": "application/json", "X-LH-Profile": viewerId },
-        body: JSON.stringify({ enabled: !state.optedIn, version: state.version }),
+        body: JSON.stringify({ action, enabled, version: state.version }),
       });
     } catch (cause) {
       setError((cause as Error).message);
@@ -34,7 +34,13 @@ export function WeeklyAiReferencesPanel({ state, subjectId, viewerId, refresh }:
       <SketchIcon name="chevron" size={17} />
     </summary>
     <div className="lh-folio-archive" aria-busy={saving}>
-      {!state.optedIn && <p>Tôi là người lớn và muốn nhận liên kết đến các bản phát hành mới của OpenAI Agents SDK for Python trong sổ này.</p>}
+      {state.canDesignate && !state.designated && !state.eligible && <>
+        <p>Chọn riêng sổ này nếu bạn muốn thử nguồn tham khảo về OpenAI Agents SDK for Python. Chọn sổ chưa bật nhận nguồn.</p>
+        <button type="button" className="lh-text-button" disabled={saving} onClick={() => void change("designate", true)}>
+          Chọn sổ này để thử
+        </button>
+      </>}
+      {state.eligible && !state.optedIn && <p>Tôi là người lớn và muốn nhận liên kết đến các bản phát hành mới của OpenAI Agents SDK for Python trong sổ này.</p>}
       {state.optedIn && !state.eligible && <p>Sổ hiện chưa đủ điều kiện nhận liên kết.</p>}
       {state.optedIn && state.eligible && !state.references.length && <p>Chưa có liên kết mới kể từ khi bạn bật.</p>}
       {!!state.references.length && <ul aria-label="Bản phát hành OpenAI Agents SDK for Python">
@@ -45,9 +51,12 @@ export function WeeklyAiReferencesPanel({ state, subjectId, viewerId, refresh }:
           </a>
         </li>)}
       </ul>}
-      <button type="button" className="lh-text-button" disabled={saving} onClick={() => void toggle()}>
-        {saving ? "Đang lưu…" : state.optedIn ? "Tắt nguồn tham khảo" : "Đồng ý bật cho sổ này"}
-      </button>
+      {(state.optedIn || state.eligible) && <button type="button" className="lh-text-button" disabled={saving} onClick={() => void change("consent", !state.optedIn)}>
+        {state.optedIn ? "Tắt nguồn tham khảo" : "Đồng ý bật cho sổ này"}
+      </button>}
+      {state.designated && <button type="button" className="lh-text-button" disabled={saving} onClick={() => void change("designate", false)}>
+        Bỏ chọn sổ này{state.optedIn ? " và tắt nguồn" : ""}
+      </button>}
       {error && <p role="alert">{error}</p>}
     </div>
   </details>;

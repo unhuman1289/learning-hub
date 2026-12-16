@@ -8,12 +8,13 @@ import { berlinDay } from '../lib/daily-policy.ts';
 const config = JSON.parse(readFileSync('.wrangler/demo-runner.json', 'utf8'));
 const testGoal = process.env.E2E_GOAL_ASSIGNMENT === '1';
 const testLearnProfile = process.env.E2E_LEARN_PROFILE === '1';
+const testAiDesignation = process.env.E2E_WEEKLY_AI_DESIGNATION === '1';
 const client = {
   id: 'local-runner',
   accessClientId: 'local-demo-only',
   keySha256: config.keySha256 ?? config.client.keySha256,
   scopes: ['jobs:plan', 'jobs:assess'],
-  learnerIds: [testGoal || testLearnProfile ? 'demo-adult' : 'demo-ech'],
+  learnerIds: [testGoal || testLearnProfile || testAiDesignation ? 'demo-adult' : 'demo-ech'],
   purposes: ['initial', 'request', 'submission', 'recheck'],
   triggers: ['on_demand', 'deferred'],
 };
@@ -251,6 +252,11 @@ const args = [
   '--var', 'PROFILE_COOKIE_SECRET:' + config.cookieSecret,
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
+if (testAiDesignation) {
+  if (!state.startsWith('.wrangler/e2e-') || JSON.parse(readFileSync(workerConfig,'utf8')).vars?.ENVIRONMENT !== 'local')
+    throw new Error('AI designation fixtures require isolated local state.');
+  args.push('--var','LH_WEEKLY_AI_REFERENCES:true');
+}
 if (process.env.E2E_TRANSFER_OWNER === '1') {
   if (!state.startsWith('.wrangler/e2e-')) throw new Error('Transfer fixtures require isolated local state.');
   args.push('--var','INDEPENDENT_TRANSFER_PILOT:true',

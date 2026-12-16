@@ -3,7 +3,7 @@ import { storage } from '../../../../../db/storage';
 import { requireExpectedViewer } from '../../../../../lib/access';
 import { apiFailure } from '../../../../../lib/api-error';
 import { getHubUser } from '../../../../../lib/auth/session';
-import { setWeeklyAiConsent, weeklyAiReferencesEnabled } from '../../../../../lib/knowledge/weekly-ai-references';
+import { setWeeklyAiConsent, setWeeklyAiDesignation, weeklyAiReferencesEnabled } from '../../../../../lib/knowledge/weekly-ai-references';
 
 const headers = { 'Cache-Control': 'private, no-store' };
 
@@ -21,11 +21,18 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
   if (req.headers.get('X-LH-Profile') === null)
     return Response.json({ error: 'Cần xác nhận hồ sơ đang dùng.' }, { status: 403, headers });
   const command = await req.json().catch(() => null);
+  const action = command && typeof command === 'object' && 'action' in command ? command.action : undefined;
   if (!command || typeof command !== 'object' || !('enabled' in command) || typeof command.enabled !== 'boolean'
+    || (action !== undefined && action !== 'designate' && action !== 'consent')
     || !('version' in command) || typeof command.version !== 'number' || !Number.isSafeInteger(command.version) || command.version < 0)
     return Response.json({ error: 'Lựa chọn không hợp lệ.' }, { status: 400, headers });
   try {
-    await setWeeklyAiConsent(db, user.id, id, command.enabled, command.version);
+    if (action === 'designate') {
+      if (user.profileMode && user.role !== 'learner')
+        return Response.json({ error: 'Hãy mở sổ trong hồ sơ đang học.' }, { status: 404, headers });
+      await setWeeklyAiDesignation(db, user.id, id, command.enabled, command.version);
+    }
+    else await setWeeklyAiConsent(db, user.id, id, command.enabled, command.version);
     return Response.json({ saved: true }, { headers });
   } catch (error) {
     return apiFailure(error, 'Chưa lưu được lựa chọn.', headers);
