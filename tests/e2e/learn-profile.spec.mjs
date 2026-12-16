@@ -241,6 +241,8 @@ test('basic Hồ sơ học stays available in two books without advanced consent
     const guarded = dialog.getByRole('checkbox', {name:'Cho phép rà soát cách luyện'});
     if (await guarded.count()) await expect(guarded).not.toBeChecked();
     await dialog.getByRole('button', {name:'Đóng cài đặt'}).click();
+    await page.goto('/');
+    await deskReady(page);
   }
   expect(advanced.filter(([, method]) => method !== 'GET')).toEqual([]);
 
