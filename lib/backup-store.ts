@@ -25,15 +25,17 @@ async function snapshotQueries(db: BackupDb) {
   const catalog = await db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all<{ name: string }>();
   const present = new Set((catalog.results ?? []).map(row => row.name));
   const retired = new Set([
-    'lesson_error_revisits', 'study_batches', 'reviewed_public_source_grants', 'reviewed_public_source_control', 'public_reference_editions', 'knowledge_weekly_runs', 'notebook_public_source_pools', 'notebook_public_source_rotations', 'goal_assignments', 'notebook_reference_exercise_provenance', 'language_journeys', 'language_journey_steps', 'speaking_history', 'daily_manual_requests', 'language_assignments', 'daily_cron_runs', 'assessment_work', 'assessment_admission', 'submission_skill_work', 'submission_skill_scan', 'assessment_rollback_fence', // Additive tables may be absent on the previous schema.
+    'lesson_error_revisits', 'study_batches', 'reviewed_public_source_grants', 'reviewed_public_source_control', 'public_reference_editions', 'knowledge_weekly_runs', 'notebook_public_source_pools', 'notebook_public_source_rotations', 'public_rotation_lookup_runs', 'goal_assignments', 'notebook_reference_exercise_provenance', 'language_journeys', 'language_journey_steps', 'speaking_history', 'daily_manual_requests', 'language_assignments', 'daily_cron_runs', 'assessment_work', 'assessment_admission', 'submission_skill_work', 'submission_skill_scan', 'assessment_rollback_fence', // Additive tables may be absent on the previous schema.
     'learning_workspace', 'learning_slots', 'learning_runs', 'runs', 'legacy_run_items',
     'automation_runs', 'run_targets', 'run_items', 'run_events',
     'mcp_event_subscriptions', 'mcp_event_deliveries',
   ]);
+  // Approval generations are never restored; keep the metadata receipt as audit only.
+  const projected = new Set(['learner_requests','public_rotation_lookup_runs']);
   return tableNames.map(table =>
     nonRestorableProfileTables.includes(table) || (!present.has(table) && retired.has(table))
       ? db.prepare('SELECT 1 WHERE 0')
-      : db.prepare(`SELECT ${table === 'learner_requests' ? backupColumns.learner_requests.join(',') : '*'} FROM ${table} ORDER BY rowid`),
+      : db.prepare(`SELECT ${projected.has(table) ? backupColumns[table as keyof typeof backupColumns].join(',') : '*'} FROM ${table} ORDER BY rowid`),
   );
 }
 

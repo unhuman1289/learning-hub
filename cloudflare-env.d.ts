@@ -79,6 +79,7 @@ declare namespace Cloudflare {
     LH_WEEKLY_NOTEBOOK_SOURCE_ROTATION?: string;
     LH_WEEKLY_AI_REFERENCES?: string;
     LH_WEEKLY_AI_REFERENCE_NOTEBOOK_ID?: string;
+    LH_WEEKLY_PUBLIC_DISCOVERY_PROPOSALS?: string;
     KNOWLEDGE_READER_ACCESS_AUD?: string;
   }
 }
