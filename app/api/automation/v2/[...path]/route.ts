@@ -158,7 +158,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
         now,
         env.AI_PRICE_TABLE,
         env.UPLOADS,
-        env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true, now.getTime()) : [],
+        env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true) : [],
         { speaking: env, managedEngineIssuance: env.LEARN_ENGINE_REV2_ENABLED },
       );
       // Email only when the third failed check ends the job; the 06:00 digest covers the rest.

@@ -4,11 +4,10 @@ import { test } from 'node:test';
 import { consumeOpenAi } from '../build/openai-queue.ts';
 import { speech } from '../build/openai-tts.ts';
 import { setAiControls } from '../lib/ai-controls.ts';
-import { OPENAI_VOICE_PREFIX } from '../lib/audio/openai-voices.ts';
+import { OPENAI_REALTIME_VOICE_PREFIX, OPENAI_VOICE_PREFIX } from '../lib/audio/openai-voices.ts';
 import { playAudio } from '../lib/audio/playback.ts';
 import { readLessonV2 } from '../lib/lesson-v2/store.ts';
-import { aacDurationMs } from '../lib/audio/aac.ts';
-const aac = readFileSync(new URL('./fixtures/audio/de-DE-f.aac', import.meta.url));
+import { pcmWavDurationMs } from '../lib/audio/wav.ts';
 import { saveDraft } from '../lib/lesson-v2/actions.ts';
 import { submitLesson } from '../lib/evidence/submit.ts';
 import { queueSubmission } from './legacy-assessment-job.mjs';
@@ -18,6 +17,34 @@ import { memoryDb } from './d1-adapter.mjs';
 import { seedListeningRequest } from './listening-authoring-fixture.mjs';
 import { previousProfileWeek } from '../lib/subjects/notebook-memory-evidence.ts';
 import { adaptFromWeeklyPractice } from '../lib/ai-jobs/weekly-profile.ts';
+
+function realtimeFixture(onTurn = () => {}) {
+  const handlers = new Map();
+  const emit = value => queueMicrotask(() => handlers.get('message')?.({ data: JSON.stringify(value) }));
+  const stream = { response_id: 'response', item_id: 'item', output_index: 0, content_index: 0 };
+  return { status: 101, webSocket: {
+    addEventListener: (type, fn) => handlers.set(type, fn),
+    removeEventListener: type => handlers.delete(type),
+    accept: () => emit({ type: 'session.created' }),
+    close: () => {},
+    send(payload) {
+      const event = JSON.parse(payload);
+      if (event.type === 'session.update') {
+        assert.equal(event.session.audio.output.speed, 0.8);
+        return emit({ type: 'session.updated', session: event.session });
+      }
+      assert.equal(event.type, 'response.create');
+      const { audio: { output: { voice } }, input } = event.response;
+      const text = input[0].content[0].text;
+      onTurn(text, voice);
+      emit({ type: 'response.created', response: { id: 'response' } });
+      emit({ type: 'response.output_audio.delta', ...stream, delta: 'AAA=' });
+      emit({ type: 'response.output_audio.done', ...stream });
+      emit({ type: 'response.output_audio_transcript.done', ...stream, transcript: text });
+      emit({ type: 'response.done', response: { id: 'response', status: 'completed' } });
+    },
+  }};
+}
 
 async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDate } = {}) {
   const raw = JSON.parse(readFileSync(new URL('./fixtures/qwen/l4-listening-sample.json', import.meta.url))).listeningSample;
@@ -73,7 +100,7 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
       async put(key, bytes, options) {
         if (put) return put();
         assert.equal(options.onlyIf.etagDoesNotMatch, '*');
-        assert.equal(options.httpMetadata.contentType, 'audio/aac');
+        assert.equal(options.httpMetadata.contentType, 'audio/wav');
         if (objects.has(key)) return null;
         const object = { bytes, size: bytes.byteLength, customMetadata: options.customMetadata };
         objects.set(key, object);
@@ -92,6 +119,15 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
   let assessCalls = 0;
   const voicesByText = new Map();
   const fetcher = async (url, init) => {
+    if (url === 'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini') {
+      assert.equal(init.headers.Upgrade, 'websocket');
+      if (speech) return speech();
+      return realtimeFixture((text, voice) => {
+        const voices = voicesByText.get(text) ?? [];
+        voices.push(voice);
+        voicesByText.set(text, voices);
+      });
+    }
     assert.equal(init.method, 'POST');
     assert.equal(init.redirect, 'manual');
     const body = JSON.parse(init.body);
@@ -172,14 +208,7 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
         output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }],
       });
     }
-    assert.equal(url, 'https://api.openai.com/v1/audio/speech');
-    assert.equal(body.response_format, 'aac');
-    assert.equal(body.speed, 0.8);
-    const calls = voicesByText.get(body.input) ?? [];
-    calls.push(body.voice);
-    voicesByText.set(body.input, calls);
-    if (speech) return speech();
-    return new Response(aac);
+    assert.fail('Unexpected OpenAI URL ' + url);
   };
   return { raw, db, subject, learner, job, objects, env, voicesByText,
     run: () => consumeOpenAi(batch, env, systemPrompt, fetcher),
@@ -205,7 +234,7 @@ test('legacy CEFR listening stays ordinary even if eligible weekly work is dispu
   assert.equal((await readLessonV2(db,learner,lessonId)).items.filter(item=>item.audio).length,2);
 });
 
-test('Terra API fixture and Queue delivery replay save a Deutsch lesson with four playable AAC files', async t => {
+test('Terra API fixture and Queue delivery replay save a Deutsch lesson with four playable WAV files', async t => {
   const { raw, db, subject, learner, job, objects, env, voicesByText, run, counts } = await setupTerraFixture(t);
   await setAiControls(db,env,subject.id,{ttsEnabled:true},'admin');
   await run();
@@ -230,12 +259,12 @@ test('Terra API fixture and Queue delivery replay save a Deutsch lesson with fou
     assert.notEqual(item.audio.src.f, item.audio.src.m);
     for (const src of Object.values(item.audio.src)) {
       const hash = src.split('/').at(-1);
-      assert(aacDurationMs(objects.get('audio/' + hash + '.aac').bytes) > 0);
+      assert(pcmWavDurationMs(objects.get('audio/' + hash + '.wav').bytes) > 0);
       const response = await playAudio(db, env.UPLOADS, { id: learner },
         new Request('http://local.test' + src, { headers: { Range: 'bytes=0-1' } }), hash);
       assert.equal(response.status, 206);
-      assert.equal(response.headers.get('content-type'), 'audio/aac');
-      assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [...aac.subarray(0, 2)]);
+      assert.equal(response.headers.get('content-type'), 'audio/wav');
+      assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [82, 73]);
     }
   }
   await run();
@@ -278,13 +307,13 @@ test('Queue logs safe stages, codes and paths for the L4 failure modes', async t
     ['content privacy', { mutate: lesson => { lesson.items[0].audio.lines[0].text = contact; } },
       { event: 'audio_error', stage: 'lesson_validation', code: 'privacy', path: audioPath + '/lines' }],
     ['Speech HTTP response', { speech: () => Response.json({ error: { message: secret } }, { status: 429 }) },
-      { event: 'audio_error', stage: 'speech_api', code: 'speech_http', httpStatus: 429,
+      { event: 'audio_error', stage: 'speech_api', code: 'realtime_speech_failed', httpStatus: 429,
         path: audioPath + '/lines/0/text', variant: 'f' }],
     ['Speech transport', { speech: () => { throw Error(secret); } },
-      { event: 'audio_error', stage: 'speech_api', code: 'speech_transport',
+      { event: 'audio_error', stage: 'speech_api', code: 'realtime_speech_failed',
         path: audioPath + '/lines/0/text', variant: 'f' }],
-    ['invalid AAC', { speech: () => new Response(new Uint8Array(3)) },
-      { event: 'audio_error', stage: 'audio_format', code: 'aac_invalid',
+    ['invalid Realtime upgrade', { speech: () => new Response(null, { status: 200 }) },
+      { event: 'audio_error', stage: 'speech_api', code: 'realtime_speech_failed',
         path: audioPath + '/lines/0/text', variant: 'f' }],
     ['R2 put', { put: () => { throw Error(secret); } },
       { event: 'audio_error', stage: 'r2', code: 'r2_put_failed', httpStatus: 503, path: audioPath, variant: 'f' }],
@@ -400,8 +429,8 @@ test('Speech permits at most two fetches for the same sentence and voice',async 
   const leaseHash = speechLease(db,job.job_id);
   let calls=0;const fetcher=async()=>{calls++;return new Response(null,{status:503});};
   const audio={lang:'de-DE',rate:0.8,lines:[{speaker:'a',text:'Guten Tag'}]};
-  const call=()=>speech(audio,audio.lines[0],OPENAI_VOICE_PREFIX+'marin','fake',fetcher,AbortSignal.timeout(1000),{path:'/fixture',variant:'f'},db,job.job_id,12,leaseHash);
-  await assert.rejects(call);await assert.rejects(call);await assert.rejects(call);
+  const call=(prefix=OPENAI_VOICE_PREFIX)=>speech(audio,audio.lines[0],prefix+'marin','fake',fetcher,AbortSignal.timeout(1000),{path:'/fixture',variant:'f'},db,job.job_id,12,leaseHash);
+  await assert.rejects(call);await assert.rejects(() => call(OPENAI_REALTIME_VOICE_PREFIX));await assert.rejects(call);
   assert.equal(calls,2);assert.equal(db.sqlite.prepare('SELECT openai_calls FROM ai_speech_calls').get().openai_calls,2);
 });
 
@@ -409,7 +438,7 @@ test('concurrent Speech turns reserve at most the job budget across deliveries',
   const { db, job } = await setupTerraFixture(t);
   const leaseHash = speechLease(db,job.job_id);
   let calls = 0;
-  const fetcher = async () => { calls++; await new Promise(resolve => setTimeout(resolve, 5)); return new Response(aac); };
+  const fetcher = async () => { calls++; await new Promise(resolve => setTimeout(resolve, 5)); return realtimeFixture(); };
   const call = index => {
     const audio = { lang: 'de-DE', rate: 0.8, lines: [{ speaker: 'a', text: 'Fixture ' + index }] };
     return speech(audio, audio.lines[0], OPENAI_VOICE_PREFIX + 'marin', 'fake', fetcher,
@@ -449,7 +478,7 @@ test('concurrent attempts for the same sentence keep the per-file limit', async 
   const leaseHash = speechLease(db,job.job_id);
   const audio = { lang: 'de-DE', rate: 0.8, lines: [{ speaker: 'a', text: 'Guten Tag' }] };
   let calls = 0;
-  const fetcher = async () => { calls++; return new Response(aac); };
+  const fetcher = async () => { calls++; return realtimeFixture(); };
   const call = () => speech(audio, audio.lines[0], OPENAI_VOICE_PREFIX + 'marin', 'fake', fetcher,
     AbortSignal.timeout(1000), { path: '/fixture', variant: 'f' }, db, job.job_id, 12, leaseHash);
   const result = await Promise.allSettled(Array.from({ length: 10 }, call));

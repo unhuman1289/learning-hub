@@ -38,6 +38,8 @@ const client: AutomationClient = {
 };
 
 const contentEvents = new Set(['contract_error', 'listening_contract_error', 'plan_validation_error', 'local_duplicates', 'audio_validation_error', 'dry_run_422']);
+const queueWallTimeMs = 15 * 60_000;
+const audioPersistenceReserveMs = 30_000;
 
 function planFieldNames(node: unknown, fields: Set<string>) {
   if (!node || typeof node !== 'object') return fields;
@@ -102,6 +104,7 @@ export async function failExpiredOpenAiJobs(db: NonNullable<Cloudflare.Env['DB']
 }
 
 export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorTurnId?: string; calibrationJobId?: string }>, env: Cloudflare.Env, getPrompt: (kind: string, purpose: string) => string, fetcher = fetch, tutorPrompt = '') {
+  const invocationDeadline = Date.now() + queueWallTimeMs;
   const { DB: db, OPENAI_API_KEY: apiKey, UPLOADS: bucket } = env;
   for (const message of batch.messages) {
     const calibrationId = message.body?.calibrationJobId;
@@ -181,13 +184,12 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         ttsEnabled: planSubject?.tts === 1,
         subjectId: job.subject_id,
         realtimeIds: env.OPENAI_REALTIME_TTS_SUBJECT_IDS,
-        now: leaseAt.getTime(),
       });
-      const realtime = tts === 'realtime';
+      const pilot = tts === 'pilot';
       const [lease] = await leaseJobs(db, client, {
         kinds: [job.kind], subjectIds: [job.subject_id], jobId: id, max: 1,
         capabilities: ['adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, sourceScopeCapability, 'vision', ...(goalListenGrant ? [goalListenCapability] : []), ...(tts ? ['tts'] : [])],
-        ...(tts ? { ttsVoices: realtime ? openAiRealtimeLanguageVoices : job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
+        ...(tts ? { ttsVoices: pilot ? openAiRealtimeLanguageVoices : job.language_plan === 1 ? openAiLanguageVoices : openAiGermanVoices } : {}),
         runner: { name: 'openai-staging', version: '1', model: 'openai' },
       }, 'staging', leaseAt, env, { goalListenGrant, nativeProfileAuthor: true });
       if (!lease) {
@@ -249,7 +251,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const ttsSubjectIds = !goalAssignment && job.kind === 'plan' && bucket
         ? snapshot.subjects?.length === 1 && snapshot.subjects[0].subjectId === job.subject_id
           ? tts ? [job.subject_id] : []
-          : await aiSubjects(db,env,true,leaseAt.getTime())
+          : await aiSubjects(db,env,true)
         : [];
       const identity = await db.prepare('SELECT name FROM user WHERE id=?').bind(job.learner_id).first<{name:string}>();
       engine.privateNames = [job.learner_id, identity?.name].filter((name): name is string => !!name);
@@ -312,9 +314,13 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         ...(tts && bucket && !guidedProfile ? { prepareAudio: async (context: Parameters<typeof uploadOpenAiPlanAudio>[0],
           result: Parameters<typeof uploadOpenAiPlanAudio>[1], uploaded: Set<string>) => {
           try {
-            return await uploadOpenAiPlanAudio(context, result, apiKey, async (request, hash) => {
-              const verify = () => leasedJob(db, client, id, token);
-              return uploadAudio(db, bucket, request, await verify(), hash, verify,new Date(),realtime);
+            const verify = () => leasedJob(db, client, id, token);
+            const currentLease = await verify();
+            // Share the invocation budget across variants, repairs and all deliveries in this batch.
+            const synthesisDeadline = Math.min(invocationDeadline, Date.parse(currentLease.expires_at),
+              Date.parse(currentLease.lease_expires_at!)) - audioPersistenceReserveMs;
+            return await uploadOpenAiPlanAudio(context, result, apiKey, synthesisDeadline, async (request, hash) => {
+              return uploadAudio(db, bucket, request, await verify(), hash, verify,new Date(),true);
             }, uploaded, entry => console.info(JSON.stringify({ component: 'openai-queue-tts', jobId: id, ...entry })),
             fetcher, db, id, speechJobLimit(env.OPENAI_SPEECH_MAX_PER_JOB), async () => {
               if (env.OPENAI_ENABLED !== 'true') throw new Error('OpenAI hiện đã tắt.');

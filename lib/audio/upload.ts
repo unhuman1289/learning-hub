@@ -10,7 +10,7 @@ import { m4aDurationMs } from './mp4.ts';
 import { aacDurationMs } from './aac.ts';
 
 import { MAX_AUDIO_BYTES, MAX_PCM_WAV_BYTES, pcmWavDurationMs } from './wav.ts';
-import { OPENAI_REALTIME_VOICE_PREFIX, OPENAI_VOICE_PREFIX } from './openai-voices.ts';
+import { OPENAI_REALTIME_VOICE_PREFIX, OPENAI_VOICE_PREFIX, realtimeSynthesisPair } from './openai-voices.ts';
 export { MAX_AUDIO_BYTES } from './wav.ts';
 export class AudioStorageError extends ApiError {
   readonly code;
@@ -68,8 +68,9 @@ export async function uploadAudio(
     throw new ApiError(415, 'Định dạng âm thanh không được hỗ trợ.');
   const { audio, variant } = readMetadata(req);
   const context = JSON.parse(job.context_snapshot!) as PlanContext;
-  const pair = context.tts?.voices[audio.lang];
-  if (!pair || !context.tts?.languages.includes(audio.lang)) throw new ApiError(409, 'Lease chưa có giọng đọc cho ngôn ngữ này.');
+  const admittedPair = context.tts?.voices[audio.lang];
+  if (!admittedPair || !context.tts?.languages.includes(audio.lang)) throw new ApiError(409, 'Lease chưa có giọng đọc cho ngôn ngữ này.');
+  const pair = allowInternalWav && mime === 'audio/wav' ? realtimeSynthesisPair(admittedPair) ?? admittedPair : admittedPair;
   const openai = pair.f.startsWith(OPENAI_VOICE_PREFIX) && pair.m.startsWith(OPENAI_VOICE_PREFIX);
   const realtime = pair.f.startsWith(OPENAI_REALTIME_VOICE_PREFIX) && pair.m.startsWith(OPENAI_REALTIME_VOICE_PREFIX);
   if (mime !== (realtime ? 'audio/wav' : openai ? 'audio/aac' : 'audio/mp4'))

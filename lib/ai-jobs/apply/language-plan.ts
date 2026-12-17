@@ -1,5 +1,6 @@
 import { managedEngineSeal, managedLanguageReader } from '../managed-engine.ts';
 import { audioColumns, resolveLessonAudio, type LessonAudio } from '../../audio/lesson.ts';
+import { openAiLeaseClientId } from '../assessment-recovery.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../../automation/privacy.ts';
 import type { PlanContext, PlanResult } from '../../contracts/ai-common.ts';
 import type { LanguagePlanResult, LanguageSkill } from '../../contracts/language-plan.ts';
@@ -229,7 +230,7 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       ...item.skills,...(item.rubric ?? []).flatMap(criterion=>criterion.skill ? [criterion.skill] : []),
     ])];
     if (refs.some(skill=>!expertise.has(skill))) issue(path+'/lesson','unknown_reference','Bài có kỹ năng ngoài sổ.');
-    const audio = requestedAudio.length ? await resolveLessonAudio(db,validated,context.tts,bucket)
+    const audio = requestedAudio.length ? await resolveLessonAudio(db,validated,context.tts,bucket,job.lease_client_id === openAiLeaseClientId)
       : {lesson:validated,assets:new Map<string,LessonAudio>()};
     if (requestedAudio.length !== audio.assets.size) {
       issue(path+'/lesson/items','language_audio_missing','Chưa lưu đủ hai giọng cho bài Nghe.');

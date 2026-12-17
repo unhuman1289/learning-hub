@@ -7,6 +7,7 @@ import { bindPlanLessonSources } from './source-citation.ts';
 import { skillIdForKey } from '../../hash.ts';
 import { openAiGermanVoices } from '../../audio/openai-voices.ts';
 import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
+import { openAiLeaseClientId } from '../assessment-recovery.ts';
 import {applyRoadmapChanges,listSteps} from '../../roadmap/store.ts';
 import { RoadmapChangeError } from '../../roadmap/changes.ts';
 import { intentMatchesFramework, isClassifiedOpening, normalizeNotebookIntent } from '../../subjects/intent.ts';
@@ -400,7 +401,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       if (draftIssues.length) continue;
       const audio = goalAssignment
         ? goalListenLessonAudio(preparedInput, lessonListen)
-        : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket);
+        : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId);
       const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale, maxDifficulty: context.adaptive?.difficulty?.max ?? c.limits.maxDifficulty, minDifficulty: context.adaptive?.difficulty?.min, sensitivity: c.sensitivity, subjectTitle:c.title, frameworkKey:validationFramework, itemKinds, managedEngine, aiSizes: true, adaptive: !!context.adaptive });
       for (const e of checked.issues) issue(path + '/' + field + e.path, e.code, e.message);
       if (!checked.lesson) continue;

@@ -524,9 +524,9 @@ Lượt mở sổ theo chủ đề tạo tối đa một job `initial` theo ID s
 
 `openaiEnabled` không còn là công tắc quản trị theo sổ. Các giá trị cũ được giữ trong dữ liệu và backup để tương thích. `OPENAI_ENABLED` điều khiển các lượt gọi OpenAI của Hub; `ttsEnabled` theo sổ vẫn điều khiển việc tạo giọng đọc. Sổ legacy vẫn giữ chính sách lịch riêng theo `aiEnabled`.
 
-Voice của bài Nghe dùng `gpt-realtime-2.1-mini` qua Realtime cho sổ ngôn ngữ có ID trong `OPENAI_REALTIME_TTS_SUBJECT_IDS`. Chỉ đưa ID sổ thử được duyệt vào cấu hình sau khi xác nhận tiếng Đức và tiếng Trung ở tốc độ thường và chậm, rồi kiểm tra phát trên iPhone. Hub lưu WAV mono 24 kHz bằng mã tài sản riêng và tiếp tục phát các tệp AAC hoặc M4A đã lưu. Các sổ ngoài danh sách ngừng tạo tệp mới bằng Speech API vào ngày 06/01/2027. [Thông báo ngừng hỗ trợ của OpenAI](https://developers.openai.com/api/docs/deprecations)
+Queue dùng `gpt-realtime-2.1-mini` qua WebSocket khi bài Nghe đã được cấp quyền tạo âm thanh. `OPENAI_REALTIME_TTS_SUBJECT_IDS` giữ phạm vi pilot DE/ZH hiện có của kế hoạch ngôn ngữ. Các tuyến còn lại giữ phạm vi ngôn ngữ cũ và chuyển phần tổng hợp mới từ Speech sang Realtime. Hub dùng lại AAC đã xác nhận nếu lời thoại, tốc độ và giọng khớp. WAV mono 24 kHz mới có mã riêng theo giọng Realtime. Các bài đã lưu tiếp tục phát từ tài sản được gắn khi giao bài. [Thông báo ngừng hỗ trợ của OpenAI](https://developers.openai.com/api/docs/deprecations)
 
-WAV mới giới hạn 120 giây, kể cả khoảng nghỉ giữa các lượt thoại. Realtime giới hạn 45 giây xử lý một lượt thoại và 90 giây mỗi biến thể giọng. Giới hạn đếm lượt tạo giọng và giới hạn 1 MiB của đường AAC/M4A vẫn áp dụng theo từng đường hiện có. Hub chỉ lưu WAV khi Realtime đã xác nhận đúng phiên, đủ dữ liệu và văn bản khớp nguyên văn.
+WAV mới giới hạn 120 giây, kể cả khoảng nghỉ giữa các lượt thoại. Queue cấp tối đa 45 giây mỗi lượt và 90 giây mỗi biến thể giọng. Thời hạn tổng hợp chừa 30 giây để lưu trước mốc sớm nhất giữa giới hạn 15 phút của lần chạy Queue, hạn lease đang giữ và hạn job. Giới hạn đếm lượt tạo giọng và giới hạn 1 MiB khi tải lên AAC/M4A vẫn áp dụng. Hub chỉ lưu WAV khi Realtime đã xác nhận đúng phiên, đủ dữ liệu và văn bản khớp nguyên văn.
 
 ### Khôi phục phiên bản trước khi bỏ hai công tắc
 

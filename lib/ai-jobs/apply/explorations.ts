@@ -1,5 +1,6 @@
 import { bindPlanLessonSources } from './source-citation.ts';
 import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
+import { openAiLeaseClientId } from '../assessment-recovery.ts';
 import {checkRoadmapLesson,guardRoadmapIntroduction,openRoadmapStep} from '../../roadmap/lesson.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
 import type { PlanContext, PlanResult } from '../../contracts/ai-common.ts';
@@ -97,7 +98,7 @@ export async function prepareExplorations(
     if (draftIssues.length) continue;
     const audio = context.goalAssignment
       ? goalListenLessonAudio(preparedInput, lessonListen)
-      : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket);
+      : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId);
     const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale,
       maxDifficulty: context.adaptive?.difficulty?.max ?? known?.limits.maxDifficulty ?? DEFAULT_LIMITS.maxDifficulty,
       minDifficulty:context.adaptive?.difficulty?.min,

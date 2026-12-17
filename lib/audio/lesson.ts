@@ -2,31 +2,39 @@ import type { PlanContext } from '../contracts/ai-common.ts';
 import type { LessonPackage } from '../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { audioVariant } from './hash.mjs';
+import { realtimeSynthesisPair } from './openai-voices.ts';
 
 export type LessonAudio = { hashF: string; hashM: string; durationMs: number };
 
+export async function confirmedAudioAsset(db: EvidenceDb, bucket: Pick<R2Bucket, 'head'>, hash: string) {
+  const row = await db.prepare('SELECT duration_ms,bytes,r2_key FROM audio_assets WHERE hash=?')
+    .bind(hash).first<{ duration_ms: number; bytes: number; r2_key: string }>();
+  return row && (await bucket.head(row.r2_key))?.size === row.bytes ? { hash, durationMs: row.duration_ms } : null;
+}
+
 export async function resolveLessonAudio(
   db: EvidenceDb, lesson: LessonPackage, tts: PlanContext['tts'], bucket?: Pick<R2Bucket, 'head'>,
+  internalRealtime = false,
 ) {
   const assets = new Map<string, LessonAudio>();
   if (lesson.contract !== 'lesson-package/3') return { lesson, assets };
   const dropped = new Set<string>();
-  const readAsset = async (hash: string) => {
-    const row = await db.prepare('SELECT duration_ms,bytes,r2_key FROM audio_assets WHERE hash=?')
-      .bind(hash).first<{ duration_ms: number; bytes: number; r2_key: string }>();
-    if (!row || !bucket || (await bucket.head(row.r2_key))?.size !== row.bytes) return null;
-    return row;
-  };
   for (const item of lesson.items) {
     if (!item.audio) continue;
     const pair = tts?.voices[item.audio.lang];
     if (pair && bucket) {
-      const [{ hash: hashF }, { hash: hashM }] = await Promise.all([
-        audioVariant(item.audio, pair, 'f'), audioVariant(item.audio, pair, 'm'),
-      ]);
-      const [f, m] = await Promise.all([readAsset(hashF), readAsset(hashM)]);
+      const audio = item.audio;
+      const [f, m] = await Promise.all((['f', 'm'] as const).map(async variant => {
+        const { hash } = await audioVariant(audio, pair, variant);
+        const saved = await confirmedAudioAsset(db, bucket, hash);
+        if (saved || !internalRealtime) return saved;
+        const synthesisPair = realtimeSynthesisPair(pair);
+        if (!synthesisPair || (synthesisPair.f === pair.f && synthesisPair.m === pair.m)) return null;
+        const synthesis = await audioVariant(audio, synthesisPair, variant);
+        return confirmedAudioAsset(db, bucket, synthesis.hash);
+      }));
       if (f && m) {
-        assets.set(item.id, { hashF, hashM, durationMs: Math.max(f.duration_ms, m.duration_ms) });
+        assets.set(item.id, { hashF: f.hash, hashM: m.hash, durationMs: Math.max(f.durationMs, m.durationMs) });
         continue;
       }
     }

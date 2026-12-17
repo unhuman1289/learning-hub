@@ -660,7 +660,7 @@ test('Queue preflights both audio variants before spending and retries an afford
   let planCalls=0,speechCalls=0,acks=0;
   await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>acks++,retry:()=>assert.fail('unexpected retry')}]},env,()=>'',
     async (url,input)=>{
-      if (url==='https://api.openai.com/v1/audio/speech') {
+      if (url==='https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini') {
         speechCalls++;
         return new Response(null,{status:500});
       }
