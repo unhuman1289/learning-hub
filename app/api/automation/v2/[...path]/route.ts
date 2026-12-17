@@ -159,7 +159,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
         env.AI_PRICE_TABLE,
         env.UPLOADS,
         env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true, now.getTime()) : [],
-        { speaking: env },
+        { speaking: env, managedEngineIssuance: env.LEARN_ENGINE_REV2_ENABLED },
       );
       // Email only when the third failed check ends the job; the 06:00 digest covers the rest.
       if (result.status === 422 && (await readJob(db, id))?.status === 'failed') await sendAlertDigest(db, env).catch(() => {});

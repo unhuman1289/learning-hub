@@ -294,7 +294,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         heartbeat: async () => heartbeat(db, client, id, token),
         result: async (_lease: unknown, body: unknown, dry: boolean) => {
           stage = dry ? 'validate_result' : 'save_result';
-          const response = await applyResult(db, client, id, token, body, dry, new Date(), env.AI_PRICE_TABLE, bucket, ttsSubjectIds, { checkDailyContext: true, speaking: env, goalListen: env, profileAuthor: env });
+          const response = await applyResult(db, client, id, token, body, dry, new Date(), env.AI_PRICE_TABLE, bucket, ttsSubjectIds, { checkDailyContext: true, speaking: env, goalListen: env, profileAuthor: env, managedEngineIssuance: env.LEARN_ENGINE_REV2_ENABLED });
           return { status: response.status, body: response };
         },
         state: async () => {

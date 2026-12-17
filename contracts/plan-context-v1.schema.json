@@ -133,6 +133,14 @@
     "managedEngineSubjectId": {
       "type": "string"
     },
+    "managedEngineSubjectIds": {
+      "minItems": 1,
+      "maxItems": 30,
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "ownedSourceIds": {
       "minItems": 1,
       "maxItems": 6,

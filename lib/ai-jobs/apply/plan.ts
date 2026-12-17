@@ -1,3 +1,4 @@
+import { managedEngineSeal, managedEngineSubject } from '../managed-engine.ts';
 import { canonicalProfileOwnerAllowlistCte,canonicalProfileReachability } from '../../subjects/canonical-profile-reachability.ts';
 import { householdMode } from '../../household.ts';
 import { canonicalStorageAdmission,makeInitialNotebookProfile,profileLearningGuidance } from '../../subjects/canonical-profile.mjs';
@@ -388,10 +389,10 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       const listening = goalAssignment ? { min: 0, max: lessonListen ? 1 : 0 } : context.adaptive?.listening;
       const validationFramework = classifiedOpening ? stepFramework : c.framework?.key;
       const itemKinds = c.opening && !c.opening.explicitItemKinds ? itemPolicy(validationFramework).kinds : c.limits.itemKinds;
-      const managedEngine = goalAssignment && field === 'primaryLesson' && job.purpose === 'daily' &&
-        c.sensitivity === 'normal' && !context.tts && !context.languagePlan &&
+      const managedEngine = field === 'primaryLesson' && job.purpose === 'daily' &&
+        c.sensitivity === 'normal' && !context.languagePlan &&
         !context.goalAssignment?.listen && !context.goalAssignment?.speaking && !context.goalAssignment?.dueRecall &&
-        !context.errorRevisitTarget && context.managedEngineSubjectId === s.subjectId;
+        !context.errorRevisitTarget && managedEngineSubject(context,s.subjectId);
       if (managedEngine && packageInput.engineRevision !== 2)
         issue(lessonPath + '/engineRevision', 'schema', 'Bài chính cần dùng phiên bản chấm đã được cấp.');
       const draftIssues = listeningIssues(packageInput.items, listening, validationFramework, lessonListen?.locale);
@@ -527,21 +528,8 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
         );
       if (goalAssignment && scenario)
         statements.push(...await goalAssignmentWrites(db,job,id,resolved,scenario,resolve,token,issue,path+'/goalAssignment',context));
-      if (managedEngine) {
-        statements.push(db.prepare(`INSERT INTO lesson_engine_seals(lesson_id,goal_metadata_hash)
-          SELECT l.id,g.metadata_hash FROM learning_lessons l JOIN goal_assignments g
-            ON g.lesson_id=l.id AND g.job_id=l.origin_job_id
-          WHERE l.id=? AND l.origin_job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`).bind(id, job.id, job.id, token));
-        statements.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid)
-          SELECT ?,EXISTS(SELECT 1 FROM lesson_engine_seals WHERE lesson_id=?)
-          WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`).bind(token+':engine:'+id, id, job.id, token));
-        applyGuards.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid)
-          SELECT ?,EXISTS(SELECT 1 FROM user u JOIN learner_settings ls ON ls.user_id=u.id
-            JOIN subjects n ON n.learner_id=u.id WHERE u.id=? AND n.id=? AND u.status='active'
-              AND ls.role='adult' AND n.sensitivity='normal')
-          WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
-          .bind(token+':engine-owner:'+id, job.learner_id, s.subjectId, job.id, token));
-      }
+      if (managedEngine)
+        statements.push(...managedEngineSeal(db,{lessonId:id,jobId:job.id,token,learnerId:job.learner_id,subjectId:s.subjectId,goal:goalAssignment}));
       // An optional Speak exercise follows the saved Goal lesson in the same batch; it never replaces the lesson.
       if (goalAssignment && scenario && job.purpose==='daily' && slotKind==='primary' && result.goalAssignment?.speaking) {
         const spoken = await goalSpeakingWrite(db,speaking,job,context,result.goalAssignment.speaking,id,token,now,issue);

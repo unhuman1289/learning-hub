@@ -1,3 +1,4 @@
+import { managedEngineAdultSql } from '../managed-engine.ts';
 import { verifiedDailyListeningPin, type DailyListeningBindings } from '../daily-listen-authority.ts';
 import { fixedGoalListenFocuses, fixedListeningSkillDigest, verifiedFixedListeningSkill, type FixedGoalListenBindings } from '../fixed-goal-listen.ts';
 import { isLegacyDailyGroup, LegacyDailySourceSplit } from '../legacy-daily-sources.ts';
@@ -35,7 +36,7 @@ import { goalListenCapability, goalListenIssuance } from '../../audio/goal-liste
 const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
 export type GoalListenBindings = SpeakingBindings & FixedGoalListenBindings & DailyListeningBindings & TransferPilotBindings & {
-  LEARN_ENGINE_REV2_SUBJECTS?: string;
+  LEARN_ENGINE_REV2_ENABLED?: string;
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
   OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
@@ -509,16 +510,19 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       }
     }
   }
-  const engineKinds = (safeSubjects[0]?.limits as PlanContext['subjects'][number]['limits'] | undefined)?.itemKinds ?? [];
-  if (goal && job.purpose === 'daily' && job.subject_id && safeSubjects.length === 1 && !safe.languagePlan &&
-      !safe.errorRevisitTarget && !safe.tts && safeSubjects[0].sensitivity === 'normal' &&
-      engineKinds.some(kind => kind === 'choice' || kind === 'short') &&
-      engineKinds.some(kind => kind === 'short' || kind === 'long' || kind === 'code') &&
-      !goal?.speaking && !goal?.dueRecall &&
-      speaking.LEARN_ENGINE_REV2_SUBJECTS?.split(',').some(id => id.trim() === job.subject_id) &&
-      await db.prepare(`SELECT 1 FROM learner_settings ls JOIN user u ON u.id=ls.user_id
-        WHERE ls.user_id=? AND ls.role='adult' AND u.status='active'`).bind(job.learner_id).first()) {
-    safe.managedEngineSubjectId = job.subject_id;
+  const languagePlan = safe.languagePlan as PlanContext['languagePlan'];
+  const adaptive = safe.adaptive as PlanContext['adaptive'];
+  if (speaking.LEARN_ENGINE_REV2_ENABLED === 'true' && job.purpose === 'daily' && !safe.errorRevisitTarget &&
+      (languagePlan?.protocol === 1 || (!languagePlan && !goal?.speaking && !goal?.dueRecall && !adaptive?.listening?.max &&
+        (!safe.tts || adaptive?.listening?.max === 0) && adaptive?.mode !== 'challenge')) &&
+      await db.prepare(`SELECT 1 WHERE ${managedEngineAdultSql}`).bind(job.learner_id).first()) {
+    const eligible = (safeSubjects as PlanContext['subjects']).filter(subject => {
+      const kinds = subject.limits.itemKinds;
+      return subject.sensitivity === 'normal' &&
+        kinds.some(kind => kind === 'choice' || kind === 'short') &&
+        kinds.some(kind => kind === 'short' || kind === 'long' || kind === 'code');
+    }).map(subject => subject.subjectId);
+    if (eligible.length) safe.managedEngineSubjectIds = eligible;
   }
   safe.contextHash = await contextHash({ ...safe, contextHash: undefined });
   return planContext.parse(safe);

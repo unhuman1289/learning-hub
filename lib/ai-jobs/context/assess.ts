@@ -1,3 +1,4 @@
+import { managedEngineAdultSql } from '../managed-engine.ts';
 import { issuedStimulus } from '../../evidence/engine-revision-2.ts';
 import { audioSpec } from '../../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
@@ -23,7 +24,7 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   const sub = await db
     .prepare(
       `SELECT s.*,l.template,l.subject_id, json_extract(l.payload,'$.gradingMode') AS grading_mode,
-        length(CAST(l.payload AS BLOB)) AS lesson_bytes,
+        length(CAST(l.payload AS BLOB)) AS lesson_bytes,j.assignment_protocol AS origin_assignment_protocol,
         CASE WHEN json_extract(j.outcome,'$.errorRevisit.witnessVersion')='${transferWitnessVersion}'
           THEN json_extract(j.outcome,'$.errorRevisit.itemId') END AS transfer_item,
         ${mustUseLatestAssessmentSql('s','l.subject_id','?1')} AS legacy_adopted
@@ -66,16 +67,18 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   const sensitivity = subject.sensitivity as 'normal' | 'clinical' | 'child_dev';
   const lesson = JSON.parse(lessonRow.payload);
   if (managed && (lesson.engineRevision !== 2 || dispute || sensitivity !== 'normal' ||
-      !await db.prepare(`SELECT 1 FROM learner_settings ls JOIN user u ON u.id=ls.user_id
-        WHERE ls.user_id=? AND ls.role='adult' AND u.status='active'`).bind(job.learner_id).first()))
+      !await db.prepare(`SELECT 1 WHERE ${managedEngineAdultSql}`).bind(job.learner_id).first()))
     throw new Error('Unsupported managed assessment.');
 
-  const assigned = managed ? await db.prepare(`SELECT g.metadata FROM goal_assignments g JOIN lesson_engine_seals seal
-    ON seal.lesson_id=g.lesson_id AND seal.goal_metadata_hash=g.metadata_hash
-    WHERE g.lesson_id=? AND g.learner_id=? AND g.subject_id=?`).bind(sub.lesson_id,job.learner_id,sub.subject_id)
-    .first<{metadata:string}>() : null;
-  if (managed && !assigned) throw new Error('Missing issued Goal stimulus.');
-  const scenario = assigned ? JSON.parse(assigned.metadata) : null;
+  const assigned = managed ? await db.prepare(`SELECT seal.goal_metadata_hash,g.metadata FROM lesson_engine_seals seal
+    LEFT JOIN goal_assignments g ON g.lesson_id=seal.lesson_id AND g.learner_id=? AND g.subject_id=?
+      AND g.metadata_hash=seal.goal_metadata_hash WHERE seal.lesson_id=?`).bind(job.learner_id,sub.subject_id,sub.lesson_id)
+    .first<{goal_metadata_hash:string; metadata:string|null}>() : null;
+  if (managed && (!assigned || (sub.origin_assignment_protocol === 1
+    ? !assigned.goal_metadata_hash || !assigned.metadata
+    : assigned.goal_metadata_hash !== '')))
+    throw new Error('Missing issued assessment seal or Goal stimulus.');
+  const scenario = assigned?.metadata ? JSON.parse(assigned.metadata) : null;
   const issuedItems = new Map<string, {rubric?: AssessContext['attempts'][number]['rubric']}>(
     managed ? lesson.items.map((item: {id:string}) => [item.id,item]) : []);
 

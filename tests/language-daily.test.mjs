@@ -1,3 +1,4 @@
+import { enginePackage } from './fixtures/lesson-engine.mjs';
 import { reveal } from '../lib/lesson-v2/actions.ts';
 import { openTutorTurn } from '../lib/tutor/service.ts';
 import { tutorContext } from '../lib/tutor/context.ts';
@@ -1556,4 +1557,60 @@ for (const stage of ['immediate','immediate en-US','prepared','prepared stale','
   assert.equal(await due('2026-03-30'),undefined);
   assert.equal(await due('2026-03-31'),undefined);
   assert.equal((await due('2026-04-01'))?.patternId,receipt.patternId,'completed, unanswered item consumes its original offer only');
+});
+
+
+test('global text issuance seals language Read and Write without promoting the Listen or Speak lanes',async t=>{
+  const db = setup(t,'de-DE','0100');
+  const bindings = {...readySpeaking,LEARN_ENGINE_REV2_ENABLED:'true'};
+  const {job,lease,context} = await start(db,request,bindings);
+  assert.equal(context.languagePlan.protocol,1);
+  assert.deepEqual(context.managedEngineSubjectIds,[subject]);
+  const readEntry = reading();
+  const base = enginePackage(skill);
+  readEntry.lesson = {...base,template:'reading',sheet:null,sections:readEntry.lesson.sections,output:readEntry.lesson.output,
+    stages:[{stage:'read',itemIds:[]},{stage:'analyze',itemIds:['i1','i2','i3']}]};
+  const writeEntry = {type:'reader',skill:'write',lesson:{...base,items:base.items.map(item=>({...item,prompt:'Kiểm tra rồi viết lại thông báo: '+item.prompt}))}};
+  const apply = (body,dry=false)=>applyResult(db,client,job.id,lease.leaseToken,body,dry,now,undefined,undefined,[],{
+    speaking:bindings,managedEngineIssuance:bindings.LEARN_ENGINE_REV2_ENABLED,
+  });
+  const downgraded = structuredClone(readEntry);
+  delete downgraded.lesson.engineRevision;
+  assert.equal((await apply(result(context,[downgraded]))).status,422);
+  const saved = await processJob({
+    context:async()=>context, heartbeat:async()=>{}, fail:async(_lease,reason)=>assert.fail(reason),
+    state:async()=>({status:(await readJob(db,job.id)).status}),
+    result:async(_lease,body,dry)=>{const response=await apply(body,dry);return {status:response.status,body:response};},
+  },lease,{
+    name:'synthetic',
+    async run({schema}) {
+      const branches = schema.properties.languagePlan.properties.assignments.items.oneOf;
+      assert.deepEqual(branches.map(branch=>[branch.properties.skill.const,branch.properties.lesson?.properties.engineRevision?.const]),
+        [['read',2],['write',2],['speak',undefined]]);
+      const json = result(context,[readEntry,writeEntry,speaking()]);
+      return {json,usage:json.usage};
+    },
+  });
+  assert.equal(saved.status,'succeeded',JSON.stringify(saved));
+  assert.deepEqual(db.sqlite.prepare(`SELECT a.skill, se.goal_metadata_hash AS seal FROM language_assignments a
+    LEFT JOIN lesson_engine_seals se ON se.lesson_id=a.reader_lesson_id ORDER BY a.skill`)
+    .all().map(row=>[row.skill,row.seal]),[['read',''],['speak',null],['write','']]);
+});
+
+test('language journey keeps its shared situation and legacy package under global text issuance',async t=>{
+  const db = setup(t,'de-DE','0100');
+  await queueDaily(db,{},now);
+  db.sqlite.prepare("UPDATE ai_jobs SET journey_version=1 WHERE learning_day=? AND subject_id=? AND status='queued'").run(day,subject);
+  const bindings = {...readySpeaking,LEARN_ENGINE_REV2_ENABLED:'true'};
+  const {job,lease,context} = await start(db,{...request,capabilities:[...request.capabilities,'language-journey-v1']},bindings);
+  assert.equal(context.languagePlan.protocol,2);
+  assert.equal(context.managedEngineSubjectIds,undefined);
+  const primary = appointmentStep(context.languagePlan.priority,{skill});
+  if (primary.skill==='read') primary.sourceIds = [context.languagePlan.readingSources[0].id];
+  const saved = await applyResult(db,client,job.id,lease.leaseToken,journeyResult(context,[primary]),false,now,undefined,undefined,[],{
+    managedEngineIssuance:bindings.LEARN_ENGINE_REV2_ENABLED,
+  });
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM language_journeys').get().n,1);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM lesson_engine_seals').get().n,0);
 });

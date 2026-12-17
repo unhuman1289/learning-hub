@@ -40,7 +40,7 @@ async function acceptanceBrowser(page, context, automation) {
     const {plan} = await read(await page.request.post('/api/subjects/'+book+'/daily-plan',{headers:{origin,...headers()}}));
     const author = await lease(book,'plan','daily');
     expect(author.job.jobId).toBe(plan.id);
-    expect(author.snapshot.managedEngineSubjectId).toBe(issuanceOff ? undefined : book);
+    expect(author.snapshot.managedEngineSubjectIds).toEqual(issuanceOff ? undefined : [book]);
     return author;
   };
   const active = page.locator('.lesson-flow-window-page[data-active]');
@@ -110,7 +110,13 @@ for (const example of acceptanceFamilies) {
     const old = example === acceptanceFamilies[1] ? await makeLegacyControl(flow) : null;
     const author = await flow.plan(example.book);
     const result = enginePlan(author.snapshot,example.family);
-    const {goalAssignment:{delivery:{lessonId}}} = await author.apply(result);
+    if (example.ordinary) {
+      expect(author.snapshot.goalAssignment).toBeUndefined();
+      delete result.goalAssignment;
+      if (author.snapshot.adaptive?.mode === 'review') result.subjects[0].primaryLesson.kind = 'review';
+    }
+    const saved = await author.apply(result);
+    const lessonId = example.ordinary ? saved.subjects[0].lessonIds[0] : saved.goalAssignment.delivery.lessonId;
     const choiceLabel = example.family.choices[0];
     const choice = flow.active.getByRole('checkbox',{name:choiceLabel,exact:true});
     await flow.open(lessonId,choice);
@@ -127,6 +133,10 @@ for (const example of acceptanceFamilies) {
     }
     await page.reload();
     const field = flow.active.locator('#answer-i3');
+    if (example.ordinary) {
+      await expect(choice).toBeChecked();
+      await flow.active.getByRole('button',{name:'Trang sau: Câu 2',exact:true}).tap();
+    }
     await expect(field).toBeVisible();
     const resumed = await flow.lesson(lessonId);
     expect(resumed.draft.i1.answer).toBe('["a"]');
@@ -189,7 +199,7 @@ test('normal daily authoring, two tabs and mixed grading on the local Learn desk
   expect(job.jobId).toBe(plan.id);
   const headers={'X-Lease-Token':job.leaseToken};
   const snapshot = await (await call('/jobs/'+job.jobId+'/context',{headers})).json();
-  expect(snapshot.managedEngineSubjectId).toBe(engineBook);
+  expect(snapshot.managedEngineSubjectIds).toEqual([engineBook]);
   const applied = await call('/jobs/'+job.jobId+'/result',{method:'POST',headers,data:enginePlan(snapshot)});
   expect(applied.ok(),await applied.text()).toBe(true);
   const state = await (await call('/jobs/'+job.jobId)).json();

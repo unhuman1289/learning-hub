@@ -44,7 +44,7 @@ export async function applyResult(
   priceTable?: string,
   audioBucket?: Pick<R2Bucket, 'head'>,
   ttsSubjectIds: readonly string[] = [],
-  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: RevisitBindings; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings } = {},
+  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: RevisitBindings; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings; managedEngineIssuance?: string } = {},
 ) {
   const { internalPreparedJob } = options;
   const job = internalPreparedJob ?? await leasedJob(db, client, id, leaseToken, now, true),
@@ -102,6 +102,8 @@ export async function applyResult(
   if (goalListen.issue) issues = [goalListen.issue];
   const token = (goalAssignment ? 'goal-v1:' : '') + crypto.randomUUID();
   const planContext = job.kind==='plan' ? JSON.parse(job.context_snapshot!) as PlanContext : null;
+  if ((planContext?.managedEngineSubjectIds?.length || planContext?.managedEngineSubjectId) &&
+      options.managedEngineIssuance !== 'true') throw new DailyContextChanged();
   const prepareAssignment = (result: typeof planResult._output) => job.language_plan === 1
     ? prepareLanguagePlan(db,job,planContext!,result,token,now,audioBucket,options.speaking ?? {})
     : preparePlan(db,job,planContext!,result,token,now,false,audioBucket,ttsSubjectIds,goalListen.proof?.reference,options.speaking ?? {});
@@ -484,7 +486,7 @@ export async function applyResult(
 }
 
 /** Apply stored plans once on their learning day; no runner or model call is involved. */
-export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], speaking: RevisitBindings = {}, options: { goalListen?: GoalListenBindings } = {}) {
+export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], speaking: RevisitBindings = {}, options: { goalListen?: GoalListenBindings; managedEngineIssuance?: string } = {}) {
   const day = berlinDay(now), stamp = now.toISOString();
   let failed=0;
   await db.batch([
@@ -499,7 +501,7 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
     try {
       // Internal execution still uses the same validator, eligibility checks and atomic writer.
       const payload = JSON.parse(job.result) as {subjects?: {primaryLesson?: unknown}[]};
-      const applied = await applyResult(db, {} as AutomationClient, job.id, null, payload, false, now, priceTable, audioBucket, ttsSubjectIds, { internalPreparedJob: job, speaking, goalListen: options.goalListen });
+      const applied = await applyResult(db, {} as AutomationClient, job.id, null, payload, false, now, priceTable, audioBucket, ttsSubjectIds, { internalPreparedJob: job, speaking, goalListen: options.goalListen, managedEngineIssuance: options.managedEngineIssuance });
       if (job.language_plan === 1 && applied.status === 422 && 'errors' in applied && applied.errors?.length &&
         applied.errors.every(issue=>issue.code==='language_audio_missing')) {
         await finishStalePreparedDaily(db,job,job.prepared_hash,now,'prepared_audio_missing');

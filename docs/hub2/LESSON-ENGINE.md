@@ -1,19 +1,25 @@
 # Phiên bản chấm bài 2
 
-Phiên bản 2 áp dụng khi tạo bài chính mới cho sổ nằm trong cấu hình Worker
-`LEARN_ENGINE_REV2_SUBJECTS`. Mặc định danh sách trống. Chỉ sổ thường của
-hồ sơ người lớn đang hoạt động được cấp phiên bản này. Đường ghi bài chính,
-kiểm thời điểm Berlin, kiểm nguồn đã mở, chọn kỹ năng và luyện từ lỗi vẫn
-dùng quy trình Learn hiện có. Các lượt nghe, Speaking, luồng ngôn ngữ có
-hợp đồng riêng, câu ôn đến hạn và lượt có mục tiêu sửa lỗi riêng tiếp tục
-đi theo đường chuyên biệt hiện hành.
+Đặt `LEARN_ENGINE_REV2_ENABLED=true` để cấp phiên bản 2 cho bài chính
+văn bản mới đủ điều kiện. Mặc định tắt. Áp dụng trên mọi sổ thường đủ
+điều kiện của hồ sơ người lớn đang hoạt động, qua cả writer thường và
+Goal. Luồng theo kỹ năng ngôn ngữ hợp đồng 1 có thể cấp phiên bản 2 cho
+Đọc và Viết khi không có câu ôn đến hạn trong kỹ năng đó. Kiểm thời
+điểm Berlin, quyền sổ, nguồn đã mở, chọn kỹ năng và luyện từ lỗi tiếp
+tục dùng quy trình Learn hiện có.
+
+Bài Nghe, Speaking, hành trình ngôn ngữ có tình huống chung (hợp đồng
+2), sổ nhạy cảm, hồ sơ trẻ em, bài mở sổ, bài xin thêm và lượt sửa lỗi
+riêng vẫn dùng hợp đồng cũ. Hành trình ngôn ngữ cần chốt thêm tình huống
+chung trước khi hỗ trợ phiên bản này. Khả năng cấp bài quản lý cho hồ sơ
+trẻ em cần xác minh quyền và quy trình dữ liệu riêng.
 
 Một giao dịch ghi gói bài, từng câu và dấu chốt. Khi ghi dấu chốt, SQLite
 đối chiếu từng câu với gói bài. Sau đó đề, thứ tự, lựa chọn, đáp án, rubric,
 phiếu học, bảng văn bản và nguồn đi kèm được giữ theo ID bài. Nháp và các
-thao tác trợ giúp vẫn dùng kiểm tra đồng thời hiện có. Bài đã giao trước
-đó tiếp tục theo phiên bản 1, kể cả bài còn trống trên máy chủ. Phạm vi
-này chốt lúc giao và chưa hỗ trợ thay đề trước khi mở.
+thao tác trợ giúp vẫn dùng kiểm tra đồng thời hiện có. Bài đã giao tiếp
+tục dùng phiên bản ban đầu, kể cả bài còn trống trên máy chủ. Phạm vi này
+chốt lúc giao và chưa hỗ trợ thay đề trước khi mở.
 
 Mỗi lần nộp lưu câu trả lời, mức trợ giúp thực tế và lần làm ở `attempts`.
 Phiên bản ở `submissions` và dấu chốt nối căn cứ đó với đề và tiêu chí.
@@ -66,13 +72,16 @@ chưa có rubric theo bậc. Một câu trả lời cho tin nhắn giả lập c
 
 ## Dừng cấp bài và khôi phục
 
-Gỡ sổ khỏi danh sách để ngừng cấp phiên bản 2 cho lease mới. Xử lý các
-lease và bài soạn trước còn chờ trước khi chuyển Worker. Giữ migration
+Tắt `LEARN_ENGINE_REV2_ENABLED` để ngừng cấp phiên bản 2. Lease hoặc
+bài soạn chưa giao có ngữ cảnh phiên bản 2 phải soạn lại trước khi ghi.
+Bài đã giao tiếp tục dùng phiên bản đã chốt. Giữ migration
 `0100` và chỉ đưa lưu lượng HTTP, bản dự phòng, cron và Queue tới Worker
 đã xác minh có reader và bộ chấm tương thích. Kiểm tra cấu hình định tuyến
 và việc dừng Worker cũ trước khi bật cấp bài. Khi đã giao bài phiên bản 2,
-rollback là quay về phiên bản tương thích với danh sách cấp bài để trống.
-Nếu phiên bản đó chưa sẵn sàng, dừng phục vụ Learn và giữ hàng đợi cho đến
+rollback là quay về phiên bản tương thích với chế độ cấp bài đã tắt.
+Khi đã cấp cho sổ thường hoặc Đọc/Viết hợp đồng 1, Worker dự phòng phải
+hiểu dấu chốt của bài không có Goal. Worker chỉ hỗ trợ dấu chốt Goal
+không đủ để khôi phục những bài đó. Nếu phiên bản tương thích chưa sẵn sàng, dừng phục vụ Learn và giữ hàng đợi cho đến
 khi khôi phục Worker tương thích. Tạm dừng riêng hàng đợi hoặc thao tác ghi
 không bảo vệ đường đọc. Cơ sở dữ liệu từ chối câu lệnh nộp và ghi điểm của
 writer cũ đối với bài đã chốt. Không hạ migration khi còn dữ liệu phiên

@@ -326,7 +326,8 @@ export const planContext = z
     timezone: z.literal('Europe/Berlin'),
     contextHash: hash,
     knowledge,
-    managedEngineSubjectId: z.string().optional(),
+    managedEngineSubjectId: z.string().optional(), // Previously leased Goal snapshots.
+    managedEngineSubjectIds: z.array(z.string()).min(1).max(30).optional(),
     ownedSourceIds: z.array(z.string()).min(1).max(6).optional(),
     learner: learner
       .extend({

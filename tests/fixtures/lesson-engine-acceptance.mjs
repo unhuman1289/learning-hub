@@ -22,7 +22,7 @@ export const acceptanceFamilies = [
     quotes:['5 lớn hơn 2 và 4', 'chưa kết luận lớn nhất trên cả khoảng']},
   },
   {
-    label:'AI · đọc bằng chứng trong nhật ký hư cấu',
+    label:'AI · sổ thường · đọc bằng chứng trong nhật ký hư cấu',ordinary:true,
     family:{level:'chuyên sâu',strand:'Phân biệt thao tác ghi nhận và lời tự báo',stimulus:'Nhật ký hư cấu của một công cụ nhắc lịch.',
       table:{headers:['Dòng','Ghi nhận'],rows:[['L1','Yêu cầu chỉ tạo nháp'],['L2','Đã lưu nháp'],['L3','Trợ lý nói đã gửi']]},
     question:'Dòng nào ghi nhận thao tác thực sự hoàn tất?',choices:['L2','L3'],

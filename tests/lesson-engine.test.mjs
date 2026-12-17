@@ -6,7 +6,7 @@ import { engineAssessment, engineBook, engineFamilies, engineGoal, enginePackage
 import { gradeExactRevision2, hasRevision2Evidence } from '../lib/evidence/engine-revision-2.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import { autoGrade } from '../lib/evidence/autograde.ts';
-import { requestGoalDailyPlan } from '../lib/ai-jobs/request-daily-plan.ts';
+import { requestDailyNotebookPlan, requestGoalDailyPlan } from '../lib/ai-jobs/request-daily-plan.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { applyResult } from '../lib/ai-jobs/result.ts';
 import { processJob } from '../lib/ai/job.mjs';
@@ -15,6 +15,7 @@ import { saveDraft, recordSupport } from '../lib/lesson-v2/actions.ts';
 import { parseSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { recoverAssessmentHandoff } from '../lib/ai-jobs/assessment-recovery.ts';
 import { createDispute, resolveDispute } from '../lib/disputes/service.ts';
+import { frameworkFor } from '../lib/roadmap/frameworks.ts';
 import { evidenceStrength } from '../lib/evidence/strength.ts';
 import { createBackup } from '../lib/backup-store.ts';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
@@ -96,13 +97,13 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   await saveDraft(db,learner,legacyId,{revision:0,answers:oldDraft},now);
   const oldRequest = parseSubmission({clientSubmissionId:crypto.randomUUID(),draftRevision:1});
   const beforeDeployment = await readLessonV2(db,learner,legacyId);
-  const bindings = {...writer,OPENAI_ENABLED:'true',LEARN_ENGINE_REV2_SUBJECTS:engineBook};
+  const bindings = {...writer,OPENAI_ENABLED:'true',LEARN_ENGINE_REV2_ENABLED:'true'};
   const {id} = await requestGoalDailyPlan(db,bindings,learner,engineBook,now);
   const [lease] = await leaseJobs(db,client,{...input,jobId:id,kinds:['plan']},'test',now,bindings);
   const context = JSON.parse((await readJob(db,id)).context_snapshot);
-  assert.equal(context.managedEngineSubjectId,engineBook);
+  assert.deepEqual(context.managedEngineSubjectIds,[engineBook]);
   const result = enginePlan(context);
-  const apply = (body,dry=false) => applyResult(db,client,id,lease.leaseToken,body,dry,now);
+  const apply = (body,dry=false) => applyResult(db,client,id,lease.leaseToken,body,dry,now,undefined,undefined,[],{managedEngineIssuance:bindings.LEARN_ENGINE_REV2_ENABLED});
   const downgraded = structuredClone(result);
   delete downgraded.subjects[0].primaryLesson.engineRevision;
   assert.equal((await apply(downgraded,true)).status,422);
@@ -318,11 +319,11 @@ for (const timing of ['before lease', 'before re-lease', 'while in flight']) {
     t.after(() => db.sqlite.close());
     seedHistorical(db);
     seedEngineBook(db);
-    const bindings = {...writer,OPENAI_ENABLED:'true',LEARN_ENGINE_REV2_SUBJECTS:engineBook};
+    const bindings = {...writer,OPENAI_ENABLED:'true',LEARN_ENGINE_REV2_ENABLED:'true'};
     const plan = await requestGoalDailyPlan(db,bindings,learner,engineBook,now);
     const [planLease] = await leaseJobs(db,client,{...input,jobId:plan.id,kinds:['plan']},'test',now,bindings);
     const planContext = JSON.parse((await readJob(db,plan.id)).context_snapshot);
-    const issued = await applyResult(db,client,plan.id,planLease.leaseToken,enginePlan(planContext),false,now);
+    const issued = await applyResult(db,client,plan.id,planLease.leaseToken,enginePlan(planContext),false,now,undefined,undefined,[],{managedEngineIssuance:bindings.LEARN_ENGINE_REV2_ENABLED});
     assert.equal(issued.status,200,JSON.stringify(issued));
     const {lessonId} = issued.outcome.goalAssignment.delivery;
     const submission = await submitLesson(db,learner,lessonId,parseSubmission({
@@ -393,3 +394,67 @@ for (const timing of ['before lease', 'before re-lease', 'while in flight']) {
     assert.equal(getAttempt('i2').current_grade_id,human.id);
   });
 }
+
+
+for (const [role,sensitivity,enabled,managed] of [
+  ['adult','normal',true,true],
+  ['adult','normal',false,false],
+  ['child','normal',true,false],
+  ['adult','clinical',true,false],
+]) test(`ordinary daily admission follows role, notebook policy and the flag (${role}/${sensitivity}/${enabled})`,async t=>{
+  const db = memoryDb({through:'0100'});
+  t.after(()=>db.sqlite.close());
+  seedHistorical(db);
+  seedEngineBook(db);
+  db.sqlite.prepare('UPDATE learner_settings SET role=? WHERE user_id=?').run(role,learner);
+  const framework = frameworkFor({key:'vn-gdpt-2018-toan',levelFrom:'Lớp 7'},'','','');
+  db.sqlite.prepare('UPDATE subjects SET legacy_track=NULL,sensitivity=?,framework=?,level=? WHERE id=?')
+    .run(sensitivity,JSON.stringify(framework),'Lớp 7',engineBook);
+  db.sqlite.prepare(`WITH steps(ord) AS (VALUES (1),(2),(3),(4))
+    INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,skill_ids,band,status,origin,created_at,updated_at)
+    SELECT 's'||ord,?,?,ord,'Đọc dữ kiện','Đọc dữ kiện',json_array(?),1,'planned','user','t','t' FROM steps`).run(learner,engineBook,engineSkill);
+  const bindings = {OPENAI_ENABLED:'true',...(enabled && {LEARN_ENGINE_REV2_ENABLED:'true'})};
+  const {id} = await requestDailyNotebookPlan(db,bindings,learner,engineBook,now);
+  const [lease] = await leaseJobs(db,client,{...input,jobId:id,kinds:['plan']},'test',now,bindings);
+  const job = await readJob(db,id);
+  const context = JSON.parse(job.context_snapshot);
+  assert.equal(job.assignment_protocol,0);
+  assert.equal(context.subjects[0].framework.key,'vn-gdpt-2018-toan');
+  assert.equal(context.subjects[0].framework.levelFrom,'Lớp 7');
+  assert.deepEqual(context.managedEngineSubjectIds,managed ? [engineBook] : undefined);
+  const body = enginePlan(context);
+  delete body.goalAssignment;
+  const lesson = body.subjects[0].primaryLesson;
+  if (context.adaptive?.mode === 'review') lesson.kind = 'review';
+  if (!managed) {
+    delete lesson.engineRevision;
+    for (const item of lesson.items.slice(0,2)) {
+      item.input = 'short';
+      delete item.key;
+      delete item.choices;
+      item.rubric = structuredClone(lesson.items[2].rubric);
+    }
+  }
+  const apply = flag=>applyResult(db,client,id,lease.leaseToken,body,false,now,undefined,undefined,[],{managedEngineIssuance:flag});
+  if (managed) {
+    await assert.rejects(apply(undefined),error=>error.status===409);
+    assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM lesson_engine_seals').get().n,0);
+  }
+  const saved = await apply(bindings.LEARN_ENGINE_REV2_ENABLED);
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  const [receipt] = saved.outcome.subjects;
+  const [idSaved] = receipt.lessonIds;
+  assert.equal(db.sqlite.prepare('SELECT goal_metadata_hash FROM lesson_engine_seals WHERE lesson_id=?').get(idSaved)?.goal_metadata_hash,managed ? '' : undefined);
+  assert.equal((await readLessonV2(db,learner,idSaved)).items.length,3);
+  if (!managed) return;
+  await saveDraft(db,learner,idSaved,{revision:0,answers:{i1:{answer:'["a"]'},i2:{answer:'2 kg'},i3:{answer:'Chia 6 kg cho 3 thì được 2 kg mỗi túi.'}}},now);
+  const submission = await submitLesson(db,learner,idSaved,parseSubmission({clientSubmissionId:crypto.randomUUID(),draftRevision:1}),now);
+  assert.deepEqual(db.sqlite.prepare('SELECT g.engine_revision,g.result FROM grades g JOIN attempts a ON a.id=g.attempt_id WHERE a.submission_id=? ORDER BY a.item_id').all(submission.id)
+    .map(row=>[row.engine_revision,row.result]),[[2,'correct'],[2,'correct']]);
+  const backup = await createBackup(db,'test',now);
+  const restored = memoryDb({through:'0100'});
+  t.after(()=>restored.sqlite.close());
+  restored.sqlite.exec(buildRestoreSql(backup));
+  assert.equal(restored.sqlite.prepare('SELECT goal_metadata_hash FROM lesson_engine_seals WHERE lesson_id=?').get(idSaved).goal_metadata_hash,'');
+  assert.deepEqual(await readLessonV2(restored,learner,idSaved),await readLessonV2(db,learner,idSaved));
+});

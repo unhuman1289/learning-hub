@@ -250,9 +250,11 @@ export default {...app, async fetch(request, env, ctx) {
   if (env.ENVIRONMENT === 'local' && ['localhost','127.0.0.1'].includes(new URL(request.url).hostname)) {
     const off = request.headers.get('x-e2e-engine-issuance') === 'off';
     const local = {...env, OPENAI_ENABLED:'false', OPENAI_API_KEY:undefined, AI_QUEUE:undefined,
-      LEARN_ENGINE_REV2_SUBJECTS:off ? '' : env.LEARN_ENGINE_REV2_SUBJECTS};
+      LEARN_ENGINE_REV2_ENABLED:off ? '' : env.LEARN_ENGINE_REV2_ENABLED};
     if (${JSON.stringify(engineBooks.map(book=>'/api/subjects/'+book+'/daily-plan'))}.includes(path))
       local.OPENAI_ENABLED = 'true';
+    if (path === ${JSON.stringify('/api/subjects/'+acceptance.acceptanceFamilies.find(entry=>entry.ordinary).book+'/daily-plan')})
+      local.GOAL_ASSIGNMENT_WRITER = '';
     if (path === '/api/__e2e/engine-assessment' && request.method === 'POST') {
       // Advance the local admission probe between fixtures without waiting 15 minutes.
       await env.DB.prepare("UPDATE assessment_admission SET next_probe=0 WHERE id=1 AND NOT EXISTS (" +
@@ -287,7 +289,7 @@ const args = [
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
 if (testEngine) {
-  args.push('--var','LEARN_ENGINE_REV2_SUBJECTS:'+engineBooks.join(','),'--var','OPENAI_ENABLED:false');
+  args.push('--var','LEARN_ENGINE_REV2_ENABLED:true','--var','OPENAI_ENABLED:false');
 }
 if (testAiDesignation) {
   if (!state.startsWith('.wrangler/e2e-') || JSON.parse(readFileSync(workerConfig,'utf8')).vars?.ENVIRONMENT !== 'local')

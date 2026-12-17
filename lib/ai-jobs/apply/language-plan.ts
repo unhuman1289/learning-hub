@@ -1,3 +1,4 @@
+import { managedEngineSeal, managedLanguageReader } from '../managed-engine.ts';
 import { audioColumns, resolveLessonAudio, type LessonAudio } from '../../audio/lesson.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../../automation/privacy.ts';
 import type { PlanContext, PlanResult } from '../../contracts/ai-common.ts';
@@ -161,6 +162,9 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       continue;
     }
     let lesson = entry.lesson;
+    const managedEngine = subject.sensitivity === 'normal' && managedLanguageReader(context,subject.subjectId,entry.skill);
+    if (managedEngine && lesson.engineRevision !== 2)
+      issue(path+'/lesson/engineRevision','schema','Bài văn bản cần dùng phiên bản chấm đã được cấp.');
     if (lesson.kind !== 'new') issue(path+'/lesson/kind','language_lane','Bài chính mới cần đúng loại bài.');
     const [minItems,maxItems] = journey ? [1,3] : [3,10];
     if (lesson.items.length<minItems || lesson.items.length>maxItems)
@@ -189,7 +193,7 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
     }
     const checked = validateLessonPackage(lesson, {
       maxDifficulty:subject.limits.maxDifficulty,sensitivity:subject.sensitivity,subjectTitle:subject.title,
-      frameworkKey:subject.framework?.key,itemKinds:subject.limits.itemKinds ?? itemPolicy(subject.framework?.key).kinds,adaptive:true,aiSizes:true,
+      frameworkKey:subject.framework?.key,itemKinds:subject.limits.itemKinds ?? itemPolicy(subject.framework?.key).kinds,adaptive:true,aiSizes:true,managedEngine,
       ...(entry.skill==='listen' && language.listeningLocale ? {listening:{min:1,max:4},listeningLocale:language.listeningLocale} : {}),
     });
     if (!checked.lesson) {
@@ -249,7 +253,7 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       const stage = validated.stages.find(stage=>stage.itemIds.includes(item.id))!.stage;
       const [stimulus,hashF,hashM] = audioColumns(audio.assets.get(item.id));
       return {id:item.id,stage,activity:item.activity,input:item.input,skills:item.skills,difficulty:item.difficulty,
-        autoGradable:item.key ? 1 : 0,hash:itemHashes[itemIndex],payload:item,stimulus,hashF,hashM};
+        autoGradable:item.key ? 1 : 0,hash:itemHashes[itemIndex],payload:managedEngine ? {...item,rubric:undefined} : item,stimulus,hashF,hashM};
     });
     statements.push(db.prepare(`INSERT INTO lesson_items
       (lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at,stimulus,audio_hash_f,audio_hash_m)
@@ -259,6 +263,8 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
         json_extract(row.value,'$.stimulus'),json_extract(row.value,'$.hashF'),json_extract(row.value,'$.hashM')
       FROM json_each(?) row WHERE EXISTS(SELECT 1 FROM learning_lessons WHERE id=?) AND ${gate}`)
       .bind(readerId,job.learner_id,subject.subjectId,stamp,JSON.stringify(itemRows),readerId,job.id,token));
+    if (managedEngine)
+      statements.push(...managedEngineSeal(db,{lessonId:readerId,jobId:job.id,token,learnerId:job.learner_id,subjectId:subject.subjectId,goal:false}));
   }
   if (remainingMinutes() < 0)
     issue('/languagePlan/assignments','language_minutes','Tổng phút giao bài vượt thời lượng sổ.');
