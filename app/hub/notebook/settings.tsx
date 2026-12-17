@@ -7,8 +7,8 @@ import { paperAction } from "../paper-bits";
 import type { ShelfApi, ShelfSubject } from "../use-shelf";
 import { PaperConfirm } from "../paper-confirm";
 
-export function NotebookSettings({ title, heading = "Cài đặt sổ", closeLabel = "Đóng cài đặt", onClose, children }: {
-  title: string; heading?: string; closeLabel?: string; onClose: () => void; children: ReactNode;
+export function NotebookSettings({ heading = "Cài đặt sổ", closeLabel = "Đóng cài đặt", onClose, children }: {
+  heading?: string; closeLabel?: string; onClose: () => void; children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const headingId = useId();
@@ -26,7 +26,6 @@ export function NotebookSettings({ title, heading = "Cài đặt sổ", closeLab
         <SketchIcon name="close" size={20} />
       </button>
       <h2 id={headingId} className="pr-9 font-print text-3xl">{heading}</h2>
-      <p className="font-hand text-lg text-muted-paper">{title}</p>
       {children}
     </RuledPage>
   </dialog>;

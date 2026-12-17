@@ -227,6 +227,8 @@ test('basic Hồ sơ học stays available in two books without advanced consent
     await expect(local).toBeVisible();
     await openNotebookSettings(page);
     const dialog = page.getByRole('dialog', {name:'Hồ sơ học'});
+    await expect(dialog.getByText(title, {exact:true})).toHaveCount(0);
+    await expect(dialog.getByText('Learn dùng phần này khi soạn bài mới và điều chỉnh giáo án. Đừng nhập thông tin riêng tư.', {exact:true})).toHaveCount(0);
     const goal = dialog.getByRole('textbox', {name:'Cách học trong sổ', exact:true});
     const old = await goal.inputValue();
     const next = old === snippet ? snippet + ' hôm nay' : snippet;
@@ -239,6 +241,8 @@ test('basic Hồ sơ học stays available in two books without advanced consent
     const guarded = dialog.getByRole('checkbox', {name:'Cho phép rà soát cách luyện'});
     if (await guarded.count()) await expect(guarded).not.toBeChecked();
     await dialog.getByRole('button', {name:'Đóng Hồ sơ học'}).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole('heading', {name:title, exact:true})).toBeVisible();
     await page.goto('/');
     await deskReady(page);
   }

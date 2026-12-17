@@ -15,7 +15,7 @@ export function NotebookProfileSettings({subject,shelf,viewer,showWeekly,savePro
   saveProfile?:(revision:number,goal:string)=>Promise<ShelfSubject>;
   onClose:()=>void; canDelete:boolean; onDeleted:()=>void;
 }) {
-  return <NotebookSettings title={subject.title} heading="Hồ sơ học" closeLabel="Đóng Hồ sơ học" onClose={onClose}>
+  return <NotebookSettings heading="Hồ sơ học" closeLabel="Đóng Hồ sơ học" onClose={onClose}>
     <NotebookProfileEditor subject={subject} viewer={viewer} learner={shelf.learner} showWeekly={showWeekly} saveProfile={saveProfile} refreshProfile={refreshProfile} />
     {canDelete && <DeleteNotebook subject={subject} shelf={shelf} onDeleted={onDeleted} />}
   </NotebookSettings>;

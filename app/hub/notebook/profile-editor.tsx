@@ -90,7 +90,6 @@ export function NotebookProfileEditor({ subject, viewer, learner, showWeekly, sa
     finally { pending.current=false;setBusy(false); }
   }
   return <>
-    <p className="mt-4 text-sm text-muted">Learn dùng phần này khi soạn bài mới và điều chỉnh giáo án. Đừng nhập thông tin riêng tư.</p>
     {subject.status==="setup" && <p className="mt-3 text-sm text-muted">Learn đang chuẩn bị hồ sơ từ yêu cầu mở sổ.</p>}
     {saveProfile ? <form className="mt-4 grid gap-3" onSubmit={event=>{event.preventDefault();void save();}}>
       <div className="grid gap-1">
