@@ -21,8 +21,11 @@ export class RealtimeTranscriptTextMismatch extends Error {
 }
 
 export class RealtimeUpgradeError extends Error {
-  constructor(readonly status: number) {
+  readonly status: number;
+
+  constructor(status: number) {
     super(status === 429 || status >= 500 ? 'realtime_unavailable' : 'realtime_upgrade');
+    this.status = status;
   }
 }
 
