@@ -516,7 +516,8 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
               item.difficulty,
               item.key ? 1 : 0,
               hashes[i],
-              JSON.stringify('audio' in item && item.audio ? { ...item, audio: { ...item.audio, ...audio.assets.get(item.id) } } : item),
+              JSON.stringify(managedEngine ? {...item, rubric:undefined} :
+                'audio' in item && item.audio ? { ...item, audio: { ...item.audio, ...audio.assets.get(item.id) } } : item),
               now.toISOString(),
               ...audioColumns(audio.assets.get(item.id)),
               id,

@@ -74,6 +74,9 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     .first<{metadata:string}>() : null;
   if (managed && !assigned) throw new Error('Missing issued Goal stimulus.');
   const scenario = assigned ? JSON.parse(assigned.metadata) : null;
+  const issuedItems = new Map<string, {rubric?: AssessContext['attempts'][number]['rubric']}>(
+    managed ? lesson.items.map((item: {id:string}) => [item.id,item]) : []);
+
   const { results: attempts = [] } = await db
     .prepare(
       `SELECT a.*,i.stage,i.payload,g.result,g.grader,g.feedback ${rows} ORDER BY a.item_id`,
@@ -111,7 +114,9 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
       .all<{ answer: string; result: string | null; feedback: string | null }>();
     const transcript = item.audio && (item.input === 'long' || lesson.gradingMode === 'whole-lesson')
       ? audioSpec.shape.lines.safeParse(item.audio.lines) : undefined;
-    rawRubrics.push(item.rubric ?? null);
+    const rubric = managed ? issuedItems.get(String(a.item_id))?.rubric : item.rubric;
+    if (managed && !rubric?.length) throw new Error('Missing issued rubric.');
+    rawRubrics.push(rubric ?? null);
     items.push({
       ...(transcript?.success ? { transcript: transcript.data.map(line => ({ ...line, text: safeText(line.text, sensitivity) })) } : {}),
       attemptId: a.id,
@@ -127,7 +132,7 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
         Array.isArray(item[field]) ? [[field, item[field].map((option: { id: string; text: string }) => ({
           id: option.id, text: safeText(option.text, sensitivity),
         }))]] : [])) : {}),
-      rubric: item.rubric ?? null,
+      rubric: rubric ?? null,
       solution: safeText(item.solution, sensitivity),
       key: item.key ?? null,
       answer: safeText(a.answer, sensitivity),

@@ -11,7 +11,7 @@ import { checkGradeEvidence } from './evidence.ts';
 import { storedRubricScores, rubricIssues } from './rubric.ts';
 import { goalWriteItems } from '../goal-language-evidence.ts';
 import { latestPendingAttemptSql, mustUseLatestAssessmentSql } from '../assessment-status.ts';
-import { engineRevision2Model } from '../../evidence/engine-revision-2.ts';
+import { engineRevision2Model, hasRevision2Evidence } from '../../evidence/engine-revision-2.ts';
 import { matchRubricScores } from './rubric.ts';
 import { promptHash } from '../../lesson-v2/store.ts';
 export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessContext, result: AssessResult, token: string, now: Date) {
@@ -43,18 +43,9 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
   }
   if (managed) {
     // Assessment uses the immutable answer and criteria. No model-authored changes to the lesson.
-    const normalized = result.grades.map(g => {
-      const attempt = context.attempts.find(a => a.attemptId === g.attemptId);
-      if (!attempt || attempt.autoGrade) return g;
-      const matches = matchRubricScores(g, attempt);
-      const missing = g.result === 'ungradable' || (matches && matches.some(({score}) =>
-        !score.quote?.trim() || !attempt.answer.includes(score.quote)));
-      return missing
-        ? {...g, result:'ungradable' as const, score:0, rubricScores:[], feedback:'Chưa đủ bằng chứng trong câu trả lời để chấm.', correction:'', errors:[], checkItem:null}
-        : {...g, errors:[], checkItem:null};
-    });
     result = {
-      ...result, grades: normalized, diagnosis:[], masteryProposals:[], reviewProposals:[], errorPatternUpdates:[],
+      ...result, grades: result.grades.map(g => ({...g, errors:[], checkItem:null})),
+      diagnosis:[], masteryProposals:[], reviewProposals:[], errorPatternUpdates:[],
     };
   }
   const writeItems = await goalWriteItems(db, job.learner_id, context.subject.subjectId, context.lesson.lessonId);
@@ -86,7 +77,8 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
   const all = context.attempts, open = all.filter(a=>!a.autoGrade), seen = new Set<string>();
   if (result.recheckDecision || job.purpose === 'recheck')
     issue('/recheckDecision', 'unknown_reference', 'Luồng phản đối/chấm lại được triển khai ở H6; không sửa grade hiện tại bằng job submission.');
-  for (const [index, g] of result.grades.entries()) {
+  for (const [index, proposed] of result.grades.entries()) {
+    let g = proposed;
     const path = '/grades/' + index,
       a = all.find((x) => x.attemptId === g.attemptId);
     if (!a || seen.has(g.attemptId)) {
@@ -117,9 +109,15 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     )
       issue(path, 'privacy', 'Lời phê có thể chứa định danh.');
     const solutionSeen = !managed && appended.gradingMode === 'whole-lesson' && a.support === 'solution';
+    if (managed) {
+      const matches = matchRubricScores(g, a);
+      if (g.result === 'ungradable' || matches?.some(({score}) =>
+        !hasRevision2Evidence(score.quote, a.answer) || !hasRevision2Evidence(score.quote, answer))) {
+        g = {...g, result:'ungradable', score:0, rubricScores:[], feedback:'Chưa đủ bằng chứng trong câu trả lời để chấm.', correction:''};
+        result.grades[index] = g;
+      }
+    }
     const rubricErrors = rubricIssues(g, a, path);
-    if (managed && g.result !== 'ungradable' && g.rubricScores.some(score => !score.quote || !answer.includes(score.quote)))
-      issue(path + '/rubricScores', 'schema', 'Bằng chứng phải có nguyên văn trong bài làm đã lưu.');
     if (rubricErrors.length) {
       errors.push(...rubricErrors);
       continue;

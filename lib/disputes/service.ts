@@ -130,11 +130,12 @@ export async function escalateDispute(db: EvidenceDb, learnerId: string, id: str
 export async function resolveDispute(db: EvidenceDb, learnerId: string, id: string, resolver: { id: string; asAdmin: boolean }, input: Resolution, now = new Date()) {
   const dispute = await db
     .prepare(
-      `SELECT d.id,d.attempt_id,a.current_grade_id AS grade_id,d.status,d.resolved_by,a.lesson_id,a.item_id,g.grader,g.result FROM disputes d
-       JOIN attempts a ON a.id=d.attempt_id JOIN grades g ON g.id=a.current_grade_id WHERE d.id=? AND d.learner_id=?`,
+      `SELECT d.id,d.attempt_id,a.current_grade_id AS grade_id,d.status,d.resolved_by,a.lesson_id,a.item_id,g.grader,g.result,coalesce(json_extract(l.payload,'$.engineRevision'),1) AS engine_revision FROM disputes d
+       JOIN attempts a ON a.id=d.attempt_id JOIN grades g ON g.id=a.current_grade_id
+       JOIN learning_lessons l ON l.id=a.lesson_id WHERE d.id=? AND d.learner_id=?`,
     )
     .bind(id, learnerId)
-    .first<{ id: string; attempt_id: string; grade_id: string; status: string; resolved_by: string | null; lesson_id: string; item_id: string; grader: string; result: string }>();
+    .first<{ id: string; attempt_id: string; grade_id: string; status: string; resolved_by: string | null; lesson_id: string; item_id: string; grader: string; result: string; engine_revision: number }>();
   if (!dispute) throw new ApiError(404, 'Không tìm thấy phản đối.');
   if (!['open', 'needs_human', 'upheld', 'overturned'].includes(dispute.status) || (dispute.status === 'overturned' && dispute.resolved_by !== 'ai')) throw new ApiError(409, 'Phản đối đã được xử lý hoặc đang chấm lại.');
   const stamp = now.toISOString();
@@ -163,12 +164,14 @@ export async function resolveDispute(db: EvidenceDb, learnerId: string, id: stri
     );
   else {
     const gradeId = makeId('gr_');
+    const managed = dispute.engine_revision === 2;
     statements.push(
       db
         .prepare(
-          `INSERT INTO grades(id,attempt_id,grader,result,score,feedback,correction,errors,created_at) SELECT ?,?,?,?,?,?,'','[]',? WHERE ${claimed}`,
+          `INSERT INTO grades(id,attempt_id,grader,result,score,feedback,correction,errors,created_at${managed ? ',engine_revision' : ''})
+           SELECT ?,?,?,?,?,?,'','[]',?${managed ? ',(SELECT s.engine_revision FROM submissions s JOIN attempts a ON a.submission_id=s.id WHERE a.id=?)' : ''} WHERE ${claimed}`,
         )
-        .bind(gradeId, dispute.attempt_id, resolver.asAdmin ? 'admin' : 'guardian', input.result, input.score, input.feedback, stamp, ...claimArgs),
+        .bind(gradeId, dispute.attempt_id, resolver.asAdmin ? 'admin' : 'guardian', input.result, input.score, input.feedback, stamp, ...(managed ? [dispute.attempt_id] : []), ...claimArgs),
       db.prepare(`UPDATE grades SET superseded_by=? WHERE id=? AND ${claimed}`).bind(gradeId, dispute.grade_id, ...claimArgs),
       db
         .prepare(`UPDATE attempts SET status='graded',current_grade_id=? WHERE id=? AND ${claimed}`)

@@ -67,11 +67,21 @@ chưa có rubric theo bậc. Một câu trả lời cho tin nhắn giả lập c
 ## Dừng cấp bài và khôi phục
 
 Gỡ sổ khỏi danh sách để ngừng cấp phiên bản 2 cho lease mới. Xử lý các
-lease/bài soạn trước còn chờ trước khi đổi phiên bản Worker. Giữ migration
-`0100` và bản Worker hỗ trợ phiên bản 2 khi vẫn cần nộp hoặc chấm những
-bài đã giao. Nếu buộc lùi trước bản hỗ trợ, tạm dừng luồng soạn và hàng
-đợi chấm cho đến khi đưa lại bản tương thích. Cơ sở dữ liệu từ chối câu
-lệnh nộp và ghi điểm tự động của writer cũ đối với bài đã chốt. Việc
-giữ hàng chờ cần thao tác vận hành, vì Worker cũ có thể giữ lease rồi
-thất bại. Không hạ migration khi còn dữ liệu phiên bản 2. Bản khôi phục
-phải có dấu chốt, lần nộp và phiên bản trên điểm.
+lease và bài soạn trước còn chờ trước khi chuyển Worker. Giữ migration
+`0100` và chỉ đưa lưu lượng HTTP, bản dự phòng, cron và Queue tới Worker
+đã xác minh có reader và bộ chấm tương thích. Kiểm tra cấu hình định tuyến
+và việc dừng Worker cũ trước khi bật cấp bài. Khi đã giao bài phiên bản 2,
+rollback là quay về phiên bản tương thích với danh sách cấp bài để trống.
+Nếu phiên bản đó chưa sẵn sàng, dừng phục vụ Learn và giữ hàng đợi cho đến
+khi khôi phục Worker tương thích. Tạm dừng riêng hàng đợi hoặc thao tác ghi
+không bảo vệ đường đọc. Cơ sở dữ liệu từ chối câu lệnh nộp và ghi điểm của
+writer cũ đối với bài đã chốt. Không hạ migration khi còn dữ liệu phiên
+bản 2. Bản khôi phục phải có dấu chốt, lần nộp và phiên bản trên điểm.
+
+Rubric đầy đủ nằm trong gói bài đã chốt. Bản chiếu câu dùng cho reader
+không lưu rubric của bài phiên bản 2. Giải quyết phản đối bằng điểm mới
+cùng phiên bản với lần nộp, liên kết điểm cũ sang điểm mới. Xóa câu trả lời,
+lần nộp hay điểm của bài đã chốt chỉ được commit trong cùng giao dịch
+xóa bài sở hữu và các phụ thuộc. Việc này chỉ dành cho thao tác bảo trì
+đã có quyền xóa dữ liệu. Kiểm tra khóa ngoại và giữ cơ sở dữ liệu trong
+một giao dịch từ lúc dọn phụ thuộc đến lúc xóa bài.

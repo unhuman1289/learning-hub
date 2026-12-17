@@ -1,6 +1,11 @@
-import { parseNumericAnswer } from '../lesson-v2/numeric.ts';
+import { readExactNumericAnswer } from '../lesson-v2/numeric.ts';
 import { z } from "zod/v4";
 import { lessonItem, lessonPackageV2, rubricCriterion, textKey, numericKey } from "./lesson-items.ts";
+
+function validExactUnit(unit: string) {
+  const parsed = readExactNumericAnswer("1 " + unit);
+  return !!parsed && 'unit' in parsed && parsed.unit === unit;
+}
 
 const text = (limit: number) => z.string().trim().min(1).max(limit);
 const id = z.string().regex(/^[a-z0-9_-]{1,30}$/);
@@ -102,9 +107,9 @@ export const lessonPackageV3 = lessonPackageV2.extend({
       const key = 'key' in item ? item.key : undefined;
       const rubric = 'rubric' in item ? item.rubric : undefined;
       if (key?.type === "numeric") {
-        const magnitude = parseNumericAnswer(key.value);
-        if (!magnitude || magnitude.unit || !Number.isFinite(magnitude.value) ||
-          (key.unit !== null && (!key.unit || parseNumericAnswer("1 " + key.unit)?.unit !== key.unit)))
+        const magnitude = readExactNumericAnswer(key.value);
+        if (!magnitude || 'clarification' in magnitude || magnitude.unit ||
+          (key.unit !== null && (!key.unit || !validExactUnit(key.unit))))
           issue(["items", index, "key"], "Đáp số cần là số hữu hạn. Ghi đơn vị riêng trong key.unit.");
       }
       if (key

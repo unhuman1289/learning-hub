@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { memoryDb } from './d1-adapter.mjs';
 import { seedHistorical, learner, now, lesson as historicalId, writer } from './fixtures/unified-assignment.mjs';
 import { engineAssessment, engineBook, engineFamilies, engineGoal, enginePackage, enginePlan, engineSkill } from './fixtures/lesson-engine.mjs';
-import { gradeExactRevision2 } from '../lib/evidence/engine-revision-2.ts';
+import { gradeExactRevision2, hasRevision2Evidence } from '../lib/evidence/engine-revision-2.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import { autoGrade } from '../lib/evidence/autograde.ts';
 import { requestGoalDailyPlan } from '../lib/ai-jobs/request-daily-plan.ts';
@@ -14,6 +14,8 @@ import { insertLessonV2, readLessonV2 } from '../lib/lesson-v2/store.ts';
 import { saveDraft, recordSupport } from '../lib/lesson-v2/actions.ts';
 import { parseSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { recoverAssessmentHandoff } from '../lib/ai-jobs/assessment-recovery.ts';
+import { createDispute, resolveDispute } from '../lib/disputes/service.ts';
+import { evidenceStrength } from '../lib/evidence/strength.ts';
 import { createBackup } from '../lib/backup-store.ts';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
 
@@ -34,6 +36,35 @@ test('revision 2 parses finite fractions and requires the stored unit', () => {
   assert.equal(gradeExactRevision2(key,'2 g').result,'incorrect');
   assert.throws(()=>gradeExactRevision2(key,'2.000 kg'),/Bạn muốn viết/);
   assert.equal(autoGrade(key,'2').result,'correct');
+});
+
+test('revision 2 compares exact rational magnitudes and bounds both sides', () => {
+  const lesson = enginePackage();
+  const key = lesson.items[1].key;
+  for (const [value, wrong, equivalent] of [
+    ['0.0000000000000001', '0 kg', '0,0000000000000001 kg'],
+    ['10000000000000000', '10000000000000001 kg', '20000000000000000/2 kg'],
+    ['1/3', '0.3333333333333333 kg', '2/6 kg'],
+    ['-0.125', '0.125 kg', '-1/8 kg'],
+  ]) {
+    key.value = value;
+    assert.deepEqual(validateLessonPackage(lesson,{managedEngine:true}).issues,[]);
+    assert.equal(gradeExactRevision2(key,wrong).result,'incorrect');
+    assert.equal(gradeExactRevision2(key,equivalent).result,'correct');
+  }
+  key.value = '2';
+  key.tolerance = 0.1;
+  assert.equal(gradeExactRevision2(key,'2,1 kg').result,'correct');
+  assert.equal(gradeExactRevision2(key,'2,10000000000000001 kg').result,'incorrect');
+  assert.equal(gradeExactRevision2(key,'0'.repeat(41)+'2 kg').result,'incorrect');
+  key.value = '1/0';
+  assert.equal(validateLessonPackage(lesson,{managedEngine:true}).lesson,null);
+});
+
+test('revision 2 rejects punctuation and word fragments as evidence', () => {
+  const answer = 'Mỗi túi có khối lượng 6/3 kg. Kết quả là 2 kg.';
+  for (const quote of ['.', 'túi', 'ỗi túi', '6/3 k', 'Đoạn không có']) assert.equal(hasRevision2Evidence(quote,answer),false);
+  for (const quote of ['Mỗi túi', '6/3 kg', '6/3', '2 kg']) assert.equal(hasRevision2Evidence(quote,answer),true);
 });
 
 const client = {id:'fixture',scopes:['jobs:plan','jobs:assess'],purposes:['daily','submission'],triggers:['scheduled','on_demand','deferred']};
@@ -95,6 +126,9 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   assert.equal(view.items[0].choices[0].text,result.subjects[0].primaryLesson.items[0].choices[0].text);
   assert.equal(view.items[0].key,undefined);
   assert.equal(view.items[2].rubric,undefined);
+  const projection = db.sqlite.prepare("SELECT payload FROM lesson_items WHERE lesson_id=? AND item_id='i3'").get(lessonId);
+  assert.equal(JSON.parse(projection.payload).rubric,undefined);
+
   assert.throws(()=>db.sqlite.prepare("UPDATE goal_assignments SET metadata='{}' WHERE lesson_id=?").run(lessonId),/lesson_engine_frozen/);
   assert.deepEqual(await readLessonV2(db,learner,legacyId),beforeDeployment);
   await assert.rejects(saveDraft(db,learner,legacyId,{revision:0,answers:{}},now),/thiết bị khác/);
@@ -145,16 +179,41 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   assert.equal(basis.attempts[0].answer,text);
   assert.equal(basis.attempts[0].support,'hint1');
   assert.deepEqual(basis.attempts[0].rubric,firstBasis.attempts[0].rubric);
-  const grade = engineAssessment(basis,'Không tồn tại trong bài làm');
-  await assert.rejects(applyResult(db,client,assessmentId,initial.leaseToken,grade,false,delayed));
-  const oldSemantics = structuredClone(grade);
+  const fabricated = engineAssessment(basis,'Không tồn tại trong bài làm');
+  await assert.rejects(applyResult(db,client,assessmentId,initial.leaseToken,fabricated,false,delayed));
+  const oldSemantics = structuredClone(fabricated);
   oldSemantics.usage.model='legacy';
   assert.equal((await applyResult(db,client,assessmentId,second.leaseToken,oldSemantics,true,delayed)).status,422);
-  const saved = await applyResult(db,client,assessmentId,second.leaseToken,grade,false,delayed);
-  assert.equal(saved.status,200,JSON.stringify(saved));
+  const applyGrade = (body,dry=false) => applyResult(db,client,assessmentId,second.leaseToken,body,dry,delayed);
+  const grade = engineAssessment(basis,'.');
+  const firstAssessmentHub = {
+    context:async()=>basis, heartbeat:async()=>({}), state:async()=>{
+      const saved = await readJob(db,assessmentId);
+      return {status:saved.status,outcome:saved.outcome&&JSON.parse(saved.outcome)};
+    },
+    result:async(_lease,body,dry)=>{const response=await applyGrade(body,dry);return {status:response.status,body:response};},
+    fail:async(_lease,reason)=>assert.fail(reason),
+  };
+  let missingStimulusFailed = false;
+  const noStimulus = await processJob({
+    ...firstAssessmentHub,context:async()=>({...basis,issuedStimulus:undefined}),
+    fail:async(_lease,reason)=>{ assert.match(reason,/Thiếu ngữ liệu/); missingStimulusFailed = true; },
+  },second,{name:'openai',queueVision:true,async run(){assert.fail('Unexpected adapter call');}});
+  assert.equal(noStimulus.status,'returned');
+  assert.equal(missingStimulusFailed,true);
+  const reviewedMissing = await processJob(firstAssessmentHub,second,{name:'openai',queueVision:true,async run({user}) {
+    const sent = JSON.parse(user);
+    assert.deepEqual(JSON.parse(sent.issuedStimulus),JSON.parse(basis.issuedStimulus));
+    assert.deepEqual(JSON.parse(sent.issuedStimulus).knowledge[0].rows,[['Ba túi cùng loại có tổng khối lượng 6 kg.']]);
+    assert.equal(JSON.parse(sent.issuedStimulus).situation,'Bảng dữ kiện thử trong lớp học.');
+    return {json:grade,usage:grade.usage};
+  }});
+  assert.equal(reviewedMissing.status,'succeeded',JSON.stringify(reviewedMissing));
   assert.equal(grades().at(-1).result,'ungradable');
   assert.equal(grades().at(-1).engine_revision,2);
-  assert.equal((await applyResult(db,client,assessmentId,second.leaseToken,grade,false,delayed)).replayed,true);
+  assert.equal(grades().at(-1).rubric_scores,'[]');
+  assert.equal((await applyGrade(grade)).replayed,true);
+  assert.equal(evidenceStrength('ungradable','hint1',1),null);
   assert.deepEqual(db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(historicalId),historical);
   assert.deepEqual(db.sqlite.prepare('SELECT * FROM grades WHERE id=?').get(legacyGrade.id),legacyGrade);
 
@@ -192,9 +251,59 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   assert.equal(assessed.score,2/3);
   assert.equal(JSON.parse(assessed.rubric_scores)[0].quote,'6/3 kg');
   assert.equal(grades().at(-1).result,'ungradable');
+  const managedAttempt = assessed.attempt_id;
+  assert.throws(()=>db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+    VALUES('wrong-human',?,'admin','correct',1,'Wrong engine','t')`).run(managedAttempt),/lesson_engine_grader_required/);
+  const disputed = await createDispute(db,{},learner,learner,managedAttempt,{reason:'answer_correct',message:'Xin xem lại.',recheck:true},delayed);
+  assert.equal(disputed.status,'needs_human');
+  const resolution = await resolveDispute(db,learner,disputed.id,{id:'synthetic-admin',asAdmin:true},
+    {decision:'set',result:'correct',score:1,feedback:'Đã đối chiếu phép tính.',note:'Đã xem lại.'},delayed);
+  assert.equal(resolution.status,'overturned');
+  const readHistory = source => source.sqlite.prepare(`SELECT g.id,g.engine_revision,g.grader,g.result,g.superseded_by,a.current_grade_id
+    FROM grades g JOIN attempts a ON a.id=g.attempt_id WHERE a.id=? ORDER BY g.grader`).all(managedAttempt);
+  const history = readHistory(db);
+  assert.deepEqual(history.map(row=>[row.engine_revision,row.grader,row.result]),[[2,'admin','correct'],[2,'ai','partial']]);
+  assert.equal(history[1].superseded_by,history[0].id);
+  assert.equal(history[1].current_grade_id,history[0].id);
+
+  const firstGrade = db.sqlite.prepare('SELECT current_grade_id FROM attempts WHERE id=?').get(grades()[0].id).current_grade_id;
+  assert.throws(()=>db.sqlite.prepare('DELETE FROM grades WHERE id=?').run(firstGrade),/FOREIGN KEY/);
   const backup = await createBackup(db,'test',delayed);
   assert.throws(()=>buildRestoreSql({...backup,tables:{...backup.tables,lesson_engine_seals:[]}}),/invalid lesson engine seal/);
   restored.sqlite.exec(buildRestoreSql(backup));
   assert.equal(restored.sqlite.prepare('SELECT lesson_id FROM lesson_engine_seals').get().lesson_id,lessonId);
   assert.deepEqual(restored.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+  assert.deepEqual(readHistory(restored),history);
+  assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM lesson_engine_delete_fence').get().n,0);
+  const deleteRows = [
+    restored.prepare('DELETE FROM disputes WHERE id=?').bind(disputed.id),
+    restored.prepare('DELETE FROM grades WHERE attempt_id IN (SELECT id FROM attempts WHERE lesson_id=?)').bind(lessonId),
+    restored.prepare('DELETE FROM attempts WHERE lesson_id=?').bind(lessonId),
+    restored.prepare('DELETE FROM assessment_work WHERE lesson_id=?').bind(lessonId),
+    restored.prepare('DELETE FROM submissions WHERE lesson_id=?').bind(lessonId),
+  ];
+  await assert.rejects(restored.batch(deleteRows),/FOREIGN KEY/);
+  assert.deepEqual(readHistory(restored),history);
+  await restored.batch([...deleteRows,restored.prepare('DELETE FROM learning_lessons WHERE id=? AND user_id=?').bind(lessonId,learner)]);
+  assert.deepEqual(readHistory(restored),[]);
+  assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM lesson_engine_delete_fence').get().n,0);
+  assert.deepEqual(restored.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+
+  const { Miniflare } = await import('miniflare');
+  const mf = new Miniflare({modules:true,script:'export default {fetch:()=>new Response()}',
+    d1Databases:{DB:'synthetic-lesson-engine'},compatibilityDate:'2026-05-15'});
+  t.after(()=>mf.dispose());
+  const workerDb = await mf.getD1Database('DB');
+  const definitions = db.sqlite.prepare(`SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL
+    ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END,rowid`).all();
+  await workerDb.batch(definitions.map(row=>workerDb.prepare(row.sql)));
+  await workerDb.batch(buildRestoreSql(backup).trim().split('\n').map(sql=>workerDb.prepare(sql)));
+  const workerDelete = deleteRows.map(row=>workerDb.prepare(row.sql).bind(...row.params));
+  await assert.rejects(workerDb.batch(workerDelete),/FOREIGN KEY/);
+  const learnerLesson = workerDb.prepare('SELECT id FROM learning_lessons WHERE id=? AND user_id=?').bind(lessonId,learner);
+  assert.equal((await learnerLesson.first()).id,lessonId);
+  await workerDb.batch([...workerDelete,workerDb.prepare('DELETE FROM learning_lessons WHERE id=? AND user_id=?').bind(lessonId,learner)]);
+  assert.equal(await learnerLesson.first(),null);
+  assert.deepEqual((await workerDb.prepare('PRAGMA foreign_key_check').all()).results,[]);
+
 });
