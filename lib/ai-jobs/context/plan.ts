@@ -1,4 +1,4 @@
-import { managedEngineAdultSql } from '../managed-engine.ts';
+import { managedEngineAdultSql, managedExtraGuard } from '../managed-engine.ts';
 import { verifiedDailyListeningPin, type DailyListeningBindings } from '../daily-listen-authority.ts';
 import { fixedGoalListenFocuses, fixedListeningSkillDigest, verifiedFixedListeningSkill, type FixedGoalListenBindings } from '../fixed-goal-listen.ts';
 import { isLegacyDailyGroup, LegacyDailySourceSplit } from '../legacy-daily-sources.ts';
@@ -37,6 +37,7 @@ const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
 export type GoalListenBindings = SpeakingBindings & FixedGoalListenBindings & DailyListeningBindings & TransferPilotBindings & {
   LEARN_ENGINE_REV2_ENABLED?: string;
+  LEARN_ENGINE_REV2_EXTRA_ENABLED?: string;
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
   OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
@@ -521,6 +522,16 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       .map(subject => subject.subjectId);
     if (eligible.length) safe.managedEngineSubjectIds = eligible;
   }
+  if (speaking.LEARN_ENGINE_REV2_EXTRA_ENABLED === 'true' && job.purpose === 'request' &&
+      request?.kind === 'extra_practice' && subject && request.subject_id === subject.subjectId &&
+      (requested.mode == null || ['learn', 'practice', 'personal'].includes(requested.mode))) {
+    const grant = { version: 1, jobId: job.id, requestId: request.id, subjectId: subject.subjectId,
+      subjectRevision: subject.revision, kind: request.kind, mode: requested.mode ?? null } as const;
+    const guard = managedExtraGuard(job, safe as PlanContext, speaking.LEARN_ENGINE_REV2_EXTRA_ENABLED, grant);
+    if (await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND ${guard.sql}`).bind(job.id, ...guard.bindings).first())
+      safe.managedEngineExtra = grant;
+  }
+  if (safe.managedEngineExtra && bytesOf(safe) > hardCap) delete safe.managedEngineExtra;
   safe.contextHash = await contextHash({ ...safe, contextHash: undefined });
   return planContext.parse(safe);
 }

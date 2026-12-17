@@ -328,6 +328,15 @@ export const planContext = z
     knowledge,
     managedEngineSubjectId: z.string().optional(), // Previously leased Goal snapshots.
     managedEngineSubjectIds: z.array(z.string()).min(1).max(30).optional(),
+    managedEngineExtra: z.object({
+      version: z.literal(1),
+      jobId: z.string(),
+      requestId: z.string(),
+      subjectId: z.string(),
+      subjectRevision: z.number().int(),
+      kind: z.literal('extra_practice'),
+      mode: z.enum(['learn', 'practice', 'personal']).nullable(),
+    }).strict().optional(),
     ownedSourceIds: z.array(z.string()).min(1).max(6).optional(),
     learner: learner
       .extend({

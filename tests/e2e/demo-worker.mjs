@@ -72,8 +72,8 @@ if (process.env.E2E_TRANSFER_OWNER === '1') {
 }
 if (process.env.E2E_LESSON_ENGINE === '1') {
   const {engineBook,engineSkill,engineGoal} = await import('../fixtures/lesson-engine.mjs');
-  const {acceptanceFamilies,rollbackProbe,legacyControl} = await import('../fixtures/lesson-engine-acceptance.mjs');
-  const books = [{book:engineBook,skill:engineSkill,label:'Đọc dữ kiện thử'},...acceptanceFamilies,rollbackProbe,legacyControl];
+  const {acceptanceFamilies,rollbackProbe,legacyControl,extraBook} = await import('../fixtures/lesson-engine-acceptance.mjs');
+  const books = [{book:engineBook,skill:engineSkill,label:'Đọc dữ kiện thử'},...acceptanceFamilies,rollbackProbe,legacyControl,extraBook];
   const literal = value => "'" + value.replaceAll("'", "''") + "'";
   runLocalD1(['execute','learning-hub','--command',books.map(({book,skill,label})=>`
     INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,created_by,created_at,updated_at)
@@ -81,7 +81,8 @@ if (process.env.E2E_LESSON_ENGINE === '1') {
     INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
       VALUES('${skill}','${book}','demo-adult','engine','Đọc dữ kiện','active','user','t','t');
     ${book===engineBook ? '' : `
-      WITH steps(ord,title) AS (VALUES (1,'Đọc dữ kiện'),(2,'So sánh bằng chứng'),(3,'Giải thích kết quả'),(4,'Kiểm lại kết luận'))
+      WITH steps(ord,title) AS (VALUES (1,'Đọc dữ kiện'),(2,'So sánh bằng chứng'),(3,'Giải thích kết quả'),(4,'Kiểm lại kết luận')
+        ${book===extraBook.book ? ",(5,'Vận dụng phép chia')" : ''})
       INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,skill_ids,band,status,origin,created_at,updated_at)
       SELECT '${book}:s'||ord,'demo-adult','${book}',ord,title,title,json_array('${skill}'),1,'planned','user','t','t' FROM steps;`}
   `).join('\n')]);

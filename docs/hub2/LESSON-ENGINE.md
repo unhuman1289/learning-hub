@@ -8,8 +8,13 @@ Goal. Luồng theo kỹ năng ngôn ngữ hợp đồng 1 có thể cấp phiên
 điểm Berlin, quyền sổ, nguồn đã mở, chọn kỹ năng và luyện từ lỗi tiếp
 tục dùng quy trình Learn hiện có.
 
-Bài Nghe, Speaking, hành trình ngôn ngữ có tình huống chung (hợp đồng
-2), sổ nhạy cảm, hồ sơ trẻ em, bài mở sổ, bài xin thêm và lượt sửa lỗi
+Bật riêng `LEARN_ENGINE_REV2_EXTRA_ENABLED=true` để cấp bài văn bản
+qua Luyện thêm cho người lớn đang hoạt động trong sổ thường đủ điều kiện.
+Cờ này mặc định tắt. Quyền cấp gắn với đúng lượt soạn, yêu cầu, sổ và phiên
+bản của sổ. Hạn mức và lịch bài chính dùng quy trình sẵn có.
+
+Bài Nghe, Speaking, Khám phá, hành trình ngôn ngữ có tình huống chung
+(hợp đồng 2), sổ nhạy cảm, hồ sơ trẻ em, bài mở sổ và lượt sửa lỗi
 riêng vẫn dùng hợp đồng cũ. Hành trình ngôn ngữ cần chốt thêm tình huống
 chung trước khi hỗ trợ phiên bản này. Khả năng cấp bài quản lý cho hồ sơ
 trẻ em cần xác minh quyền và quy trình dữ liệu riêng.
@@ -72,8 +77,9 @@ chưa có rubric theo bậc. Một câu trả lời cho tin nhắn giả lập c
 
 ## Dừng cấp bài và khôi phục
 
-Tắt `LEARN_ENGINE_REV2_ENABLED` để ngừng cấp phiên bản 2. Lease hoặc
-bài soạn chưa giao có ngữ cảnh phiên bản 2 phải soạn lại trước khi ghi.
+Tắt `LEARN_ENGINE_REV2_ENABLED` để ngừng cấp bài chính phiên bản 2 và
+`LEARN_ENGINE_REV2_EXTRA_ENABLED` để ngừng cấp bài thêm phiên bản 2.
+Lượt soạn chưa giao phải lấy ngữ cảnh mới theo cấu hình hiện hành.
 Bài đã giao tiếp tục dùng phiên bản đã chốt. Giữ migration
 `0100` và chỉ đưa lưu lượng HTTP, bản dự phòng, cron và Queue tới Worker
 đã xác minh có reader và bộ chấm tương thích. Kiểm tra cấu hình định tuyến

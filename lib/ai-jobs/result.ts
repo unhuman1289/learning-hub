@@ -30,6 +30,7 @@ import { schemaIssueMessage } from '../contracts/schema-issue.ts';
 import { ambiguousRubricMessage, hasAmbiguousRubric } from './apply/rubric.ts';
 import type { SpeakingBindings } from '../speaking/store.ts';
 import { goalAudioMissing, goalListenGuard, goalListenGuardCurrent, readGoalListenProof, type GoalListenBindings } from './goal-listen.ts';
+import { assertManagedExtraCurrent, managedExtraGuard } from './managed-engine.ts';
 
 type RevisitBindings = SpeakingBindings & TransferPilotBindings & { LANGUAGE_RECALL_PAUSED?: string };
 
@@ -44,7 +45,7 @@ export async function applyResult(
   priceTable?: string,
   audioBucket?: Pick<R2Bucket, 'head'>,
   ttsSubjectIds: readonly string[] = [],
-  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: RevisitBindings; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings; managedEngineIssuance?: string } = {},
+  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: RevisitBindings; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings; managedEngineIssuance?: string; managedExtraIssuance?: string } = {},
 ) {
   const { internalPreparedJob } = options;
   const job = internalPreparedJob ?? await leasedJob(db, client, id, leaseToken, now, true),
@@ -57,6 +58,16 @@ export async function applyResult(
   if (job.result_hash && job.outcome && ['succeeded','failed','cancelled'].includes(job.status)) {
     if (job.result_hash !== hash) throw new ApiError(409, 'Job đã hoàn tất với kết quả khác.');
     return { status: 200, outcome: JSON.parse(job.outcome!), replayed: true };
+  }
+  const planContext = job.kind==='plan' ? JSON.parse(job.context_snapshot!) as PlanContext : null;
+  if (planContext?.managedEngineExtra) {
+    try { await assertManagedExtraCurrent(db,job,planContext,options.managedExtraIssuance); }
+    catch (error) {
+      const current = await readJob(db, id);
+      if (!current?.outcome || !current.result_hash) throw error;
+      if (current.result_hash !== hash) throw new ApiError(409, 'Job đã hoàn tất với kết quả khác.');
+      return { status: 200, outcome: JSON.parse(current.outcome), replayed: true };
+    }
   }
   await assertJobKnowledgeScope(db,job);
   await assertWeeklyPracticeCurrent(db,job,now);
@@ -101,7 +112,6 @@ export async function applyResult(
   if (wrongContract) issues = [{path:'/goalAssignment',code:'goal_protocol',message:'Kết quả không khớp hợp đồng của lượt soạn.'}];
   if (goalListen.issue) issues = [goalListen.issue];
   const token = (goalAssignment ? 'goal-v1:' : '') + crypto.randomUUID();
-  const planContext = job.kind==='plan' ? JSON.parse(job.context_snapshot!) as PlanContext : null;
   if ((planContext?.managedEngineSubjectIds?.length || planContext?.managedEngineSubjectId) &&
       options.managedEngineIssuance !== 'true') throw new DailyContextChanged();
   const prepareAssignment = (result: typeof planResult._output) => job.language_plan === 1
@@ -273,6 +283,12 @@ export async function applyResult(
     return { status: 200, outcome: { prepared: true }, replayed: false };
   }
   const guards = [];
+  if (planContext?.managedEngineExtra) {
+    const extra = managedExtraGuard(job,planContext,options.managedExtraIssuance);
+    guards.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid)
+      SELECT ?,(${extra.sql}) FROM ai_jobs WHERE id=? AND apply_token=?`)
+      .bind(token+':managed-extra', ...extra.bindings, id, token));
+  }
   if ('attemptGuards' in prepared)
     for (const attempt of prepared.attemptGuards)
       guards.push(

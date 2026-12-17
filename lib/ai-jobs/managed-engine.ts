@@ -1,6 +1,8 @@
 import { managedItemFormats } from '../subjects/item-kinds.ts';
 import type { PlanContext } from '../contracts/ai-common.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
+import type { Job } from './context/common.ts';
+import { ApiError } from '../api-error.ts';
 
 export const managedEngineAdultSql = `EXISTS(SELECT 1 FROM learner_settings ls JOIN user u ON u.id=ls.user_id
   WHERE ls.user_id=? AND ls.role='adult' AND u.status='active')`;
@@ -14,6 +16,45 @@ export function managedEngineSubject(context: PlanContext, subjectId: string) {
 export function managedLanguageReader(context: PlanContext, subjectId: string, lane: string) {
   return context.languagePlan?.protocol === 1 && (lane === 'read' || lane === 'write') &&
     context.languagePlan?.recallTarget?.lane !== lane && managedEngineSubject(context, subjectId);
+}
+
+export function managedExtraSubject(context: PlanContext, grant = context.managedEngineExtra) {
+  if (!grant || grant.version !== 1 || grant.jobId !== context.jobId || context.purpose !== 'request' ||
+      context.explorations.length !== 1 || context.languagePlan || context.errorRevisitTarget ||
+      context.goalAssignment?.speaking || context.goalAssignment?.dueRecall || context.goalAssignment?.listen ||
+      context.adaptive?.listening?.max ||
+      (context.adaptive && !['learn', 'practice', 'personal'].includes(context.adaptive.mode))) return;
+  const [request] = context.explorations;
+  if (grant.kind !== 'extra_practice' || request.kind !== grant.kind || request.focus ||
+      request.requestId !== grant.requestId || request.subjectId !== grant.subjectId) return;
+  const subject = context.subjects.find(entry => entry.subjectId === grant.subjectId);
+  if (subject?.revision === grant.subjectRevision && subject.sensitivity === 'normal' &&
+      managedItemFormats(subject.limits.itemKinds, subject.framework?.key)) return subject;
+}
+
+// Use the same current authority predicates at context issuance, call reservation and commit.
+export function managedExtraGuard(job: Job, context: PlanContext, issuance: string | undefined, grant = context.managedEngineExtra) {
+  if (!grant) return { sql: '1', bindings: [] };
+  if (issuance !== 'true' || !managedExtraSubject(context, grant) || job.id !== grant.jobId) return { sql: '0', bindings: [] };
+  return {
+    sql: `ai_jobs.kind='plan' AND ai_jobs.purpose='request' AND ai_jobs.language_plan=0
+      AND ai_jobs.ref_id=? AND ai_jobs.subject_id=? AND ai_jobs.learner_id=?
+      AND ${managedEngineAdultSql}
+      AND EXISTS(SELECT 1 FROM learner_requests r JOIN subjects s ON s.id=r.subject_id AND s.learner_id=r.learner_id
+        WHERE r.id=ai_jobs.ref_id AND r.job_id=ai_jobs.id AND r.learner_id=ai_jobs.learner_id
+        AND r.subject_id=ai_jobs.subject_id AND r.created_by=r.learner_id AND r.kind='extra_practice'
+        AND r.status IN ('queued','in_job') AND r.result_lesson_id IS NULL
+        AND json_extract(r.metadata,'$.mode') IS ? AND json_extract(r.metadata,'$.focus') IS NULL
+        AND s.revision=? AND s.status='active' AND s.sensitivity='normal' AND s.system_kind IS NOT 'explore')`,
+    bindings: [grant.requestId, grant.subjectId, job.learner_id, job.learner_id, grant.mode, grant.subjectRevision],
+  };
+}
+
+export async function assertManagedExtraCurrent(db: EvidenceDb, job: Job, context: PlanContext, issuance?: string) {
+  if (!context.managedEngineExtra) return;
+  const guard = managedExtraGuard(job, context, issuance);
+  if (!await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND ${guard.sql}`).bind(job.id, ...guard.bindings).first())
+    throw new ApiError(409, 'Sổ hoặc quyền cấp bài thêm vừa thay đổi.');
 }
 
 export function managedEngineSeal(db: EvidenceDb, input: {

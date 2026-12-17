@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { memoryDb } from './d1-adapter.mjs';
-import { seedHistorical, learner, now, lesson as historicalId, writer } from './fixtures/unified-assignment.mjs';
-import { engineAssessment, engineBook, engineFamilies, engineGoal, enginePackage, enginePlan, engineSkill } from './fixtures/lesson-engine.mjs';
+import { seedHistorical, learner, otherLearner, now, lesson as historicalId, writer } from './fixtures/unified-assignment.mjs';
+import { engineAssessment, engineBook, engineFamilies, engineGoal, enginePackage, enginePlan, engineSkill, extraEnginePlan } from './fixtures/lesson-engine.mjs';
 import { gradeExactRevision2, hasRevision2Evidence } from '../lib/evidence/engine-revision-2.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import { autoGrade } from '../lib/evidence/autograde.ts';
@@ -20,6 +20,8 @@ import { frameworkFor } from '../lib/roadmap/frameworks.ts';
 import { evidenceStrength } from '../lib/evidence/strength.ts';
 import { createBackup } from '../lib/backup-store.ts';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
+import { createRequest, parseRequest, readRequest } from '../lib/requests/service.ts';
+import { consumeOpenAi } from '../build/openai-queue.ts';
 
 for (const family of engineFamilies) test(`synthetic text acceptance: ${family.framework} ${family.level} ${family.strand}`, () => {
   const lesson = enginePackage(engineSkill,family);
@@ -69,7 +71,7 @@ test('revision 2 rejects punctuation and word fragments as evidence', () => {
   for (const quote of ['Mỗi túi', '6/3 kg', '6/3', '2 kg']) assert.equal(hasRevision2Evidence(quote,answer),true);
 });
 
-const client = {id:'fixture',scopes:['jobs:plan','jobs:assess'],purposes:['daily','submission'],triggers:['scheduled','on_demand','deferred']};
+const client = {id:'fixture',scopes:['jobs:plan','jobs:assess'],purposes:['daily','submission','request'],triggers:['scheduled','on_demand','deferred']};
 const input = {capabilities:['lesson-v3','roadmap-v2','adaptive-plan','goal-assignment-v1'],max:1,runner:{name:'synthetic',version:'1',model:'fixture'}};
 
 function seedEngineBook(db) {
@@ -80,6 +82,168 @@ function seedEngineBook(db) {
     VALUES(?,?,?,'engine','Đọc dữ kiện','active','user','t','t')`).run(engineSkill,engineBook,learner);
   db.setSqlClock(now);
 }
+
+for (const mode of [null,'learn','practice','personal']) test(`adult Luyện thêm admits ${mode ?? 'legacy'} alone`, async t => {
+  const db = memoryDb({through:'0100'});
+  t.after(() => db.sqlite.close());
+  seedHistorical(db);
+  seedEngineBook(db);
+  const bindings = {...(mode ? {ADAPTIVE_PILOT_SUBJECT_ID:engineBook} : {}),
+    ...(['learn','personal'].includes(mode) ? writer : {}), LEARN_ENGINE_REV2_EXTRA_ENABLED:'true'};
+  const clientRequestId = crypto.randomUUID();
+  const payload = parseRequest({subjectId:engineBook,clientRequestId,...(mode ? {mode,note:mode==='personal'?'Ôn phép chia':''} :
+    {kind:'extra_practice',text:'',urgency:'now'})});
+  const make = () => createRequest(db,bindings,learner,learner,payload,now);
+  db.setSqlClock(undefined);
+  const request = await make();
+  assert.equal((await make()).id,request.id);
+  db.setSqlClock(now);
+  const [lease] = await leaseJobs(db,client,{...input,kinds:['plan'],purposes:['request']},'test',now,bindings);
+  const job = await readJob(db,lease.jobId);
+  const context = JSON.parse(job.context_snapshot);
+  assert.deepEqual(context.managedEngineExtra,{version:1,jobId:job.id,requestId:request.id,subjectId:engineBook,
+    subjectRevision:context.subjects[0].revision,kind:'extra_practice',mode});
+  assert.equal(context.managedEngineSubjectIds,undefined);
+  const body = extraEnginePlan(context);
+  if (context.adaptive?.roadmapTask === 'replan') {
+    body.subjects[0].openingSteps = Array.from({length:5},(_,i)=>({
+      title:'Bước '+i,objective:'Vận dụng phép chia',situation:'Bài mô phỏng',skills:[engineSkill],
+      requires:[],band:2,kind:'mixed',
+    }));
+  }
+  const apply = (result=body, issuance='true', dry=false) => applyResult(db,client,job.id,lease.leaseToken,result,dry,now,
+    undefined,undefined,[],{managedExtraIssuance:issuance});
+  await assert.rejects(apply(body,'false'), /quyền cấp bài thêm/);
+  const wrongBook = structuredClone(body);
+  wrongBook.explorations[0].subjectId = 'sub_05400000000000000001';
+  assert.equal((await apply(wrongBook,'true',true)).status,422);
+  const old = structuredClone(body);
+  delete old.explorations[0].lesson.engineRevision;
+  assert.equal((await apply(old,'true',true)).status,422);
+  if (!mode) {
+    const changed = db.batch;
+    db.batch = async statements => {
+      db.sqlite.prepare("UPDATE learner_requests SET kind='explore' WHERE id=?").run(request.id);
+      return changed(statements);
+    };
+    await assert.rejects(apply(),/Dữ liệu vừa thay đổi/);
+    db.batch = changed;
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,0);
+    assert.equal((await readJob(db,job.id)).status,'leased');
+    db.sqlite.prepare("UPDATE learner_requests SET kind='extra_practice' WHERE id=?").run(request.id);
+  }
+  const saved = await apply();
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  assert.equal(saved.outcome.extraLessonIds.length,1);
+  const [id] = saved.outcome.extraLessonIds;
+  assert.equal((await make()).resultLessonId,id);
+  await assert.rejects(readRequest(db,otherLearner,request.id),{status:404});
+  await assert.rejects(readLessonV2(db,otherLearner,id),{status:404});
+  assert.equal((await apply(body,'false')).replayed,true);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE purpose='request'").get().n,1);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE subject_id=? AND slot='primary'").get(engineBook).n,0);
+  const row = db.sqlite.prepare(`SELECT l.slot,e.goal_metadata_hash,p.payload
+    FROM learning_lessons l JOIN lesson_engine_seals e ON e.lesson_id=l.id
+    JOIN lesson_items p ON p.lesson_id=l.id AND p.item_id='i3' WHERE l.id=?`).get(id);
+  assert.equal(row.slot,'extra');
+  assert.equal(Boolean(row.goal_metadata_hash),Boolean(context.goalAssignment));
+  assert.equal(JSON.parse(row.payload).rubric,undefined);
+});
+
+for (const stage of ['success','before fetch','after fetch']) test(`native Queue checks Luyện thêm authority: ${stage}`, async t => {
+  const db = memoryDb({through:'0100'});
+  t.after(() => db.sqlite.close());
+  seedHistorical(db);
+  seedEngineBook(db);
+  db.setSqlClock(undefined);
+  db.sqlite.prepare(`WITH steps(ord) AS (VALUES(1),(2),(3),(4))
+    INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,skill_ids,band,status,origin,created_at,updated_at)
+    SELECT ?||':s'||ord,?,?,ord,'Phép chia','Giải thích',json_array(?),1,'planned','user','t','t' FROM steps`)
+    .run(engineBook,learner,engineBook,engineSkill);
+  const env = {...writer, DB:db, OPENAI_ENABLED:'true', OPENAI_API_KEY:'synthetic-local',
+    LEARN_ENGINE_REV2_EXTRA_ENABLED:'true', ADAPTIVE_PILOT_SUBJECT_ID:engineBook};
+  const request = await createRequest(db,env,learner,learner,parseRequest({
+    subjectId:engineBook,mode:'personal',note:'Ôn phép chia',clientRequestId:crypto.randomUUID(),
+  }),now);
+  const {job_id:jobId} = db.sqlite.prepare('SELECT job_id FROM learner_requests WHERE id=?').get(request.id);
+  const changeAuthority = () => db.sqlite.prepare("UPDATE learner_settings SET role='child' WHERE user_id=?").run(learner);
+  t.mock.timers.enable({apis:['Date'],now});
+  if (stage === 'before fetch') {
+    const prepare = db.prepare;
+    db.prepare = query => {
+      if (query.startsWith('UPDATE ai_jobs SET openai_calls=openai_calls+1')) changeAuthority();
+      return prepare(query);
+    };
+  }
+  const calls = [];
+  await consumeOpenAi({messages:[{body:{jobId},ack(){},retry(){assert.fail('Unexpected Queue retry');}}]},env,()=>'',async (url,options)=>{
+    const snapshot = JSON.parse((await readJob(db,jobId)).context_snapshot);
+    const schema = JSON.parse(JSON.parse(options.body).input.split('\n')[1]);
+    calls.push({path:new URL(url).pathname,engine:schema.properties.explorations.items.properties.lesson.properties.engineRevision,
+      requestId:snapshot.managedEngineExtra?.requestId});
+    const result = extraEnginePlan(snapshot);
+    if (stage === 'after fetch') changeAuthority();
+    return Response.json({status:'completed',model:JSON.parse(options.body).model,
+      usage:{input_tokens:10,output_tokens:20,input_tokens_details:{cached_tokens:0,cache_write_tokens:0}},
+      output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+  });
+  const job = await readJob(db,jobId);
+  assert.deepEqual(calls, stage === 'before fetch' ? [] : [{path:'/v1/responses',engine:{const:2},requestId:request.id}]);
+  assert.equal(job.openai_calls,calls.length);
+  assert.equal(job.speech_calls,0);
+  const receipt = await readRequest(db,learner,request.id);
+  assert.equal(receipt.status,stage === 'success' ? 'done' : 'in_job');
+  assert.equal(Boolean(receipt.resultLessonId),stage === 'success');
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,Number(stage === 'success'));
+});
+
+for (const excluded of ['flag off','child','sensitive','explore','other requester']) test(`Luyện thêm preserves the existing path for ${excluded}`, async t => {
+  const db = memoryDb({through:'0100'});
+  t.after(() => db.sqlite.close());
+  seedHistorical(db);
+  seedEngineBook(db);
+  db.setSqlClock(undefined);
+  if (excluded === 'child') db.sqlite.prepare("UPDATE learner_settings SET role='child'").run();
+  if (excluded === 'sensitive') db.sqlite.prepare("UPDATE subjects SET sensitivity='clinical' WHERE id=?").run(engineBook);
+  const request = await createRequest(db,{},learner,excluded === 'other requester' ? otherLearner : learner,parseRequest({
+    subjectId:engineBook,kind:excluded === 'explore' ? 'explore' : 'extra_practice',text:'Ôn phép chia',urgency:'now',
+  }),now);
+  db.setSqlClock(now);
+  const [lease] = await leaseJobs(db,client,{...input,kinds:['plan'],purposes:['request']},'test',now,{
+    LEARN_ENGINE_REV2_ENABLED:'true',...(excluded !== 'flag off' && {LEARN_ENGINE_REV2_EXTRA_ENABLED:'true'}),
+  });
+  const {context_snapshot} = await readJob(db,lease.jobId);
+  const snapshot = JSON.parse(context_snapshot);
+  assert.equal(snapshot.managedEngineExtra,undefined);
+  if (excluded !== 'flag off') return;
+  const legacy = extraEnginePlan(snapshot);
+  const apply = body => applyResult(db,client,lease.jobId,lease.leaseToken,body,true,now,undefined,undefined,[],
+    {managedExtraIssuance:'true'});
+  assert.equal((await apply(legacy)).status,422);
+  const lesson = legacy.explorations[0].lesson;
+  delete lesson.engineRevision;
+  for (const item of lesson.items.slice(0,2)) {
+    item.input = 'short';
+    delete item.key;
+    delete item.choices;
+    item.rubric = structuredClone(lesson.items[2].rubric);
+  }
+  const saved = await applyResult(db,client,lease.jobId,lease.leaseToken,legacy,false,now,undefined,undefined,[],
+    {managedExtraIssuance:'true'});
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  const [id] = saved.outcome.extraLessonIds;
+  assert.equal((await readRequest(db,learner,request.id)).resultLessonId,id);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,0);
+  const answers = {i1:{answer:'2 kg'}};
+  await saveDraft(db,learner,id,{revision:0,answers},now);
+  await recordSupport(db,learner,id,'i1','solution');
+  const submission = parseSubmission({clientSubmissionId:crypto.randomUUID(),draftRevision:1,answers});
+  const attempt = await submitLesson(db,learner,id,submission,now);
+  assert.equal((await submitLesson(db,learner,id,submission,now)).id,attempt.id);
+  assert.deepEqual(db.sqlite.prepare(`SELECT a.item_id,g.result,g.engine_revision FROM attempts a
+    JOIN grades g ON g.id=a.current_grade_id WHERE a.submission_id=?`).all(attempt.id)
+    .map(row=>[row.item_id,row.result,row.engine_revision]),[['i1','incorrect',1]]);
+});
 
 test('Goal primary writer seals the issue and a delayed worker grades only the submitted basis', async t => {
   const db = memoryDb({through:'0100'}), restored = memoryDb({through:'0100'});

@@ -70,6 +70,11 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
   if (ids.length !== new Set(ids).size || ids.length !== expected.length || expected.some((id) => !ids.includes(id)))
     issue('/subjects', 'unknown_reference', 'Mỗi sổ trong ngữ cảnh phải xuất hiện đúng một lần.');
   const guidedProfile = Boolean((context as GuidedPlanSnapshot).learnProfileReceipt);
+  if (context.managedEngineExtra && result.subjects.some(s =>
+    s.action !== 'no_action' || s.primaryLesson || s.reviewSet || s.notebookSetup || s.requestsHandled.length || s.masteryProposals.length)) {
+    issue('/subjects', 'schema', 'Bài xin thêm chỉ được ghi qua yêu cầu của lượt này.');
+    return { errors, statements, guards:applyGuards, outcomes, savedIds:[] };
+  }
   const extendRoadmap = context.adaptive?.roadmapTask === 'extend';
   if (guidedProfile &&
       (result.subjects.some(s => s.action !== 'no_action' || s.primaryLesson || s.reviewSet || s.roadmap ||

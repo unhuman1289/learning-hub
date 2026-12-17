@@ -1,4 +1,5 @@
 import { assertTransferRevisitCurrent } from '../../../../../lib/ai-jobs/error-revisit';
+import { assertManagedExtraCurrent } from '../../../../../lib/ai-jobs/managed-engine';
 import { sourceScopeCapability } from '../../../../../lib/subjects/source-scope';
 import { assertJobKnowledgeScope } from '../../../../../lib/knowledge/service';
 import { languageJourneyCapability, languageScenarioCapability, languagePlanCapability } from '../../../../../lib/contracts/language-plan';
@@ -159,7 +160,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
         env.AI_PRICE_TABLE,
         env.UPLOADS,
         env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true) : [],
-        { speaking: env, managedEngineIssuance: env.LEARN_ENGINE_REV2_ENABLED },
+        { speaking: env, managedEngineIssuance: env.LEARN_ENGINE_REV2_ENABLED, managedExtraIssuance: env.LEARN_ENGINE_REV2_EXTRA_ENABLED },
       );
       // Email only when the third failed check ends the job; the 06:00 digest covers the rest.
       if (result.status === 422 && (await readJob(db, id))?.status === 'failed') await sendAlertDigest(db, env).catch(() => {});
@@ -168,7 +169,8 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
     if (action === 'heartbeat' && req.method === 'POST') return Response.json(await heartbeat(db, client, id, token), { headers });
     const job = await leasedJob(db, client, id, token);
     if (action === 'audio' && path.length === 4 && req.method === 'PUT') {
-      if (job.assignment_protocol === 1) throw new ApiError(403, 'Lượt soạn này chỉ dùng ngữ liệu văn bản.');
+      if (job.assignment_protocol === 1 || (job.context_snapshot && JSON.parse(job.context_snapshot).managedEngineExtra))
+        throw new ApiError(403, 'Lượt soạn này chỉ dùng ngữ liệu văn bản.');
       if (!env.UPLOADS) throw new ApiError(503, 'Kho âm thanh chưa được cấu hình.');
       return Response.json(await uploadAudio(db, env.UPLOADS, req, job, path[3],
         () => leasedJob(db, client, id, token)), { headers });
@@ -178,6 +180,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
       const context = JSON.parse(job.context_snapshot!);
       if (Object.hasOwn(context, 'learnProfileReceipt')) throw new ApiError(403, 'Lượt này chỉ dùng hàng đợi nội bộ.');
       await assertTransferRevisitCurrent(db,job,env,context.errorRevisitTarget);
+      await assertManagedExtraCurrent(db,job,context,env.LEARN_ENGINE_REV2_EXTRA_ENABLED);
       delete context.weeklyPracticeProof;
       return Response.json(context, { headers });
     }

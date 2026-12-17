@@ -1,8 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { deskReady } from './room.mjs';
-import { engineAssessment, engineBook, enginePlan } from '../fixtures/lesson-engine.mjs';
-import { acceptanceFamilies, legacyControl, rollbackProbe } from '../fixtures/lesson-engine-acceptance.mjs';
+import { deskReady, openBook } from './room.mjs';
+import { engineAssessment, engineBook, enginePlan, extraEnginePlan } from '../fixtures/lesson-engine.mjs';
+import { acceptanceFamilies, extraBook, legacyControl, rollbackProbe } from '../fixtures/lesson-engine-acceptance.mjs';
 
 async function acceptanceBrowser(page, context, automation) {
   const origin = new URL(test.info().project.use.baseURL).origin;
@@ -12,7 +12,9 @@ async function acceptanceBrowser(page, context, automation) {
   await deskReady(page);
   const authorization = JSON.parse(await readFile('.wrangler/demo-runner.json','utf8')).bearer;
   let issuanceOff = false;
-  const headers = () => issuanceOff ? {'x-e2e-engine-issuance':'off'} : {};
+  let extraIssuanceOff = false;
+  const headers = () => ({...(issuanceOff && {'x-e2e-engine-issuance':'off'}),
+    ...(extraIssuanceOff && {'x-e2e-engine-extra-issuance':'off'})});
   const call = (path,options={})=>automation.fetch(origin+'/api/automation/v2'+path,
     {...options,headers:{Authorization:authorization,...headers(),...options.headers}});
   const read = async response => {
@@ -26,10 +28,11 @@ async function acceptanceBrowser(page, context, automation) {
     expect(job).toBeTruthy();
     const path = '/jobs/'+job.jobId;
     const leaseHeaders = {'X-Lease-Token':job.leaseToken};
+    const result = data => call(path+'/result',{method:'POST',headers:leaseHeaders,data});
     return {
-      job, snapshot:await read(await call(path+'/context',{headers:leaseHeaders})),
+      job, result, snapshot:await read(await call(path+'/context',{headers:leaseHeaders})),
       apply:async data=>{
-        await read(await call(path+'/result',{method:'POST',headers:leaseHeaders,data}));
+        await read(await result(data));
         const state = await read(await call(path));
         expect(state.status).toBe('succeeded');
         return state.outcome;
@@ -68,8 +71,86 @@ async function acceptanceBrowser(page, context, automation) {
     issuanceOff = off;
     await context.setExtraHTTPHeaders(headers());
   };
-  return {active,review,open,plan,lesson,feedback,submit,assess,setIssuance};
+  const setExtraIssuance = async off => {
+    extraIssuanceOff = off;
+    await context.setExtraHTTPHeaders(headers());
+  };
+  return {active,review,open,plan,lease,lesson,feedback,submit,assess,setIssuance,setExtraIssuance};
 }
+
+test('Luyện thêm recovers a lost reply and grades a sealed extra after issuance is disabled',async ({page,context,request})=>{
+  const flow = await acceptanceBrowser(page,context,request);
+  const book = extraBook.book;
+  const primary = await flow.plan(book);
+  const {goalAssignment:{delivery:{lessonId:primaryId}}} = await primary.apply(enginePlan(primary.snapshot));
+  const primaryBefore = await flow.lesson(primaryId);
+  await openBook(page,extraBook.label);
+  const panel = page.locator('details.lh-extra-practice');
+  await panel.locator('summary').tap();
+  const note = panel.getByRole('textbox',{name:'Hôm nay bạn muốn luyện gì?'});
+  await expect(note).toBeVisible();
+  const receipts = async () => {
+    const response = await page.request.get('/api/requests?subjectId='+book);
+    expect(response.ok(),await response.text()).toBe(true);
+    return (await response.json()).requests;
+  };
+  let posts = 0;
+  const dropFirst = async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    posts++;
+    if (posts !== 1) return route.fallback();
+    const saved = await route.fetch();
+    expect(saved.status(),await saved.text()).toBe(201);
+    await route.abort('failed');
+  };
+  await page.route('**/api/requests',dropFirst);
+  await panel.getByRole('button',{name:'Xin bài mới'}).tap();
+  await expect(panel.getByRole('alert')).toContainText('Chưa xác nhận được lượt gửi');
+  await panel.getByRole('button',{name:'Kiểm tra và thử lại'}).tap();
+  await expect(panel.getByRole('status')).toContainText('Đang soạn bài');
+  expect(posts).toBe(1);
+  await page.unroute('**/api/requests',dropFirst);
+  const [blank] = await receipts();
+  expect(blank.mode).toBe('learn');
+  expect(blank.resultLessonId).toBeNull();
+  const blankAuthor = await flow.lease(book,'plan','request');
+  expect(blankAuthor.snapshot.managedEngineExtra).toMatchObject({kind:'extra_practice',mode:'learn',requestId:blank.id,subjectId:book});
+  const first = await blankAuthor.apply(extraEnginePlan(blankAuthor.snapshot,undefined,'Bài thêm trống'));
+  const [lessonId] = first.extraLessonIds;
+  await expect(panel.getByRole('link',{name:'Mở bài'})).toHaveAttribute('href','/?bai2='+lessonId);
+
+  await note.fill('Ôn cách kiểm tra phép chia');
+  await panel.getByRole('button',{name:'Xin bài mới'}).tap();
+  await expect.poll(async()=> (await receipts()).length).toBe(2);
+  const typed = (await receipts()).find(row=>row.mode==='personal');
+  const typedAuthor = await flow.lease(book,'plan','request');
+  expect(typedAuthor.snapshot.managedEngineExtra.requestId).toBe(typed.id);
+  const typedResult = extraEnginePlan(typedAuthor.snapshot,undefined,'Bài thêm tự chọn');
+  await flow.setExtraIssuance(true);
+  const refused = await typedAuthor.result(typedResult);
+  expect(refused.status(),await refused.text()).toBe(409);
+  expect((await receipts()).find(row=>row.id===typed.id).resultLessonId).toBeNull();
+
+  const choice = flow.active.getByRole('checkbox',{name:'Có',exact:true});
+  await flow.open(lessonId,choice);
+  await flow.active.locator('label').getByText('Có',{exact:true}).tap();
+  await expect.poll(async()=> (await flow.lesson(lessonId)).draft.i1?.answer).toBe('["a"]');
+  await page.reload();
+  const number = flow.active.locator('#answer-i2');
+  await expect(number).toBeVisible();
+  await number.fill('2 kg');
+  await flow.active.getByRole('button',{name:'Trang sau: Câu 3',exact:true}).tap();
+  const answer = 'Chia 6 kg cho 3 để được 2 kg mỗi túi.';
+  await flow.active.locator('#answer-i3').fill(answer);
+  await flow.submit(lessonId);
+  const grader = await flow.assess(book);
+  expect(grader.snapshot.engineRevision).toBe(2);
+  expect(grader.snapshot.attempts.map(a=>[a.itemId,a.answer])).toEqual([['i3',answer]]);
+  await grader.apply(engineAssessment(grader.snapshot,'6 kg'));
+  const [graded] = await flow.feedback(lessonId);
+  expect(graded.attempts.map(item=>item.result)).toEqual(['correct','correct','correct']);
+  expect(await flow.lesson(primaryId)).toEqual(primaryBefore);
+});
 
 async function makeLegacyControl(flow) {
   await flow.setIssuance(true);

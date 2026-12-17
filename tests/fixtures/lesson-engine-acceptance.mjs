@@ -45,3 +45,4 @@ export const acceptanceFamilies = [
 
 export const rollbackProbe = {book:'sub_81000000000000000006',skill:'sk_engineFixture06',label:engineGoal};
 export const legacyControl = {book:'sub_81000000000000000007',skill:'sk_engineFixture07',label:'Bài đối chứng',family:engineFamilies[3]};
+export const extraBook = {book:'sub_81000000000000000008',skill:'sk_engineFixture08',label:'Sổ luyện thêm thử'};

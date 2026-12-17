@@ -13,7 +13,7 @@ const testEngine = process.env.E2E_LESSON_ENGINE === '1';
 const engineBook = testEngine ? (await import('../tests/fixtures/lesson-engine.mjs')).engineBook : null;
 const acceptance = testEngine ? await import('../tests/fixtures/lesson-engine-acceptance.mjs') : null;
 const engineBooks = testEngine
-  ? [engineBook,...acceptance.acceptanceFamilies.map(entry=>entry.book),acceptance.rollbackProbe.book,acceptance.legacyControl.book]
+  ? [engineBook,...acceptance.acceptanceFamilies.map(entry=>entry.book),acceptance.rollbackProbe.book,acceptance.legacyControl.book,acceptance.extraBook.book]
   : [];
 if (testEngine && (!testGoal || !process.env.LEARNING_HUB_DEMO_STATE?.startsWith('.wrangler/e2e-')))
   throw new Error('Engine fixtures require isolated Goal state.');
@@ -249,8 +249,10 @@ export default {...app, async fetch(request, env, ctx) {
   ${testEngine ? `
   if (env.ENVIRONMENT === 'local' && ['localhost','127.0.0.1'].includes(new URL(request.url).hostname)) {
     const off = request.headers.get('x-e2e-engine-issuance') === 'off';
+    const extraOff = request.headers.get('x-e2e-engine-extra-issuance') === 'off';
     const local = {...env, OPENAI_ENABLED:'false', OPENAI_API_KEY:undefined, AI_QUEUE:undefined,
-      LEARN_ENGINE_REV2_ENABLED:off ? '' : env.LEARN_ENGINE_REV2_ENABLED};
+      LEARN_ENGINE_REV2_ENABLED:off ? '' : env.LEARN_ENGINE_REV2_ENABLED,
+      LEARN_ENGINE_REV2_EXTRA_ENABLED:extraOff ? '' : env.LEARN_ENGINE_REV2_EXTRA_ENABLED};
     if (${JSON.stringify(engineBooks.map(book=>'/api/subjects/'+book+'/daily-plan'))}.includes(path))
       local.OPENAI_ENABLED = 'true';
     if (path === ${JSON.stringify('/api/subjects/'+acceptance.acceptanceFamilies.find(entry=>entry.ordinary).book+'/daily-plan')})
@@ -289,7 +291,7 @@ const args = [
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
 if (testEngine) {
-  args.push('--var','LEARN_ENGINE_REV2_ENABLED:true','--var','OPENAI_ENABLED:false');
+  args.push('--var','LEARN_ENGINE_REV2_ENABLED:true','--var','LEARN_ENGINE_REV2_EXTRA_ENABLED:true','--var','OPENAI_ENABLED:false');
 }
 if (testAiDesignation) {
   if (!state.startsWith('.wrangler/e2e-') || JSON.parse(readFileSync(workerConfig,'utf8')).vars?.ENVIRONMENT !== 'local')
