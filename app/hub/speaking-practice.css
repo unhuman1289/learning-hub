@@ -325,7 +325,9 @@
   box-shadow: 0 4px 12px #4e322820;
   border-radius: 999px;
 }
-.speaking-controls button { border-radius: 999px; }
+.speaking-controls button { position: relative; border-radius: 999px; }
+/* Keep the pill finish while letting each button receive taps across its own grid cell. */
+.speaking-controls button::after { content: ""; position: absolute; inset: 0; }
 .speaking-controls button > span { border: 0; background: transparent; }
 .speaking-controls button[aria-pressed=true] { background: #e8d9dd; color: #633648; }
 .speaking-controls button[aria-pressed=true] > span { background: transparent; color: inherit; }
