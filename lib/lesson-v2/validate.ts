@@ -4,6 +4,7 @@ import { lessonPackageV3, type LessonItemAny, type LessonPackage } from '../cont
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../automation/privacy.ts';
 import type { SubjectSensitivity } from '../subjects/sql.ts';
 import {isChemicalFormula,isChemistryNotebook} from '../chemistry.ts';
+import { issuedStimulus } from '../evidence/engine-revision-2.ts';
 import { parseNumericAnswer } from './numeric.ts';
 import { schemaIssueMessage } from '../contracts/schema-issue.ts';
 import { ambiguousCriteria } from './rubric.ts';
@@ -20,6 +21,7 @@ export type ValidateOptions = {
   subjectTitle?: string;
   frameworkKey?: string;
   itemKinds?: ItemKind[];
+  managedEngine?: boolean;
   listening?: { min: number; max: number };
   listeningLocale?: NonNullable<LessonItemAny['audio']>['lang'];
 };
@@ -157,10 +159,14 @@ export function validateLessonPackage(
   const issue = (path: string, code: string, message: string) => issues.push({ path, code, message });
   const maxDifficulty = options.maxDifficulty ?? 5;
 
+  const managed = lesson.contract === 'lesson-package/3' && lesson.engineRevision === 2;
+  if (managed && new TextEncoder().encode(issuedStimulus(lesson)).length > 32_000)
+    issue('/knowledge', 'size_limit', 'Ngữ liệu văn bản vượt giới hạn chấm bài.');
+  if (managed && !options.managedEngine) issue('/engineRevision', 'schema', 'Lượt này chưa được cấp phiên bản chấm bài này.');
   const wholeLesson = lesson.contract === 'lesson-package/3' && lesson.gradingMode === 'whole-lesson';
   if (options.itemKinds) {
     const policy = itemPolicy(options.frameworkKey);
-    const allowed = wholeLesson ? wholeLessonItemKinds(options.itemKinds, policy.minimum) : options.itemKinds;
+    const allowed = wholeLesson && !managed ? wholeLessonItemKinds(options.itemKinds, policy.minimum) : options.itemKinds;
     if (new Set(items.map(item => item.input)).size < policy.minimum)
       issue('/items', 'item_kinds', 'Chuẩn học này cần ít nhất hai dạng câu.');
     items.forEach((item, index) => {

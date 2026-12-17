@@ -17,6 +17,14 @@
         "recheck"
       ]
     },
+    "engineRevision": {
+      "type": "number",
+      "const": 2
+    },
+    "issuedStimulus": {
+      "type": "string",
+      "maxLength": 48000
+    },
     "contextHash": {
       "type": "string",
       "pattern": "^sha256:[a-f0-9]{64}$"
@@ -343,6 +351,10 @@
           "prompt": {
             "type": "string",
             "maxLength": 2000
+          },
+          "instructions": {
+            "type": "string",
+            "maxLength": 1000
           },
           "choices": {
             "maxItems": 6,

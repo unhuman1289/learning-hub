@@ -1,0 +1,77 @@
+# Phiên bản chấm bài 2
+
+Phiên bản 2 áp dụng khi tạo bài chính mới cho sổ nằm trong cấu hình Worker
+`LEARN_ENGINE_REV2_SUBJECTS`. Mặc định danh sách trống. Chỉ sổ thường của
+hồ sơ người lớn đang hoạt động được cấp phiên bản này. Đường ghi bài chính,
+kiểm thời điểm Berlin, kiểm nguồn đã mở, chọn kỹ năng và luyện từ lỗi vẫn
+dùng quy trình Learn hiện có. Các lượt nghe, Speaking, luồng ngôn ngữ có
+hợp đồng riêng, câu ôn đến hạn và lượt có mục tiêu sửa lỗi riêng tiếp tục
+đi theo đường chuyên biệt hiện hành.
+
+Một giao dịch ghi gói bài, từng câu và dấu chốt. Khi ghi dấu chốt, SQLite
+đối chiếu từng câu với gói bài. Sau đó đề, thứ tự, lựa chọn, đáp án, rubric,
+phiếu học, bảng văn bản và nguồn đi kèm được giữ theo ID bài. Nháp và các
+thao tác trợ giúp vẫn dùng kiểm tra đồng thời hiện có. Bài đã giao trước
+đó tiếp tục theo phiên bản 1, kể cả bài còn trống trên máy chủ. Phạm vi
+này chốt lúc giao và chưa hỗ trợ thay đề trước khi mở.
+
+Mỗi lần nộp lưu câu trả lời, mức trợ giúp thực tế và lần làm ở `attempts`.
+Phiên bản ở `submissions` và dấu chốt nối căn cứ đó với đề và tiêu chí.
+Câu chọn so ID, câu đáp số so số hữu hạn trong sai số được giao và yêu cầu
+đúng ký hiệu đơn vị nếu đề có đơn vị. Một đáp số dạng phân số được chấp
+nhận khi biểu diễn cùng giá trị. Câu mở được chấm theo tiêu chí đã giao.
+Mỗi tiêu chí dùng trích dẫn nguyên văn từ câu trả lời. Thiếu trích dẫn hợp
+lệ khiến câu không chấm được và không tạo bằng chứng thành thạo. Lời phê
+đã lưu đi cùng phiên bản chấm. Phản đối của phiên bản 2 chuyển cho người
+duyệt theo luồng sẵn có.
+
+| Phạm vi | Có trong phiên bản 2 | Chưa xác nhận hoặc ngoài phạm vi |
+| --- | --- | --- |
+| CEFR theo kỹ năng và cấp độ | Bài văn bản dùng mục tiêu và kỹ năng của sổ. Mẫu giả lập có đọc chi tiết A1, tương tác viết A2 và trung gian văn bản B1. Câu chọn dùng cho nhận biết, câu mở dùng cho sản phẩm người học tự viết. | Đối chiếu descriptor theo từng cấp và từng thang, các mức Pre-A1 và B2–C2, nghe, nói, phát âm, đánh giá đủ kỹ năng và chứng nhận CEFR. Các nhãn trong mẫu là mục tiêu minh họa. |
+| Toán GDPT THCS và THPT | Mẫu giả lập lớp 7 Số và Đại số, lớp 9 Thống kê và Xác suất, lớp 11 Hình học và Đo lường. Có đáp số với đơn vị và rubric cho lập luận bằng chữ. | Độ phủ từng lớp và mạch, phép đổi đơn vị, tương đương đại số, chấm chứng minh hình thức, ảnh hoặc hình dựng. |
+| Môn phổ thông khác | Mẫu KHTN lớp 7 về đo tốc độ và Sinh học lớp 10 về đọc dữ kiện tế bào. Có bảng văn bản và câu giải thích. | Thẩm định chuẩn đầu ra, toàn bộ chương trình THCS/THPT và rubric riêng theo môn. |
+| AI chuyên sâu | Mẫu nhật ký tính giờ hư cấu, đọc số liệu và giải thích vì sao chưa đủ dữ kiện để quy nguyên nhân. | Độ phủ chương trình chuyên sâu và đánh giá từ hệ thống thật. |
+| Giải trình tự người trong y khoa | Mẫu hoàn toàn giả lập về cách đọc chênh lệch độ phủ và QC, chỉ dùng số liệu tổng hợp. | Bài sổ nhạy cảm, dữ liệu người thật, diễn giải biến thể, khuyến cáo lâm sàng và thẩm định chuyên môn. |
+
+Các dòng trong bảng mô tả phạm vi nội dung của fixture, dùng chung một
+hợp đồng và một luồng ghi. Các ví dụ theo khung là mẫu tổng hợp, chưa
+được đối chiếu chuẩn đầu ra của từng chương trình. Các bài đọc thật vẫn
+phải có nguồn đã mở theo quy tắc hiện hành.
+
+### Các mục tiêu còn cần đối chiếu
+
+| Bậc | Đọc | Viết, tương tác viết và trung gian | Nghe, nói và tương tác nói |
+| --- | --- | --- | --- |
+| Pre-A1 | Nhận ra biển quen | Ghi tên hoặc số từ chỉ dẫn | Chưa có trong phiên bản này |
+| A1 | Có fixture tìm giờ mở cửa | Điền tin nhắn ngắn chưa có fixture riêng | Chưa có trong phiên bản này |
+| A2 | Tìm chi tiết trong lời hẹn | Có fixture trả lời lời nhắn giả lập | Chưa có trong phiên bản này |
+| B1 | Đọc lý do và kết luận | Có fixture chuyển thông báo cho người đọc khác | Chưa có trong phiên bản này |
+| B2 | Đối chiếu lập trường | Giải thích bảng và bảo vệ lựa chọn | Chưa có trong phiên bản này |
+| C1 | Đánh giá sắc thái trong văn bản | Đổi văn phong theo người đọc và giữ ý nguồn | Chưa có trong phiên bản này |
+| C2 | Phân biệt hàm ý và châm biếm | Tổng hợp nguồn có ngoại lệ | Chưa có trong phiên bản này |
+
+Các mục không ghi fixture là ví dụ về đích cần đánh giá thêm. Các mức B2–C2
+chưa có rubric theo bậc. Một câu trả lời cho tin nhắn giả lập chưa kiểm
+được khả năng duy trì tương tác nhiều lượt.
+
+| Lớp | Toán theo mạch | Môn khác theo mạch |
+| --- | --- | --- |
+| 6 | Số và Đại số · phân số cần fixture | KHTN · đo và đọc bảng cần fixture |
+| 7 | Số và Đại số · có fixture tỉ lệ và đơn vị | KHTN · có fixture về tốc độ |
+| 8 | Hình học · lập luận từ giả thiết cần fixture | Sử · có fixture phân biệt hai ghi chép hư cấu |
+| 9 | Thống kê · có fixture đọc hai nhóm | Ngữ văn · dẫn chứng cho luận điểm cần fixture |
+| 10 | Đại số · đồ thị cần fixture | Sinh học · có fixture về bảng quan sát tế bào |
+| 11 | Hình học và Đo lường · có fixture so hai đoạn | Địa lí · so dữ kiện vùng cần fixture |
+| 12 | Đại số và Giải tích · nhận xét cực trị cần fixture | GDKT&PL · có fixture phân biệt phương án và bằng chứng trong tình huống giả lập |
+
+## Dừng cấp bài và khôi phục
+
+Gỡ sổ khỏi danh sách để ngừng cấp phiên bản 2 cho lease mới. Xử lý các
+lease/bài soạn trước còn chờ trước khi đổi phiên bản Worker. Giữ migration
+`0100` và bản Worker hỗ trợ phiên bản 2 khi vẫn cần nộp hoặc chấm những
+bài đã giao. Nếu buộc lùi trước bản hỗ trợ, tạm dừng luồng soạn và hàng
+đợi chấm cho đến khi đưa lại bản tương thích. Cơ sở dữ liệu từ chối câu
+lệnh nộp và ghi điểm tự động của writer cũ đối với bài đã chốt. Việc
+giữ hàng chờ cần thao tác vận hành, vì Worker cũ có thể giữ lease rồi
+thất bại. Không hạ migration khi còn dữ liệu phiên bản 2. Bản khôi phục
+phải có dấu chốt, lần nộp và phiên bản trên điểm.

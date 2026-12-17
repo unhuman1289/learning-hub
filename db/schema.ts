@@ -104,10 +104,16 @@ export const learnerRequests = sqliteTable('learner_requests', {
 });
 
 // H3 evidence is append-only; retry links keep previous answers and grades.
+export const lessonEngineSeals = sqliteTable('lesson_engine_seals', {
+ lessonId:text('lesson_id').primaryKey().notNull().references(()=>dailyLessons.id,{onDelete:'cascade'}),
+ goalMetadataHash:text('goal_metadata_hash').notNull(),
+});
+
 export const submissions = sqliteTable('submissions', {
  id:text('id').primaryKey(),learnerId:text('learner_id').notNull(),lessonId:text('lesson_id').notNull().references(()=>dailyLessons.id),
  stage:text('stage'),clientSubmissionId:text('client_submission_id').notNull(),requestHash:text('request_hash').notNull(),
  status:text('status').notNull(),aiJobId:text('ai_job_id'),createdAt:text('created_at').notNull(),gradedAt:text('graded_at'),
+ engineRevision:integer('engine_revision').notNull().default(1),
 },t=>[uniqueIndex('submissions_learner_client_unique').on(t.learnerId,t.clientSubmissionId)]);
 export const attempts = sqliteTable('attempts', {
  id:text('id').primaryKey(),submissionId:text('submission_id').notNull().references(()=>submissions.id),learnerId:text('learner_id').notNull(),
@@ -120,6 +126,7 @@ export const grades = sqliteTable('grades', {
  id:text('id').primaryKey(),attemptId:text('attempt_id').notNull().references(()=>attempts.id),grader:text('grader').notNull(),jobId:text('job_id'),
  result:text('result').notNull(),score:real('score').notNull(),rubricScores:text('rubric_scores').notNull().default('[]'),feedback:text('feedback').notNull(),
  correction:text('correction').notNull().default(''),errors:text('errors').notNull().default('[]'),supersededBy:text('superseded_by'),createdAt:text('created_at').notNull(),
+ engineRevision:integer('engine_revision').notNull().default(1),
 },t=>[foreignKey({columns:[t.supersededBy],foreignColumns:[t.id]})]);
 export const disputes = sqliteTable('disputes', {
  id:text('id').primaryKey(),attemptId:text('attempt_id').notNull().references(()=>attempts.id),gradeId:text('grade_id').notNull().references(()=>grades.id),

@@ -70,6 +70,15 @@ if (process.env.E2E_TRANSFER_OWNER === '1') {
     INSERT INTO speaking_profile_verifications(learner_id,account_id) VALUES('demo-adult','demo-adult');
   `]);
 }
+if (process.env.E2E_LESSON_ENGINE === '1') {
+  const {engineBook,engineSkill,engineGoal} = await import('../fixtures/lesson-engine.mjs');
+  runLocalD1(['execute','learning-hub','--command',`
+    INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,created_by,created_at,updated_at)
+      VALUES('${engineBook}','demo-adult','Đọc dữ kiện thử','skill','active','${engineGoal}','AI',1,'demo-adult','t','t');
+    INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+      VALUES('${engineSkill}','${engineBook}','demo-adult','engine','Đọc dữ kiện','active','user','t','t');
+  `]);
+}
 if (process.env.E2E_GOAL_ASSIGNMENT === '1') {
   // Isolated reader fixture for source labels and the notebook's saved citations.
   runLocalD1(['execute','learning-hub','--command',`

@@ -1,3 +1,4 @@
+import { parseNumericAnswer } from '../lesson-v2/numeric.ts';
 import { z } from "zod/v4";
 import { lessonItem, lessonPackageV2, rubricCriterion, textKey, numericKey } from "./lesson-items.ts";
 
@@ -85,9 +86,34 @@ export const lessonPackageV3 = lessonPackageV2.extend({
   items: z.array(itemV3).min(1).max(25),
   knowledge: z.array(knowledgeBlock).max(12),
   gradingMode: z.literal("whole-lesson").optional(),
+  engineRevision: z.literal(2).optional(),
 }).superRefine((lesson, ctx) => {
   const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
-  if (lesson.gradingMode === "whole-lesson" &&
+  if (lesson.engineRevision === 2) {
+    if (lesson.gradingMode !== "whole-lesson")
+      issue(["gradingMode"], "Bài cần chấm cuối lượt.");
+    if (lesson.diagram || lesson.knowledge.some(block => block.kind === "figure") ||
+      lesson.items.some(item => item.audio || item.attachment !== "none"))
+      issue(["items"], "Bài chỉ dùng ngữ liệu văn bản và bảng lưu cùng bài.");
+    const exact = lesson.items.filter(item => 'key' in item && item.key);
+    if (!exact.length || exact.length === lesson.items.length)
+      issue(["items"], "Bài cần cả câu có đáp án xác định và câu chấm theo tiêu chí.");
+    lesson.items.forEach((item, index) => {
+      const key = 'key' in item ? item.key : undefined;
+      const rubric = 'rubric' in item ? item.rubric : undefined;
+      if (key?.type === "numeric") {
+        const magnitude = parseNumericAnswer(key.value);
+        if (!magnitude || magnitude.unit || !Number.isFinite(magnitude.value) ||
+          (key.unit !== null && (!key.unit || parseNumericAnswer("1 " + key.unit)?.unit !== key.unit)))
+          issue(["items", index, "key"], "Đáp số cần là số hữu hạn. Ghi đơn vị riêng trong key.unit.");
+      }
+      if (key
+        ? !((item.input === "choice" && key.type === "choice") || (item.input === "short" && key.type === "numeric")) || !!rubric
+        : !["short", "long", "code"].includes(item.input) || !rubric?.every(row => row.description?.trim())) {
+        issue(["items", index], "Dùng câu chọn, đáp số ngắn hoặc câu mở nêu rõ bằng chứng cho từng tiêu chí.");
+      }
+    });
+  } else if (lesson.gradingMode === "whole-lesson" &&
     lesson.items.some(item => !["short", "long", "code"].includes(item.input) || !("rubric" in item) || !item.rubric ||
       ("key" in item && item.key) || item.attachment === "required")) {
     issue(["items"], "Bài chấm cuối lượt dùng câu mở dạng văn bản, mỗi câu có rubric và chỉ có thể nhận ảnh tùy chọn.");

@@ -1,3 +1,4 @@
+import { issuedStimulus } from '../../evidence/engine-revision-2.ts';
 import { audioSpec } from '../../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
 import { addDays } from '../../learner-model/rules.ts';
@@ -61,6 +62,18 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   if (!subject) throw new Error('Assessment notebook not found.');
   const sensitivity = subject.sensitivity as 'normal' | 'clinical' | 'child_dev';
   const lesson = JSON.parse(lessonRow.payload);
+  const managed = sub.engine_revision === 2;
+  if (managed && (lesson.engineRevision !== 2 || dispute || sensitivity !== 'normal' ||
+      !await db.prepare(`SELECT 1 FROM learner_settings ls JOIN user u ON u.id=ls.user_id
+        WHERE ls.user_id=? AND ls.role='adult' AND u.status='active'`).bind(job.learner_id).first()))
+    throw new Error('Unsupported managed assessment.');
+
+  const assigned = managed ? await db.prepare(`SELECT g.metadata FROM goal_assignments g JOIN lesson_engine_seals seal
+    ON seal.lesson_id=g.lesson_id AND seal.goal_metadata_hash=g.metadata_hash
+    WHERE g.lesson_id=? AND g.learner_id=? AND g.subject_id=?`).bind(sub.lesson_id,job.learner_id,sub.subject_id)
+    .first<{metadata:string}>() : null;
+  if (managed && !assigned) throw new Error('Missing issued Goal stimulus.');
+  const scenario = assigned ? JSON.parse(assigned.metadata) : null;
   const { results: attempts = [] } = await db
     .prepare(
       `SELECT a.*,i.stage,i.payload,g.result,g.grader,g.feedback ${rows} ORDER BY a.item_id`,
@@ -109,6 +122,7 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
       ...(item.input === 'code' ? { language: item.language, starter: safeText(item.starter, sensitivity) } : {}),
       skills: JSON.parse(String(a.skill_ids)),
       prompt: safeText(item.prompt, sensitivity),
+      ...(managed && item.instructions ? {instructions:safeText(item.instructions, sensitivity)} : {}),
       ...(dispute ? Object.fromEntries(['choices', 'left', 'right', 'steps'].flatMap(field =>
         Array.isArray(item[field]) ? [[field, item[field].map((option: { id: string; text: string }) => ({
           id: option.id, text: safeText(option.text, sensitivity),
@@ -149,6 +163,7 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     .all<Record<string, unknown>>();
   const context: Record<string, unknown> = {
     contract: 'assess-context/1',
+    ...(managed ? {engineRevision:2, issuedStimulus:safeText(issuedStimulus(lesson, scenario), sensitivity)} : {}),
     jobId: job.id,
     purpose: job.purpose,
     contextHash: 'sha256:' + '0'.repeat(64),

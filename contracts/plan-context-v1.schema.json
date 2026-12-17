@@ -130,6 +130,9 @@
       ],
       "additionalProperties": false
     },
+    "managedEngineSubjectId": {
+      "type": "string"
+    },
     "ownedSourceIds": {
       "minItems": 1,
       "maxItems": 6,

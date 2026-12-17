@@ -389,8 +389,8 @@ test('backup and restore keep the selected edition and the receipt; an older sna
   await runWeeklyKnowledgeMaintenance(db, sunday, clock(sunday));
   for (const table of ['public_reference_editions','knowledge_weekly_runs'])
     assert.deepEqual(backupColumns[table], sql.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name), table);
-  const tables = Object.fromEntries(Object.entries(backupColumns).map(([table, columns]) => [table,
-    sql.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table) ? sql.prepare('SELECT '+columns.join(',')+' FROM '+table).all() : []]));
+  const tables = Object.fromEntries(Object.keys(backupColumns).map((table) => [table,
+    sql.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table) ? sql.prepare('SELECT * FROM '+table).all() : []]));
   const restored = memoryDb({through:'0056'});
   t.after(() => restored.sqlite.close());
   restored.sqlite.exec(buildRestoreSql({format:4, tables}));

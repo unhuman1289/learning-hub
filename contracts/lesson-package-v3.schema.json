@@ -2474,6 +2474,10 @@
     "gradingMode": {
       "type": "string",
       "const": "whole-lesson"
+    },
+    "engineRevision": {
+      "type": "number",
+      "const": 2
     }
   },
   "required": [

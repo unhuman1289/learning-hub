@@ -26,6 +26,7 @@ declare namespace Cloudflare {
     /** Encrypted Worker secret for the one-time synthetic QA render. */
     GOAL_LISTEN_RENDER_GRANT?: string;
     GOAL_LISTEN_PUBLISH_GRANT?: string;
+    LEARN_ENGINE_REV2_SUBJECTS?: string;
     OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
     OPENAI_GOAL_LISTEN_DAILY_PINS?: string;
     GOAL_MANDARIN_CAFE_SKILL_PIN?: string;

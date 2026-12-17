@@ -36,6 +36,8 @@ export function newLessonId() {
  */
 export async function insertLessonV2(db: Db & { batch(statements: unknown[]): Promise<unknown> }, input: NewLessonV2) {
   const { lesson, learnerId, subjectId, day } = input;
+  if (lesson.contract === 'lesson-package/3' && lesson.engineRevision === 2)
+    throw new ApiError(400, 'Bài cần được giao qua lượt soạn có phiên bản.');
   const id = input.id ?? newLessonId();
   const version = lessonVersion(lesson);
   const now = (input.now ?? new Date()).toISOString();
@@ -168,6 +170,7 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
       const witness = family && witnessFields(family, payload.prompt);
       const view = itemView(payload, item.stage, locked ? undefined : support[item.item_id],
         !locked && gradedItemIds.has(item.item_id), item.flag, bakedRate);
+      if (lesson.contract === 'lesson-package/3' && lesson.engineRevision === 2 && 'rubric' in view) delete view.rubric;
       return {...view, ...(locked ? {helpLocked:true} : {}),
         ...(family && witness ? {witness,prompt:transferWitnessPrompt(family,view.prompt)} : {})};
     }),

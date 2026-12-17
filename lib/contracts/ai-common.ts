@@ -187,7 +187,7 @@ export const assessResult = z
             result: z.enum(['correct', 'partial', 'incorrect', 'ungradable']),
             score: z.number().min(0).max(1),
             rubricScores: z
-              .array(z.object({ criterion: text(200), points: z.number().min(0).max(5), max: z.number().min(1).max(5) }).strict())
+              .array(z.object({ criterion: text(200), points: z.number().min(0).max(5), max: z.number().min(1).max(5), quote: text(200).optional() }).strict())
               .max(5),
             feedback: text(800),
             correction: text(3000),
@@ -326,6 +326,7 @@ export const planContext = z
     timezone: z.literal('Europe/Berlin'),
     contextHash: hash,
     knowledge,
+    managedEngineSubjectId: z.string().optional(),
     ownedSourceIds: z.array(z.string()).min(1).max(6).optional(),
     learner: learner
       .extend({
@@ -384,6 +385,7 @@ const assessmentAttempt = z
     transcript: audioSpec.shape.lines.optional(),
     skills: z.array(ref).max(3),
     prompt: text(2000),
+    instructions: text(1000).optional(),
     choices: z.array(z.object({ id: text(30), text: text(300) }).strict()).max(6).optional(),
     left: z.array(z.object({ id: text(30), text: text(150) }).strict()).max(8).optional(),
     right: z.array(z.object({ id: text(30), text: text(150) }).strict()).max(8).optional(),
@@ -409,6 +411,8 @@ export const assessContext = z
     contract: z.literal('assess-context/1'),
     jobId: z.string(),
     purpose: z.enum(['submission', 'recheck']),
+    engineRevision: z.literal(2).optional(),
+    issuedStimulus: text(48000).optional(),
     contextHash: hash,
     knowledge,
     learner: z.union([learner, learner.pick({ role: true, explainLanguage: true })]),

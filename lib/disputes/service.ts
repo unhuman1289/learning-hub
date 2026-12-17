@@ -42,7 +42,7 @@ export function parseResolution(body: unknown): Resolution {
   return { decision: 'set', result: body.result as 'correct' | 'partial' | 'incorrect', score, feedback, note };
 }
 
-type AttemptRow = { subject_id: string; status: string; current_grade_id: string | null; transfer_item: number | null };
+type AttemptRow = { subject_id: string; status: string; current_grade_id: string | null; transfer_item: number | null; engine_revision: number | null };
 
 async function recomputeAttemptSkills(db: EvidenceDb, learnerId: string, attemptId: string, now: Date) {
   // Older lessons can store key: references without a corresponding skill row.
@@ -63,7 +63,7 @@ export async function createDispute(
   now = new Date(),
 ) {
   const attempt = await db
-    .prepare(`SELECT a.subject_id,a.status,a.current_grade_id,
+    .prepare(`SELECT a.subject_id,a.status,a.current_grade_id,json_extract(l.payload,'$.engineRevision') AS engine_revision,
       (json_extract(j.outcome,'$.errorRevisit.evidencePolicy')='transfer_item'
         AND json_extract(j.outcome,'$.errorRevisit.lessonId')=a.lesson_id
         AND json_extract(j.outcome,'$.errorRevisit.itemId')=a.item_id) AS transfer_item
@@ -103,7 +103,7 @@ export async function createDispute(
       .bind(attemptId, id)
       .first();
     // One AI recheck per answer; after that, or without budget, a parent or admin decides.
-    const job = rechecked || attempt.transfer_item
+    const job = rechecked || attempt.transfer_item || attempt.engine_revision === 2
       ? null
       : await enqueue(db, bindings, { learnerId, kind: 'assess', purpose: 'recheck', refId: id, subjectId: attempt.subject_id }, now).catch((error) => {
           console.error('Recheck job not queued:', error instanceof Error ? error.message : error);

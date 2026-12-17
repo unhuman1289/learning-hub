@@ -11,6 +11,8 @@ import { checkGradeEvidence } from './evidence.ts';
 import { storedRubricScores, rubricIssues } from './rubric.ts';
 import { goalWriteItems } from '../goal-language-evidence.ts';
 import { latestPendingAttemptSql, mustUseLatestAssessmentSql } from '../assessment-status.ts';
+import { engineRevision2Model } from '../../evidence/engine-revision-2.ts';
+import { matchRubricScores } from './rubric.ts';
 import { promptHash } from '../../lesson-v2/store.ts';
 export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessContext, result: AssessResult, token: string, now: Date) {
   const errors: ValidationIssue[] = [],
@@ -34,6 +36,27 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
   const transferPilot = !!original!.transfer_pilot;
   if (transferPilot) result = {...result,diagnosis:[],masteryProposals:[],reviewProposals:[],errorPatternUpdates:[]};
   const appended = JSON.parse(original!.payload), checkIds = new Set<string>();
+  const managed = appended.engineRevision === 2;
+  if (managed !== (context.engineRevision === 2) ||
+      (managed && (context.issuedStimulus === undefined || result.usage.model !== engineRevision2Model))) {
+    issue('/grades','schema','Lượt chấm cần đúng phiên bản đã giao.');
+  }
+  if (managed) {
+    // Assessment uses the immutable answer and criteria. No model-authored changes to the lesson.
+    const normalized = result.grades.map(g => {
+      const attempt = context.attempts.find(a => a.attemptId === g.attemptId);
+      if (!attempt || attempt.autoGrade) return g;
+      const matches = matchRubricScores(g, attempt);
+      const missing = g.result === 'ungradable' || (matches && matches.some(({score}) =>
+        !score.quote?.trim() || !attempt.answer.includes(score.quote)));
+      return missing
+        ? {...g, result:'ungradable' as const, score:0, rubricScores:[], feedback:'Chưa đủ bằng chứng trong câu trả lời để chấm.', correction:'', errors:[], checkItem:null}
+        : {...g, errors:[], checkItem:null};
+    });
+    result = {
+      ...result, grades: normalized, diagnosis:[], masteryProposals:[], reviewProposals:[], errorPatternUpdates:[],
+    };
+  }
   const writeItems = await goalWriteItems(db, job.learner_id, context.subject.subjectId, context.lesson.lessonId);
   const latestOnly = !!original!.legacy_adopted;
   const liveAnswers = new Map<string, string>();
@@ -93,8 +116,10 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
       containsPossibleClinicalIdentifier(g.feedback + '\n' + g.correction, context.subject.sensitivity)
     )
       issue(path, 'privacy', 'Lời phê có thể chứa định danh.');
-    const solutionSeen = appended.gradingMode === 'whole-lesson' && a.support === 'solution';
+    const solutionSeen = !managed && appended.gradingMode === 'whole-lesson' && a.support === 'solution';
     const rubricErrors = rubricIssues(g, a, path);
+    if (managed && g.result !== 'ungradable' && g.rubricScores.some(score => !score.quote || !answer.includes(score.quote)))
+      issue(path + '/rubricScores', 'schema', 'Bằng chứng phải có nguyên văn trong bài làm đã lưu.');
     if (rubricErrors.length) {
       errors.push(...rubricErrors);
       continue;
@@ -119,7 +144,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     gradeWrites.push(
       db
         .prepare(
-          `INSERT INTO grades(id,attempt_id,grader,job_id,result,score,rubric_scores,feedback,correction,errors,created_at) SELECT ?,?,'ai',?,?,?,?,?,?,?,? WHERE ${gate} AND EXISTS(SELECT 1 FROM attempts a WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL
+          `INSERT INTO grades(id,attempt_id,grader,job_id,result,score,rubric_scores,feedback,correction,errors,created_at${managed ? ',engine_revision' : ''}) SELECT ?,?,'ai',?,?,?,?,?,?,?,?${managed ? ',2' : ''} WHERE ${gate} AND EXISTS(SELECT 1 FROM attempts a WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL
           ${latestOnly ? 'AND (' + latestPendingAttemptSql('a') + ')' : ''})`,
         )
         .bind(
@@ -276,7 +301,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     stateGuards: state.guards,
     clipped: state.clipped,
     lessonGuard: checks ? { id: context.lesson.lessonId, payload: original!.payload } : null,
-    latestOnly, omitStaleSummary: changed || transferPilot, attemptGuards: result.grades.map((g) => g.attemptId),
+    latestOnly, omitStaleSummary: changed || transferPilot || managed, attemptGuards: result.grades.map((g) => g.attemptId),
     lateSupersession: latestOnly && result.grades.length ? {
       attemptIds: result.grades.map(grade => grade.attemptId),
       writes: [...gradeWrites, updateSubmission, db.prepare(`INSERT INTO submission_skill_work

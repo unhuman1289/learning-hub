@@ -1,5 +1,7 @@
 # Hướng xây dựng bài học
 
+Xem [phiên bản chấm bài 2](LESSON-ENGINE.md) để biết phạm vi thử nghiệm của bài văn bản chốt lúc giao.
+
 Thuộc bộ [Learning Hub 2.0](README.md). Áp dụng cho bài soạn tay, cho runner đêm (job **plan**) và cho Worker chấm bài (job **assess**).
 
 - Prompt `integrations/runner-prompts/plan-request.md` và `assess-openai.md` lấy nội dung từ tài liệu này.

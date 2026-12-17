@@ -9,6 +9,11 @@ const config = JSON.parse(readFileSync('.wrangler/demo-runner.json', 'utf8'));
 const testGoal = process.env.E2E_GOAL_ASSIGNMENT === '1';
 const testLearnProfile = process.env.E2E_LEARN_PROFILE === '1';
 const testAiDesignation = process.env.E2E_WEEKLY_AI_DESIGNATION === '1';
+const testEngine = process.env.E2E_LESSON_ENGINE === '1';
+const engineBook = testEngine ? (await import('../tests/fixtures/lesson-engine.mjs')).engineBook : null;
+if (testEngine && (!testGoal || !process.env.LEARNING_HUB_DEMO_STATE?.startsWith('.wrangler/e2e-')))
+  throw new Error('Engine fixtures require isolated Goal state.');
+
 const client = {
   id: 'local-runner',
   accessClientId: 'local-demo-only',
@@ -232,15 +237,25 @@ if (process.env.E2E_OFFLINE_AMBIENT === '1') {
   const upstream = JSON.stringify('./' + built.main);
   const entry = 'offline-ambient-entry-' + port + '.mjs';
   writeFileSync(join(buildDir,entry), `import app from ${upstream};
+${testEngine ? "import { withEnv } from 'cloudflare:workers';" : ''}
 export * from ${upstream};
 export default {...app, fetch(request, env, ctx) {
-  if (new URL(request.url).pathname === '/api/ambient')
-    return Response.json({weather:null,moon:null});
+  const path = new URL(request.url).pathname;
+  if (path === '/api/ambient') return Response.json({weather:null,moon:null});
+  // Only the fixture daily request may enqueue. The test drives the normal automation API afterwards.
+  ${testEngine ? `if (path === ${JSON.stringify('/api/subjects/'+engineBook+'/daily-plan')}) {
+    const local = {...env,OPENAI_ENABLED:'true',AI_QUEUE:undefined,OPENAI_API_KEY:undefined};
+    return withEnv(local, () => app.fetch(request,local,ctx));
+  }` : ''}
   return app.fetch(request,env,ctx);
 }};`);
   built.main = entry;
   workerConfig = join(buildDir,'offline-ambient-worker-'+port+'.json');
   writeFileSync(workerConfig,JSON.stringify(built));
+}
+if (testEngine) {
+  client.purposes.push('daily');
+  client.triggers.push('scheduled');
 }
 const args = [
   'node_modules/wrangler/bin/wrangler.js', 'dev',
@@ -252,6 +267,9 @@ const args = [
   '--var', 'PROFILE_COOKIE_SECRET:' + config.cookieSecret,
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
+if (testEngine) {
+  args.push('--var','LEARN_ENGINE_REV2_SUBJECTS:'+engineBook,'--var','OPENAI_ENABLED:false');
+}
 if (testAiDesignation) {
   if (!state.startsWith('.wrangler/e2e-') || JSON.parse(readFileSync(workerConfig,'utf8')).vars?.ENVIRONMENT !== 'local')
     throw new Error('AI designation fixtures require isolated local state.');

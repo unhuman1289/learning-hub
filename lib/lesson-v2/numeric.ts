@@ -8,7 +8,8 @@ export function normalizeNumericKeyValue(raw: string): string {
 }
 
 /** A dotted group with three trailing digits needs clarification unless its integer part is zero. */
-export function readNumericAnswer(raw: string): { value: number; unit: string } | { clarification: string } | null {
+// Stored engine revisions reference this parser directly.
+export function readNumericAnswerV1(raw: string): { value: number; unit: string } | { clarification: string } | null {
   const match = raw.trim().replace(/\s+/g, ' ').match(/^([+-]?\d+(?:[.,]\d+)?)(?:\s*\/\s*(\d+(?:[.,]\d+)?))?\s*([\p{L}\p{Sc}%°][^\d]{0,19})?$/u);
   if (!match) return null;
   for (const part of [match[1], match[2]]) {
@@ -25,6 +26,8 @@ export function readNumericAnswer(raw: string): { value: number; unit: string } 
   if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator === 0) return null;
   return { value: numerator / denominator, unit: (match[3] ?? '').trim() };
 }
+
+export const readNumericAnswer = readNumericAnswerV1;
 
 export function parseNumericAnswer(raw: string): { value: number; unit: string } | null {
   const parsed = readNumericAnswer(raw);

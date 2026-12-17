@@ -7,6 +7,7 @@ import type { LessonItemAny } from '../contracts/lesson-package-v3.ts';
 import type { DraftAnswers, RevealLevel } from '../lesson-v2/actions.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../automation/privacy.ts';
+import { gradeExactRevision2 } from './engine-revision-2.ts';
 import { autoGrade, autoGradeStructured, dictationDetailIntro } from './autograde.ts';
 import { hasLessonAnswer, parseStructuredAnswer } from '../lesson-v2/answer.ts';
 import { evidenceStrength } from './strength.ts';
@@ -228,6 +229,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
   const wholeLesson = input.stage == null && input.itemIds == null;
   const [lesson, { results: all = [] }] = await Promise.all([
     db.prepare(`SELECT l.subject_id,json_extract(l.payload,'$.gradingMode') AS grading_mode,l.draft,l.draft_revision,
+      coalesce(json_extract(l.payload,'$.engineRevision'),1) AS engine_revision,
       l.support,l.listen_log,l.kind,l.completed_at,s.sensitivity,
       json_extract(j.outcome,'$.errorRevisit.transferFamily') AS transfer_family,
       CASE WHEN json_extract(j.outcome,'$.errorRevisit.evidencePolicy')='transfer_item'
@@ -244,7 +246,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
       LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=l.user_id AND j.subject_id=l.subject_id AND json_valid(j.outcome)
       WHERE l.id=? AND l.user_id=? AND l.package_version IN ('2','3')`)
       .bind(since, lessonId, learnerId).first<{
-        subject_id: string; grading_mode: string | null; draft: string; draft_revision: number; support: string;
+        engine_revision: 1 | 2; subject_id: string; grading_mode: string | null; draft: string; draft_revision: number; support: string;
         listen_log: string; text_preference: string | null; kind: string; completed_at: string | null;
         sensitivity: 'normal' | 'clinical' | 'child_dev'; recent: number; goal_assignment: number;
         transfer_family: string | undefined; transfer_item: string | null; witness_hash: string | null;
@@ -353,8 +355,9 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     const family = witness && lesson.witness_hash && isTransferPilot(lesson.transfer_family) &&
       await promptHash(item.prompt) === lesson.witness_hash ? lesson.transfer_family : undefined;
     const transferGrade = witness ? gradeTransferWitness(family, item.prompt, answer) : null;
-    const grade = transferGrade ?? (skip ? { result: 'incorrect', score: 0, feedback: 'Đã xem đáp án.' } : !photos.length && key && answer.trim()
-      ? key.type === 'choice' || key.type === 'numeric' || key.type === 'text' || key.type === 'dictation'
+    const grade = transferGrade ?? (skip ? { result: lesson.engine_revision === 2 ? 'ungradable' : 'incorrect', score: 0, feedback: 'Đã xem đáp án.' } : !photos.length && key && answer.trim()
+      ? lesson.engine_revision === 2 ? gradeExactRevision2(key, answer)
+      : key.type === 'choice' || key.type === 'numeric' || key.type === 'text' || key.type === 'dictation'
         ? autoGrade(key, answer, item.audio?.lang, number > 1 || itemSupport === 'solution') : autoGradeStructured(key, answer)
       : null);
     if (!grade) pending = true;
@@ -379,7 +382,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
       const correction = !transferGrade || (transferGrade.correctionAllowed &&
         (grade.result === 'correct' || previous?.prior_gradable_witness)) ? item.solution : '';
       grades.push([gradeId, attemptId, 'auto', grade.result, grade.score, grade.feedback, correction,
-        JSON.stringify(labels), stamp, JSON.stringify(transferGrade?.rubricScores ?? [])]);
+        JSON.stringify(labels), stamp, JSON.stringify(transferGrade?.rubricScores ?? []), ...(lesson.engine_revision === 2 ? [2] : [])]);
     }
   }
 
@@ -389,8 +392,9 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     return [item_id, previous?.id ?? null, previous?.current_grade_id ?? null, previous?.status ?? null];
   }));
   const needsAssessment = pending || (lesson.grading_mode !== 'whole-lesson' && incorrect >= 2);
-  const insert = db.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at,skill_recovery_seeded)
-    SELECT ?1,?2,?3,?4,?5,?6,'grading',?7,1
+  const managed = lesson.engine_revision === 2;
+  const insert = db.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at,skill_recovery_seeded${managed ? ',engine_revision' : ''})
+    SELECT ?1,?2,?3,?4,?5,?6,'grading',?7,1${managed ? ',2' : ''}
     WHERE EXISTS(SELECT 1 FROM learning_lessons WHERE id=?3 AND user_id=?2 AND draft_revision=?8
       AND support=?9 AND listen_log=?10 AND completed_at IS NULL
       AND (SELECT json_type(preferences,'$.replaceAudioWithText') FROM learner_settings WHERE user_id=?2) IS ?11)
@@ -409,7 +413,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     await db.batch(submissionBatch(db, {
       insert, id, token: makeId('submit_'), learnerId, lessonId, subjectId: lesson.subject_id,
       clientKey: input.clientSubmissionId, hash, draft: input.answers ? JSON.stringify(draft) : null,
-      revision: input.draftRevision, now, pending, vision, attempts, grades,
+      revision: input.draftRevision, now, pending, vision, attempts, grades, managed,
       work: needsAssessment,
     }));
   } catch (error) {
