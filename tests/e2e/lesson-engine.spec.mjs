@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { deskReady, openBook } from './room.mjs';
+import { deskReady, nextReader, openBook } from './room.mjs';
+import { openLessonSummary } from './lesson-summary.mjs';
 import { engineAssessment, engineBook, enginePlan, extraEnginePlan } from '../fixtures/lesson-engine.mjs';
 import { acceptanceFamilies, extraBook, legacyControl, rollbackProbe } from '../fixtures/lesson-engine-acceptance.mjs';
 
@@ -325,4 +326,67 @@ test('normal daily authoring, two tabs and mixed grading on the local Learn desk
     expect.objectContaining({item_id:'i2',result:'incorrect'}),
     expect.objectContaining({item_id:'i3',status:'pending'}),
   ]));
+});
+
+test('existing Toán 7 notebook uses the same reader, local grade and review controls', async ({page, context, browser}) => {
+  const origin = new URL(test.info().project.use.baseURL).origin;
+  const offline = target => target.route('**/*', route =>
+    new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  await offline(context);
+  await page.goto('/');
+  await page.getByRole('button', {name:'Ếch thử', exact:true}).tap();
+  await deskReady(page);
+  await openBook(page,'Toán 7');
+  const link = nextReader(page);
+  const id = new URL(await link.getAttribute('href'),origin).searchParams.get('bai2');
+  const api = '/api/lessons/' + id;
+  await link.tap();
+  const active = page.locator('.lesson-flow-window-page[data-active]');
+  const input = active.locator('#answer-i1');
+  const start = page.getByRole('button',{name:'Bắt đầu bài'});
+  await expect(start.or(input)).toBeVisible();
+  if (await start.isVisible()) await start.tap();
+  await input.fill('2');
+  await expect.poll(async()=> (await (await page.request.get(api)).json()).lesson.draft.i1?.answer).toBe('2');
+  await page.reload();
+  await expect(input).toHaveValue('2');
+  const summary = await openLessonSummary(page);
+  const submitted = page.waitForResponse(response=>new URL(response.url()).pathname===api+'/submissions' && response.request().method()==='POST');
+  await summary.getByRole('button',{name:/^Nộp bài/}).tap();
+  const response = await submitted;
+  expect(response.ok(), await response.text()).toBe(true);
+  const {submission} = await response.json();
+  expect(submission.attempts).toMatchObject([{item_id:'i1',result:'incorrect',support:'none',attempt_no:1}]);
+  expect(submission.aiPending).toBe(false);
+  await summary.getByRole('button',{name:/^Câu 1\b/}).tap();
+  await expect(input).toBeVisible();
+  await active.locator('summary').filter({hasText:'Chi tiết lời phê'}).tap();
+  await active.getByRole('button',{name:'Chấm sai?', exact:true}).tap();
+  const review = page.getByRole('dialog',{name:'Chấm sai?'});
+  await review.getByRole('checkbox',{name:'Yêu cầu chấm lại'}).uncheck();
+  await review.getByRole('button',{name:'Gửi', exact:true}).tap();
+  await active.getByRole('button',{name:'Nhờ người phụ trách xem',exact:true}).tap();
+  await expect(active.getByText('Đang chờ người phụ trách xem lại.')).toBeVisible();
+
+  const unrelated = await browser.newContext({baseURL:origin});
+  try {
+    await offline(unrelated);
+    const other = await unrelated.newPage();
+    await other.goto('/');
+    await other.getByRole('button',{name:'Người học thử', exact:true}).click();
+    await deskReady(other);
+    expect((await other.request.get(api+'?learner=demo-ech')).status()).toBe(404);
+    await openBook(other,'Đọc về hệ thống');
+    await nextReader(other).click();
+    await expect(other.getByRole('button',{name:'Bắt đầu bài'})).toBeVisible();
+    const guardian = await other.request.post('/api/profiles',{headers:{origin},data:{action:'select',id:'demo-admin'}});
+    expect(guardian.ok()).toBe(true);
+    const shared = await other.request.get(api+'/feedback?learner=demo-ech');
+    expect(shared.ok()).toBe(true);
+    expect((await shared.json()).submissions[0].attempts[0].dispute.status).toBe('needs_human');
+    const edit = await other.request.put(api+'/draft?learner=demo-ech',{headers:{origin},data:{revision:1,answers:{}}});
+    expect(edit.status()).toBe(404);
+  } finally {
+    await unrelated.close();
+  }
 });

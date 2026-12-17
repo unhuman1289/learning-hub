@@ -18,6 +18,7 @@ import { ApiError } from '../api-error.ts';
 import { sha256Hex, type AutomationClient } from '../auth/automation.ts';
 import { buildPlanContext, type GoalListenBindings } from './context/plan.ts';
 import { AssessmentContextTooLarge, buildAssessContext } from './context/assess.ts';
+import { managedWrittenGuard } from './managed-engine.ts';
 import type { Job } from './context/common.ts';
 import { classifiedOpeningSql, isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../subjects/intent.ts';
 import { pendingPrimaryAssessmentSql } from './daily-context.ts';
@@ -187,9 +188,10 @@ export async function leaseJobs(
         await failLeasedJob(db, job, false, now, 'Sổ không còn đủ điều kiện giao bài theo kỹ năng.');
         continue;
       }
+      const written = managedWrittenGuard(job, context, bindings.LEARN_ENGINE_REV2_ENABLED);
       const changed = await db
-        .prepare("UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=? AND status='leased' AND lease_token_sha256=?")
-        .bind(JSON.stringify(context), context.contextHash, job.id, hash)
+        .prepare(`UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND (${written.sql})`)
+        .bind(JSON.stringify(context), context.contextHash, job.id, hash, ...written.bindings)
         .run();
       if (!changed.meta.changes) throw new ApiError(409, 'Lease đã thay đổi khi dựng ngữ cảnh.');
       jobs.push({

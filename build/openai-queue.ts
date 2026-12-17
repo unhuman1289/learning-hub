@@ -1,7 +1,7 @@
 import { assertWeeklyPracticeCurrent,retireLegacyWeeklyPracticeLease,WeeklyPracticeChanged,weeklyPracticeStatement } from '../lib/ai-jobs/weekly-profile.ts';
 import { learnProfileAuthorGuard, type GuidedPlanSnapshot } from '../lib/ai-jobs/learn-profile-author.ts';
 import { assertTransferRevisitCurrent } from '../lib/ai-jobs/error-revisit.ts';
-import { assertManagedExtraCurrent, managedExtraGuard } from '../lib/ai-jobs/managed-engine.ts';
+import { assertManagedExtraCurrent, assertManagedWrittenCurrent, managedExtraGuard, managedWrittenGuard } from '../lib/ai-jobs/managed-engine.ts';
 import { consentParams, liveTransferConsentSql } from '../lib/ai-jobs/transfer-consent.ts';
 import { isFixedGoalListenError } from '../lib/ai-jobs/fixed-goal-listen.ts';
 import { dailyJobCap } from '../lib/ai-jobs/queue.ts';
@@ -220,6 +220,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         const profileGuard = learnProfileAuthorGuard(active, env);
         const transfer = await assertTransferRevisitCurrent(db,active,env,snapshot.errorRevisitTarget);
         const extraGuard = job.kind === 'plan' ? managedExtraGuard(active,snapshot,env.LEARN_ENGINE_REV2_EXTRA_ENABLED) : null;
+        const written = managedWrittenGuard(active,snapshot,env.LEARN_ENGINE_REV2_ENABLED);
         const reservation = db.prepare(`UPDATE ai_jobs SET openai_calls=openai_calls+1
           ${active.assignment_protocol===1 ? ',assignment_call_serial=openai_calls+1' : ''}
           WHERE id=? AND openai_calls<${lane === 'assess' ? '1' : openAiCallLimitSql('ai_jobs')}
@@ -228,9 +229,10 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
           ${openingStillCurrent} AND ${profileGuard.sql}
           ${planGuard ? 'AND ' + planGuard.sql : ''}
           ${extraGuard ? 'AND (' + extraGuard.sql + ')' : ''}
+          AND (${written.sql})
           ${transfer ? 'AND EXISTS(' + liveTransferConsentSql + ')' : ''}`)
           .bind(id, active.lease_token_sha256, Number(env.OPENAI_ENABLED === 'true'), ...profileGuard.bindings, ...(planGuard?.bindings ?? []), ...(extraGuard?.bindings ?? []),
-            ...(transfer ? consentParams(transfer) : []));
+            ...written.bindings, ...(transfer ? consentParams(transfer) : []));
         const week=weeklyPracticeStatement(db,active,crypto.randomUUID(),new Date());
         let counted;
         try {
@@ -241,6 +243,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         }
         if (!counted.meta.changes) {
           await assertJobKnowledgeScope(db,active);
+          await assertManagedWrittenCurrent(db,active,snapshot,env.LEARN_ENGINE_REV2_ENABLED);
           await assertManagedExtraCurrent(db,active,snapshot,env.LEARN_ENGINE_REV2_EXTRA_ENABLED);
           await checkPlan?.();
           const error = new Error('Sổ hoặc quyền chạy vừa thay đổi, hay đã hết số lượt gọi.');

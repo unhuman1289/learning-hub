@@ -1,23 +1,33 @@
 # Phiên bản chấm bài 2
 
 Đặt `LEARN_ENGINE_REV2_ENABLED=true` để cấp phiên bản 2 cho bài chính
-văn bản mới đủ điều kiện. Mặc định tắt. Áp dụng trên mọi sổ thường đủ
-điều kiện của hồ sơ người lớn đang hoạt động, qua cả writer thường và
-Goal. Luồng theo kỹ năng ngôn ngữ hợp đồng 1 có thể cấp phiên bản 2 cho
+văn bản mới đủ điều kiện. Mặc định tắt. Luồng thường và Goal dùng cùng
+quy tắc chọn dạng câu theo khung học, giới hạn và nội dung của sổ. Luồng
+theo kỹ năng ngôn ngữ hợp đồng 1 có thể cấp phiên bản 2 cho
 Đọc và Viết khi không có câu ôn đến hạn trong kỹ năng đó. Kiểm thời
 điểm Berlin, quyền sổ, nguồn đã mở, chọn kỹ năng và luyện từ lỗi tiếp
 tục dùng quy trình Learn hiện có.
 
 Bật riêng `LEARN_ENGINE_REV2_EXTRA_ENABLED=true` để cấp bài văn bản
-qua Luyện thêm cho người lớn đang hoạt động trong sổ thường đủ điều kiện.
+qua Luyện thêm trong sổ đủ điều kiện xử lý phiên bản 2.
 Cờ này mặc định tắt. Quyền cấp gắn với đúng lượt soạn, yêu cầu, sổ và phiên
 bản của sổ. Hạn mức và lịch bài chính dùng quy trình sẵn có.
 
 Bài Nghe, Speaking, Khám phá, hành trình ngôn ngữ có tình huống chung
-(hợp đồng 2), sổ nhạy cảm, hồ sơ trẻ em, bài mở sổ và lượt sửa lỗi
-riêng vẫn dùng hợp đồng cũ. Hành trình ngôn ngữ cần chốt thêm tình huống
-chung trước khi hỗ trợ phiên bản này. Khả năng cấp bài quản lý cho hồ sơ
-trẻ em cần xác minh quyền và quy trình dữ liệu riêng.
+(hợp đồng 2), sổ nhạy cảm, bài mở sổ và lượt sửa lỗi riêng vẫn dùng hợp
+đồng cũ. Hành trình ngôn ngữ cần chốt thêm tình huống chung trước khi hỗ
+trợ phiên bản này.
+
+Learn dùng chung giao diện sổ, làm bài và xem điểm cho mọi hồ sơ. Trình
+độ và cách soạn dựa trên mục tiêu, khung học, kỹ năng và dạng bài được cấp.
+Quyền đọc bài và lưu nháp độc lập với quyền gửi ngữ cảnh hoặc câu trả lời
+cho dịch vụ chấm. Cổng xử lý phiên bản 2 hiện dùng điều kiện đang có trong
+máy chủ cho hồ sơ hoạt động với metadata nội bộ `adult`. Chủ dự án cần xác
+minh thẩm quyền và phạm vi xử lý trước khi mở rộng ra ngoài điều kiện đó,
+bao gồm dữ liệu được gửi, nơi xử lý, việc lưu và hiển thị trích dẫn nguyên
+văn, thời hạn lưu và cách rút quyền. Liên kết giám hộ chỉ xác định quyền
+truy cập trong Hub. Các hồ sơ ngoài phạm vi dùng hợp đồng hiện có và cùng
+giao diện Learn.
 
 Một giao dịch ghi gói bài, từng câu và dấu chốt. Khi ghi dấu chốt, SQLite
 đối chiếu từng câu với gói bài. Sau đó đề, thứ tự, lựa chọn, đáp án, rubric,
@@ -79,8 +89,11 @@ chưa có rubric theo bậc. Một câu trả lời cho tin nhắn giả lập c
 
 Tắt `LEARN_ENGINE_REV2_ENABLED` để ngừng cấp bài chính phiên bản 2 và
 `LEARN_ENGINE_REV2_EXTRA_ENABLED` để ngừng cấp bài thêm phiên bản 2.
-Lượt soạn chưa giao phải lấy ngữ cảnh mới theo cấu hình hiện hành.
-Bài đã giao tiếp tục dùng phiên bản đã chốt. Giữ migration
+Lượt soạn chưa giao phải lấy ngữ cảnh mới theo cấu hình hiện hành. Quyền
+xử lý được kiểm lại khi cấp lease, đọc ngữ cảnh, giữ lượt gọi và ghi kết
+quả. Bài đã giao tiếp tục dùng phiên bản đã chốt. Câu có đáp án xác định
+vẫn được chấm tại chỗ. Câu mở đợi luồng xử lý hiện có khi quyền xử lý
+chưa đủ, và bài đã nộp vẫn được lưu. Giữ migration
 `0100` và chỉ đưa lưu lượng HTTP, bản dự phòng, cron và Queue tới Worker
 đã xác minh có reader và bộ chấm tương thích. Kiểm tra cấu hình định tuyến
 và việc dừng Worker cũ trước khi bật cấp bài. Khi đã giao bài phiên bản 2,

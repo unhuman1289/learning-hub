@@ -22,6 +22,7 @@ import { createBackup } from '../lib/backup-store.ts';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
 import { createRequest, parseRequest, readRequest } from '../lib/requests/service.ts';
 import { consumeOpenAi } from '../build/openai-queue.ts';
+import { assertManagedWrittenCurrent } from '../lib/ai-jobs/managed-engine.ts';
 
 for (const family of engineFamilies) test(`synthetic text acceptance: ${family.framework} ${family.level} ${family.strand}`, () => {
   const lesson = enginePackage(engineSkill,family);
@@ -269,6 +270,13 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   assert.deepEqual(context.managedEngineSubjectIds,[engineBook]);
   const result = enginePlan(context);
   const apply = (body,dry=false) => applyResult(db,client,id,lease.leaseToken,body,dry,now,undefined,undefined,[],{managedEngineIssuance:bindings.LEARN_ENGINE_REV2_ENABLED});
+  const authorJob = await readJob(db,id);
+  await assert.rejects(assertManagedWrittenCurrent(db,authorJob,context), error=>error.status===409);
+  db.sqlite.prepare("UPDATE learner_settings SET role='child' WHERE user_id=?").run(learner);
+  await assert.rejects(assertManagedWrittenCurrent(db,authorJob,context,'true'), error=>error.status===409);
+  await assert.rejects(apply(result), error=>error.status===409);
+  assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
+  db.sqlite.prepare("UPDATE learner_settings SET role='adult' WHERE user_id=?").run(learner);
   const downgraded = structuredClone(result);
   delete downgraded.subjects[0].primaryLesson.engineRevision;
   assert.equal((await apply(downgraded,true)).status,422);
@@ -356,6 +364,15 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   assert.equal((await applyResult(db,client,assessmentId,second.leaseToken,oldSemantics,true,delayed)).status,422);
   const applyGrade = (body,dry=false) => applyResult(db,client,assessmentId,second.leaseToken,body,dry,delayed);
   const grade = engineAssessment(basis,'.');
+  const assessing = await readJob(db,assessmentId);
+  const savedWhilePending = await readLessonV2(db,learner,lessonId);
+  db.sqlite.prepare("UPDATE learner_settings SET role='child' WHERE user_id=?").run(learner);
+  await assert.rejects(assertManagedWrittenCurrent(db,assessing,basis), error=>error.status===409);
+  await assert.rejects(applyGrade(grade), error=>error.status===409);
+  assert.deepEqual(await readLessonV2(db,learner,lessonId),savedWhilePending);
+  assert.equal(grades().at(-1).result,null);
+  db.sqlite.prepare("UPDATE learner_settings SET role='adult' WHERE user_id=?").run(learner);
+  await assertManagedWrittenCurrent(db,assessing,basis);
   const firstAssessmentHub = {
     context:async()=>basis, heartbeat:async()=>({}), state:async()=>{
       const saved = await readJob(db,assessmentId);
@@ -575,6 +592,8 @@ for (const [role,sensitivity,enabled,managed,itemKinds] of [
   seedHistorical(db);
   seedEngineBook(db);
   db.sqlite.prepare('UPDATE learner_settings SET role=? WHERE user_id=?').run(role,learner);
+  if (role === 'child') db.sqlite.prepare('INSERT INTO guardians(guardian_id,learner_id,created_by,created_at) VALUES(?,?,?,?)')
+    .run(otherLearner,learner,otherLearner,'t');
   const framework = frameworkFor({key:'vn-gdpt-2018-toan',levelFrom:'Lớp 7'},'','','');
   db.sqlite.prepare('UPDATE subjects SET legacy_track=NULL,sensitivity=?,framework=?,level=? WHERE id=?')
     .run(sensitivity,JSON.stringify(framework),'Lớp 7',engineBook);
@@ -663,4 +682,48 @@ for (const [role,sensitivity,enabled,managed,itemKinds] of [
   restored.sqlite.exec(buildRestoreSql(backup));
   assert.equal(restored.sqlite.prepare('SELECT goal_metadata_hash FROM lesson_engine_seals WHERE lesson_id=?').get(idSaved).goal_metadata_hash,'');
   assert.deepEqual(await readLessonV2(restored,learner,idSaved),await readLessonV2(db,learner,idSaved));
+});
+
+for (const stage of ['before fetch', 'after fetch']) test(`written assessment honours a restriction ${stage}`, async t => {
+  const db = memoryDb({through:'0100'});
+  t.after(() => db.sqlite.close());
+  seedHistorical(db);
+  seedEngineBook(db);
+  const env = {...writer, DB:db, OPENAI_ENABLED:'true', OPENAI_API_KEY:'synthetic-local', LEARN_ENGINE_REV2_ENABLED:'true'};
+  const {id} = await requestGoalDailyPlan(db,env,learner,engineBook,now);
+  const [lease] = await leaseJobs(db,client,{...input,jobId:id,kinds:['plan']},'test',now,env);
+  const context = JSON.parse((await readJob(db,id)).context_snapshot);
+  const saved = await applyResult(db,client,id,lease.leaseToken,enginePlan(context),false,now,undefined,undefined,[],{managedEngineIssuance:'true'});
+  const {delivery:{lessonId}} = saved.outcome.goalAssignment;
+  const answer = 'Chia 6 kg cho 3 để được 2 kg mỗi túi.';
+  const answers = {i1:{answer:'["a"]'}, i2:{answer:'2 kg'}, i3:{answer}};
+  const submission = await submitLesson(db,learner,lessonId,parseSubmission({clientSubmissionId:crypto.randomUUID(),draftRevision:0,answers}),now);
+  const next = new Date(+now+60_000);
+  db.setSqlClock(next);
+  await recoverAssessmentHandoff(db,{...env,AI_QUEUE:{send:async()=>{}}},next);
+  const {ai_job_id:jobId} = db.sqlite.prepare('SELECT ai_job_id FROM submissions WHERE id=?').get(submission.id);
+  const restrict = () => db.sqlite.prepare("UPDATE learner_settings SET role='child' WHERE user_id=?").run(learner);
+  t.mock.timers.enable({apis:['Date'],now:next});
+  if (stage === 'before fetch') {
+    const prepare = db.prepare;
+    db.prepare = query => {
+      if (query.startsWith('UPDATE ai_jobs SET openai_calls=openai_calls+1')) restrict();
+      return prepare(query);
+    };
+  }
+  let fetched = 0;
+  await consumeOpenAi({messages:[{body:{jobId},ack(){},retry(){assert.fail('Unexpected Queue retry');}}]},env,()=>'',async (_url,options)=>{
+    fetched++;
+    const snapshot = JSON.parse((await readJob(db,jobId)).context_snapshot);
+    restrict();
+    return Response.json({status:'completed',model:JSON.parse(options.body).model,
+      usage:{input_tokens:10,output_tokens:20,input_tokens_details:{cached_tokens:0,cache_write_tokens:0}},
+      output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(engineAssessment(snapshot,'6 kg'))}]}]});
+  });
+  assert.equal(fetched,stage === 'before fetch' ? 0 : 1);
+  assert.equal((await readJob(db,jobId)).openai_calls,fetched);
+  const attempts = db.sqlite.prepare('SELECT item_id,answer,support,attempt_no,current_grade_id FROM attempts WHERE submission_id=? ORDER BY item_id').all(submission.id);
+  assert.ok(attempts[0].current_grade_id && attempts[1].current_grade_id);
+  assert.deepEqual({...attempts[2]}, {item_id:'i3',answer,support:'none',attempt_no:1,current_grade_id:null});
+  assert.equal((await readLessonV2(db,learner,lessonId)).draft.i3.answer,answer);
 });

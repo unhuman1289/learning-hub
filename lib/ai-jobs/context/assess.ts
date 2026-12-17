@@ -1,4 +1,4 @@
-import { managedEngineAdultSql } from '../managed-engine.ts';
+import { managedWrittenDisclosureSql } from '../managed-engine.ts';
 import { issuedStimulus } from '../../evidence/engine-revision-2.ts';
 import { audioSpec } from '../../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
@@ -58,7 +58,6 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   const lessonRow = await db.prepare('SELECT payload FROM learning_lessons WHERE id=? AND user_id=?')
     .bind(sub.lesson_id, job.learner_id).first<{ payload: string }>();
   if (!lessonRow) throw new Error('Assessment lesson not found.');
-  const learner = await learnerContext(db, job.learner_id, environment);
   const subject = await db
     .prepare('SELECT * FROM subjects WHERE id=? AND learner_id=?')
     .bind(sub.subject_id, job.learner_id)
@@ -67,8 +66,9 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   const sensitivity = subject.sensitivity as 'normal' | 'clinical' | 'child_dev';
   const lesson = JSON.parse(lessonRow.payload);
   if (managed && (lesson.engineRevision !== 2 || dispute || sensitivity !== 'normal' ||
-      !await db.prepare(`SELECT 1 WHERE ${managedEngineAdultSql}`).bind(job.learner_id).first()))
+      !await db.prepare(`SELECT 1 WHERE ${managedWrittenDisclosureSql}`).bind(job.learner_id).first()))
     throw new Error('Unsupported managed assessment.');
+  const learner = await learnerContext(db, job.learner_id, environment);
 
   const assigned = managed ? await db.prepare(`SELECT seal.goal_metadata_hash,g.metadata FROM lesson_engine_seals seal
     LEFT JOIN goal_assignments g ON g.lesson_id=seal.lesson_id AND g.learner_id=? AND g.subject_id=?

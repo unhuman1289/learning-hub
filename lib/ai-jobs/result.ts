@@ -30,7 +30,7 @@ import { schemaIssueMessage } from '../contracts/schema-issue.ts';
 import { ambiguousRubricMessage, hasAmbiguousRubric } from './apply/rubric.ts';
 import type { SpeakingBindings } from '../speaking/store.ts';
 import { goalAudioMissing, goalListenGuard, goalListenGuardCurrent, readGoalListenProof, type GoalListenBindings } from './goal-listen.ts';
-import { assertManagedExtraCurrent, managedExtraGuard } from './managed-engine.ts';
+import { assertManagedExtraCurrent, assertManagedWrittenCurrent, managedExtraGuard, managedWrittenGuard } from './managed-engine.ts';
 
 type RevisitBindings = SpeakingBindings & TransferPilotBindings & { LANGUAGE_RECALL_PAUSED?: string };
 
@@ -59,7 +59,8 @@ export async function applyResult(
     if (job.result_hash !== hash) throw new ApiError(409, 'Job đã hoàn tất với kết quả khác.');
     return { status: 200, outcome: JSON.parse(job.outcome!), replayed: true };
   }
-  const planContext = job.kind==='plan' ? JSON.parse(job.context_snapshot!) as PlanContext : null;
+  const context = JSON.parse(job.context_snapshot!) as PlanContext | AssessContext;
+  const planContext = 'subjects' in context ? context : null;
   if (planContext?.managedEngineExtra) {
     try { await assertManagedExtraCurrent(db,job,planContext,options.managedExtraIssuance); }
     catch (error) {
@@ -71,6 +72,14 @@ export async function applyResult(
   }
   await assertJobKnowledgeScope(db,job);
   await assertWeeklyPracticeCurrent(db,job,now);
+  try { await assertManagedWrittenCurrent(db,job,context,options.managedEngineIssuance); }
+  catch (error) {
+    const current = await readJob(db, id);
+    if (!current?.outcome || !current.result_hash) throw error;
+    if (current.result_hash !== hash) throw new ApiError(409, 'Job đã hoàn tất với kết quả khác.');
+    return { status: 200, outcome: JSON.parse(current.outcome), replayed: true };
+  }
+  const written = managedWrittenGuard(job,context,options.managedEngineIssuance);
   const preparingDaily = !internalPreparedJob && job.kind === 'plan' && job.purpose === 'daily' && (job.ref_id || job.journey_version===1) && job.learning_day > berlinDay(now);
   const profileGuard = learnProfileAuthorGuard(job, options.profileAuthor);
   if (profileGuard.sql !== '1' && (internalPreparedJob || preparingDaily ||
@@ -112,8 +121,6 @@ export async function applyResult(
   if (wrongContract) issues = [{path:'/goalAssignment',code:'goal_protocol',message:'Kết quả không khớp hợp đồng của lượt soạn.'}];
   if (goalListen.issue) issues = [goalListen.issue];
   const token = (goalAssignment ? 'goal-v1:' : '') + crypto.randomUUID();
-  if ((planContext?.managedEngineSubjectIds?.length || planContext?.managedEngineSubjectId) &&
-      options.managedEngineIssuance !== 'true') throw new DailyContextChanged();
   const prepareAssignment = (result: typeof planResult._output) => job.language_plan === 1
     ? prepareLanguagePlan(db,job,planContext!,result,token,now,audioBucket,options.speaking ?? {})
     : preparePlan(db,job,planContext!,result,token,now,false,audioBucket,ttsSubjectIds,goalListen.proof?.reference,options.speaking ?? {});
@@ -250,9 +257,9 @@ export async function applyResult(
     }
     const insert = db.prepare(`INSERT OR IGNORE INTO prepared_daily_plans(job_id,result,result_hash,created_at)
       SELECT id,?,?,? FROM ai_jobs WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>?
-        AND apply_token IS NULL AND ${planSourcesAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql}`)
+        AND apply_token IS NULL AND ${planSourcesAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql} AND (${written.sql})`)
       .bind(JSON.stringify(input), hash, now.toISOString(), id, job.lease_token_sha256, now.toISOString(), now.toISOString(),
-        ...dailyGuard.bindings, ...listenGuard.bindings);
+        ...dailyGuard.bindings, ...listenGuard.bindings, ...written.bindings);
     let saved;
     try {
       const week=weeklyPracticeStatement(db,job,token,now);
@@ -277,6 +284,7 @@ export async function applyResult(
       await assertJobKnowledgeScope(db,job);
       const lost = await lostGoalAudio();
       if (lost) return lost;
+      await assertManagedWrittenCurrent(db,job,context,options.managedEngineIssuance);
       await assertDailyContext(db, job);
       throw new ApiError(409, 'Lease hoặc dữ liệu vừa thay đổi; đọc lại job.');
     }
@@ -324,12 +332,12 @@ export async function applyResult(
   const guardDailyClaim = checkDailyContext || validNoop;
   const claim = internalPreparedJob
     ? db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND expires_at>? AND apply_token IS NULL
-        AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?) AND ${planSourcesAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql}`)
-      .bind(token, id, now.toISOString(), hash, ...dailyGuard.bindings, ...listenGuard.bindings)
+        AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?) AND ${planSourcesAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql} AND (${written.sql})`)
+      .bind(token, id, now.toISOString(), hash, ...dailyGuard.bindings, ...listenGuard.bindings, ...written.bindings)
     : db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>? AND apply_token IS NULL
         AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id) AND ${job.kind==='plan' ? planSourcesAllowedSql : jobKnowledgeAllowedSql}
-        ${guardDailyClaim ? 'AND ' + dailyGuard.sql : ''} AND ${listenGuard.sql} AND ${profileGuard.sql}`)
-      .bind(token, id, job.lease_token_sha256, now.toISOString(), now.toISOString(), ...(guardDailyClaim ? dailyGuard.bindings : []), ...listenGuard.bindings, ...profileGuard.bindings);
+        ${guardDailyClaim ? 'AND ' + dailyGuard.sql : ''} AND ${listenGuard.sql} AND ${profileGuard.sql} AND (${written.sql})`)
+      .bind(token, id, job.lease_token_sha256, now.toISOString(), now.toISOString(), ...(guardDailyClaim ? dailyGuard.bindings : []), ...listenGuard.bindings, ...profileGuard.bindings, ...written.bindings);
   let outcomeSql: string, outcomeParams: unknown[];
   const languageOutcome = 'languageOutcome' in prepared ? prepared.languageOutcome : null;
   const hasLanguageAssignments = languageOutcome?.lanes.some(lane=>lane.status==='saved') ?? false;
@@ -473,6 +481,7 @@ export async function applyResult(
     if (saved.prepared_result_hash !== hash) throw new ApiError(409, 'Job đã được soạn với kết quả khác.');
     if (internalPreparedJob) {
       await assertJobKnowledgeScope(db,job);
+      await assertManagedWrittenCurrent(db,job,context,options.managedEngineIssuance);
       const lost = await lostGoalAudio();
       if (lost) return lost;
       await assertDailyContext(db, job);
@@ -483,6 +492,7 @@ export async function applyResult(
   if (!(saved && ['succeeded','failed','cancelled'].includes(saved.status) && saved.outcome) || saved.result_hash !== hash) {
     await assertJobKnowledgeScope(db,job);
     if (saved?.status === 'leased' || saved?.status === 'prepared') {
+      await assertManagedWrittenCurrent(db,job,context,options.managedEngineIssuance);
       const lost = await lostGoalAudio();
       if (lost) return lost;
       if (checkDailyContext) await assertDailyContext(db, job);

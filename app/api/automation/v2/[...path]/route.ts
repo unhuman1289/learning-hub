@@ -1,5 +1,5 @@
 import { assertTransferRevisitCurrent } from '../../../../../lib/ai-jobs/error-revisit';
-import { assertManagedExtraCurrent } from '../../../../../lib/ai-jobs/managed-engine';
+import { assertManagedExtraCurrent, assertManagedWrittenCurrent } from '../../../../../lib/ai-jobs/managed-engine';
 import { sourceScopeCapability } from '../../../../../lib/subjects/source-scope';
 import { assertJobKnowledgeScope } from '../../../../../lib/knowledge/service';
 import { languageJourneyCapability, languageScenarioCapability, languagePlanCapability } from '../../../../../lib/contracts/language-plan';
@@ -180,6 +180,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
       const context = JSON.parse(job.context_snapshot!);
       if (Object.hasOwn(context, 'learnProfileReceipt')) throw new ApiError(403, 'Lượt này chỉ dùng hàng đợi nội bộ.');
       await assertTransferRevisitCurrent(db,job,env,context.errorRevisitTarget);
+      await assertManagedWrittenCurrent(db,job,context,env.LEARN_ENGINE_REV2_ENABLED);
       await assertManagedExtraCurrent(db,job,context,env.LEARN_ENGINE_REV2_EXTRA_ENABLED);
       delete context.weeklyPracticeProof;
       return Response.json(context, { headers });
