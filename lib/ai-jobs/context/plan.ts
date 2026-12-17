@@ -1,3 +1,4 @@
+import { sealedListeningEvidenceSql } from '../../evidence/engine-revision-2.ts';
 import { managedListeningGrant } from '../managed-listening.ts';
 import { managedEngineAdultSql, managedExtraGuard } from '../managed-engine.ts';
 import { verifiedDailyListeningPin, type DailyListeningBindings } from '../daily-listen-authority.ts';
@@ -275,6 +276,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
         `SELECT i.lesson_id,i.item_id,i.activity,i.skill_ids,json_extract(i.payload,'$.prompt') AS prompt,i.flag,a.id AS attempt_id,a.attempt_no,a.support,g.result,g.errors
     FROM lesson_items i JOIN learning_lessons l ON l.id=i.lesson_id
     LEFT JOIN attempts a ON a.id=(SELECT id FROM attempts WHERE lesson_id=i.lesson_id AND item_id=i.item_id ORDER BY attempt_no DESC LIMIT 1)
+      AND ${sealedListeningEvidenceSql()}
     LEFT JOIN grades g ON g.id=a.current_grade_id WHERE l.user_id=? AND l.subject_id=? AND l.assigned_date>=? ORDER BY i.lesson_id,i.item_id`,
       )
       .bind(job.learner_id, id, from)

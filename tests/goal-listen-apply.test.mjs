@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { consumeOpenAi } from '../build/openai-queue.ts';
 import { openAiLeaseClientId } from '../lib/ai-jobs/assessment-recovery.ts';
+import { buildPlanContext } from '../lib/ai-jobs/context/plan.ts';
 import { contextHash } from '../lib/ai-jobs/context/common.ts';
 import { goalListenGuard, goalListenGuardCurrent, goalListenLessonAudio, issueGoalListen, readGoalListenProof, seedDefaultGoalListening, seedFixedGermanListening } from '../lib/ai-jobs/goal-listen.ts';
 import { readGoalDailyPlan } from '../lib/ai-jobs/goal-receipt.ts';
@@ -1525,6 +1526,9 @@ for (const [purpose, mode] of [['daily','audio'],['request','transcript'],['dail
     assert.equal(grade.engine_revision,2);
     assert.equal(grade.listening_revision,1);
     assert.equal((await skillEvidence(db,learner,skill)).some(row=>row.id===attempt.id),mode==='audio');
+    const nextPlan = await buildPlanContext(db,await readJob(db,id),'test');
+    const recent = nextPlan.subjects[0].recentLessons.find(lesson=>lesson.lessonId===saved.outcome.goalAssignment.delivery.lessonId);
+    assert.equal(recent?.items.find(item=>item.itemId==='i1')?.attemptId,mode==='audio'?attempt.id:null);
     assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(id).speech_calls,0);
     if (mode === 'audio') {
       const backup = await createBackup(db,learner,next);

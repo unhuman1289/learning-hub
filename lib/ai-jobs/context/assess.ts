@@ -1,5 +1,5 @@
 import { managedEngineAdultSql } from '../managed-engine.ts';
-import { issuedStimulus } from '../../evidence/engine-revision-2.ts';
+import { issuedStimulus, sealedListeningEvidenceSql } from '../../evidence/engine-revision-2.ts';
 import { audioSpec } from '../../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
 import { addDays } from '../../learner-model/rules.ts';
@@ -164,8 +164,9 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     .prepare(
       `SELECT a.id,a.day,a.activity,a.support,a.skill_ids,g.result FROM attempts a JOIN grades g ON g.id=a.current_grade_id
        JOIN learning_lessons l ON l.id=a.lesson_id AND l.user_id=a.learner_id
+       LEFT JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id
        LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=a.learner_id AND j.subject_id=a.subject_id AND json_valid(j.outcome)
-       WHERE a.learner_id=? AND a.subject_id=? AND a.day>=? AND a.status='graded'
+       WHERE a.learner_id=? AND a.subject_id=? AND a.day>=? AND a.status='graded' AND ${sealedListeningEvidenceSql()}
          AND json_extract(j.outcome,'$.errorRevisit.evidencePolicy') IS NOT 'transfer_item'
        ORDER BY a.created_at DESC LIMIT 40`,
     )
