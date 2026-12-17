@@ -5,7 +5,7 @@ import '../../scripts/wrangler-env.mjs';
 import { ASSISTED_LESSONS, AUDIO, DICTATION_RETRY_LESSON, LISTENING_LESSON, VOICE_HASHES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
 import { runLocalD1 } from '../../scripts/local-db.mjs';
 import { pcmWav } from '../../lib/audio/wav.ts';
-import { discussionTopic, practiceTopic } from '../../lib/speaking/contracts.ts';
+import { discussionTopic, issueSpeakingScenario, practiceTopic } from '../../lib/speaking/contracts.ts';
 import { berlinDay } from '../../lib/daily-policy.ts';
 import { addDays } from '../../lib/learner-model/rules.ts';
 import { previousProfileWeek } from '../../lib/subjects/notebook-memory-evidence.ts';
@@ -220,7 +220,7 @@ if (process.env.E2E_SPEAKING_OWNER === '1') {
       VALUES('job_discussion_fixture','plan','daily','scheduled','demo-adult','sub_88888888888888888888','2025-11-28',40,'succeeded','fixture-discussion','t','t','2099');
     INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
       VALUES('la_66666666666666666661','demo-adult','sub_88888888888888888888','2025-11-28','speak','job_discussion_fixture',
-        '${JSON.stringify(discussionTopic('de-DE'))}',5,'t');
+        '${JSON.stringify(issueSpeakingScenario(discussionTopic('de-DE'),process.env.E2E_SPEAKING_RUBRIC === '1' ? 'true' : undefined))}',5,'t');
   `]);
 }
 if (process.env.E2E_SPEAKING_AUDIO_FEEDBACK === '1'

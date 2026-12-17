@@ -7,7 +7,7 @@ import {readLanguageLanes} from '../lib/ai-jobs/language-eligibility.ts';
 import {readOpenSpeakingAssignments,readSpeakingAssignment} from '../lib/lesson-v2/language-assignments.ts';
 import {readAssignmentSummaries} from '../lib/lesson-v2/assignment-summary.ts';
 import {admitSpeakingCall as admit,findPendingSpeakingCall,finishSpeakingControl,latestSpeakingCall,readCall,recordSpeakingTransportTrace,updateClosedEvidence} from '../lib/speaking/store.ts';
-import {practiceTopic,startSpeakingInput} from '../lib/speaking/contracts.ts';
+import {issueSpeakingScenario,practiceTopic,startSpeakingInput} from '../lib/speaking/contracts.ts';
 import {captionFragments,classifySpeakingEvidence,emptySpeakingEvidence,markSpeakingEvidence,readCaption} from '../lib/speaking/evidence.ts';
 import { LiveCreateError, liveProvider } from '../lib/speaking/live.ts';
 import {completeFromSpeakingResult,readKeptEvidence,readSpeakingResult,saveSpeakingResult} from '../lib/speaking/results.ts';
@@ -443,6 +443,46 @@ test('one verified explicit result completes only its assigned Speak row and all
   assert.deepEqual(await saveSpeakingResult(db,call,emptySpeakingEvidence(),null,false,new Date(startAt+4000)),first);
   assert.equal((await admitSpeakingCall(db,fakeEnv,learner,input,startAt+5000)).call.id,call.id);
   await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,startInput({assignmentId:id}),startAt+6000),{status:404});
+});
+
+test('switching issuance off preserves assigned, in-flight and saved rubric 2 while new free calls use v1',async t=>{
+  const db=setup(t);
+  const at=new Date(startAt);
+  const day=at.toISOString().slice(0,10);
+  const assignmentId='la_10000000000000000009';
+  const v2Env={...fakeEnv,SPEAKING_RUBRIC_V2_ENABLED:'true',SPEAKING_OWNER_PER_DAY:'3'};
+  const off={...v2Env,SPEAKING_RUBRIC_V2_ENABLED:undefined};
+  db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
+    VALUES('job-rubric','plan','daily','scheduled',?,?,?,40,'succeeded','job-rubric','t','t','2099')`).run(learner,subject,day);
+  db.sqlite.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+    VALUES(?,?,?,?,'speak','job-rubric',?,5,'t')`)
+    .run(assignmentId,learner,subject,day,JSON.stringify(issueSpeakingScenario(practiceTopic('de-DE'),'true')));
+  const input=startInput({assignmentId});
+  const missing=await admitSpeakingCall(db,off,learner,input,startAt);
+  assert.equal(JSON.parse(missing.call.scenario).rubricVersion,2);
+  const oldProof={observed:true,playback:true,heard:true,requestedChange:true,replied:true,assisted:false};
+  await assert.rejects(saveSpeakingResult(db,missing.call,{...oldProof,rubricVersion:2},'thu-5-1030',true,at),{status:409});
+  await finishSpeakingControl(db,learner,missing.call.id,'closed',JSON.stringify({proof:oldProof}));
+  const insufficient=await saveSpeakingResult(db,missing.call,oldProof,'thu-5-1030',true,at);
+  assert.equal(insufficient.level,'insufficient');
+  await assert.rejects(completeFromSpeakingResult(db,learner,missing.call.id,at),{status:409});
+  assert.equal(db.sqlite.prepare('SELECT completed_at FROM language_assignments WHERE id=?').get(assignmentId).completed_at,null);
+
+  const free=startInput();
+  const {call}=await admitSpeakingCall(db,v2Env,learner,free,startAt+1000);
+  assert.equal(JSON.parse(call.scenario).rubricVersion,2);
+  assert.deepEqual(await admitSpeakingCall(db,off,learner,free,startAt+2000),{call,created:false});
+  const proof={...oldProof,rubricVersion:2,assisted:true};
+  await finishSpeakingControl(db,learner,call.id,'closed',JSON.stringify({proof}));
+  const saved=await saveSpeakingResult(db,call,proof,'thu-5-1030',false,at);
+  assert.equal(saved.level,'assisted');
+  assert.deepEqual(await readSpeakingResult(db,learner,call.id),saved);
+  assert.deepEqual(await saveSpeakingResult(db,call,oldProof,null,true,at),saved);
+  assert.equal((await readCall(db,learner,call.id)).evidence,null);
+  const next=await admitSpeakingCall(db,off,learner,startInput(),startAt+3000);
+  assert.deepEqual(JSON.parse(next.call.scenario),practiceTopic('de-DE'));
+  await finishSpeakingControl(db,learner,next.call.id,'closed',JSON.stringify({proof:oldProof}));
+  assert.equal((await saveSpeakingResult(db,next.call,oldProof,'thu-5-1030',false,at)).level,'independent');
 });
 
 test('the personal pilot, retention and daily cap are required for admission',async t=>{

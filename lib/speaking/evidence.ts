@@ -7,7 +7,7 @@ type Mode = NonNullable<SpeakingScenario['mode']>;
  * question got an answer" (replied) and counts heard-and-answered partner turns in `exchanges`.
  */
 type LanguageForm = 'reason' | 'pastTime' | 'gehenAuxiliary';
-export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean; spoke?:boolean; exchanges?:number; givenAnswer?:boolean; languageForm?:LanguageForm };
+export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean; spoke?:boolean; exchanges?:number; givenAnswer?:boolean; languageForm?:LanguageForm; rubricVersion?:SpeakingScenario['rubricVersion'] };
 export const emptySpeakingEvidence = ():SpeakingEvidence =>
   ({heard:false,requestedChange:false,replied:false,assisted:false,observed:false,playback:false});
 
@@ -132,7 +132,7 @@ const confirmsSchedule=(text:string,locale:SpeakingLocale)=>
 type PromptWindow = AudioWindow & {confirmed:boolean; languageForm?:LanguageForm};
 type HelpWindow=AudioWindow & {model:boolean};
 type SpeakingCheckpoint={offers:PromptWindow[]; assisted:boolean; observed:boolean; mode?:'discussion'; exchangesBefore?:number;
-  help?:HelpWindow[]; givenBefore?:boolean};
+  help?:HelpWindow[]; givenBefore?:boolean; rubricVersion?:SpeakingScenario['rubricVersion']};
 
 /** A reply long enough to count as an answer, not a one-word acknowledgement. */
 const answers:Record<SpeakingLocale,(text:string)=>boolean>={
@@ -188,34 +188,42 @@ function observedLanguageForm(text:string,locale:SpeakingLocale):LanguageForm|un
  * rolling window, so the count never drops below what an earlier checkpoint already proved.
  */
 function discussionCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
-  providerAudio:readonly AudioWindow[],final:boolean):SpeakingCheckpoint {
+  providerAudio:readonly AudioWindow[],final:boolean,rubricVersion:SpeakingScenario['rubricVersion']):SpeakingCheckpoint {
   const offers:PromptWindow[]=[];
   let assisted=previous.assisted;
   let open:PromptWindow|null=null;
   const turns=captionLines(fragments);
-  for (const turn of turns) {
+  for (const [index,turn] of turns.entries()) {
     if (turn.who==='bot') {
       open=null;
-      if (substantiveClauses(turn.text,locale).length && turn.end-turn.at>=120 && covers(turn,providerAudio,40)) {
+      const prompt=rubricVersion===2
+        ? /[?？]\s*$/u.test(turn.text) && !modelIntro[locale].test(turn.text.trim()) && !hintIntro[locale].test(turn.text.trim())
+        : substantiveClauses(turn.text,locale).length>0;
+      if (prompt && turn.end-turn.at>=120 && covers(turn,providerAudio,rubricVersion===2 ? 20 : 40)) {
         open={fromMs:turn.at,toMs:turn.end,confirmed:false};
         offers.push(open);
       }
       continue;
     }
     if (repeatRequest[locale].test(turn.text.trim()) || asksForHelp[locale].test(turn.text.trim())) { assisted=true; continue; }
-    if (open && turn.at>=open.toMs-200 && answers[locale](substantiveClauses(turn.text,locale).join(' '))) {
+    const settled=rubricVersion!==2 || (turn.end-turn.at>=120 && (final || turns[index+1]?.who==='bot'));
+    const echoesQuestion=rubricVersion===2 && wordsOnly(turn.text)===wordsOnly(turns[index-1]?.text ?? '');
+    if (open && settled && !echoesQuestion && turn.at>=open.toMs-(rubricVersion===2 ? 0 : 200) &&
+      answers[locale](substantiveClauses(turn.text,locale).join(' '))) {
       open.confirmed=true;
       open.languageForm=observedLanguageForm(turn.text,locale);
       open=null;
     }
   }
-  return {offers:offers.slice(-24),assisted,observed:previous.observed,mode:'discussion',exchangesBefore:previous.exchanges ?? 0,
+  return {offers:offers.slice(-24),assisted,observed:previous.observed,mode:'discussion',
+    ...(rubricVersion===2 ? {rubricVersion} : {exchangesBefore:previous.exchanges ?? 0}),
     help:helpWindows(turns,locale,providerAudio,final),givenBefore:previous.givenAnswer};
 }
 
 export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
-  providerAudio:readonly AudioWindow[],mode:Mode='roleplay',final=false):SpeakingCheckpoint {
-  if (mode==='discussion') return discussionCheckpoint(previous,fragments,locale,providerAudio,final);
+  providerAudio:readonly AudioWindow[],mode:Mode='roleplay',final=false,
+  rubricVersion?:SpeakingScenario['rubricVersion']):SpeakingCheckpoint {
+  if (mode==='discussion') return discussionCheckpoint(previous,fragments,locale,providerAudio,final,rubricVersion);
   const turns=captionLines(fragments);
   const reply=turns.findLast(turn=>turn.who==='learner' && substantiveClauses(turn.text,locale).length>0);
   const acknowledgments=reply ? turns.slice(turns.indexOf(reply)+1)
@@ -269,37 +277,40 @@ export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly 
       }
       awaitingRepeat=false;
       repetitions++;
-      if (turn.end-turn.at>=120 && covers(turn,providerAudio,40)) candidates.push(turn);
+      if (turn.end-turn.at>=120 && covers(turn,providerAudio,rubricVersion===2 ? 20 : 40)) candidates.push(turn);
     }
   }
   const offers=candidates.slice(-8).map(turn=>({fromMs:turn.at,toMs:turn.end,confirmed:confirmed && !!reply && reply.at>=turn.end}));
   const repeatedPrompt=repetitions>1;
   return {offers,assisted:previous.assisted || repeatedPrompt || askedForHelp,observed:previous.observed,
+    ...(rubricVersion===2 && {rubricVersion}),
     help:helpWindows(turns,locale,providerAudio,final),givenBefore:previous.givenAnswer};
 }
 
 export function evidenceAtCheckpoint(checkpoint:SpeakingCheckpoint,playback:readonly AudioWindow[]):SpeakingEvidence {
-  const {offers,observed}=checkpoint;
+  const {offers,observed,rubricVersion}=checkpoint;
   const help=checkpoint.help?.filter(window=>covers({at:window.fromMs,end:window.toMs},playback,60)) ?? [];
   const givenAnswer=checkpoint.givenBefore || help.some(window=>window.model);
   const assisted=checkpoint.assisted || givenAnswer || help.length>0;
-  const played=offers.filter(offer=>covers({at:offer.fromMs,end:offer.toMs},playback,60));
+  const played=offers.filter(offer=>covers({at:offer.fromMs,end:offer.toMs},playback,rubricVersion===2 ? 20 : 60));
+  const version=rubricVersion===2 ? {rubricVersion} : {};
   if (checkpoint.mode==='discussion') {
     const exchanges=Math.max(checkpoint.exchangesBefore ?? 0,played.filter(offer=>offer.confirmed).length);
     const forms=played.filter(offer=>offer.confirmed).map(offer=>offer.languageForm);
     const languageForm=forms.includes('gehenAuxiliary') ? 'gehenAuxiliary' : forms.includes('reason') ? 'reason' : forms.find(Boolean);
-    return {assisted,observed,givenAnswer,languageForm,
+    return {...version,assisted,observed,givenAnswer,languageForm,
       heard:!!played.length,requestedChange:!!offers.length,replied:exchanges>0,
       playback:!!played.length,spoke:offers.some(offer=>offer.confirmed),exchanges};
   }
-  return {assisted,observed,givenAnswer,heard:!!played.length,requestedChange:!!offers.length,
+  return {...version,assisted,observed,givenAnswer,heard:!!played.length,requestedChange:!!offers.length,
     replied:played.some(offer=>offer.confirmed),playback:!!played.length,spoke:offers.some(offer=>offer.confirmed)};
 }
 
 /** Deltas have no completed-turn event. Require the next opposite turn and re-evaluate on corrections. */
 export function markSpeakingEvidence(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
-  playback:readonly AudioWindow[]=[],providerAudio:readonly AudioWindow[]=[],mode:Mode='roleplay'):SpeakingEvidence {
-  return evidenceAtCheckpoint(speakingCheckpoint(previous,fragments,locale,providerAudio,mode),playback);
+  playback:readonly AudioWindow[]=[],providerAudio:readonly AudioWindow[]=[],mode:Mode='roleplay',
+  rubricVersion?:SpeakingScenario['rubricVersion']):SpeakingEvidence {
+  return evidenceAtCheckpoint(speakingCheckpoint(previous,fragments,locale,providerAudio,mode,false,rubricVersion),playback);
 }
 
 export function classifySpeakingEvidence(evidence:SpeakingEvidence,answer:string|null):SpeakingFeedbackLevel {

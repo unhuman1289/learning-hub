@@ -19,7 +19,7 @@ type RoomState={owner:string;id:string;control:CallControl;cleanup:string[];trie
   /** The page's delivery numbers for this call (lib/speaking/delivery.ts). Numbers only; never audio. */
   delivery?:DeliverySummary};
 type PlaybackReport={generation?:number;fromMs?:number;toMs?:number};
-type RequestBody=PlaybackReport & {learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'playback'|'evidence'|'transcript'|'expired-close-status'|'expired-close';
+type RequestBody=PlaybackReport & {learner:string;id:string;action:'connect'|'reconnect'|'end'|'status'|'captions'|'hint'|'playback'|'evidence'|'transcript'|'expired-close-status'|'expired-close';
   offer?:string;ownerPermit?:string;playback?:PlaybackReport[];delivery?:unknown};
 
 const noCache={'Cache-Control':'private, no-store'};
@@ -123,10 +123,13 @@ export class SpeakingCallRoom {
           return issue(409,'Bản chép lời không còn.');
         return Response.json({lines:this.transcript.lines(),coverage:this.transcript.coverage(now)},{headers:noCache});
       }
+      case 'hint':
       case 'captions': {
         const current=await this.room(call);
         if (current.control.generation!==body.generation) return issue(409,'Lượt gọi đã thay đổi.');
-        if (current.control.phase==='closed') {
+        const hint=body.action==='hint';
+        if (hint && this.scenario?.rubricVersion!==2) return issue(409,'Lượt gọi đã thay đổi.');
+        if (!hint && current.control.phase==='closed') {
           return await this.allowReviewCaptions(body.generation!) ? Response.json({accepted:true},{headers:noCache})
             : issue(409,'Phụ đề tạm thời đã hết hạn.');
         }
@@ -135,7 +138,7 @@ export class SpeakingCallRoom {
         this.evidence.assisted=true;
         await this.persistEvidence();
         if (call.owner_permit_hash && !await scopeAllowed()) return issue(403,'Quyền mở cuộc gọi đã thay đổi.');
-        return Response.json({accepted:true,captions:this.fragments},{headers:noCache});
+        return Response.json({accepted:true,...(!hint && {captions:this.fragments})},{headers:noCache});
       }
       case 'playback': {
         const current=await this.room(call);
@@ -377,7 +380,7 @@ export class SpeakingCallRoom {
     const assessment=this.scenario ? speakingAssessment(this.scenario) : null;
     if (this.scenario && assessment) {
       const checkpoint=speakingCheckpoint(this.evidence,this.fragments,this.scenario.locale,this.outputWindows,
-        assessment==='discussion' ? 'discussion' : 'roleplay',true);
+        assessment==='discussion' ? 'discussion' : 'roleplay',true,this.scenario.rubricVersion);
       const relevant=[...checkpoint.offers,...(checkpoint.help ?? [])];
       const playback=this.audibleWindows.filter(window=>
         relevant.some(range=>window.toMs>=range.fromMs && window.fromMs<=range.toMs));
@@ -396,7 +399,7 @@ export class SpeakingCallRoom {
     const assessment=this.scenario ? speakingAssessment(this.scenario) : null;
     if (!this.scenario || !assessment) return Promise.resolve();
     const next=markSpeakingEvidence(this.evidence,this.fragments,this.scenario.locale,this.audibleWindows,this.outputWindows,
-      assessment==='discussion' ? 'discussion' : 'roleplay');
+      assessment==='discussion' ? 'discussion' : 'roleplay',this.scenario.rubricVersion);
     if (!Object.keys(next).some(key=>next[key as keyof typeof next]!==this.evidence[key as keyof typeof next]))
       return Promise.resolve();
     this.evidence=next;
@@ -409,6 +412,7 @@ export class SpeakingCallRoom {
       if (!room || !this.reviewable(room) || room.control.generation!==generation ||
           room.closedAt===undefined || this.now()>=room.closedAt+120_000) return false;
       room.proof.assisted=true;
+      if (room.sealed?.checkpoint.rubricVersion===2) room.sealed.checkpoint.assisted=true;
       await this.state.storage.put('call',room);
       if (!room.syncPending && this.env.DB) await updateClosedEvidence(this.env.DB,room.owner,room.id,keptEvidence(room)).catch(()=>{});
       return true;
@@ -584,7 +588,8 @@ export class SpeakingCallRoom {
       }
       return issue(503,'Chưa xác nhận được đường điều khiển cuộc gọi.');
     }
-    return Response.json({...this.publicState(current),answer:answer.answer,fullAudioFeedback:call.profile_audio===FULL_AUDIO_GRANT && fullSpeakingAudioEnabled(this.env,call.learner_id)},{headers:noCache});
+    return Response.json({...this.publicState(current),answer:answer.answer,...(scenario.rubricVersion===2 && {rubricVersion:2}),
+      fullAudioFeedback:call.profile_audio===FULL_AUDIO_GRANT && fullSpeakingAudioEnabled(this.env,call.learner_id)},{headers:noCache});
   }
 
   private async ensureSideband(id:string,generation:number) {

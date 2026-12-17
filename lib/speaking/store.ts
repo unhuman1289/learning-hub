@@ -6,7 +6,7 @@ import { randomId, sha256Hex } from '../hash.ts';
 import { speakingScenario } from '../contracts/language-plan.ts';
 import { journeyCallDeferred } from '../lesson-v2/journey.ts';
 import { readSpeakingAssignment } from '../lesson-v2/language-assignments.ts';
-import { localeForSpeaking, OWNER_SETUP_CODE, practiceTopic, speakingBlockMessage, speakingConsentVersion, type SpeakingBlock, type SpeakingDay, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
+import { issueSpeakingScenario, localeForSpeaking, OWNER_SETUP_CODE, practiceTopic, speakingBlockMessage, speakingConsentVersion, type SpeakingBlock, type SpeakingDay, type SpeakingScenario, type StartSpeakingInput } from './contracts.ts';
 import { notebookLanguageSql } from '../subjects/intent.ts';
 import { FULL_AUDIO_GRANT } from './audio-packet.ts';
 import { speakingDeadlineMs } from './control.ts';
@@ -18,6 +18,7 @@ import { currentProfileGrant, fullSpeakingAudioEnabled, profileGrantGuard, profi
 
 export type SpeakingBindings = ProfileBindings & {
   SPEAKING_AUDIO_FEEDBACK?:string;
+  SPEAKING_RUBRIC_V2_ENABLED?:string;
   OPENAI_ENABLED?:string; OPENAI_API_KEY?:string; SPEAKING_ENABLED?:string;
   SPEAKING_PRIVACY_VERIFIED?:string; SPEAKING_ENDPOINT_ZDR_VERIFIED?:string;
   SPEAKING_PER_LEARNER?:string; SPEAKING_PER_DAY?:string;
@@ -254,7 +255,7 @@ export async function admitSpeakingCall(db:EvidenceDb,env:SpeakingBindings,learn
   const scenario:SpeakingScenario|null = input.assignmentId
     ? savedAssignment?.subjectId===input.subjectId && !savedAssignment.completedAt
       ? speakingScenario.safeParse(savedAssignment.scenario).data ?? null : null
-    : practiceTopic(notebook.locale);
+    : issueSpeakingScenario(practiceTopic(notebook.locale),env.SPEAKING_RUBRIC_V2_ENABLED);
   if (!scenario || scenario.locale!==notebook.locale) throw new ApiError(404,'Không tìm thấy bài Nói để bắt đầu.');
   const id=randomId('sp_');
   const row=await db.prepare(`INSERT OR IGNORE INTO speaking_calls

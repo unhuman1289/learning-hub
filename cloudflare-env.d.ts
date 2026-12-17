@@ -49,6 +49,7 @@ declare namespace Cloudflare {
     SPEAKING_OWNER_PER_DAY?: string;
     /** Automatic short-clip feedback for eligible calls with profile consent. Set to true to enable. */
     SPEAKING_AUDIO_FEEDBACK?: string;
+    SPEAKING_RUBRIC_V2_ENABLED?: string;
     OPENAI_SPEECH_MAX_PER_JOB?: string;
     OPENAI_REALTIME_TTS_SUBJECT_IDS?: string;
     HOUSEHOLD_LIMITER?: RateLimit;

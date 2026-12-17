@@ -131,6 +131,7 @@ export async function POST(request:Request,context:Context) {
     }
     if (command.action==='playback') return await speakRoom(user.id,call.id,'playback',{generation:command.generation,fromMs:command.fromMs,toMs:command.toMs,...scope});
     if (command.action==='captions') return await speakRoom(user.id,call.id,'captions',{generation:command.generation,...scope});
+    if (command.action==='hint') return await speakRoom(user.id,call.id,'hint',{generation:command.generation,...scope});
     if (command.action==='end') return roomState(await speakRoom(user.id,call.id,'end',
       {playback:command.playback,delivery:command.delivery,...scope}),db,call,permit);
     // Captions are shown only after the result is saved, so they cannot help answer the listening question.

@@ -5,14 +5,59 @@ import {deliveryRemark} from '../lib/speaking/delivery.ts';
 import {emptySpeakingEvidence, evidenceAtCheckpoint, speakingCheckpoint} from '../lib/speaking/evidence.ts';
 
 // Timed synthetic captions and the provider/browser windows of each partner turn. All text is temporary.
-function dialogue(lines,locale='de-DE',mode='discussion',muted=[],final=true) {
+function dialogue(lines,locale='de-DE',mode='discussion',muted=[],final=true,rubricVersion) {
   const turns=lines.map((text,i)=>({text,id:String(i),who:i%2 ? 'learner' : 'bot',at:i*1600,end:i*1600+700}));
   const audio=turns.filter(turn=>turn.who==='bot').map(turn=>({fromMs:turn.at,toMs:turn.end}));
   const heard=audio.filter((_,i)=>!muted.includes(i));
-  return evidenceAtCheckpoint(speakingCheckpoint({...emptySpeakingEvidence(),observed:true},turns,locale,audio,mode,final),heard);
+  return evidenceAtCheckpoint(speakingCheckpoint({...emptySpeakingEvidence(),observed:true},turns,locale,audio,mode,final,rubricVersion),heard);
 }
 const questions=['Was hast du gemacht?','Ich war mit Jana im Park.','Warum?',
   'Ich war dort, weil die Sonne schien.','Und morgen?','Morgen besuche ich eine Freundin.'];
+
+test('rubric 2 checks voiced questions followed by replies and excludes missing playback, cues and echoes',()=>{
+  const score=evidence=>assessSpeakingPractice('discussion',evidence,null,null,2);
+  for (const [locale,base,statement,hint,model,echo] of [
+    ['de-DE',questions,'Ich war im Park.','Ein Tipp: Warum?','Du kannst sagen: Ich war dort.','Was hast du gemacht?'],
+    ['zh-CN',['你昨天去了哪里？','我昨天去了公园。','为什么？','因为天气很好。','然后呢？','后来我回家了。'],
+      '我去了公园。','提示：为什么？','你可以说：我去公园散步。','你昨天去了哪里？'],
+  ]) {
+    const proof=(lines,muted=[])=>dialogue(lines,locale,'discussion',muted,true,2);
+    assert.equal(score(proof(base)).level,'independent');
+    assert.equal(score(proof(base,[1])).level,'insufficient');
+    assert.equal(score(proof(base.with(2,statement))).level,'insufficient');
+    assert.equal(score(proof(base.with(1,echo))).level,'insufficient');
+    const supported=score(proof([...base,hint,base[1],model,base[3]]));
+    assert.equal(supported.level,'assisted');
+    assert.match(supported.feedback,/Đã nghe câu mẫu/);
+    assert.match(supported.feedback,/3 lượt nghe và đáp/);
+    assert.equal(score(dialogue(base,locale)).level,'insufficient','v1 proof cannot prove a v2 result');
+  }
+});
+
+test('rubric 2 rejects partial playback, overlapping replies, and stale exchange counts',()=>{
+  const lines=questions.map((text,i)=>({text,id:String(i),who:i%2 ? 'learner' : 'bot',at:i*1600,end:i*1600+700}));
+  const audio=lines.filter(line=>line.who==='bot').map(line=>({fromMs:line.at,toMs:line.end}));
+  const score=(turns,playback,provider=audio)=>{
+    const checkpoint=speakingCheckpoint({...emptySpeakingEvidence(),observed:true,exchanges:3},turns,'de-DE',provider,'discussion',true,2);
+    return assessSpeakingPractice('discussion',evidenceAtCheckpoint(checkpoint,playback),null,null,2).level;
+  };
+  assert.equal(score(lines,audio),'independent');
+  assert.equal(score(lines,audio.with(1,{...audio[1],toMs:audio[1].toMs-45})),'insufficient');
+  assert.equal(score(lines,audio,audio.slice(0,2)),'insufficient');
+  assert.equal(score(lines.with(3,{...lines[3],at:lines[2].end-100}),audio),'insufficient');
+  assert.equal(score(lines.slice(2),audio),'insufficient');
+});
+
+test('rubric 2 rescheduling feedback distinguishes an unheard offer, wrong choice and successful confirmation',()=>{
+  const lines=['Guten Tag!','Ich möchte meinen Termin verschieben.','Ich kann Donnerstag um halb elf anbieten.',
+    'Donnerstag um halb elf passt mir.','Einverstanden.'];
+  const score=(muted,answer)=>assessSpeakingPractice('rescheduling',dialogue(lines,'de-DE','roleplay',muted,true,2),answer,null,2);
+  assert.match(score([1],'thu-5-1030').feedback,/Chưa ghi nhận đã phát lời đề nghị giờ mới/);
+  assert.equal(score([1],'thu-5-1030').level,'insufficient');
+  assert.match(score([],'thu-5-1130').feedback,/Giờ bạn chọn chưa khớp/);
+  assert.equal(score([],'thu-5-1130').level,'insufficient');
+  assert.equal(score([],'thu-5-1030').level,'independent');
+});
 
 test('a practice target describes the task; a reason marker supports one language observation, with no learner quote',()=>{
   const evidence=dialogue(questions);
