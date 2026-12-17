@@ -1,3 +1,4 @@
+import { sealListeningPackage } from '../managed-listening.ts';
 import { managedEngineSeal, managedEngineSubject } from '../managed-engine.ts';
 import { canonicalProfileOwnerAllowlistCte,canonicalProfileReachability } from '../../subjects/canonical-profile-reachability.ts';
 import { householdMode } from '../../household.ts';
@@ -395,11 +396,11 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       const listening = goalAssignment ? { min: 0, max: lessonListen ? 1 : 0 } : context.adaptive?.listening;
       const validationFramework = classifiedOpening ? stepFramework : c.framework?.key;
       const itemKinds = c.opening && !c.opening.explicitItemKinds ? itemPolicy(validationFramework).kinds : c.limits.itemKinds;
-      const managedEngine = field === 'primaryLesson' && job.purpose === 'daily' &&
+      const managedText = field === 'primaryLesson' && job.purpose === 'daily' &&
         c.sensitivity === 'normal' && !context.languagePlan &&
         !context.goalAssignment?.listen && !context.goalAssignment?.speaking && !context.goalAssignment?.dueRecall &&
         !context.errorRevisitTarget && managedEngineSubject(context,s.subjectId);
-      if (managedEngine && packageInput.engineRevision !== 2)
+      if (managedText && packageInput.engineRevision !== 2)
         issue(lessonPath + '/engineRevision', 'schema', 'Bài chính cần dùng phiên bản chấm đã được cấp.');
       const draftIssues = listeningIssues(packageInput.items, listening, validationFramework, lessonListen?.locale);
       for (const problem of draftIssues) issue(path + '/' + field + problem.path, problem.code, problem.message);
@@ -407,12 +408,16 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       const audio = goalAssignment
         ? goalListenLessonAudio(preparedInput, lessonListen)
         : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId);
-      const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale, maxDifficulty: context.adaptive?.difficulty?.max ?? c.limits.maxDifficulty, minDifficulty: context.adaptive?.difficulty?.min, sensitivity: c.sensitivity, subjectTitle:c.title, frameworkKey:validationFramework, itemKinds, managedEngine, aiSizes: true, adaptive: !!context.adaptive });
+      const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale, maxDifficulty: context.adaptive?.difficulty?.max ?? c.limits.maxDifficulty, minDifficulty: context.adaptive?.difficulty?.min, sensitivity: c.sensitivity, subjectTitle:c.title, frameworkKey:validationFramework, itemKinds, managedEngine:managedText, aiSizes: true, adaptive: !!context.adaptive });
       for (const e of checked.issues) issue(path + '/' + field + e.path, e.code, e.message);
       if (!checked.lesson) continue;
       if(modern&&checked.lesson.template==='reading'&&context.knowledge?.missingForStepIds?.includes(context.adaptive?.step?.id??''))
         issue(path+'/'+field+'/template','roadmap','Bước chưa có nguồn. Hãy soạn bài kỹ năng.');
-      const l = checked.lesson,
+      const revisedListening = field === 'primaryLesson' && (!goalAssignment || lessonListen) ?
+        sealListeningPackage(checked.lesson, audio.assets, packageInput.items.filter(item => item.audio).length,
+          context, s.subjectId, goalAssignment ? 'goal_primary' : 'primary') : undefined;
+      const managedEngine = managedText || !!revisedListening;
+      const l = revisedListening ?? checked.lesson,
         slotKind = field === 'reviewSet' ? 'review' : 'primary';
       if ((field === 'reviewSet' && l.kind !== 'review') || (field === 'primaryLesson' && (l.kind === 'exploration' || (!context.adaptive && l.kind === 'review'))))
         issue(path + '/' + field, 'schema', 'Loại bài không khớp slot.');

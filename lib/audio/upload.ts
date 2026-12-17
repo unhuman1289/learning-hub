@@ -108,7 +108,9 @@ export async function uploadAudio(
     throw new AudioStorageError('r2_object_unconfirmed');
   try {
     await db.prepare(`INSERT INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
-      VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET duration_ms=excluded.duration_ms,bytes=excluded.bytes
+      SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9
+      WHERE NOT EXISTS(SELECT 1 FROM audio_assets WHERE hash=?1 AND duration_ms=?5 AND bytes=?6)
+      ON CONFLICT(hash) DO UPDATE SET duration_ms=excluded.duration_ms,bytes=excluded.bytes
       WHERE audio_assets.duration_ms<>excluded.duration_ms OR audio_assets.bytes<>excluded.bytes`)
       .bind(hash, audio.lang, audio.rate, JSON.stringify(expected.voices), storedDuration, object.size, key, job.id, now.toISOString()).run();
   } catch {

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { memoryDb } from './d1-adapter.mjs';
@@ -85,7 +86,7 @@ function seedEngineBook(db) {
 }
 
 for (const mode of [null,'learn','practice','personal']) test(`adult Luyện thêm admits ${mode ?? 'legacy'} alone`, async t => {
-  const db = memoryDb({through:'0100'});
+  const db = memoryDb({through:'0101'});
   t.after(() => db.sqlite.close());
   seedHistorical(db);
   seedEngineBook(db);
@@ -152,7 +153,7 @@ for (const mode of [null,'learn','practice','personal']) test(`adult Luyện th�
 });
 
 for (const stage of ['success','before fetch','after fetch']) test(`native Queue checks Luyện thêm authority: ${stage}`, async t => {
-  const db = memoryDb({through:'0100'});
+  const db = memoryDb({through:'0101'});
   t.after(() => db.sqlite.close());
   seedHistorical(db);
   seedEngineBook(db);
@@ -199,7 +200,7 @@ for (const stage of ['success','before fetch','after fetch']) test(`native Queue
 });
 
 for (const excluded of ['flag off','child','sensitive','explore','other requester']) test(`Luyện thêm preserves the existing path for ${excluded}`, async t => {
-  const db = memoryDb({through:'0100'});
+  const db = memoryDb({through:'0101'});
   t.after(() => db.sqlite.close());
   seedHistorical(db);
   seedEngineBook(db);
@@ -247,7 +248,7 @@ for (const excluded of ['flag off','child','sensitive','explore','other requeste
 });
 
 test('Goal primary writer seals the issue and a delayed worker grades only the submitted basis', async t => {
-  const db = memoryDb({through:'0100'}), restored = memoryDb({through:'0100'});
+  const db = memoryDb({through:'0100'}), restored = memoryDb({through:'0101'});
   t.after(() => { db.sqlite.close(); restored.sqlite.close(); });
   seedHistorical(db);
   const historical = db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(historicalId);
@@ -298,6 +299,11 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   }},{log:event=>events.push(event)});
   assert.equal(processed.status,'succeeded',JSON.stringify(events));
   const {delivery:{lessonId}} = JSON.parse((await readJob(db,id)).outcome).goalAssignment;
+  assert.equal(db.sqlite.prepare('SELECT lesson_id FROM lesson_engine_seals').get().lesson_id,lessonId);
+  const readIssued = () => db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(lessonId);
+  const issuedBeforeMigration = readIssued();
+  db.sqlite.exec(readFileSync(new URL('../drizzle/0101_lesson_engine_listening.sql',import.meta.url),'utf8'));
+  assert.deepEqual(readIssued(),issuedBeforeMigration);
   assert.equal(db.sqlite.prepare('SELECT lesson_id FROM lesson_engine_seals').get().lesson_id,lessonId);
   assert.throws(()=>db.sqlite.prepare("INSERT OR REPLACE INTO lesson_engine_seals VALUES(?,'altered')").run(lessonId),/lesson_engine_seal_invalid/);
   const view = await readLessonV2(db,learner,lessonId);
@@ -497,7 +503,7 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
 
 for (const timing of ['before lease', 'before re-lease', 'while in flight']) {
   test(`human correction ${timing} preserves the keyed grades and leaves only the open answer for AI`, async t => {
-    const db = memoryDb({through:'0100'});
+    const db = memoryDb({through:'0101'});
     t.after(() => db.sqlite.close());
     seedHistorical(db);
     seedEngineBook(db);
@@ -587,7 +593,7 @@ for (const [role,sensitivity,enabled,managed,itemKinds] of [
   ['adult','normal',false,false,['short','table']],
   ['adult','normal',true,true,['short','choice']],
 ]) test(`ordinary daily admission follows role, notebook policy and the flag (${role}/${sensitivity}/${enabled}${itemKinds ? `/${itemKinds.join()}` : ''})`,async t=>{
-  const db = memoryDb({through:'0100'});
+  const db = memoryDb({through:'0101'});
   t.after(()=>db.sqlite.close());
   seedHistorical(db);
   seedEngineBook(db);
@@ -677,7 +683,7 @@ for (const [role,sensitivity,enabled,managed,itemKinds] of [
   assert.deepEqual(db.sqlite.prepare('SELECT g.engine_revision,g.result FROM grades g JOIN attempts a ON a.id=g.attempt_id WHERE a.submission_id=? ORDER BY a.item_id').all(submission.id)
     .map(row=>[row.engine_revision,row.result]),[[2,'correct'],[2,'correct']]);
   const backup = await createBackup(db,'test',now);
-  const restored = memoryDb({through:'0100'});
+  const restored = memoryDb({through:'0101'});
   t.after(()=>restored.sqlite.close());
   restored.sqlite.exec(buildRestoreSql(backup));
   assert.equal(restored.sqlite.prepare('SELECT goal_metadata_hash FROM lesson_engine_seals WHERE lesson_id=?').get(idSaved).goal_metadata_hash,'');

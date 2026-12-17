@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { audioLanguage, lessonPackageV3 } from './lesson-package-v3.ts';
+import { audioLanguage, authoredLessonPackageV3 } from './lesson-package-v3.ts';
 import { lessonSource } from './lesson-items.ts';
 
 export const languageJourneyCapability = 'language-journey-v1';
@@ -50,7 +50,7 @@ const legacyLanguagePlanResult = z.strictObject({
   subjectId: z.string(),
   expectedRevision: z.number().int().min(0),
   assignments: z.array(z.discriminatedUnion('type', [
-    z.strictObject({ type: z.literal('reader'), skill: languageReaderSkill, lesson: lessonPackageV3, sourceIds:z.array(z.string()).min(1).max(6).optional(),
+    z.strictObject({ type: z.literal('reader'), skill: languageReaderSkill, lesson: authoredLessonPackageV3, sourceIds:z.array(z.string()).min(1).max(6).optional(),
       recallItemId: z.string().regex(/^i\d{1,2}$/).optional() }),
     z.strictObject({ type: z.literal('call'), skill: z.literal('speak'), scenario: speakingScenario }),
   ])).max(4),

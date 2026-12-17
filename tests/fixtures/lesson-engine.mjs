@@ -96,3 +96,13 @@ export function extraEnginePlan(context, family, label = '') {
   if (!context.goalAssignment) delete result.goalAssignment;
   return result;
 }
+
+export const listeningEngineFixture = {
+  book:'sub_81000000000000000071',
+  skill:'sk_engineListening01',
+  lesson:'les_81000000000000000071',
+  hashF:'a'.repeat(64),
+  hashM:'b'.repeat(64),
+  transcript:'Fixture: Der Bus fährt heute nur bis zum Markt.',
+  answer:'Der Bus fährt nur bis zum Markt.',
+};

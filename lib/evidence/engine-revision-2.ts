@@ -66,3 +66,9 @@ export function issuedStimulus(lesson: {
     ...(scenario ? {situation:scenario.situation, objective:scenario.objective, output:scenario.output} : {}),
   });
 }
+
+/** Text alternatives and supported answers can be graded without advancing listening progress. */
+export function sealedListeningEvidenceSql(lesson = 'l', item = 'i') {
+  return `(json_extract(${lesson}.payload,'$.listeningRevision') IS NOT 1 OR ${item}.stimulus IS NOT 'audio'
+    OR (a.stimulus='audio' AND a.support='none'))`;
+}

@@ -71,7 +71,7 @@ if (process.env.E2E_TRANSFER_OWNER === '1') {
   `]);
 }
 if (process.env.E2E_LESSON_ENGINE === '1') {
-  const {engineBook,engineSkill,engineGoal} = await import('../fixtures/lesson-engine.mjs');
+  const {engineBook,engineSkill,engineGoal,enginePackage,engineFamilies,listeningEngineFixture} = await import('../fixtures/lesson-engine.mjs');
   const {acceptanceFamilies,rollbackProbe,legacyControl,extraBook} = await import('../fixtures/lesson-engine-acceptance.mjs');
   const books = [{book:engineBook,skill:engineSkill,label:'Đọc dữ kiện thử'},...acceptanceFamilies,rollbackProbe,legacyControl,extraBook];
   const literal = value => "'" + value.replaceAll("'", "''") + "'";
@@ -86,6 +86,37 @@ if (process.env.E2E_LESSON_ENGINE === '1') {
       INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,skill_ids,band,status,origin,created_at,updated_at)
       SELECT '${book}:s'||ord,'demo-adult','${book}',ord,title,title,json_array('${skill}'),1,'planned','user','t','t' FROM steps;`}
   `).join('\n')]);
+  const {book,skill,lesson,hashF,hashM,transcript,answer} = listeningEngineFixture;
+  const pkg = enginePackage(skill,engineFamilies[0]);
+  pkg.listeningRevision = 1;
+  Object.assign(pkg.items[1],{
+    prompt:'Wo endet die Fahrt heute?',solution:answer,
+    audio:{lang:'de-DE',lines:[{speaker:'a',text:transcript}],rate:1,maxPlays:2,transcript:'after_answer',
+      hashF,hashM,durationMs:600},
+  });
+  const sql = (value) => literal(JSON.stringify(value));
+  const statements = `
+    INSERT INTO subjects(id,learner_id,title,template,status,goal,created_by,created_at,updated_at)
+      VALUES('${book}','demo-adult','Sổ nghe phiên bản thử','skill','active','Nghe chỉ dẫn ngắn','demo-adult','t','t');
+    INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+      VALUES('${skill}','${book}','demo-adult','listen','Hiểu chỉ dẫn','active','user','t','t');
+    INSERT INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
+      VALUES('${hashF}','de-DE',1,'["fixture-f"]',600,1,'audio/${hashF}.wav','fixture','t'),
+        ('${hashM}','de-DE',1,'["fixture-m"]',600,1,'audio/${hashM}.wav','fixture','t');
+    INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot,reason,est_minutes,language_skill)
+      VALUES('${lesson}','demo-adult','${book}',${sql(pkg)},'${berlinDay()}','t','3','skill','new','primary','Bài nghe thử',5,'listen');
+    INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,auto_gradable,prompt_hash,origin,payload,created_at,stimulus,audio_hash_f,audio_hash_m)
+      SELECT '${lesson}',json_extract(value,'$.id'),'demo-adult','${book}','independent',json_extract(value,'$.activity'),
+        json_extract(value,'$.input'),json_extract(value,'$.skills'),json_extract(value,'$.difficulty'),json_type(value,'$.key') IS NOT NULL,
+        'fixture-'||json_extract(value,'$.id'),'plan',json_remove(value,'$.rubric'),'t',
+        CASE WHEN json_type(value,'$.audio')='object' THEN 'audio' ELSE 'text' END,
+        json_extract(value,'$.audio.hashF'),json_extract(value,'$.audio.hashM')
+      FROM json_each(${sql(pkg)},'$.items');
+    INSERT INTO lesson_engine_seals(lesson_id,goal_metadata_hash) VALUES('${lesson}','');
+  `;
+  for (const statement of statements.trim().split(/;\s*/).filter(Boolean)) {
+    runLocalD1(['execute','learning-hub','--command',statement]);
+  }
 }
 if (process.env.E2E_GOAL_ASSIGNMENT === '1') {
   // Isolated reader fixture for source labels and the notebook's saved citations.
