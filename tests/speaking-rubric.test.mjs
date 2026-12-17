@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {assessSpeakingPractice} from '../lib/speaking/rubric.ts';
 import {deliveryRemark} from '../lib/speaking/delivery.ts';
-import {emptySpeakingEvidence, evidenceAtCheckpoint, speakingCheckpoint} from '../lib/speaking/evidence.ts';
+import {addAudioWindow, DiscussionHistory, emptySpeakingEvidence, evidenceAtCheckpoint, speakingCheckpoint} from '../lib/speaking/evidence.ts';
 
 // Timed synthetic captions and the provider/browser windows of each partner turn. All text is temporary.
 function dialogue(lines,locale='de-DE',mode='discussion',muted=[],final=true,rubricVersion) {
@@ -13,6 +13,60 @@ function dialogue(lines,locale='de-DE',mode='discussion',muted=[],final=true,rub
 }
 const questions=['Was hast du gemacht?','Ich war mit Jana im Park.','Warum?',
   'Ich war dort, weil die Sonne schien.','Und morgen?','Morgen besuche ich eine Freundin.'];
+
+test('rubric 2 retires settled exchanges once while refusing stale counts, corrections and holes in playback',()=>{
+  const turns=[...questions,'Danke.'].map((text,i)=>({text,id:String(i),who:i%2 ? 'learner' : 'bot',at:i*1600,end:i*1600+700}));
+  const voiced=turns.filter(turn=>turn.who==='bot').map(turn=>({fromMs:turn.at,toMs:turn.end}));
+  const observed={...emptySpeakingEvidence(),observed:true};
+  for (const [label,correct,playback,count] of [
+    ['complete',false,voiced,3],
+    ['correction changes question to statement',true,voiced,2],
+    ['missing beginning',false,[{fromMs:100,toMs:700},...voiced.slice(1)],2],
+    ['overlapping playback reports leave a middle hole',false,[
+      {fromMs:0,toMs:250},{fromMs:200,toMs:300},{fromMs:380,toMs:700},...voiced.slice(1),
+    ].reduce((windows,range)=>addAudioWindow(windows,range,0),[]),2],
+  ]) {
+    const history=new DiscussionHistory();
+    let fragments=[];
+    const append=fragment=>{fragments=history.append(fragments,fragment,'de-DE',voiced,playback);};
+    const proof=()=>evidenceAtCheckpoint(history.checkpoint(observed,fragments,'de-DE',voiced,true),playback);
+    turns.forEach(append);
+    if (correct) append({id:'correction',who:'bot',text:' Also gut.',at:690,end:720});
+    for (let i=0;i<90;i++) append({id:'tail'+i,who:'learner',text:'Wort ',at:11500+i*200,end:11699+i*200});
+    assert.equal(fragments.length,96,label);
+    assert.ok(!fragments.some(fragment=>fragment.id==='0'),label);
+    append(turns[1]); // An already buffered reply is a duplicate, even though its question was evicted.
+    assert.equal(proof().exchanges,count,label);
+    for (let i=90;i<220;i++) append({id:'tail'+i,who:'learner',text:'Wort ',at:11500+i*200,end:11699+i*200});
+    assert.equal(proof().exchanges,count,label);
+    if (label==='complete') {
+      assert.equal(proof().languageForm,'reason');
+      append({id:'late-correction',who:'bot',text:' Also gut.',at:690,end:720});
+      assert.equal(proof().exchanges,2,'a late ambiguous correction withdraws only the affected exchange');
+    }
+  }
+});
+
+test('rubric 2 keeps late playback of retired questions and heard models separate',()=>{
+  const turns=['Du kannst sagen: Ich war im Park.','Ich war im Park.',...questions,'Danke.']
+    .map((text,i)=>({text,id:String(i),who:i%2 ? 'learner' : 'bot',at:i*1600,end:i*1600+700}));
+  const voiced=turns.filter(turn=>turn.who==='bot').map(turn=>({fromMs:turn.at,toMs:turn.end}));
+  const history=new DiscussionHistory();
+  let fragments=[];
+  const append=fragment=>{fragments=history.append(fragments,fragment,'de-DE',voiced,voiced.slice(2));};
+  turns.forEach(append);
+  for (let i=0;i<120;i++) append({id:'tail'+i,who:'learner',text:'Wort ',at:14500+i*200,end:14699+i*200});
+  const checkpoint=history.checkpoint({...emptySpeakingEvidence(),observed:true},fragments,'de-DE',voiced,true);
+  assert.equal(evidenceAtCheckpoint(checkpoint,voiced.slice(2)).exchanges,2);
+  const withQuestion=evidenceAtCheckpoint(checkpoint,voiced.slice(1));
+  assert.equal(withQuestion.exchanges,3);
+  assert.equal(withQuestion.assisted,false);
+  const withModel=evidenceAtCheckpoint(checkpoint,voiced);
+  assert.equal(withModel.exchanges,3,'a supported answer does not become an extra question');
+  assert.equal(withModel.givenAnswer,true);
+  assert.equal(withModel.assisted,true);
+  assert.doesNotMatch(JSON.stringify(checkpoint),/Jana|Sonne|Wort|Park/);
+});
 
 test('rubric 2 checks voiced questions followed by replies and excludes missing playback, cues and echoes',()=>{
   const score=evidence=>assessSpeakingPractice('discussion',evidence,null,null,2);
@@ -25,6 +79,9 @@ test('rubric 2 checks voiced questions followed by replies and excludes missing 
     assert.equal(score(proof(base)).level,'independent');
     assert.equal(score(proof(base,[1])).level,'insufficient');
     assert.equal(score(proof(base.with(2,statement))).level,'insufficient');
+    const compound=proof([...base,base[0]+' '+hint,base[1]]);
+    assert.equal(compound.exchanges,3);
+    assert.equal(compound.assisted,true);
     assert.equal(score(proof(base.with(1,echo))).level,'insufficient');
     const supported=score(proof([...base,hint,base[1],model,base[3]]));
     assert.equal(supported.level,'assisted');

@@ -2,7 +2,7 @@ import { FULL_AUDIO_GRANT } from '../lib/speaking/audio-packet.ts';
 import { fullSpeakingAudioEnabled } from '../lib/speaking/profile-access.ts';
 import { callControl, newCallControl, type CallControl } from '../lib/speaking/control.ts';
 import { speakingAssessment, speakingCallId, speakingConsentVersion, type SpeakingScenario } from '../lib/speaking/contracts.ts';
-import { addAudioWindow, captionFragments, emptySpeakingEvidence, evidenceAtCheckpoint, markSpeakingEvidence, readCaption, reflectedAudioWindow, speakingCheckpoint, type AudioWindow } from '../lib/speaking/evidence.ts';
+import { addAudioWindow, captionFragments, DiscussionHistory, emptySpeakingEvidence, evidenceAtCheckpoint, readCaption, reflectedAudioWindow, speakingCheckpoint, type AudioWindow } from '../lib/speaking/evidence.ts';
 import { LiveCreateError, confirmLiveSideband, liveProvider, type LiveProvider } from '../lib/speaking/live.ts';
 import { claimExpiredSpeakingClose, finishExpiredSpeakingClose, finishSpeakingControl, readCall, readCallScope, recordSpeakingTransportTrace, resolveSpeakingNotebook, callScopeAllowed, scopedCallCredential, updateClosedEvidence, type StoredCall } from '../lib/speaking/store.ts';
 import { deliverySummary, type DeliverySummary } from '../lib/speaking/delivery.ts';
@@ -43,6 +43,7 @@ export class SpeakingCallRoom {
   private outputWindows:AudioWindow[]=[];
   private sealedEvidence:SealedEvidence|undefined;
   private scenario:SpeakingScenario|null=null;
+  private discussionHistory:DiscussionHistory|null=null;
   private fragments: Parameters<typeof captionFragments>[0] = [];
   private evidence=emptySpeakingEvidence();
   private evidenceGeneration=0;
@@ -333,7 +334,8 @@ export class SpeakingCallRoom {
   private addPlayback(room:RoomState,body:PlaybackReport) {
     const interval=this.playbackFrom(room,body);
     if (!interval || this.evidenceGeneration!==body.generation || !this.evidenceDeadlineAt) return false;
-    this.audibleWindows=addAudioWindow(this.audibleWindows,interval,100);
+    this.audibleWindows=addAudioWindow(this.audibleWindows,interval,this.discussionHistory ? 0 : 100);
+    this.discussionHistory?.recordPlayback(this.audibleWindows);
     return true;
   }
 
@@ -347,7 +349,8 @@ export class SpeakingCallRoom {
       const windows=played.filter(item=>item.generation===sealed.generation)
         .map(item=>this.playbackFrom(room,item)).filter(interval=>interval!==null);
       if (!windows.length) return false;
-      sealed.playback=windows.reduce((prior,interval)=>addAudioWindow(prior,interval,100),sealed.playback);
+      const gap=sealed.checkpoint.settled ? 0 : 100;
+      sealed.playback=windows.reduce((prior,interval)=>addAudioWindow(prior,interval,gap),sealed.playback);
       room.proof=evidenceAtCheckpoint(sealed.checkpoint,sealed.playback);
       await this.state.storage.put('call',room);
       if (room.control.phase==='closed' && !room.syncPending && this.env.DB)
@@ -377,10 +380,8 @@ export class SpeakingCallRoom {
     }
     if (this.evidenceGeneration!==generation || !this.evidenceDeadlineAt) return null;
     let sealed:SealedEvidence|undefined;
-    const assessment=this.scenario ? speakingAssessment(this.scenario) : null;
-    if (this.scenario && assessment) {
-      const checkpoint=speakingCheckpoint(this.evidence,this.fragments,this.scenario.locale,this.outputWindows,
-        assessment==='discussion' ? 'discussion' : 'roleplay',true,this.scenario.rubricVersion);
+    const checkpoint=this.checkpoint(true);
+    if (checkpoint) {
       const relevant=[...checkpoint.offers,...(checkpoint.help ?? [])];
       const playback=this.audibleWindows.filter(window=>
         relevant.some(range=>window.toMs>=range.fromMs && window.fromMs<=range.toMs));
@@ -389,17 +390,26 @@ export class SpeakingCallRoom {
     }
     this.evidenceDeadlineAt=0;
     this.fragments=[];
+    this.discussionHistory=null;
     this.audibleWindows=[];
     this.outputWindows=[];
     this.sealedEvidence=sealed;
     return {proof:{...this.evidence},sealed};
   }
 
+  private checkpoint(final:boolean) {
+    const scenario=this.scenario;
+    const assessment=scenario && speakingAssessment(scenario);
+    if (!scenario || !assessment) return null;
+    if (this.discussionHistory) return this.discussionHistory.checkpoint(this.evidence,this.fragments,scenario.locale,this.outputWindows,final);
+    return speakingCheckpoint(this.evidence,this.fragments,scenario.locale,this.outputWindows,
+      assessment==='discussion' ? 'discussion' : 'roleplay',final,scenario.rubricVersion);
+  }
+
   private refreshEvidence() {
-    const assessment=this.scenario ? speakingAssessment(this.scenario) : null;
-    if (!this.scenario || !assessment) return Promise.resolve();
-    const next=markSpeakingEvidence(this.evidence,this.fragments,this.scenario.locale,this.audibleWindows,this.outputWindows,
-      assessment==='discussion' ? 'discussion' : 'roleplay',this.scenario.rubricVersion);
+    const checkpoint=this.checkpoint(false);
+    if (!checkpoint) return Promise.resolve();
+    const next=evidenceAtCheckpoint(checkpoint,this.audibleWindows);
     if (!Object.keys(next).some(key=>next[key as keyof typeof next]!==this.evidence[key as keyof typeof next]))
       return Promise.resolve();
     this.evidence=next;
@@ -536,6 +546,7 @@ export class SpeakingCallRoom {
     this.outputWindows=[];
     const scenario=JSON.parse(call.scenario) as SpeakingScenario;
     this.scenario=scenario;
+    this.discussionHistory=scenario.rubricVersion===2 && speakingAssessment(scenario)==='discussion' ? new DiscussionHistory() : null;
     this.sealedEvidence=undefined;
     const traceId='lh-voice-'+call.id+'-'+create.generation;
     let recorded=false;
@@ -619,7 +630,7 @@ export class SpeakingCallRoom {
     if (data.includes('audio.delta') || data.includes('audio.append')) {
       if (this.evidenceGeneration===generation && this.now()<this.evidenceDeadlineAt) {
         const offsets=reflectedAudioWindow(data);
-        if (offsets) this.outputWindows=addAudioWindow(this.outputWindows,offsets,80);
+        if (offsets) this.outputWindows=addAudioWindow(this.outputWindows,offsets,this.discussionHistory ? 0 : 80);
       }
       return;
     }
@@ -628,7 +639,9 @@ export class SpeakingCallRoom {
     // The transcript takes every delta of this session, including the last words arriving just after Hang Up.
     if (fragment && this.evidenceGeneration===generation) this.transcript.add(generation,fragment,this.now());
     if (fragment && this.evidenceGeneration===generation && this.now()<this.evidenceDeadlineAt) {
-      this.fragments=captionFragments(this.fragments,fragment);
+      this.fragments=this.discussionHistory && this.scenario
+        ? this.discussionHistory.append(this.fragments,fragment,this.scenario.locale,this.outputWindows,this.audibleWindows)
+        : captionFragments(this.fragments,fragment);
       const firstObserved=!this.evidence.observed;
       this.evidence.observed=true;
       this.state.waitUntil(firstObserved ? this.persistEvidence().then(()=>this.refreshEvidence()) : this.refreshEvidence());

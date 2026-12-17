@@ -168,6 +168,10 @@ class FixtureSocket extends EventTarget {
         emitText(output,'prompt-'+i,at,at+250,question);
         emitText(input,'reply-'+i,at+400,at+900,reply);
       });
+      if (this.scenario.rubricVersion===2) {
+        emitText(output,'discussion-end',3600,3850,'Danke.');
+        for (let i=0;i<100;i++) emitText(input,'discussion-tail-'+i,4200+i*200,4380+i*200,'Wort ');
+      }
       return;
     }
     emitText(input,'request',0,85,mandarin ? '我想改一下预约时间。' : 'Ich möchte meinen Termin verschieben.');

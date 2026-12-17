@@ -7,8 +7,8 @@ import {readLanguageLanes} from '../lib/ai-jobs/language-eligibility.ts';
 import {readOpenSpeakingAssignments,readSpeakingAssignment} from '../lib/lesson-v2/language-assignments.ts';
 import {readAssignmentSummaries} from '../lib/lesson-v2/assignment-summary.ts';
 import {admitSpeakingCall as admit,findPendingSpeakingCall,finishSpeakingControl,latestSpeakingCall,readCall,recordSpeakingTransportTrace,updateClosedEvidence} from '../lib/speaking/store.ts';
-import {issueSpeakingScenario,practiceTopic,startSpeakingInput} from '../lib/speaking/contracts.ts';
-import {captionFragments,classifySpeakingEvidence,emptySpeakingEvidence,markSpeakingEvidence,readCaption} from '../lib/speaking/evidence.ts';
+import {discussionTopic,issueSpeakingScenario,practiceTopic,startSpeakingInput} from '../lib/speaking/contracts.ts';
+import {captionFragments,classifyDiscussionEvidence,classifySpeakingEvidence,emptySpeakingEvidence,markSpeakingEvidence,readCaption} from '../lib/speaking/evidence.ts';
 import { LiveCreateError, liveProvider } from '../lib/speaking/live.ts';
 import {completeFromSpeakingResult,readKeptEvidence,readSpeakingResult,saveSpeakingResult} from '../lib/speaking/results.ts';
 import {SpeakingCallRoom} from '../build/speaking-call.ts';
@@ -759,6 +759,58 @@ test('a provider-closed event without usage releases only the matching active We
   assert.equal(ended.usageConfirmed,false);
   assert.equal((await readCall(db,learner,call.id)).status,'closed');
   assert.equal((await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt+1000)).created,true);
+});
+
+for (const reconnect of [false,true]) test(`rubric 2 seals retired exchanges with issuance off, reconnect=${reconnect}`,async t=>{
+  const db=setup(t);
+  const assignmentId='la_10000000000000000017';
+  const day=new Date(startAt).toISOString().slice(0,10);
+  db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
+    VALUES('job-discussion','plan','daily','scheduled',?,?,?,40,'succeeded','job-discussion','t','t','2099')`).run(learner,subject,day);
+  db.sqlite.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+    VALUES(?,?,?,?,'speak','job-discussion',?,5,'t')`)
+    .run(assignmentId,learner,subject,day,JSON.stringify(issueSpeakingScenario(discussionTopic('de-DE'),'true')));
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput({assignmentId}),startAt);
+  const storage=roomStorage(), sockets=[];
+  let now=startAt+45_000;
+  const fake={
+    async create(){return {id:'live_discussion_'+(sockets.length+1),answer:offer};},
+    async attach(){const socket=new FixtureSocket();sockets.push(socket);return socket;},
+    async hangup(){return true;},
+  };
+  const room=new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>fake,()=>now);
+  const send=(action,body={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action,...body})}));
+  const caption=(socket,who,id,from,to,delta)=>socket.message({
+    type:`session.${who}_transcript.delta`,event_id:id,start_ms:from,end_ms:to,delta,
+  });
+  assert.equal((await send('connect',{generation:0,offer})).status,200);
+  const first=sockets[0];
+  if (reconnect) assert.equal((await send('hint',{generation:1})).status,200);
+  const voice=async(socket,generation,at,question)=>{
+    socket.message({type:'session.output_audio.delta',start_ms:at,end_ms:at+250,delta:'discarded'});
+    caption(socket,'output','q'+at,at,at+250,question);
+    caption(socket,'input','r'+at,at+400,at+700,'Ich war mit Freunden im Park.');
+    assert.equal((await send('playback',{generation,fromMs:at,toMs:at+250})).status,200);
+  };
+  for (const [i,question] of ['Was hast du gemacht?','Warum?','Und morgen?'].entries()) await voice(first,1,300+i*1500,question);
+  caption(first,'output','thanks',4800,5050,'Danke.');
+  for (let i=0;i<105;i++) caption(first,'input','tail'+i,5500+180*i,5660+180*i,'Wort ');
+  await send('status');
+  assert.equal((await storage.storage.get('call')).proof.exchanges,3);
+  if (reconnect) {
+    now+=1000;
+    assert.equal((await send('reconnect',{generation:1,offer})).status,200);
+    assert.equal((await send('playback',{generation:1,fromMs:300,toMs:550})).status,409);
+    caption(first,'output','old',300,550,'Warum?');
+    await voice(sockets[1],2,300,'Was hast du gemacht?');
+  }
+  assert.equal((await send('end')).status,200);
+  const kept=readKeptEvidence((await readCall(db,learner,call.id)).evidence);
+  assert.equal(kept.proof.exchanges,reconnect ? 1 : 3);
+  assert.equal(kept.proof.assisted,reconnect);
+  assert.equal(classifyDiscussionEvidence(kept.proof),reconnect ? 'insufficient' : 'independent');
+  assert.doesNotMatch(JSON.stringify(kept),/Wort|Park|transcript/);
 });
 
 test('usage collection expiry keeps unconfirmed transport identities through cleanup exhaustion',async t=>{
