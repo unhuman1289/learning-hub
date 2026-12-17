@@ -15,6 +15,7 @@ import { saveDraft, recordSupport } from '../lib/lesson-v2/actions.ts';
 import { parseSubmission, submitLesson } from '../lib/evidence/submit.ts';
 import { recoverAssessmentHandoff } from '../lib/ai-jobs/assessment-recovery.ts';
 import { createDispute, resolveDispute } from '../lib/disputes/service.ts';
+import { parseLimits } from '../lib/subjects/policy.ts';
 import { frameworkFor } from '../lib/roadmap/frameworks.ts';
 import { evidenceStrength } from '../lib/evidence/strength.ts';
 import { createBackup } from '../lib/backup-store.ts';
@@ -396,12 +397,15 @@ for (const timing of ['before lease', 'before re-lease', 'while in flight']) {
 }
 
 
-for (const [role,sensitivity,enabled,managed] of [
+for (const [role,sensitivity,enabled,managed,itemKinds] of [
   ['adult','normal',true,true],
   ['adult','normal',false,false],
   ['child','normal',true,false],
   ['adult','clinical',true,false],
-]) test(`ordinary daily admission follows role, notebook policy and the flag (${role}/${sensitivity}/${enabled})`,async t=>{
+  ['adult','normal',true,false,['short','table']],
+  ['adult','normal',false,false,['short','table']],
+  ['adult','normal',true,true,['short','choice']],
+]) test(`ordinary daily admission follows role, notebook policy and the flag (${role}/${sensitivity}/${enabled}${itemKinds ? `/${itemKinds.join()}` : ''})`,async t=>{
   const db = memoryDb({through:'0100'});
   t.after(()=>db.sqlite.close());
   seedHistorical(db);
@@ -410,6 +414,8 @@ for (const [role,sensitivity,enabled,managed] of [
   const framework = frameworkFor({key:'vn-gdpt-2018-toan',levelFrom:'Lớp 7'},'','','');
   db.sqlite.prepare('UPDATE subjects SET legacy_track=NULL,sensitivity=?,framework=?,level=? WHERE id=?')
     .run(sensitivity,JSON.stringify(framework),'Lớp 7',engineBook);
+  if (itemKinds) db.sqlite.prepare('UPDATE subjects SET limits=? WHERE id=?')
+    .run(JSON.stringify(parseLimits({itemKinds})),engineBook);
   db.sqlite.prepare(`WITH steps(ord) AS (VALUES (1),(2),(3),(4))
     INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,skill_ids,band,status,origin,created_at,updated_at)
     SELECT 's'||ord,?,?,ord,'Đọc dữ kiện','Đọc dữ kiện',json_array(?),1,'planned','user','t','t' FROM steps`).run(learner,engineBook,engineSkill);
@@ -435,17 +441,53 @@ for (const [role,sensitivity,enabled,managed] of [
       item.rubric = structuredClone(lesson.items[2].rubric);
     }
   }
-  const apply = flag=>applyResult(db,client,id,lease.leaseToken,body,false,now,undefined,undefined,[],{managedEngineIssuance:flag});
+  if (managed && itemKinds) lesson.items[2].input = 'short';
+  const apply = (flag,result=body,dry=false)=>applyResult(db,client,id,lease.leaseToken,result,dry,now,undefined,undefined,[],{managedEngineIssuance:flag});
   if (managed) {
     await assert.rejects(apply(undefined),error=>error.status===409);
     assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM lesson_engine_seals').get().n,0);
   }
-  const saved = await apply(bindings.LEARN_ENGINE_REV2_ENABLED);
-  assert.equal(saved.status,200,JSON.stringify(saved));
-  const [receipt] = saved.outcome.subjects;
+  let outcome;
+  if (itemKinds) {
+    const originals = lesson.items;
+    lesson.items = Array.from({length:15},(_,index) => ({
+      ...originals[index%originals.length],id:`i${index+1}`,estMinutes:3,
+      prompt:`Ví dụ ${index+1}. `+originals[index%originals.length].prompt,
+    }));
+    lesson.estMinutes = 45;
+    lesson.stages[1].itemIds = lesson.items.map(item => item.id);
+    const dryRuns = [];
+    const processed = await processJob({
+      context:async()=>context, heartbeat:async()=>{}, fail:async(_lease,reason)=>assert.fail(reason),
+      state:async()=>{
+        const current = await readJob(db,id);
+        return {status:current.status,outcome:current.outcome && JSON.parse(current.outcome)};
+      },
+      result:async(_lease,result,dry)=>{
+        const response = await apply(bindings.LEARN_ENGINE_REV2_ENABLED,result,dry);
+        if (dry) dryRuns.push(response.status);
+        return {status:response.status,body:response};
+      },
+    },lease,{name:'openai',queueVision:true,async run({schema}) {
+      const primary = schema.properties.subjects.items.properties.primaryLesson.anyOf.find(branch => branch.type === 'object');
+      assert.equal(primary.properties.engineRevision?.const,managed ? 2 : undefined);
+      assert.deepEqual(primary.properties.items.items.anyOf.map(({properties})=>
+        [properties.input.const,properties.key?.properties.type.const ?? 'rubric']),
+        managed ? [['short','rubric'],['choice','choice'],['short','numeric']] : [['short','rubric'],['long','rubric']]);
+      return {json:body,usage:body.usage};
+    }});
+    assert.equal(processed.status,'succeeded',JSON.stringify(processed));
+    assert.deepEqual(dryRuns,[200]);
+    outcome = JSON.parse((await readJob(db,id)).outcome);
+  } else {
+    const saved = await apply(bindings.LEARN_ENGINE_REV2_ENABLED);
+    assert.equal(saved.status,200,JSON.stringify(saved));
+    outcome = saved.outcome;
+  }
+  const [receipt] = outcome.subjects;
   const [idSaved] = receipt.lessonIds;
   assert.equal(db.sqlite.prepare('SELECT goal_metadata_hash FROM lesson_engine_seals WHERE lesson_id=?').get(idSaved)?.goal_metadata_hash,managed ? '' : undefined);
-  assert.equal((await readLessonV2(db,learner,idSaved)).items.length,3);
+  assert.equal((await readLessonV2(db,learner,idSaved)).items.length,itemKinds ? 15 : 3);
   if (!managed) return;
   await saveDraft(db,learner,idSaved,{revision:0,answers:{i1:{answer:'["a"]'},i2:{answer:'2 kg'},i3:{answer:'Chia 6 kg cho 3 thì được 2 kg mỗi túi.'}}},now);
   const submission = await submitLesson(db,learner,idSaved,parseSubmission({clientSubmissionId:crypto.randomUUID(),draftRevision:1}),now);

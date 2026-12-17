@@ -1,3 +1,4 @@
+import { managedItemFormats } from '../subjects/item-kinds.ts';
 import type { PlanContext } from '../contracts/ai-common.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 
@@ -5,7 +6,9 @@ export const managedEngineAdultSql = `EXISTS(SELECT 1 FROM learner_settings ls J
   WHERE ls.user_id=? AND ls.role='adult' AND u.status='active')`;
 
 export function managedEngineSubject(context: PlanContext, subjectId: string) {
-  return context.managedEngineSubjectIds?.includes(subjectId) || context.managedEngineSubjectId === subjectId;
+  if (!context.managedEngineSubjectIds?.includes(subjectId) && context.managedEngineSubjectId !== subjectId) return false;
+  const subject = context.subjects.find(entry => entry.subjectId === subjectId);
+  return !!subject && !!managedItemFormats(subject.limits.itemKinds, subject.framework?.key);
 }
 
 export function managedLanguageReader(context: PlanContext, subjectId: string, lane: string) {

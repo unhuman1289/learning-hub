@@ -19,7 +19,7 @@ import { practiceTopic } from '../../speaking/contracts.ts';
 import { dueErrorRevisit, scheduledRevisit } from '../error-revisit.ts';
 import { readTransferConsent, transferPilotPin, type TransferPilotBindings } from '../transfer-consent.ts';
 import { dueGoalRecall, dueLanguageRecall } from '../language-recall.ts';
-import { itemPolicy, listeningLanguage } from "../../subjects/item-kinds.ts";
+import { itemPolicy, listeningLanguage, managedItemFormats } from "../../subjects/item-kinds.ts";
 import {frameworkFor,frameworks,inferFramework} from '../../roadmap/frameworks.ts';
 import { contextExcerpt, ownedExcerpt, readExcerptSources } from '../../knowledge/service.ts';
 import { DAILY_LESSON_MINUTES, EXTRA_LESSON_MINUTES, decideAdaptivePlan } from '../adaptive.ts';
@@ -516,12 +516,9 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       (languagePlan?.protocol === 1 || (!languagePlan && !goal?.speaking && !goal?.dueRecall && !adaptive?.listening?.max &&
         (!safe.tts || adaptive?.listening?.max === 0) && adaptive?.mode !== 'challenge')) &&
       await db.prepare(`SELECT 1 WHERE ${managedEngineAdultSql}`).bind(job.learner_id).first()) {
-    const eligible = (safeSubjects as PlanContext['subjects']).filter(subject => {
-      const kinds = subject.limits.itemKinds;
-      return subject.sensitivity === 'normal' &&
-        kinds.some(kind => kind === 'choice' || kind === 'short') &&
-        kinds.some(kind => kind === 'short' || kind === 'long' || kind === 'code');
-    }).map(subject => subject.subjectId);
+    const eligible = (safeSubjects as PlanContext['subjects'])
+      .filter(subject => subject.sensitivity === 'normal' && managedItemFormats(subject.limits.itemKinds, subject.framework?.key))
+      .map(subject => subject.subjectId);
     if (eligible.length) safe.managedEngineSubjectIds = eligible;
   }
   safe.contextHash = await contextHash({ ...safe, contextHash: undefined });

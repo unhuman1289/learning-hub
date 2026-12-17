@@ -1,3 +1,4 @@
+import { managedExactItemKeys, managedOpenItemKinds } from '../subjects/item-kinds.ts';
 import { readExactNumericAnswer } from '../lesson-v2/numeric.ts';
 import { z } from "zod/v4";
 import { lessonItem, lessonPackageV2, rubricCriterion, textKey, numericKey } from "./lesson-items.ts";
@@ -113,8 +114,8 @@ export const lessonPackageV3 = lessonPackageV2.extend({
           issue(["items", index, "key"], "Đáp số cần là số hữu hạn. Ghi đơn vị riêng trong key.unit.");
       }
       if (key
-        ? !((item.input === "choice" && key.type === "choice") || (item.input === "short" && key.type === "numeric")) || !!rubric
-        : !["short", "long", "code"].includes(item.input) || !rubric?.every(row => row.description?.trim())) {
+        ? !managedExactItemKeys.some(([input, type]) => input === item.input && type === key.type) || !!rubric
+        : !managedOpenItemKinds.some(input => input === item.input) || !rubric?.every(row => row.description?.trim())) {
         issue(["items", index], "Dùng câu chọn, đáp số ngắn hoặc câu mở nêu rõ bằng chứng cho từng tiêu chí.");
       }
     });

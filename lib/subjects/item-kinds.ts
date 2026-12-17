@@ -27,6 +27,18 @@ export function wholeLessonItemKinds(kinds: readonly ItemKind[], minimum: number
   return open;
 }
 
+export const managedExactItemKeys = [['choice', 'choice'], ['short', 'numeric']] as const;
+export const managedOpenItemKinds = ['short', 'long', 'code'] as const;
+
+export function managedItemFormats(allowed: readonly ItemKind[], framework?: string) {
+  const exact = managedExactItemKeys.filter(([input]) => allowed.includes(input));
+  const open = managedOpenItemKinds.filter(input => allowed.includes(input));
+  // A numeric short answer and a rubric short answer count as the same input kind.
+  const distinct = new Set([...exact.map(([input]) => input), ...open]);
+  if (exact.length && open.length && distinct.size >= itemPolicy(framework).minimum)
+    return { exact, open };
+}
+
 export function listeningLanguage(framework?: string) {
  switch(framework){
   case 'de-cefr': return 'de-DE';
