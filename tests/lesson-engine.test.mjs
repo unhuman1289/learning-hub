@@ -70,17 +70,21 @@ test('revision 2 rejects punctuation and word fragments as evidence', () => {
 const client = {id:'fixture',scopes:['jobs:plan','jobs:assess'],purposes:['daily','submission'],triggers:['scheduled','on_demand','deferred']};
 const input = {capabilities:['lesson-v3','roadmap-v2','adaptive-plan','goal-assignment-v1'],max:1,runner:{name:'synthetic',version:'1',model:'fixture'}};
 
-test('Goal primary writer seals the issue and a delayed worker grades only the submitted basis', async t => {
-  const db = memoryDb({through:'0100'}), restored = memoryDb({through:'0100'});
-  t.after(() => { db.sqlite.close(); restored.sqlite.close(); });
-  seedHistorical(db);
-  const historical = db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(historicalId);
+function seedEngineBook(db) {
   db.sqlite.prepare("INSERT INTO learner_settings(user_id,role,updated) VALUES(?,'adult','t')").run(learner);
   db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,created_by,created_at,updated_at)
     VALUES(?,?,'Sổ kiểm tra phiên bản','skill','active',?,'AI',1,?,'t','t')`).run(engineBook,learner,engineGoal,learner);
   db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
     VALUES(?,?,?,'engine','Đọc dữ kiện','active','user','t','t')`).run(engineSkill,engineBook,learner);
   db.setSqlClock(now);
+}
+
+test('Goal primary writer seals the issue and a delayed worker grades only the submitted basis', async t => {
+  const db = memoryDb({through:'0100'}), restored = memoryDb({through:'0100'});
+  t.after(() => { db.sqlite.close(); restored.sqlite.close(); });
+  seedHistorical(db);
+  const historical = db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(historicalId);
+  seedEngineBook(db);
   const before = enginePackage();
   delete before.engineRevision;
   delete before.gradingMode;
@@ -307,3 +311,85 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   assert.deepEqual((await workerDb.prepare('PRAGMA foreign_key_check').all()).results,[]);
 
 });
+
+for (const timing of ['before lease', 'before re-lease', 'while in flight']) {
+  test(`human correction ${timing} preserves the keyed grades and leaves only the open answer for AI`, async t => {
+    const db = memoryDb({through:'0100'});
+    t.after(() => db.sqlite.close());
+    seedHistorical(db);
+    seedEngineBook(db);
+    const bindings = {...writer,OPENAI_ENABLED:'true',LEARN_ENGINE_REV2_SUBJECTS:engineBook};
+    const plan = await requestGoalDailyPlan(db,bindings,learner,engineBook,now);
+    const [planLease] = await leaseJobs(db,client,{...input,jobId:plan.id,kinds:['plan']},'test',now,bindings);
+    const planContext = JSON.parse((await readJob(db,plan.id)).context_snapshot);
+    const issued = await applyResult(db,client,plan.id,planLease.leaseToken,enginePlan(planContext),false,now);
+    assert.equal(issued.status,200,JSON.stringify(issued));
+    const {lessonId} = issued.outcome.goalAssignment.delivery;
+    const submission = await submitLesson(db,learner,lessonId,parseSubmission({
+      clientSubmissionId:crypto.randomUUID(),draftRevision:0,
+      answers:{i1:{answer:'["a"]'},i2:{answer:'2'},i3:{answer:'Chia 6 kg cho 3 thì được 2 kg mỗi túi.'}},
+    }),now);
+    const getAttempt = item => db.sqlite.prepare('SELECT * FROM attempts WHERE submission_id=? AND item_id=?').get(submission.id,item);
+    const gradeHistory = attemptId => db.sqlite.prepare('SELECT * FROM grades WHERE attempt_id=? ORDER BY grader').all(attemptId);
+    const numeric = getAttempt('i2'), open = getAttempt('i3');
+    const [original] = gradeHistory(numeric.id);
+    assert.equal(original.grader,'auto');
+    assert.equal(original.result,'incorrect');
+    assert.equal(open.status,'pending');
+    const assessTime = new Date(+now + 60_000);
+    db.setSqlClock(assessTime);
+    await recoverAssessmentHandoff(db,{...bindings,OPENAI_API_KEY:'synthetic-local',AI_QUEUE:{send:async()=>{}}},assessTime);
+    const jobId = db.sqlite.prepare('SELECT ai_job_id FROM submissions WHERE id=?').get(submission.id).ai_job_id;
+    assert.ok(jobId);
+    const lease = async date => {
+      db.setSqlClock(date);
+      const [job] = await leaseJobs(db,client,{...input,jobId,kinds:['assess']},'test',date);
+      assert.ok(job);
+      const context = JSON.parse((await readJob(db,jobId)).context_snapshot);
+      assert.deepEqual(context.attempts.map(attempt=>attempt.attemptId),[open.id]);
+      return {job,context,date};
+    };
+    let active = timing === 'before lease' ? null : await lease(assessTime);
+    const correctionTime = new Date(+assessTime + 1_000);
+    const dispute = await createDispute(db,{},learner,learner,numeric.id,
+      {reason:'answer_correct',message:'Xin xem lại.',recheck:true},correctionTime);
+    assert.equal(dispute.status,'needs_human');
+    const corrected = await resolveDispute(db,learner,dispute.id,{id:'synthetic-admin',asAdmin:true},
+      {decision:'set',result:'partial',score:0.5,feedback:'Đúng số, thiếu đơn vị.',note:'Đã xem lại.'},correctionTime);
+    assert.equal(corrected.status,'overturned');
+    const history = gradeHistory(numeric.id);
+    assert.equal(history.length,2);
+    const [human,preserved] = history;
+    assert.equal(human.grader,'admin');
+    assert.equal(human.engine_revision,2);
+    assert.equal(human.result,'partial');
+    assert.deepEqual({...preserved},{...original,superseded_by:human.id});
+    assert.equal(getAttempt('i2').current_grade_id,human.id);
+    assert.equal(getAttempt('i3').current_grade_id,null);
+
+    if (timing === 'before lease') active = await lease(correctionTime);
+    if (timing === 'before re-lease') {
+      const first = active;
+      active = await lease(new Date(+assessTime + 16 * 60_000));
+      assert.notEqual(active.job.leaseToken,first.job.leaseToken);
+      await assert.rejects(applyResult(db,client,jobId,first.job.leaseToken,
+        engineAssessment(first.context,'6 kg'),false,active.date));
+    }
+    const result = engineAssessment(active.context,'6 kg');
+    const applyTime = timing === 'while in flight' ? correctionTime : active.date;
+    const apply = (body,dry=false) => applyResult(db,client,jobId,active.job.leaseToken,body,dry,applyTime);
+    const mixedResult = {...result,grades:[...result.grades,{...result.grades[0],attemptId:numeric.id}]};
+    assert.equal((await apply(mixedResult,true)).status,422);
+    const saved = await apply(result);
+    assert.equal(saved.status,200,JSON.stringify(saved));
+    assert.deepEqual(saved.outcome.gradeIds,[getAttempt('i3').current_grade_id]);
+    assert.equal((await apply(result)).replayed,true);
+    const openGrades = gradeHistory(open.id);
+    assert.equal(openGrades.length,1);
+    assert.equal(openGrades[0].grader,'ai');
+    assert.equal(openGrades[0].engine_revision,2);
+    assert.equal(openGrades[0].result,'correct');
+    assert.deepEqual(gradeHistory(numeric.id),history);
+    assert.equal(getAttempt('i2').current_grade_id,human.id);
+  });
+}

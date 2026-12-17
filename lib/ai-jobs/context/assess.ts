@@ -36,9 +36,12 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     .bind(job.id, job.learner_id, dispute?.attempt_id ?? job.ref_id)
     .first<Record<string, unknown>>();
   if (!sub) throw new Error('Assessment reference not found.');
+  const managed = sub.engine_revision === 2;
+  // A human replacement of an exact grade remains outside managed assessment work.
+  const pendingOnly = managed ? "AND a.status='pending' AND a.current_grade_id IS NULL" : '';
   const { results: keys = [] } = await db.prepare(`SELECT a.id FROM attempts a INDEXED BY attempts_submission
     WHERE a.submission_id=? AND a.learner_id=? AND a.item_id IS NOT ? AND (?=0 OR (${latestPendingAttemptSql('a')}))
-      ${dispute ? 'AND a.id=?' : ''}
+      ${pendingOnly} ${dispute ? 'AND a.id=?' : ''}
     ORDER BY a.rowid LIMIT 26`).bind(sub.id, job.learner_id, sub.transfer_item, Number(sub.legacy_adopted), ...(dispute ? [dispute.attempt_id] : []))
     .all<{ id: string }>();
   const ids = JSON.stringify(keys.map(row => row.id));
@@ -46,8 +49,8 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   const rows = `FROM json_each(?) keys CROSS JOIN attempts a ON a.id=keys.value
     JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id
     LEFT JOIN grades g ON g.id=a.current_grade_id
-    WHERE (?=0 OR g.grader IS NOT 'auto')`;
-  const skipAuto = Number(!dispute && sub.grading_mode === 'whole-lesson');
+    WHERE (?=0 OR g.grader IS NOT 'auto') ${pendingOnly}`;
+  const skipAuto = Number(!managed && !dispute && sub.grading_mode === 'whole-lesson');
   const size = await db.prepare(`SELECT sum(length(CAST(a.answer AS BLOB))+length(CAST(i.payload AS BLOB))) AS bytes ${rows}`)
     .bind(ids, skipAuto).first<{ bytes: number | null }>();
   if ((size?.bytes ?? 0) + Number(sub.lesson_bytes) > 1_400_000) throw new AssessmentContextTooLarge();
@@ -62,7 +65,6 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   if (!subject) throw new Error('Assessment notebook not found.');
   const sensitivity = subject.sensitivity as 'normal' | 'clinical' | 'child_dev';
   const lesson = JSON.parse(lessonRow.payload);
-  const managed = sub.engine_revision === 2;
   if (managed && (lesson.engineRevision !== 2 || dispute || sensitivity !== 'normal' ||
       !await db.prepare(`SELECT 1 FROM learner_settings ls JOIN user u ON u.id=ls.user_id
         WHERE ls.user_id=? AND ls.role='adult' AND u.status='active'`).bind(job.learner_id).first()))
