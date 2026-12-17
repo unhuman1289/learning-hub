@@ -141,6 +141,51 @@
         "type": "string"
       }
     },
+    "managedEngineListening": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "subjectId": {
+          "type": "string"
+        },
+        "subjectRevision": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "requestId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "primary",
+            "extra",
+            "language",
+            "goal_primary",
+            "goal_extra"
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "jobId",
+        "subjectId",
+        "subjectRevision",
+        "requestId",
+        "scope"
+      ],
+      "additionalProperties": false
+    },
     "managedEngineExtra": {
       "type": "object",
       "properties": {

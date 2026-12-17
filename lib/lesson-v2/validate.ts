@@ -1,6 +1,6 @@
 import { itemPolicy, isMathFramework, listeningLanguage, wholeLessonItemKinds, type ItemKind } from '../subjects/item-kinds.ts';
 import { lessonPackageV2 } from '../contracts/lesson-items.ts';
-import { lessonPackageV3, type LessonItemAny, type LessonPackage } from '../contracts/lesson-package-v3.ts';
+import { maxLessonPackageBytes, lessonPackageV3, type LessonItemAny, type LessonPackage } from '../contracts/lesson-package-v3.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../automation/privacy.ts';
 import type { SubjectSensitivity } from '../subjects/sql.ts';
 import {isChemicalFormula,isChemistryNotebook} from '../chemistry.ts';
@@ -37,7 +37,6 @@ export const AI_ITEM_RANGE: Record<string, [number, number]> = {
 };
 export const AI_MAX_OPEN_ITEMS = 4;
 
-const MAX_BYTES = 96 * 1024;
 const stagesFor = {
   skill: { allowed: ['retrieval', 'sheet', 'guided', 'independent'], withoutItems: ['sheet'] },
   reading: { allowed: ['read', 'analyze', 'output'], withoutItems: ['read'] },
@@ -127,8 +126,8 @@ export function validateLessonPackage(
   options: ValidateOptions = {},
 ): { lesson: LessonPackage; issues: [] } | { lesson: null; issues: LessonIssue[] } {
   const size = new TextEncoder().encode(JSON.stringify(input ?? null)).length;
-  if (size > MAX_BYTES)
-    return { lesson: null, issues: [{ path: '', code: 'size_limit', message: `Lesson package is ${size} bytes; the limit is ${MAX_BYTES}.` }] };
+  if (size > maxLessonPackageBytes)
+    return { lesson: null, issues: [{ path: '', code: 'size_limit', message: `Lesson package is ${size} bytes; the limit is ${maxLessonPackageBytes}.` }] };
   const modern = typeof input === 'object' && input !== null && 'contract' in input && input.contract === 'lesson-package/3';
   const parsed = (modern ? lessonPackageV3 : lessonPackageV2).safeParse(input);
   if (!parsed.success) {

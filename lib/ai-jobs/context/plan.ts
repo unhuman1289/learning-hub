@@ -1,3 +1,4 @@
+import { managedListeningGrant } from '../managed-listening.ts';
 import { managedEngineAdultSql, managedExtraGuard } from '../managed-engine.ts';
 import { verifiedDailyListeningPin, type DailyListeningBindings } from '../daily-listen-authority.ts';
 import { fixedGoalListenFocuses, fixedListeningSkillDigest, verifiedFixedListeningSkill, type FixedGoalListenBindings } from '../fixed-goal-listen.ts';
@@ -38,6 +39,7 @@ const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 export type GoalListenBindings = SpeakingBindings & FixedGoalListenBindings & DailyListeningBindings & TransferPilotBindings & {
   LEARN_ENGINE_REV2_ENABLED?: string;
   LEARN_ENGINE_REV2_EXTRA_ENABLED?: string;
+  LEARN_ENGINE_REV2_LISTEN_ENABLED?: string;
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
   OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
@@ -506,6 +508,9 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       const withListen = { ...safe, goalAssignment: { ...goal, listen, listeningLanguages: [listen.locale] } };
       if (bytesOf(withListen) <= hardCap) {
         const parsed = planContext.parse(withListen);
+        const managedListening = await managedListeningGrant(db, job, parsed, speaking.LEARN_ENGINE_REV2_LISTEN_ENABLED);
+        if (managedListening && bytesOf({...parsed, managedEngineListening:managedListening}) <= hardCap)
+          parsed.managedEngineListening = managedListening;
         parsed.contextHash = await contextHash({ ...parsed, contextHash: undefined });
         return parsed;
       }
@@ -532,6 +537,9 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       safe.managedEngineExtra = grant;
   }
   if (safe.managedEngineExtra && bytesOf(safe) > hardCap) delete safe.managedEngineExtra;
+  const managedListening = await managedListeningGrant(db, job, safe as PlanContext, speaking.LEARN_ENGINE_REV2_LISTEN_ENABLED);
+  if (managedListening && bytesOf({...safe, managedEngineListening:managedListening}) <= hardCap)
+    safe.managedEngineListening = managedListening;
   safe.contextHash = await contextHash({ ...safe, contextHash: undefined });
   return planContext.parse(safe);
 }

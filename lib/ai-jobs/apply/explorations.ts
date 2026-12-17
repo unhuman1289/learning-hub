@@ -1,3 +1,4 @@
+import { sealListeningPackage } from '../managed-listening.ts';
 import { bindPlanLessonSources } from './source-citation.ts';
 import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
 import { openAiLeaseClientId } from '../assessment-recovery.ts';
@@ -91,15 +92,15 @@ export async function prepareExplorations(
       continue;
     }
     const lessonPath = path + '/lesson';
-    const managedEngine = !!managedSubject && known === managedSubject && e.requestId === context.managedEngineExtra?.requestId;
-    if (managedEngine && (e.subjectId !== managedSubject.subjectId || e.lesson.engineRevision !== 2)) {
+    const managedText = !!managedSubject && known === managedSubject && e.requestId === context.managedEngineExtra?.requestId;
+    if (managedText && (e.subjectId !== managedSubject.subjectId || e.lesson.engineRevision !== 2)) {
       issue(lessonPath, 'engine_revision', 'Bài thêm cần đúng sổ và phiên bản 2 của lượt soạn.');
       continue;
     }
     const lessonListen = goalListen?.lessonPath === lessonPath ? goalListen : undefined;
     const preparedInput = context.goalAssignment && scenario ? await goalLessonInput(db,context,job,e.lesson,scenario,token,issue,lessonPath,guards,lessonListen) : await bindPlanLessonSources(db,job,context,targetId,e.lesson,lessonPath,issue,e.sourceIds);
     if (!preparedInput) continue;
-    const listening = managedEngine ? {min:0,max:0} :
+    const listening = managedText ? {min:0,max:0} :
       context.goalAssignment ? { min: 0, max: lessonListen ? 1 : 0 } : context.adaptive?.listening;
     const draftIssues = listeningIssues(e.lesson.items, listening, known?.framework?.key, lessonListen?.locale);
     for (const problem of draftIssues) issue(path + '/lesson' + problem.path, problem.code, problem.message);
@@ -114,13 +115,17 @@ export async function prepareExplorations(
       subjectTitle:known?.title,
       frameworkKey: known?.framework?.key,
       itemKinds: known?.limits.itemKinds ?? itemPolicy().kinds,
-      managedEngine,
+      managedEngine:managedText,
       aiSizes: true,
       adaptive: !!context.adaptive,
     });
     for (const problem of checked.issues) issue(path + '/lesson' + problem.path, problem.code, problem.message);
     if (!checked.lesson) continue;
-    const lesson = checked.lesson;
+    const revisedListening = (!context.goalAssignment || lessonListen) && e.requestId === context.managedEngineListening?.requestId ?
+      sealListeningPackage(checked.lesson, audio.assets, e.lesson.items.filter(item => item.audio).length,
+        context, targetId, context.goalAssignment ? 'goal_extra' : 'extra') : undefined;
+    const managedEngine = managedText || !!revisedListening;
+    const lesson = revisedListening ?? checked.lesson;
     if(context.roadmapProtocol===2&&lesson.template==='reading'&&context.knowledge?.missingForStepIds?.includes(context.adaptive?.step?.id??''))
       issue(path+'/lesson/template','roadmap','Bước chưa có nguồn. Hãy soạn bài kỹ năng.');
     const kinds = context.adaptive

@@ -69,6 +69,7 @@ export async function insertLessonV2(db: Db & { batch(statements: unknown[]): Pr
 
 /** What a learner may see of an item before revealing hints or the solution, or before it is graded. */
 type PublicAudio = Omit<AudioSpec, 'lines'> & {
+  afterSubmission?: boolean;
   src?: { f: string; m: string }; durationMs?: number; bakedRate?: Partial<Record<'f' | 'm', true>>;
 };
 type PublicItem<T> = T extends LessonItemAny ? Omit<T, 'key' | 'hints' | 'solution' | 'explanation' | 'audio'> : never;
@@ -170,7 +171,10 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
       const witness = family && witnessFields(family, payload.prompt);
       const view = itemView(payload, item.stage, locked ? undefined : support[item.item_id],
         !locked && gradedItemIds.has(item.item_id), item.flag, bakedRate);
-      if (lesson.contract === 'lesson-package/3' && lesson.engineRevision === 2 && 'rubric' in view) delete view.rubric;
+      if (lesson.contract === 'lesson-package/3' && lesson.engineRevision === 2) {
+        if ('rubric' in view) delete view.rubric;
+        if (lesson.listeningRevision && view.audio) view.audio.afterSubmission = true;
+      }
       return {...view, ...(locked ? {helpLocked:true} : {}),
         ...(family && witness ? {witness,prompt:transferWitnessPrompt(family,view.prompt)} : {})};
     }),

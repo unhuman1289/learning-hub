@@ -1,3 +1,4 @@
+import { assertManagedListeningCurrent, managedListeningCapability } from '../../../../../lib/ai-jobs/managed-listening';
 import { assertTransferRevisitCurrent } from '../../../../../lib/ai-jobs/error-revisit';
 import { assertManagedExtraCurrent } from '../../../../../lib/ai-jobs/managed-engine';
 import { sourceScopeCapability } from '../../../../../lib/subjects/source-scope';
@@ -44,7 +45,7 @@ const leaseBody = z
     max: z.number().int().min(1).max(5),
     runner: z.object({ name: z.string().min(1).max(80), version: z.string().max(80), model: z.string().max(120) }).strict(),
     capabilities: z
-      .array(z.enum(['vision', 'adaptive-plan', 'local-grading', 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, sourceScopeCapability, 'tts']))
+      .array(z.enum(['vision', 'adaptive-plan', 'local-grading', managedListeningCapability, 'lesson-v3', 'roadmap-v2', notebookIntentCapability, languagePlanCapability, languageScenarioCapability, languageJourneyCapability, goalAssignmentCapability, sourceScopeCapability, 'tts']))
       .max(9)
       .optional(),
     ttsVoices: ttsVoices.optional(),
@@ -160,7 +161,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
         env.AI_PRICE_TABLE,
         env.UPLOADS,
         env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true) : [],
-        { speaking: env, managedEngineIssuance: env.LEARN_ENGINE_REV2_ENABLED, managedExtraIssuance: env.LEARN_ENGINE_REV2_EXTRA_ENABLED },
+        { speaking: env, managedEngineIssuance: env.LEARN_ENGINE_REV2_ENABLED, managedListeningIssuance: env.LEARN_ENGINE_REV2_LISTEN_ENABLED, managedExtraIssuance: env.LEARN_ENGINE_REV2_EXTRA_ENABLED },
       );
       // Email only when the third failed check ends the job; the 06:00 digest covers the rest.
       if (result.status === 422 && (await readJob(db, id))?.status === 'failed') await sendAlertDigest(db, env).catch(() => {});
@@ -172,14 +173,19 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
       if (job.assignment_protocol === 1 || (job.context_snapshot && JSON.parse(job.context_snapshot).managedEngineExtra))
         throw new ApiError(403, 'Lượt soạn này chỉ dùng ngữ liệu văn bản.');
       if (!env.UPLOADS) throw new ApiError(503, 'Kho âm thanh chưa được cấu hình.');
-      return Response.json(await uploadAudio(db, env.UPLOADS, req, job, path[3],
-        () => leasedJob(db, client, id, token)), { headers });
+      const verify = async () => {
+        const current = await leasedJob(db,client,id,token);
+        await assertManagedListeningCurrent(db,current,JSON.parse(current.context_snapshot!),env.LEARN_ENGINE_REV2_LISTEN_ENABLED);
+        return current;
+      };
+      return Response.json(await uploadAudio(db, env.UPLOADS, req, await verify(), path[3], verify), { headers });
     }
     if (action === 'context' && req.method === 'GET') {
       await assertJobKnowledgeScope(db,job);
       const context = JSON.parse(job.context_snapshot!);
       if (Object.hasOwn(context, 'learnProfileReceipt')) throw new ApiError(403, 'Lượt này chỉ dùng hàng đợi nội bộ.');
       await assertTransferRevisitCurrent(db,job,env,context.errorRevisitTarget);
+      await assertManagedListeningCurrent(db,job,context,env.LEARN_ENGINE_REV2_LISTEN_ENABLED);
       await assertManagedExtraCurrent(db,job,context,env.LEARN_ENGINE_REV2_EXTRA_ENABLED);
       delete context.weeklyPracticeProof;
       return Response.json(context, { headers });

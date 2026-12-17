@@ -339,7 +339,7 @@ async function seedCachedVoices(db,job,context,entry) {
   for (const {audio} of entry.lesson.items) if (audio) for (const variant of ['f','m']) {
     const {hash}=await audioVariant(audio,voice,variant);
     db.sqlite.prepare(`INSERT OR IGNORE INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
-      VALUES(?,?,?,'{}',1800,512,?,?,?)`).run(hash,audio.lang,audio.rate,'synthetic/'+hash,job.id,now.toISOString());
+      VALUES(?,?,?,'{}',1800,512,?,?,?)`).run(hash,audio.lang,audio.rate,'audio/'+hash+'.wav',job.id,now.toISOString());
   }
 }
 function afterAudioProof(t,db,afterRead) {
@@ -1614,3 +1614,43 @@ test('language journey keeps its shared situation and legacy package under globa
   assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM language_journeys').get().n,1);
   assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM lesson_engine_seals').get().n,0);
 });
+
+for (const mode of ['managed','dictation','flag-off','text-only']) {
+  test(`protocol 1 Listen rollout keeps the existing lane and item choice (${mode})`,async t=>{
+    const db=setup(t,'de-DE','0101');
+    const on=mode==='flag-off' ? undefined : 'true';
+    const {job,lease,context}=await start(db,{...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices},
+      {LEARN_ENGINE_REV2_LISTEN_ENABLED:on});
+    assert.equal(context.managedEngineListening?.scope,on?'language':undefined);
+    assert.equal(context.languagePlan.listeningLocale,'de-DE');
+    assert.equal(context.languagePlan.lanes.find(lane=>lane.skill==='listen').available,true);
+    const lane=listening();
+    const [closed,open,text]=lane.lesson.items;
+    delete text.key;
+    text.rubric=[{criterion:'Giải thích được ý',points:1,description:'Nêu một chi tiết đúng ngữ cảnh.'},
+      {criterion:'Diễn đạt rõ',points:1,description:'Dùng câu đầy đủ để trả lời.'}];
+    for (const criterion of open.rubric) criterion.description='Đối chiếu ý trong lời thoại với câu trả lời.';
+    if (mode==='dictation') {
+      closed.input='short';
+      delete closed.choices;
+      closed.key={type:'dictation',text:closed.audio.lines[0].text,ignore:['case']};
+    }
+    await seedCachedVoices(db,job,context,lane);
+    const body=result(context,mode==='text-only'?[reading()]:[lane]);
+    const bucket={head:async()=>({size:512})};
+    const apply=(flag=on)=>applyResult(db,client,job.id,lease.leaseToken,body,false,now,undefined,bucket,[],{managedListeningIssuance:flag});
+    if (on) await assert.rejects(apply('false'),DailyContextChanged);
+    const saved=await apply();
+    assert.equal(saved.status,200,JSON.stringify(saved));
+    const lesson=db.sqlite.prepare('SELECT id,payload,language_skill FROM learning_lessons WHERE origin_job_id=?').get(job.id);
+    assert.equal(lesson.language_skill,mode==='text-only'?'read':'listen');
+    assert.equal(JSON.parse(lesson.payload).listeningRevision,mode==='managed'?1:undefined);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,Number(mode==='managed'));
+    if (mode==='dictation') {
+      const submission=await submitLesson(db,learner,lesson.id,{clientSubmissionId:'dictation-fixture',
+        draftRevision:0,answers:{i1:{answer:closed.key.text}}},now);
+      assert.equal(submission.attempts[0].result,'correct');
+      assert.equal(db.sqlite.prepare('SELECT engine_revision FROM submissions WHERE id=?').get(submission.id).engine_revision,1);
+    }
+  });
+}

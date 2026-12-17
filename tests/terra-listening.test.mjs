@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import { consumeOpenAi } from '../build/openai-queue.ts';
 import { speech } from '../build/openai-tts.ts';
 import { setAiControls } from '../lib/ai-controls.ts';
-import { OPENAI_REALTIME_VOICE_PREFIX, OPENAI_VOICE_PREFIX } from '../lib/audio/openai-voices.ts';
+import { OPENAI_REALTIME_VOICE_PREFIX, OPENAI_VOICE_PREFIX, openAiGermanVoices } from '../lib/audio/openai-voices.ts';
+import { audioVariant } from '../lib/audio/hash.mjs';
 import { playAudio } from '../lib/audio/playback.ts';
 import { readLessonV2 } from '../lib/lesson-v2/store.ts';
 import { pcmWavDurationMs } from '../lib/audio/wav.ts';
@@ -46,7 +47,7 @@ function realtimeFixture(onTurn = () => {}) {
   }};
 }
 
-async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDate } = {}) {
+async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDate, managed = false } = {}) {
   const raw = JSON.parse(readFileSync(new URL('./fixtures/qwen/l4-listening-sample.json', import.meta.url))).listeningSample;
   raw.explorations[0].lesson = JSON.parse(readFileSync(new URL('../fixtures/lessons/deutsch-listening.json', import.meta.url)));
   const lesson = raw.explorations[0].lesson;
@@ -68,11 +69,12 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
   ].map(([prompt, solution], index) => ({ ...short, id: 'i' + (index + 4), prompt, solution })));
   lesson.stages[1].itemIds = lesson.items.slice(2).map(item => item.id);
   for (const item of lesson.items) item.estMinutes = item === listening ? 5 : 2;
-  const db = memoryDb();
+  const db = memoryDb(managed ? {through:'0101'} : {});
   t.after(() => db.sqlite.close());
   const { subject, learner, request } = await seedListeningRequest(db, { at: new Date() });
   db.sqlite.prepare("UPDATE roadmap_steps SET listening=1 WHERE id='time-2'").run();
   const job = db.sqlite.prepare('SELECT job_id FROM learner_requests WHERE id=?').get(request.id);
+  if (managed) db.sqlite.prepare("INSERT INTO learner_settings(user_id,role,updated) VALUES(?,'adult','t')").run(learner);
   if (weeklyDate) {
     db.setSqlClock(weeklyDate);
     db.sqlite.prepare("UPDATE subjects SET source_scope='supplemental' WHERE id=?").run(subject.id);
@@ -96,6 +98,7 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
   const objects = new Map();
   const env = {
     OPENAI_ENABLED:'true', ENVIRONMENT: 'staging', DB: db, OPENAI_API_KEY: 'fixture-key',
+    ...(managed && {LEARN_ENGINE_REV2_LISTEN_ENABLED:'true'}),
     UPLOADS: {
       async put(key, bytes, options) {
         if (put) return put();
@@ -542,4 +545,39 @@ test('normal lease maintenance fails exhausted OpenAI lease before requeue', asy
   const row = db.sqlite.prepare('SELECT status,error FROM ai_jobs WHERE id=?').get(job.job_id);
   assert.equal(row.status, 'failed');
   assert.match(row.error, /Không hoàn tất/);
+});
+
+test('existing ordinary listening extra uses the same quota and cached pair when revision 2 is enabled',async t=>{
+  const {db,subject,raw,job,env,run,counts}=await setupTerraFixture(t,{
+    managed:true,
+    speech:()=>assert.fail('Cached fixture must skip synthesis'),
+    put:()=>assert.fail('Cached fixture must skip upload'),
+    head:async()=>({size:512}),
+    mutate:lesson=>{
+      for (const item of lesson.items) for (const criterion of item.rubric)
+        criterion.description='Đối chiếu ý phù hợp với câu hỏi đã giao.';
+    },
+  });
+  const put=db.sqlite.prepare(`INSERT INTO audio_assets
+    (hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at) VALUES(?,?,?,?,1000,512,?,?,'t')`);
+  for (const {audio} of raw.explorations[0].lesson.items.filter(item=>item.audio)) {
+    for (const variant of ['f','m']) {
+      const {hash,voices}=await audioVariant(audio,openAiGermanVoices['de-DE'],variant);
+      put.run(hash,audio.lang,audio.rate,JSON.stringify(voices),'audio/'+hash+'.aac',job.job_id);
+    }
+  }
+  await setAiControls(db,env,subject.id,{ttsEnabled:true},'admin');
+  await run();
+  assert.deepEqual(counts(),{terraCalls:1,acks:1});
+  const saved=await readJob(db,job.job_id);
+  assert.equal(saved.status,'succeeded',saved.error);
+  assert.equal(saved.speech_calls,0);
+  assert.equal(JSON.parse(saved.context_snapshot).managedEngineListening.scope,'extra');
+  assert.deepEqual(JSON.parse(saved.context_snapshot).adaptive.listening,{min:2,max:3});
+  const issued=db.sqlite.prepare('SELECT slot,payload FROM learning_lessons WHERE origin_job_id=?').get(job.job_id);
+  assert.equal(issued.slot,'extra');
+  const payload=JSON.parse(issued.payload);
+  assert.equal(payload.listeningRevision,1);
+  assert.deepEqual(payload.items.filter(item=>item.audio).map(item=>item.audio.lines),
+    raw.explorations[0].lesson.items.filter(item=>item.audio).map(item=>item.audio.lines));
 });

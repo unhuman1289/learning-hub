@@ -13,11 +13,27 @@ qua Luyện thêm cho người lớn đang hoạt động trong sổ thường �
 Cờ này mặc định tắt. Quyền cấp gắn với đúng lượt soạn, yêu cầu, sổ và phiên
 bản của sổ. Hạn mức và lịch bài chính dùng quy trình sẵn có.
 
-Bài Nghe, Speaking, Khám phá, hành trình ngôn ngữ có tình huống chung
+Speaking, Khám phá, hành trình ngôn ngữ có tình huống chung
 (hợp đồng 2), sổ nhạy cảm, hồ sơ trẻ em, bài mở sổ và lượt sửa lỗi
 riêng vẫn dùng hợp đồng cũ. Hành trình ngôn ngữ cần chốt thêm tình huống
 chung trước khi hỗ trợ phiên bản này. Khả năng cấp bài quản lý cho hồ sơ
 trẻ em cần xác minh quyền và quy trình dữ liệu riêng.
+
+Bật riêng `LEARN_ENGINE_REV2_LISTEN_ENABLED=true` để chốt phiên bản Nghe
+cho bài đủ điều kiện đã chọn câu nghe qua quy tắc hiện hành. Cờ mặc định
+tắt. Phạm vi gồm bài chính và bài thêm có quyền nghe, Goal với ngữ liệu
+đã duyệt, và Nghe theo kỹ năng ngôn ngữ hợp đồng 1. Sổ thường và hồ sơ
+người lớn đang hoạt động là điều kiện áp dụng. Số câu nghe, lịch, hạn mức
+và lựa chọn ngữ liệu tiếp tục theo chính sách cấp bài đang dùng. Bài có
+chính tả hoặc dạng câu chưa được hỗ trợ dùng bộ chấm tương thích.
+
+Gói Nghe chốt lời thoại, ngôn ngữ, tốc độ, hai mã bản thu và tiêu chí của
+câu đã giao. Bản chép mở sau khi đã nộp câu, hoặc theo lựa chọn thay âm
+thanh bằng chữ. Mỗi lần nộp giữ số lượt nghe đã ghi cùng mức trợ giúp.
+Câu chọn được so đáp án tại chỗ. Câu mở được đối chiếu bằng văn bản với
+lời thoại đã chốt. Tiến bộ Nghe chỉ dùng câu có lượt phát hoàn tất do
+trình duyệt ghi nhận và không dùng trợ giúp. Điểm và lịch sử làm bài vẫn
+được lưu khi người học dùng bản chép hoặc trợ giúp.
 
 Một giao dịch ghi gói bài, từng câu và dấu chốt. Khi ghi dấu chốt, SQLite
 đối chiếu từng câu với gói bài. Sau đó đề, thứ tự, lựa chọn, đáp án, rubric,
@@ -92,6 +108,15 @@ khi khôi phục Worker tương thích. Tạm dừng riêng hàng đợi hoặc 
 không bảo vệ đường đọc. Cơ sở dữ liệu từ chối câu lệnh nộp và ghi điểm của
 writer cũ đối với bài đã chốt. Không hạ migration khi còn dữ liệu phiên
 bản 2. Bản khôi phục phải có dấu chốt, lần nộp và phiên bản trên điểm.
+
+Với Nghe, áp dụng `0101_lesson_engine_listening.sql` và đưa reader,
+cron, Queue và grader có hỗ trợ phiên bản Nghe vào phục vụ khi cờ cấp
+bài còn tắt. Sau khi xác minh bản sao dữ liệu và khôi phục cả hai bản
+thu, mới cân nhắc bật cho phạm vi Nghe hiện có. Runner chấm cần khai
+báo `lesson-engine-listening-v1`. Khi dừng cấp, tắt
+`LEARN_ENGINE_REV2_LISTEN_ENABLED`, giữ migration và các bản thu đã
+chốt. Dùng Worker tương thích để tiếp tục đọc, nộp và chấm các bài đã
+giao. SQL từ chối lượt nộp và điểm từ writer cũ thiếu phiên bản Nghe.
 
 Rubric đầy đủ nằm trong gói bài đã chốt. Bản chiếu câu dùng cho reader
 không lưu rubric của bài phiên bản 2. Giải quyết phản đối bằng điểm mới

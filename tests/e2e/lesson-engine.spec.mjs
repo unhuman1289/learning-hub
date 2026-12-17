@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { deskReady, openBook } from './room.mjs';
-import { engineAssessment, engineBook, enginePlan, extraEnginePlan } from '../fixtures/lesson-engine.mjs';
+import { engineAssessment, engineBook, enginePlan, extraEnginePlan, listeningEngineFixture } from '../fixtures/lesson-engine.mjs';
 import { acceptanceFamilies, extraBook, legacyControl, rollbackProbe } from '../fixtures/lesson-engine-acceptance.mjs';
 
 async function acceptanceBrowser(page, context, automation) {
@@ -24,7 +24,7 @@ async function acceptanceBrowser(page, context, automation) {
   const lease = async (book,kind,purpose) => {
     const {jobs:[job]} = await read(await call('/jobs/lease',{method:'POST',data:{kinds:[kind],purposes:[purpose],subjectIds:[book],max:1,
       runner:{name:'synthetic-browser',version:'1',model:'fixture'},
-      capabilities:['lesson-v3','roadmap-v2','adaptive-plan','goal-assignment-v1','local-grading']}}));
+      capabilities:['lesson-v3','roadmap-v2','adaptive-plan','goal-assignment-v1','local-grading','lesson-engine-listening-v1']}}));
     expect(job).toBeTruthy();
     const path = '/jobs/'+job.jobId;
     const leaseHeaders = {'X-Lease-Token':job.leaseToken};
@@ -63,8 +63,9 @@ async function acceptanceBrowser(page, context, automation) {
   };
   const lesson = async id => (await read(await page.request.get('/api/lessons/'+id+'?view=reader',{headers:headers()}))).lesson;
   const feedback = async id => (await read(await page.request.get('/api/lessons/'+id+'/feedback',{headers:headers()}))).submissions;
-  const assess = async book => {
-    await read(await page.request.post('/api/__e2e/engine-assessment',{headers:headers()}));
+  const assess = async (book, probes=1) => {
+    for (let probe=0;probe<probes;probe++)
+      await read(await page.request.post('/api/__e2e/engine-assessment',{headers:headers()}));
     return lease(book,'assess','submission');
   };
   const setIssuance = async off => {
@@ -325,4 +326,44 @@ test('normal daily authoring, two tabs and mixed grading on the local Learn desk
     expect.objectContaining({item_id:'i2',result:'incorrect'}),
     expect.objectContaining({item_id:'i3',status:'pending'}),
   ]));
+});
+
+test('sealed listening resumes a draft and grades only the recorded text response with the issued transcript',async ({page,context,request})=>{
+  const flow = await acceptanceBrowser(page,context,request);
+  const {book,lesson,hashF,hashM,transcript,answer} = listeningEngineFixture;
+  // Simulate playback events on both engines. No media bytes or provider calls are needed.
+  await page.route('**/api/audio/**',route=>route.fulfill({status:404}));
+  await page.addInitScript(()=>{
+    HTMLMediaElement.prototype.play = async function () { this.dispatchEvent(new Event('playing')); };
+  });
+  const choice = flow.active.getByRole('checkbox',{name:'Um neun Uhr',exact:true});
+  await flow.open(lesson,choice);
+  await flow.active.locator('label').getByText('Um neun Uhr',{exact:true}).tap();
+  await flow.active.getByRole('button',{name:'Trang sau: Câu 2',exact:true}).tap();
+  const audio = flow.active.locator('audio');
+  await expect(audio).toHaveAttribute('src','/api/audio/'+hashF);
+  await expect(flow.active.getByRole('button',{name:'Lời thoại'})).toHaveCount(0);
+  await expect(page.getByText(transcript,{exact:true})).toHaveCount(0);
+  await flow.active.getByRole('button',{name:'Giọng nam',exact:true}).tap();
+  await expect(audio).toHaveAttribute('src','/api/audio/'+hashM);
+  await flow.active.getByRole('button',{name:'Phát âm thanh',exact:true}).tap();
+  await expect(flow.active.getByText('Đang phát',{exact:true})).toBeVisible();
+  expect((await flow.lesson(lesson)).listen_log).toEqual({});
+  await audio.dispatchEvent('ended');
+  await expect.poll(async()=> (await flow.lesson(lesson)).listen_log.i3).toBe(1);
+  const field = flow.active.locator('#answer-i3');
+  await field.fill(answer);
+  await expect.poll(async()=> (await flow.lesson(lesson)).draft.i3?.answer).toBe(answer);
+  await page.reload();
+  await expect(field).toHaveValue(answer);
+  await expect(flow.active.getByText('Còn 1 lượt nghe',{exact:true})).toBeVisible();
+  await flow.submit(lesson);
+  // The earlier text control can leave one deferred assessment before this submission.
+  const grader = await flow.assess(book,2);
+  expect(grader.snapshot.listeningRevision).toBe(1);
+  expect(grader.snapshot.attempts).toEqual([expect.objectContaining({itemId:'i3',answer,
+    transcript:[{speaker:'a',text:transcript}],listening:{stimulus:'audio',plays:1}})]);
+  await grader.apply(engineAssessment(grader.snapshot,'bis zum Markt'));
+  const [graded] = await flow.feedback(lesson);
+  expect(graded.attempts.map(a=>[a.item_id,a.result])).toEqual([['i1','correct'],['i3','correct']]);
 });
