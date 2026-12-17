@@ -95,7 +95,8 @@ test('caption and hint targets stay separate from End under text scaling and saf
         await hints.tap();
         const currentEnd = await end.boundingBox();
         for (const dimension of ['x', 'y', 'height', 'width']) {
-          expect(Math.abs(currentEnd[dimension] - initialEnd[dimension])).toBeLessThan(0.5);
+          expect(Math.abs(currentEnd[dimension] - initialEnd[dimension]),
+            `${width}×${height} ${factor}% insets=${safeArea} End ${dimension}`).toBeLessThan(0.5);
         }
         await expect(close, `${width}×${height} ${factor}% with insets=${safeArea}`).toBeInViewport({ ratio: 0.98 });
         const controls = dialog.locator('.speaking-controls button, .speaking-dismiss');
@@ -105,10 +106,27 @@ test('caption and hint targets stay separate from End under text scaling and saf
           expect(result.height, scenario).toBeGreaterThanOrEqual(44);
           expect(result.hits, scenario).toEqual([true, true, true, true, true]);
         }
-        if (factor === 200 && safeArea && width <= 568) await page.screenshot({ path: info.outputPath(`${width}-large-both.png`) });
+        if (factor === 200 && safeArea && width <= 568) {
+          await expect(dialog.getByRole('status'),`${width}×${height} status`).toBeInViewport({ratio:0.98});
+          for (const body of [dialog.getByRole('list',{name:'Phụ đề đang chạy'}),
+            dialog.getByRole('group',{name:'Nội dung gợi ý'})]) {
+            const box=await body.boundingBox();
+            expect(box.height).toBeGreaterThanOrEqual(24);
+            await expect(body).toBeInViewport({ratio:0.98});
+          }
+          await page.screenshot({ path: info.outputPath(`${width}-large-both.png`) });
+        }
         await close.tap();
         await expect(dialog.getByRole('list', { name: 'Phụ đề đang chạy' })).toBeVisible();
         await expect(hints).toBeFocused();
+        if (factor === 200 && safeArea && width <= 568) {
+          await page.keyboard.press('Enter');
+          await expect(dialog.getByRole('heading', { name: 'Gợi ý cho lượt nói' })).toBeFocused();
+          await close.focus();
+          await expect(close).toBeInViewport({ ratio: 0.98 });
+          await page.keyboard.press('Enter');
+          await expect(hints).toBeFocused();
+        }
         await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
         await expect(end).toBeFocused();
         await captions.tap();
