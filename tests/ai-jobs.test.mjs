@@ -2033,7 +2033,7 @@ test('v3 planning requires runner support and does not write a new lesson after 
 
 for (const [label, stamp, ttsEnabled] of [
   ['with TTS disabled', now, false],
-  ['at the legacy speech cutoff with TTS enabled', new Date('2027-01-06T00:00:00Z'), true],
+  ['after the former speech cutoff with TTS enabled', new Date('2027-01-06T00:00:00Z'), true],
 ]) test(`a Deutsch notebook ${label} saves its roadmap and places from text evidence`, async t => {
   const now = stamp;
   const { db, lesson: openLesson } = await assigned();
@@ -2047,7 +2047,7 @@ for (const [label, stamp, ttsEnabled] of [
   await setAiControls(db,{OPENAI_ENABLED:'true'},notebook.id,{ttsEnabled},'admin');
   const ttsSubjectIds = await aiSubjects(db, { OPENAI_ENABLED:'true', ENVIRONMENT: 'staging', UPLOADS: bucket, OPENAI_API_KEY: 'fixture-key',
     OPENAI_SUBJECT_IDS: notebook.id + ',' + subject, OPENAI_TTS_SUBJECT_IDS: subject }, true, now.getTime());
-  assert.deepEqual(ttsSubjectIds, ttsEnabled ? [] : [subject]);
+  assert.deepEqual(new Set(ttsSubjectIds), new Set(ttsEnabled ? [notebook.id, subject] : [subject]));
   const [lease] = await leaseJobs(db, client, {
     ...input, capabilities: ['lesson-v3', 'roadmap-v2', 'tts'], ttsVoices: openAiGermanVoices,
   }, 'test', now);
@@ -2076,11 +2076,12 @@ for (const [label, stamp, ttsEnabled] of [
   assert.equal(saved.status,200,JSON.stringify(saved));
   const steps=db.sqlite.prepare('SELECT id,requires,skill_ids,listening FROM roadmap_steps WHERE learner_id=? AND subject_id=? ORDER BY ord').all(learner,notebook.id);
   assert.equal(steps.length,5);
-  assert(steps.every(step=>step.listening===0));
+  assert.equal(steps.some(step=>step.listening===1),ttsEnabled);
   assert.match(steps[0].id,/^rs_[a-f0-9]{20}$/);
   assert.deepEqual(JSON.parse(steps[1].requires),[steps[0].id]);
   const placed=db.sqlite.prepare('SELECT id,step_role,updated FROM learning_lessons WHERE subject_id=?').get(notebook.id);
   assert.equal(placed.step_role,'placement');
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM lesson_items WHERE lesson_id=? AND stimulus<>'text'").get(placed.id).n,0);
   const ordinaryRequest = await createRequest(db, {}, learner, learner, parseRequest({
     kind: 'extra_practice', subjectId: subject, urgency: 'now',
   }), now);
@@ -2105,6 +2106,11 @@ for (const [label, stamp, ttsEnabled] of [
   }
   await completeLesson(db,learner,placed.id,true,placed.updated,new Date(now.getTime()+1));
   const statuses=()=>db.sqlite.prepare('SELECT status FROM roadmap_steps WHERE subject_id=? ORDER BY ord').all(notebook.id).map(row=>row.status);
+  if (ttsEnabled) {
+    assert.deepEqual(statuses(), ['planned','planned','planned','planned','planned'],
+      'text evidence cannot place an initial listening step or bypass its prerequisite');
+    return;
+  }
   assert.deepEqual(statuses(), ['placed','placed','planned','planned','planned']);
 
   const later=new Date(now.getTime()+2000);
