@@ -11,6 +11,10 @@ const testLearnProfile = process.env.E2E_LEARN_PROFILE === '1';
 const testAiDesignation = process.env.E2E_WEEKLY_AI_DESIGNATION === '1';
 const testEngine = process.env.E2E_LESSON_ENGINE === '1';
 const engineBook = testEngine ? (await import('../tests/fixtures/lesson-engine.mjs')).engineBook : null;
+const acceptance = testEngine ? await import('../tests/fixtures/lesson-engine-acceptance.mjs') : null;
+const engineBooks = testEngine
+  ? [engineBook,...acceptance.acceptanceFamilies.map(entry=>entry.book),acceptance.rollbackProbe.book,acceptance.legacyControl.book]
+  : [];
 if (testEngine && (!testGoal || !process.env.LEARNING_HUB_DEMO_STATE?.startsWith('.wrangler/e2e-')))
   throw new Error('Engine fixtures require isolated Goal state.');
 
@@ -239,12 +243,27 @@ if (process.env.E2E_OFFLINE_AMBIENT === '1') {
   writeFileSync(join(buildDir,entry), `import app from ${upstream};
 ${testEngine ? "import { withEnv } from 'cloudflare:workers';" : ''}
 export * from ${upstream};
-export default {...app, fetch(request, env, ctx) {
+export default {...app, async fetch(request, env, ctx) {
   const path = new URL(request.url).pathname;
   if (path === '/api/ambient') return Response.json({weather:null,moon:null});
-  // Only the fixture daily request may enqueue. The test drives the normal automation API afterwards.
-  ${testEngine ? `if (path === ${JSON.stringify('/api/subjects/'+engineBook+'/daily-plan')}) {
-    const local = {...env,OPENAI_ENABLED:'true',AI_QUEUE:undefined,OPENAI_API_KEY:undefined};
+  ${testEngine ? `
+  if (env.ENVIRONMENT === 'local' && ['localhost','127.0.0.1'].includes(new URL(request.url).hostname)) {
+    const off = request.headers.get('x-e2e-engine-issuance') === 'off';
+    const local = {...env, OPENAI_ENABLED:'false', OPENAI_API_KEY:undefined, AI_QUEUE:undefined,
+      LEARN_ENGINE_REV2_SUBJECTS:off ? '' : env.LEARN_ENGINE_REV2_SUBJECTS};
+    if (${JSON.stringify(engineBooks.map(book=>'/api/subjects/'+book+'/daily-plan'))}.includes(path))
+      local.OPENAI_ENABLED = 'true';
+    if (path === '/api/__e2e/engine-assessment' && request.method === 'POST') {
+      // Advance the local admission probe between fixtures without waiting 15 minutes.
+      await env.DB.prepare("UPDATE assessment_admission SET next_probe=0 WHERE id=1 AND NOT EXISTS (" +
+        "SELECT 1 FROM assessment_work WHERE phase='handoff' AND lease_until>unixepoch('now'))").run();
+      const tasks = [];
+      const scheduled = {...local, OPENAI_ENABLED:'true', OPENAI_API_KEY:'synthetic-admission-only',
+        AI_QUEUE:{send:async()=>{}}};
+      await app.scheduled({cron:'*/5 * * * *',scheduledTime:Date.now()},scheduled,{waitUntil:promise=>tasks.push(promise)});
+      await Promise.all(tasks);
+      return Response.json({ready:true});
+    }
     return withEnv(local, () => app.fetch(request,local,ctx));
   }` : ''}
   return app.fetch(request,env,ctx);
@@ -268,7 +287,7 @@ const args = [
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
 if (testEngine) {
-  args.push('--var','LEARN_ENGINE_REV2_SUBJECTS:'+engineBook,'--var','OPENAI_ENABLED:false');
+  args.push('--var','LEARN_ENGINE_REV2_SUBJECTS:'+engineBooks.join(','),'--var','OPENAI_ENABLED:false');
 }
 if (testAiDesignation) {
   if (!state.startsWith('.wrangler/e2e-') || JSON.parse(readFileSync(workerConfig,'utf8')).vars?.ENVIRONMENT !== 'local')

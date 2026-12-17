@@ -1,7 +1,173 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { deskReady } from './room.mjs';
-import { engineBook, enginePlan } from '../fixtures/lesson-engine.mjs';
+import { engineAssessment, engineBook, enginePlan } from '../fixtures/lesson-engine.mjs';
+import { acceptanceFamilies, legacyControl, rollbackProbe } from '../fixtures/lesson-engine-acceptance.mjs';
+
+async function acceptanceBrowser(page, context, automation) {
+  const origin = new URL(test.info().project.use.baseURL).origin;
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue() : route.abort());
+  await page.goto('/');
+  await page.getByRole('button',{name:'Người học thử'}).tap();
+  await deskReady(page);
+  const authorization = JSON.parse(await readFile('.wrangler/demo-runner.json','utf8')).bearer;
+  let issuanceOff = false;
+  const headers = () => issuanceOff ? {'x-e2e-engine-issuance':'off'} : {};
+  const call = (path,options={})=>automation.fetch(origin+'/api/automation/v2'+path,
+    {...options,headers:{Authorization:authorization,...headers(),...options.headers}});
+  const read = async response => {
+    expect(response.ok(),await response.text()).toBe(true);
+    return response.json();
+  };
+  const lease = async (book,kind,purpose) => {
+    const {jobs:[job]} = await read(await call('/jobs/lease',{method:'POST',data:{kinds:[kind],purposes:[purpose],subjectIds:[book],max:1,
+      runner:{name:'synthetic-browser',version:'1',model:'fixture'},
+      capabilities:['lesson-v3','roadmap-v2','adaptive-plan','goal-assignment-v1','local-grading']}}));
+    expect(job).toBeTruthy();
+    const path = '/jobs/'+job.jobId;
+    const leaseHeaders = {'X-Lease-Token':job.leaseToken};
+    return {
+      job, snapshot:await read(await call(path+'/context',{headers:leaseHeaders})),
+      apply:async data=>{
+        await read(await call(path+'/result',{method:'POST',headers:leaseHeaders,data}));
+        const state = await read(await call(path));
+        expect(state.status).toBe('succeeded');
+        return state.outcome;
+      },
+    };
+  };
+  const plan = async book => {
+    const {plan} = await read(await page.request.post('/api/subjects/'+book+'/daily-plan',{headers:{origin,...headers()}}));
+    const author = await lease(book,'plan','daily');
+    expect(author.job.jobId).toBe(plan.id);
+    expect(author.snapshot.managedEngineSubjectId).toBe(issuanceOff ? undefined : book);
+    return author;
+  };
+  const active = page.locator('.lesson-flow-window-page[data-active]');
+  const review = page.getByRole('region',{name:'Tổng kết bài'});
+  const open = async (id,question) => {
+    await page.goto('/?bai2='+id);
+    const start = page.getByRole('button',{name:'Bắt đầu bài'});
+    await expect(start.or(question)).toBeVisible();
+    if (await start.isVisible()) await start.tap();
+    await expect(question).toBeVisible();
+  };
+  const submit = async id => {
+    await active.getByRole('button',{name:'Sang Tổng kết',exact:true}).tap();
+    const pending = page.waitForResponse(response=>new URL(response.url()).pathname==='/api/lessons/'+id+'/submissions'&&response.request().method()==='POST');
+    await review.getByRole('button',{name:'Nộp bài',exact:true}).tap();
+    return read(await pending);
+  };
+  const lesson = async id => (await read(await page.request.get('/api/lessons/'+id+'?view=reader',{headers:headers()}))).lesson;
+  const feedback = async id => (await read(await page.request.get('/api/lessons/'+id+'/feedback',{headers:headers()}))).submissions;
+  const assess = async book => {
+    await read(await page.request.post('/api/__e2e/engine-assessment',{headers:headers()}));
+    return lease(book,'assess','submission');
+  };
+  const setIssuance = async off => {
+    issuanceOff = off;
+    await context.setExtraHTTPHeaders(headers());
+  };
+  return {active,review,open,plan,lesson,feedback,submit,assess,setIssuance};
+}
+
+async function makeLegacyControl(flow) {
+  await flow.setIssuance(true);
+  const author = await flow.plan(legacyControl.book);
+  const result = enginePlan(author.snapshot,legacyControl.family);
+  const lesson = result.subjects[0].primaryLesson;
+  delete lesson.engineRevision;
+  for (const item of lesson.items.slice(0,2)) {
+    item.input = 'short';
+    delete item.key;
+    delete item.choices;
+    item.rubric = structuredClone(lesson.items[2].rubric);
+  }
+  const {goalAssignment:{delivery:{lessonId}}} = await author.apply(result);
+  await flow.open(lessonId,flow.active.locator('#answer-i1'));
+  for (let index=1;index<=3;index++) {
+    await flow.active.locator('#answer-i'+index).fill(legacyControl.family.answer);
+    if (index<3) await flow.active.getByRole('button',{name:'Trang sau: Câu '+(index+1),exact:true}).tap();
+  }
+  await flow.submit(lessonId);
+  const grader = await flow.assess(legacyControl.book);
+  expect(grader.snapshot.engineRevision).toBeUndefined();
+  // Legacy rubric result shape has no managed quote field.
+  const body = engineAssessment(grader.snapshot,'');
+  for (const grade of body.grades) for (const criterion of grade.rubricScores) delete criterion.quote;
+  await grader.apply(body);
+  const old = await flow.lesson(lessonId);
+  const history = await flow.feedback(lessonId);
+  expect(old.draft.i3.answer).toBe(legacyControl.family.answer);
+  expect(history[0].attempts.map(item=>item.result)).toEqual(['correct','correct','correct']);
+  await flow.setIssuance(false);
+  return {lessonId, draft:old.draft, history};
+}
+
+for (const example of acceptanceFamilies) {
+  test(example.label,async ({page,context,request})=>{
+    const flow = await acceptanceBrowser(page,context,request);
+    const old = example === acceptanceFamilies[1] ? await makeLegacyControl(flow) : null;
+    const author = await flow.plan(example.book);
+    const result = enginePlan(author.snapshot,example.family);
+    const {goalAssignment:{delivery:{lessonId}}} = await author.apply(result);
+    const choiceLabel = example.family.choices[0];
+    const choice = flow.active.getByRole('checkbox',{name:choiceLabel,exact:true});
+    await flow.open(lessonId,choice);
+    const notes = flow.active.getByText('Tài liệu bài học',{exact:true});
+    await notes.tap();
+    await expect(flow.active.getByRole('table').getByRole('cell',{name:example.family.table?.rows[0][0] ?? example.family.stimulus,exact:true})).toBeVisible();
+    await notes.tap();
+    await flow.active.locator('label').getByText(choiceLabel,{exact:true}).tap();
+    await expect(choice).toBeChecked();
+    await expect.poll(async()=> (await flow.lesson(lessonId)).draft.i1?.answer).toBe('["a"]');
+    if (old) {
+      await flow.setIssuance(true);
+      await flow.plan(rollbackProbe.book);
+    }
+    await page.reload();
+    const field = flow.active.locator('#answer-i3');
+    await expect(field).toBeVisible();
+    const resumed = await flow.lesson(lessonId);
+    expect(resumed.draft.i1.answer).toBe('["a"]');
+    expect(resumed.items[0]).not.toHaveProperty('key');
+    expect(resumed.items.at(-1)).not.toHaveProperty('rubric');
+    if (example.family.table) expect(resumed.knowledge[0]).toEqual({kind:'table',...example.family.table});
+
+    await field.fill(example.family.answer);
+    await flow.submit(lessonId);
+    const pending = await flow.feedback(lessonId);
+    expect(pending).toHaveLength(1);
+    expect(pending[0].attempts).toEqual(expect.arrayContaining([
+      expect.objectContaining({item_id:'i1',result:'correct'}),
+      expect.objectContaining({item_id:'i3',status:'pending'}),
+    ]));
+    const grader = await flow.assess(example.book);
+    expect(grader.snapshot.engineRevision).toBe(2);
+    expect(grader.snapshot.attempts.map(a=>[a.itemId,a.answer])).toEqual([['i3',example.family.answer]]);
+    const stimulus = JSON.parse(grader.snapshot.issuedStimulus);
+    if (example.family.table) expect(stimulus.knowledge[0]).toEqual({kind:'table',...example.family.table});
+    else expect(stimulus.sheet.explanation).toBe(example.family.stimulus);
+    expect(grader.snapshot.attempts[0].rubric.map(criterion=>criterion.description)).toEqual(example.family.criteria);
+    const assessment = engineAssessment(grader.snapshot,'');
+    assessment.grades[0].rubricScores.forEach((criterion,index)=>{criterion.quote=example.family.quotes[index];});
+    await grader.apply(assessment);
+
+    await page.reload();
+    await expect(flow.review.getByText('Đã có kết quả bài làm.')).toBeVisible();
+    await expect(flow.review.getByText('Giải thích có căn cứ.')).toBeVisible();
+    const graded = await flow.feedback(lessonId);
+    expect(graded).toHaveLength(1);
+    expect(graded[0].attempts).toEqual(expect.arrayContaining([
+      expect.objectContaining({item_id:'i1',result:'correct'}),
+      expect.objectContaining({item_id:'i3',result:'correct',answer:example.family.answer}),
+    ]));
+    if (old) {
+      expect((await flow.lesson(old.lessonId)).draft).toEqual(old.draft);
+      expect(await flow.feedback(old.lessonId)).toEqual(old.history);
+    }
+  });
+}
 
 test('normal daily authoring, two tabs and mixed grading on the local Learn desk',async ({page,context,request})=>{
   const origin = new URL(test.info().project.use.baseURL).origin;

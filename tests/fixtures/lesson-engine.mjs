@@ -38,7 +38,7 @@ export function enginePackage(skill = engineSkill, family = engineFamilies[3]) {
     contract:'lesson-package/3', engineRevision:2, gradingMode:'whole-lesson', kind:'new', template:'skill',
     title:'Đọc dữ kiện trong bài thử', objective:family.strand, why:'Tập kiểm tra căn cứ trước khi kết luận.',
     level:family.level, reasonRefs:[], targetSkills:[skill], estMinutes:numeric?6:5, diagram:null, sections:[],
-    knowledge:[{kind:'table',headers:['Dữ kiện'],rows:[[family.stimulus]]}], output:null, nextTopic:'Giải thích bằng dữ kiện', sources:[],
+    knowledge:[{kind:'table',...(family.table ?? {headers:['Dữ kiện'],rows:[[family.stimulus]]})}], output:null, nextTopic:'Giải thích bằng dữ kiện', sources:[],
     sheet:{rules:['Đọc kỹ dữ kiện trong bảng.'],explanation:family.stimulus,examples:[],mistakes:[],tips:[],checklist:[]},
     stages:[{stage:'sheet',itemIds:[]},{stage:'independent',itemIds:numeric?['i1','i2','i3']:['i1','i3']}],
     items:[
@@ -46,18 +46,18 @@ export function enginePackage(skill = engineSkill, family = engineFamilies[3]) {
         choices:family.choices.map((text,index) => ({id:index===0?'a':'b',text})),key:{type:'choice',correct:['a']}},
       ...(numeric?[{...basis,id:'i2',input:'short',prompt:'Ba túi có tổng khối lượng 6 kg. Ghi khối lượng mỗi túi với ký hiệu kg.',
         solution:'2 kg',key:{type:'numeric',value:'2',tolerance:0,unit:'kg'}}]:[]),
-      {...basis,estMinutes:numeric?2:3,id:'i3',input:'long',prompt:'Viết phần giải thích dựa trên dữ kiện trong bảng.',
+      {...basis,estMinutes:numeric?2:3,id:'i3',input:'long',prompt:family.openPrompt ?? 'Viết phần giải thích dựa trên dữ kiện trong bảng.',
         instructions:'Nêu một chi tiết và giải thích kết luận.',
-        rubric:[{criterion:'Chi tiết có căn cứ',description:'Chỉ ra một chi tiết thực sự có trong tình huống.',points:2,skill},
-          {criterion:'Kết luận có giải thích',description:'Nêu kết luận phù hợp và nối với chi tiết. Chấp nhận diễn đạt tương đương.',points:1,skill}],
+        rubric:[{criterion:'Chi tiết có căn cứ',description:family.criteria?.[0] ?? 'Chỉ ra một chi tiết thực sự có trong tình huống.',points:2,skill},
+          {criterion:'Kết luận có giải thích',description:family.criteria?.[1] ?? 'Nêu kết luận phù hợp và nối với chi tiết. Chấp nhận diễn đạt tương đương.',points:1,skill}],
         solution:family.answer},
     ],
   };
 }
 
-export function enginePlan(context) {
+export function enginePlan(context, family) {
   const s = context.subjects[0], skill = context.adaptive?.targetSkills[0] ?? s.skills[0].skillId;
-  const lesson = enginePackage(skill);
+  const lesson = enginePackage(skill,family);
   const items = lesson.items.map(item => ({id:item.id,skill,modality:'domain'}));
   return {
     contract:'plan-result/1', contextHash:context.contextHash, summary:'Bài mô phỏng',
