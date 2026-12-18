@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { deskReady, openBook } from './room.mjs';
+import { READER_CHROME_LESSON } from './fixtures/reader-dock.mjs';
 
 const active = page => page.locator('.lesson-flow-window-page[data-active]');
 const dock = page => page.getByRole('navigation', { name: 'Điều hướng bài học' });
@@ -7,12 +8,11 @@ const progress = page => page.getByRole('progressbar', { name: 'Tiến độ bà
 const panel = page => page.getByRole('dialog', { name: /^Bột/ });
 const summary = page => page.getByRole('region', { name: 'Tổng kết bài' });
 
-async function open(page) {
+async function open(page, id = 'les_00000000000000000001') {
   await page.goto('/');
   await page.getByRole('button', { name: 'Ếch thử', exact: true }).click();
   await openBook(page, 'Deutsch');
   await page.locator('summary').filter({ hasText: 'Bài khác trong sổ' }).click();
-  const id = 'les_00000000000000000001';
   await page.locator(`a[href="/?bai2=${id}"]`).click();
   await expect(dock(page)).toBeVisible();
   return '/api/lessons/' + id;
@@ -84,7 +84,7 @@ test('Nhà Học chrome, Materials and floating Bột preserve the current work'
   page.on('request', request => {
     if (request.method() === 'POST' && /submissions|reveal|uploads/.test(request.url())) posts.push(request.url());
   });
-  const url = await open(page);
+  const url = await open(page, READER_CHROME_LESSON);
   const mast = page.locator('.lh-mast');
   const profile = mast.getByRole('button', { name: 'Đổi người', exact: true });
   const bot = page.getByRole('button', { name: 'Bột', exact: true });

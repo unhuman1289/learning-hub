@@ -1,6 +1,6 @@
 import { deskReady, lessonWork, openBook } from './room.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
-import { ASSISTED_LESSONS, DICTATION_RETRY_LESSON, LISTENING_LESSON, TRANSCRIPT, VOICE_HASHES, WAV_BYTES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
+import { ASSISTED_LESSONS, DICTATION_RETRY_LESSON, HELP_PANEL_LISTENING_LESSON, KEYBOARD_LISTENING_LESSONS, LISTENING_LESSON, TRANSCRIPT, VOICE_HASHES, WAV_BYTES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
 import { expect, test } from '@playwright/test';
 import { routeMetrics } from './route-metrics.mjs';
 
@@ -285,7 +285,7 @@ test('dictation gives a hint in the summary and shows the fix only after a retry
   expect(first.attempt.correction).toBeNull();
   await expect(first.summary.getByText(/chỗ nghe chưa đúng/)).toBeVisible();
   await expect(first.summary.getByText(/morgen/i)).toHaveCount(0);
-  await first.summary.getByRole('button', { name: /^Sửa bài/ }).tap();
+  await first.summary.getByRole('button', { name: /^Câu 1 ·/ }).tap();
   const feedback = article.getByRole('region', { name: 'Lời phê', exact: true });
   await article.getByText('Chi tiết lời phê', { exact: true }).tap();
   await expect(feedback).toBeVisible();
@@ -293,7 +293,7 @@ test('dictation gives a hint in the summary and shows the fix only after a retry
   const retry = await submit('Guten Tag.');
   await expect(retry.summary.getByText(/tag → morgen/i)).toBeVisible();
   expect(retry.attempt.correction).toBeTruthy();
-  await retry.summary.getByRole('button', { name: /^Sửa bài/ }).tap();
+  await retry.summary.getByRole('button', { name: /^Câu 1 ·/ }).tap();
   const details = article.getByText('Chi tiết lời phê', { exact: true });
   if (!(await feedback.isVisible())) await details.tap();
   await expect(feedback).toContainText(/tag → morgen/i);
@@ -377,7 +377,7 @@ test('Bột keeps listening controls reachable and blocks reader shortcuts behin
   await page.goto('/');
   await page.getByRole('button', { name: /Người học thử/ }).click();
   await deskReady(page);
-  await page.goto('/?bai2=' + LISTENING_LESSON);
+  await page.goto('/?bai2=' + HELP_PANEL_LISTENING_LESSON.id);
   await page.getByRole('button', { name: 'Bắt đầu bài' }).click();
   const question = page.locator('.lesson-flow-window-page[data-active]');
   const slow = question.getByRole('button', { name: 'Nghe chậm', exact: true });
@@ -397,4 +397,150 @@ test('Bột keeps listening controls reachable and blocks reader shortcuts behin
   await expect(question.getByRole('button', { name: 'Giọng nữ' })).toBeEnabled();
   await expect(question.getByRole('button', { name: 'Giọng nam' })).toBeEnabled();
   await expect(slow).toBeEnabled();
+
+  // The widescreen help panel leaves the visible listening controls usable.
+  await page.setViewportSize({ width: 900, height: 600 });
+  const audio = question.locator('audio');
+  await audio.evaluate(node => {
+    window.sidePanelPlayCalls = 0;
+    node.play = async () => {
+      window.sidePanelPlayCalls++;
+      node.dispatchEvent(new Event('playing'));
+    };
+  });
+  await bot.click();
+  const panel = page.getByRole('dialog', { name: /^Bột/ });
+  await expect(panel).toBeVisible();
+  expect(await panel.evaluate(node => node.matches(':modal'))).toBe(false);
+  await page.keyboard.press('r');
+  await page.keyboard.press('Space');
+  expect(await page.evaluate(() => window.sidePanelPlayCalls)).toBe(0);
+  await question.getByRole('button', { name: 'Phát âm thanh', exact: true }).click();
+  await expect(question.getByText('Đang phát', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.sidePanelPlayCalls)).toBe(1);
+  expect(calls).toEqual([]);
+});
+
+test.describe('listening shortcuts only affect visible work', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  for (const { id, level } of KEYBOARD_LISTENING_LESSONS) {
+    const exhausted = level === 'extra';
+    test(`Space and R ignore Materials and modal with ${exhausted ? 'exhausted' : 'remaining'} plays`, async ({ page }) => {
+      await page.route(/https?:\/\/(?!127\.0\.0\.1:)/, route => route.abort());
+      await page.goto('/');
+      await page.getByRole('button', { name: /Người học thử/ }).tap();
+      await deskReady(page);
+      await page.goto('/?bai2=' + id);
+      await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
+
+      const items = page.locator('article.lesson-item:visible');
+      const audio = items.locator('audio');
+      const heading = items.getByRole('heading', { level: 2 }).first();
+      const answer = items.getByRole('textbox', { name: 'Bài làm của bạn' });
+      const remaining = exhausted ? 'Đã hết lượt nghe' : 'Còn 2 lượt nghe';
+      await audio.evaluate(node => {
+        window.shortcutPlayCalls = 0;
+        node.play = async () => {
+          window.shortcutPlayCalls++;
+          node.dispatchEvent(new Event('playing'));
+        };
+      });
+      if (exhausted) {
+        await items.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
+        await expect(items.getByText('Đang phát', { exact: true })).toBeVisible();
+        await audio.dispatchEvent('ended');
+      }
+      await expect(items.getByText(remaining, { exact: true })).toBeVisible();
+      if (!exhausted) await expect(heading).toBeFocused();
+      await answer.fill(TRANSCRIPT);
+      await answer.focus();
+      await expect(answer).toBeFocused();
+
+      const api = '/api/lessons/' + id;
+      const writes = [];
+      page.on('request', request => {
+        const pathname = new URL(request.url()).pathname;
+        if (request.method() === 'POST' && pathname.startsWith(api + '/items/i1/') && /\/(?:plays|reveal)$/.test(pathname)) {
+          writes.push([pathname.split('/').at(-1), request.postDataJSON()]);
+        }
+      });
+      const dock = page.getByRole('navigation', { name: 'Điều hướng bài học' });
+      const plays = () => page.evaluate(() => window.shortcutPlayCalls);
+      const initialPlays = exhausted ? 1 : 0;
+      const pressBoth = async () => {
+        await page.keyboard.press('Space');
+        await page.keyboard.press('r');
+        expect(await plays()).toBe(initialPlays);
+        expect(writes).toEqual([]);
+      };
+
+      await dock.getByRole('button', { name: 'Tài liệu', exact: true }).tap();
+      await expect(page.getByRole('heading', { name: 'Tài liệu', exact: true })).toBeFocused();
+      await expect(items).toHaveCount(0);
+      await pressBoth();
+      await dock.getByRole('button', { name: 'Bài làm', exact: true }).tap();
+      await expect(answer).toBeFocused();
+      await expect(answer).toHaveValue(TRANSCRIPT);
+      await expect(items.getByText(remaining, { exact: true })).toBeVisible();
+
+      // PaperDialog is a role=dialog overlay rather than a native dialog.
+      await page.getByRole('button', { name: 'Đổi người', exact: true }).tap();
+      await page.getByRole('button', { name: 'Mục tiêu học', exact: true }).tap();
+      const dialog = page.getByRole('dialog', { name: 'Mục tiêu học', exact: true });
+      await dialog.focus();
+      await expect(dialog).toBeFocused();
+      await pressBoth();
+      await dialog.evaluate(element => element.blur());
+      await expect(dialog).not.toBeFocused();
+      await pressBoth();
+      await dialog.getByRole('button', { name: 'Đóng', exact: true }).tap();
+
+      if (exhausted) {
+        const revealPath = api + '/items/i1/reveal';
+        let release;
+        const held = new Promise(resolve => { release = resolve; });
+        await page.route('**' + revealPath, async route => {
+          await held;
+          await route.continue();
+        });
+        const sent = page.waitForRequest(request => request.url().endsWith(revealPath));
+        const confirmed = page.waitForResponse(response => response.url().endsWith(revealPath));
+        await heading.focus();
+        try {
+          await page.keyboard.press('Space');
+          expect((await sent).postDataJSON()).toEqual({ level: 'extra' });
+          await dock.getByRole('button', { name: 'Tài liệu', exact: true }).tap();
+          await expect(items).toHaveCount(0);
+        } finally {
+          release();
+        }
+        expect((await confirmed).status()).toBe(200);
+        // Wait for the hidden player to consume the response before reopening.
+        await expect(page.locator('.lesson-flow-leaf[hidden]').getByRole('button', {
+          name: 'Phát âm thanh', exact: true, includeHidden: true,
+        })).toHaveCount(1);
+        expect(await plays()).toBe(initialPlays);
+        await dock.getByRole('button', { name: 'Bài làm', exact: true }).tap();
+        await expect(answer).toHaveValue(TRANSCRIPT);
+      }
+
+      // Both shortcuts work again on the exposed exercise.
+      await heading.focus();
+      await page.keyboard.press('Space');
+      await expect(items.getByText('Đang phát', { exact: true })).toBeVisible();
+      await expect.poll(plays).toBe(initialPlays + 1);
+      await page.keyboard.press('r');
+      await expect.poll(plays).toBe(initialPlays + 2);
+      expect(writes).toEqual(exhausted ? [['reveal', { level: 'extra' }]] : []);
+
+      const summary = await openLessonSummary(page);
+      const saved = page.waitForResponse(response => response.url().endsWith(api + '/submissions') && response.request().method() === 'POST');
+      await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
+      const response = await saved;
+      expect(response.status()).toBe(200);
+      const result = await response.json();
+      expect(result.submission.attempts).toEqual([expect.objectContaining({ item_id: 'i1', support: exhausted ? 'hint1' : 'none' })]);
+    });
+  }
 });

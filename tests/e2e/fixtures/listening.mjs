@@ -16,3 +16,9 @@ export const ASSISTED_LESSONS = [
   { id: 'les_00000000000000000008', mode: 'per-item', level: 'slow' },
   { id: 'les_00000000000000000009', mode: 'whole-lesson', level: 'extra' },
 ];
+
+export const HELP_PANEL_LISTENING_LESSON = { id: 'les_00000000000000000016', mode: 'whole-lesson' };
+export const KEYBOARD_LISTENING_LESSONS = [
+  { id: 'les_00000000000000000013', mode: 'whole-lesson' },
+  { id: 'les_00000000000000000014', mode: 'whole-lesson', level: 'extra' },
+];

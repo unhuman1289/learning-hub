@@ -23,6 +23,11 @@ export type ListeningControls = {
   answered: boolean;
 };
 
+function playbackIsExposed(player: HTMLAudioElement | null): player is HTMLAudioElement {
+  return !!player?.isConnected && !player.closest("[hidden], [inert]") &&
+    !document.querySelector("dialog:modal, [aria-modal='true']");
+}
+
 function clock(seconds: number) {
   const whole = Math.floor(seconds);
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
@@ -117,7 +122,7 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
 
   async function start(slow = false, restart = false) {
     const player = media.current;
-    if (!player || state === "starting" || state === "authorizing" || playSaving) return;
+    if (!active || !playbackIsExposed(player) || state === "starting" || state === "authorizing" || playSaving) return;
     const retry = state === "retry" && !!attempt.current;
     if (retry && player.error) player.load();
     const restartFromBeginning = (state !== "paused" && state !== "ready") || restart || slow;
@@ -150,6 +155,11 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
     if (restartFromBeginning || authorizing) {
       player.currentTime = 0;
       setElapsed(0);
+    }
+    // A reply to an explicit request can arrive while the worksheet is covered.
+    if (authorizing && !playbackIsExposed(player)) {
+      setState("ready");
+      return;
     }
     const normalRate = audio.bakedRate?.[voice] ? 1 : audio.rate;
     player.playbackRate = current.slow ? 0.8 : normalRate;
@@ -188,10 +198,10 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
   }
 
   const shortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
+    if (!active || event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
         event.shiftKey || !(event.target instanceof Element) ||
-        event.target.closest("input, textarea, select, [contenteditable], dialog, [role=alertdialog], [data-reader-controls]") ||
-        document.querySelector(".reader-help[open]")) return;
+        event.target.closest("input, textarea, select, [contenteditable], dialog, [role=dialog], [role=alertdialog], [data-reader-controls]") ||
+        document.querySelector(".reader-help[open]") || !playbackIsExposed(media.current)) return;
     if (event.code === "Space" && !event.target.closest("button, a, summary")) {
       event.preventDefault();
       toggle();

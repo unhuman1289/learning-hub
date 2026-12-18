@@ -336,7 +336,7 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
       {/* jump reads measurement refs only when a learner activates a control. */}
       {/* eslint-disable-next-line react-hooks/refs */}
       {(question ? lessonPageWindow(groups, target) : [current]).map(numbers => {
-        const active = numbers.includes(target);
+        const active = !materialsOpen && numbers.includes(target);
         const pageFirst = numbers[0];
         const pageIsQuestion = pageFirst > 0 && pageFirst <= count;
         return <div key={positions[pageFirst]} data-question-page={pageIsQuestion ? pageFirst : undefined}

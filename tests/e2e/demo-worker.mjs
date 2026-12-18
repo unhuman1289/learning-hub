@@ -2,7 +2,8 @@ import { fileURLToPath } from 'node:url';
 import { accessSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import '../../scripts/wrangler-env.mjs';
-import { ASSISTED_LESSONS, AUDIO, DICTATION_RETRY_LESSON, LISTENING_LESSON, VOICE_HASHES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
+import { ASSISTED_LESSONS, AUDIO, DICTATION_RETRY_LESSON, HELP_PANEL_LISTENING_LESSON, KEYBOARD_LISTENING_LESSONS, LISTENING_LESSON, VOICE_HASHES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
+import { READER_CHROME_LESSON } from './fixtures/reader-dock.mjs';
 import { runLocalD1 } from '../../scripts/local-db.mjs';
 import { pcmWav } from '../../lib/audio/wav.ts';
 import { discussionTopic, issueSpeakingScenario, practiceTopic } from '../../lib/speaking/contracts.ts';
@@ -365,6 +366,20 @@ if (process.env.E2E_PHOTO === '1') {
     UPDATE lesson_items SET payload=json_set(payload, '$.attachment', 'optional') WHERE learner_id='demo-ech';
   `]);
 }
+if (process.env.E2E_READER_DOCK === '1') {
+  const original = 'les_00000000000000000001';
+  // The chrome case saves a draft and requests a hint. Keep the end-to-end
+  // submission case on its own untouched copy of the Modalverb lesson.
+  runLocalD1(['execute', 'learning-hub', '--command', `
+    INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,template,kind,slot)
+      SELECT '${READER_CHROME_LESSON}',user_id,subject_id,payload,'2026-10-08',updated,package_version,template,kind,'extra'
+      FROM learning_lessons WHERE id='${original}';
+    INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,
+      auto_gradable,prompt_hash,origin,payload,created_at)
+      SELECT '${READER_CHROME_LESSON}',item_id,learner_id,subject_id,stage,activity,input_kind,skill_ids,difficulty,
+        auto_gradable,prompt_hash,origin,payload,created_at FROM lesson_items WHERE lesson_id='${original}';
+  `]);
+}
 if (process.env.E2E_LISTENING === '1') {
   const { f, m, next } = VOICE_HASHES;
   const voices = {
@@ -396,7 +411,7 @@ if (process.env.E2E_LISTENING === '1') {
   const rows = [asset(f, voices.f), asset(m, voices.m), asset(next, voices.f),
     ...WAV_LESSONS.map(({ hash }, index) => asset(hash, wavAssets[index]))];
   const audio = { ...AUDIO, rate: 0.9, hashF: f, hashM: m, durationMs: voices.f.duration };
-  const listeningLessons = [...ASSISTED_LESSONS, { id: DICTATION_RETRY_LESSON, mode: 'whole-lesson' }, ...WAV_LESSONS];
+  const listeningLessons = [...ASSISTED_LESSONS, ...KEYBOARD_LISTENING_LESSONS, HELP_PANEL_LISTENING_LESSON, { id: DICTATION_RETRY_LESSON, mode: 'whole-lesson' }, ...WAV_LESSONS];
   const preparedLessons = listeningLessons.map(({ id, mode, level, rate, hash }) => {
     const dictation = id === DICTATION_RETRY_LESSON;
     const key = quote({ type: 'dictation', text: 'Guten Morgen.', ignore: ['case', 'punctuation'] });
