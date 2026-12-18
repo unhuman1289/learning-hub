@@ -273,8 +273,9 @@ test('Tổng kết giữ mốc nộp đầu và góp ý khi nộp sửa lại', 
     await expect(reflection).toBeVisible();
   }
   const first = await submit();
-  await expect(summary.getByText('2/3 câu đúng')).toBeVisible();
-  await expect(summary.getByRole('button', {name:/Câu 1 SỬA LẠI/})).toBeVisible();
+  await expect(summary.getByText('2/3 câu đúng', {exact:true})).toBeVisible();
+  const firstQuestion = summary.getByRole('button', {name:/^Câu 1 ·/});
+  await expect(firstQuestion).toContainText('SỬA LẠI');
   await expect(summary.locator('time')).toHaveCount(1);
   await expect(summary.locator('time')).toHaveAttribute('datetime',first.created_at);
   await complete();
@@ -301,8 +302,13 @@ test('Tổng kết giữ mốc nộp đầu và góp ý khi nộp sửa lại', 
   await openLessonSummary(page);
   const retry = await submit();
   expect(retry.id).not.toBe(first.id);
-  await expect(summary.getByText('3/3 câu đúng')).toBeVisible();
-  await expect(summary.getByRole('button', {name:/Câu 1 ĐÚNG/})).toBeVisible();
+  expect(retry.attempts).toEqual([expect.objectContaining({item_id:'i1', result:'correct'})]);
+  await expect(summary.getByText('1/1 câu đúng', {exact:true})).toBeVisible();
+  await expect(summary.getByText('3/3 câu đúng', {exact:true})).toHaveCount(0);
+  await expect(firstQuestion).toContainText('ĐÚNG');
+  for (const number of [2, 3]) {
+    await expect(summary.getByRole('button', {name:new RegExp(`^Câu ${number} ·`)})).toContainText('Lượt trước · ĐÚNG');
+  }
   await expect(summary.getByText(/đã sửa ·/)).toHaveCount(1);
   await expect(summary.locator('time').first()).toHaveAttribute('datetime',first.created_at);
   await expect(summary.locator('time').last()).toHaveAttribute('datetime',retry.created_at);

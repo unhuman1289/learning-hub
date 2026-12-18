@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useId, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { BookOpenCheck, Lightbulb, X } from "lucide-react";
 import type { ItemView } from "../../../lib/lesson-v2/store";
 import { RevealedSolution } from "../lesson-v2/hints";
@@ -141,16 +141,19 @@ function QuestionHelp({ item, number, unavailable, tutor, formatText, onReveal }
   const hintUnavailable = unavailable || (item && !item.hintCount ? "Câu này chưa có gợi ý." : "");
   const answerNote = unavailable || (!seen ? "Mở ngay · tính là đã xem" : "");
 
-  function showReceipt() {
-    if (receipt.current) {
-      // Only scroll the chat history. Keep the question and the composer in place.
-      const log = receipt.current.closest(".tutor-messages");
-      if (log) log.scrollTop += receipt.current.getBoundingClientRect().top - log.getBoundingClientRect().top;
-    }
-  }
+  const showReceipt = useCallback(() => {
+    const result = receipt.current;
+    const log = result?.closest(".tutor-messages");
+    if (!result || !log) return;
+    log.scrollTop += result.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    // On a short viewport the sheet itself also scrolls to reach Đáp án.
+    // Bring the history back below Close without moving focus or the reader.
+    const panel = log.closest<HTMLDialogElement>(".reader-help");
+    if (mode === "solution" && panel) panel.scrollTop = 0;
+  }, [mode]);
   useLayoutEffect(() => {
     if (mode && !loading) showReceipt();
-  }, [mode, loading, hints.length, seen]);
+  }, [mode, loading, hints.length, seen, failed, showReceipt]);
 
   async function show(level: Level) {
     if (!item || loading) return;
@@ -166,7 +169,8 @@ function QuestionHelp({ item, number, unavailable, tutor, formatText, onReveal }
 
   const help = mode && <div ref={receipt} className="reader-help-result" role="status">
     {mode === "hint" && hints.map((hint, index) => <p key={index}><strong>Gợi ý {index + 1}</strong> · {formatText(hint)}</p>)}
-    {mode === "solution" && solution && item && <RevealedSolution item={item} formatText={formatText} />}
+    {mode === "solution" && !loading && !failed && solution && item && (seen || unavailable) &&
+      <RevealedSolution item={item} formatText={formatText} />}
     {loading && <p>Đang mở…</p>}
     {failed && <p>Chưa nhận được {mode === "hint" ? "gợi ý" : "đáp án"}. Bạn có thể thử lại khi kết nối ổn định.</p>}
   </div>;

@@ -305,3 +305,92 @@ test('narrow, enlarged, short keyboard viewport, and safe corners', async ({ pag
   }).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('desktop-bot.png') });
 });
+
+test('one-tap solution and replay expose the answer line at 195 px with 200% text', async ({ page }, testInfo) => {
+  const id = 'les_00000000000000000002';
+  const api = '/api/lessons/' + id;
+  await page.route(api + '/tutor', route => route.fulfill({ json: { turns: [], enabled: true, remaining: 20 } }));
+  let posts = 0;
+  await page.route(api + '/items/i2/reveal', route => {
+    expect(route.request().postDataJSON()).toEqual({ level: 'solution' });
+    if (++posts === 1) return route.fulfill({ status: 409, json: { error: 'Synthetic rejection before support write' } });
+    return route.continue();
+  });
+  const readQuestion = async () => {
+    const response = await page.request.get(api + '?view=reader');
+    return (await response.json()).lesson.items.find(item => item.id === 'i2');
+  };
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Ếch thử', exact: true }).tap();
+  await deskReady(page);
+  await page.goto('/?bai2=' + id);
+  await goTo(page, 2);
+  await page.setViewportSize({ width: 568, height: 320 });
+  const trigger = dock(page).getByRole('button', { name: 'Bột', exact: true });
+  await trigger.tap();
+  const chat = panel(page);
+  const close = chat.getByRole('button', { name: 'Đóng Bột' });
+  await chat.getByRole('textbox').fill('Đang soạn câu hỏi');
+  await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport, 'height', { configurable: true, value: 195 });
+    visualViewport.dispatchEvent(new Event('resize'));
+  });
+  const showActions = async () => {
+    expect(await chat.evaluate(element => {
+      element.scrollTop = element.scrollHeight;
+      return element.scrollTop;
+    })).toBeGreaterThan(0);
+    await hitTarget(close);
+  };
+  const receipt = chat.locator('.reader-help-result');
+  const answer = chat.getByRole('button', { name: 'Đáp án', exact: true });
+  await showActions();
+  await answer.tap();
+  await expect(receipt).toContainText('Chưa nhận được đáp án.');
+  await expect(chat.getByRole('button', { name: 'Đã xem đáp án' })).toHaveCount(0);
+  expect((await readQuestion()).revealed).toMatchObject({ solutionSeen: false });
+  expect((await readQuestion()).revealed).not.toHaveProperty('solution');
+
+  const expectAnswerLine = async () => {
+    await expect(receipt).toContainText('Wo');
+    await expect.poll(() => receipt.evaluate(element => {
+      const log = element.closest('.tutor-messages');
+      const sheet = element.closest('dialog');
+      const header = sheet.querySelector('.reader-help-header').getBoundingClientRect();
+      const bounds = log.getBoundingClientRect(), panel = sheet.getBoundingClientRect();
+      const text = [...element.querySelector('p').childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim() === 'Wo');
+      if (!text) return false;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const visibleTop = visualViewport.offsetTop;
+      const visibleBottom = visibleTop + visualViewport.height;
+      return [...range.getClientRects()].some(line => {
+        const top = Math.max(line.top, bounds.top, header.bottom, panel.top, visibleTop);
+        const bottom = Math.min(line.bottom, bounds.bottom, panel.bottom, visibleBottom);
+        return bottom - top >= line.height - 1 &&
+          element.contains(document.elementFromPoint((line.left + line.right) / 2, (top + bottom) / 2));
+      });
+    })).toBe(true);
+    await hitTarget(close);
+  };
+  await showActions();
+  const scrollY = await page.evaluate(() => window.scrollY);
+  await answer.tap();
+  const replay = chat.getByRole('button', { name: 'Đã xem đáp án', exact: true });
+  await expect(replay).toBeEnabled();
+  await expectAnswerLine();
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
+  expect((await readQuestion()).revealed).toMatchObject({ solutionSeen: true, solution: 'Wo' });
+  await page.screenshot({ path: testInfo.outputPath('solution-visible.png') });
+
+  await showActions();
+  await replay.tap();
+  await expectAnswerLine();
+  expect(posts).toBe(2);
+  await expect(chat.getByRole('textbox')).toHaveValue('Đang soạn câu hỏi');
+  await close.tap();
+  await expect(trigger).toBeFocused();
+  await expect(active(page)).toHaveAttribute('data-question-page', '2');
+});
