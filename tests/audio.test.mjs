@@ -26,8 +26,8 @@ const fixture = variant => readFileSync(new URL('./fixtures/audio/de-DE-' + vari
 const lesson = JSON.parse(readFileSync(new URL('../fixtures/lessons/deutsch-modalverb.json', import.meta.url)));
 const client = { id: 'test-tts', scopes: ['jobs:plan'], purposes: ['daily'], triggers: ['scheduled'], learnerIds: [learnerId] };
 
-async function setup(t, voices = pair) {
-  const db = memoryDb();
+async function setup(t, voices = pair, managed = false) {
+  const db = memoryDb(managed ? {through:'0102'} : undefined);
   t.after(() => db.sqlite.close());
   db.sqlite.exec(`INSERT INTO user(id,name,email,email_verified,created_at,updated_at,role,status)
     VALUES ('${learnerId}','Demo','a@test.invalid',1,1,1,'learner','active'),
@@ -49,7 +49,7 @@ async function setup(t, voices = pair) {
     async put(key, bytes, options) {
       assert.equal(options.onlyIf.etagDoesNotMatch, '*');
       if (objects.has(key)) return null;
-      const object = { bytes, size: bytes.byteLength, customMetadata: options.customMetadata };
+      const object = { key, bytes, size: bytes.byteLength, customMetadata: options.customMetadata };
       objects.set(key, object);
       return object;
     },
@@ -57,7 +57,8 @@ async function setup(t, voices = pair) {
     async get(key, { range } = {}) {
       const object = objects.get(key);
       if (!object) return null;
-      return { body: range ? object.bytes.slice(range.offset, range.offset + range.length) : object.bytes };
+      return { ...object, body: range ? object.bytes.slice(range.offset, range.offset + range.length) : object.bytes,
+        async arrayBuffer() { return object.bytes; } };
     },
   };
   async function put(variant, { bytes = fixture(variant), hash, mime = 'audio/mp4', token, internal = false } = {}) {
@@ -65,10 +66,30 @@ async function setup(t, voices = pair) {
     const req = new Request('https://test.invalid/audio', { method: 'PUT', body: bytes, headers: {
       'Content-Type': mime, 'X-Audio-Spec': Buffer.from(JSON.stringify({ audio, variant })).toString('base64'),
     } });
-    return uploadAudio(db, bucket, req, await verify(token), hash ?? expected, verify, now, internal);
+    const activeJob = await verify(token);
+    if (managed) activeJob.context_snapshot = JSON.stringify({...context,managedEngineListening:true});
+    return uploadAudio(db, bucket, req, activeJob, hash ?? expected, verify, now, internal);
   }
   return { db, lease, context, bucket, objects, put };
 }
+
+test('managed uploads receipt admitted bytes and reject a same-size destination collision',async t=>{
+  const voices=openAiRealtimeLanguageVoices[lang];
+  const {db,put,objects}=await setup(t,voices,true);
+  const bytes=pcmWav([new Uint8Array(4800)]);
+  const options={bytes,mime:'audio/wav',internal:true};
+  const {hash}=await put('f',options);
+  assert.equal(db.sqlite.prepare('SELECT byte_sha256 FROM audio_asset_digests WHERE hash=?').get(hash).byte_sha256,
+    createHash('sha256').update(new Uint8Array(bytes)).digest('hex'));
+  assert.equal((await put('f',options)).hash,hash);
+  const otherHash=(await audioVariant(audio,voices,'m')).hash;
+  const key='audio/'+otherHash+'.wav';
+  objects.set(key,{key,size:bytes.byteLength,customMetadata:{durationMs:'100'},
+    bytes:pcmWav([new Uint8Array(4800).fill(1)])});
+  await assert.rejects(put('m',options),{code:'r2_object_unconfirmed'});
+  assert.equal(db.sqlite.prepare('SELECT hash FROM audio_assets WHERE hash=?').get(otherHash),undefined);
+  assert.equal(db.sqlite.prepare('SELECT hash FROM audio_asset_digests WHERE hash=?').get(otherHash),undefined);
+});
 
 test('PCM WAV requires internal authority, preserves old hashes and supports private range playback',async t=>{
   const voices=openAiRealtimeLanguageVoices[lang];

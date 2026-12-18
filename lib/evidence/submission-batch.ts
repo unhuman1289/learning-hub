@@ -52,7 +52,7 @@ export function submissionBatch(db: EvidenceDb, plan: {
   insert: ReturnType<EvidenceDb['prepare']>;
   id: string; token: string; learnerId: string; lessonId: string; subjectId: string; clientKey: string; hash: string;
   draft: string | null; revision: number; now: Date; pending: boolean; work: boolean; vision: boolean;
-  attempts: Cell[][]; grades: Cell[][]; managed?: boolean;
+  attempts: Cell[][]; grades: Cell[][]; managed?: boolean; listening?: boolean;
 }) {
   const { id, token, learnerId, lessonId, subjectId, clientKey, hash, draft, revision, now, pending, work, vision, attempts, grades } = plan;
   // Both the fresh marker and the full request identity fence side effects in the winning batch.
@@ -72,7 +72,7 @@ export function submissionBatch(db: EvidenceDb, plan: {
     target,
     ...(draft === null ? [] : [db.prepare(`UPDATE learning_lessons SET draft=?,draft_revision=draft_revision+1,updated=?
       WHERE id=? AND user_id=? AND draft_revision=? AND ${gate}`).bind(draft, stamp, lessonId, learnerId, revision, ...identity)]),
-    ...bulkWrites(db, 'attempts', attemptColumns, attempts, gate, identity),
+    ...bulkWrites(db, 'attempts', attemptColumns + (plan.listening ? ',listening_plays' : ''), attempts, gate, identity),
     ...bulkWrites(db, 'grades', gradeColumns + (plan.managed ? ',engine_revision' : ''), grades, gate, identity),
     db.prepare(`UPDATE submissions SET status=?,graded_at=? WHERE id=? AND ${gate}`).bind(status, gradedAt, id, ...identity),
     roadmapProgressWrite(db, learnerId, lessonId, now, gate, identity),

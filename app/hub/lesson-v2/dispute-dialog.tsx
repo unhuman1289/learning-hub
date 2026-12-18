@@ -21,7 +21,7 @@ const reasons = [
 const statusText: Record<string, string> = {
   open: "Đã gửi. Câu này tạm chưa tính điểm.",
   rechecking: "Đang chấm lại. Điểm này tạm không tính vào tiến độ.",
-  needs_human: "Đang chờ phụ huynh xem.",
+  needs_human: "Đang chờ người phụ trách xem lại.",
   upheld: "Đã chấm lại: giữ điểm cũ.",
   overturned: "Đã chấm lại: điểm đã được sửa.",
   item_void: "Câu này đã được huỷ, không tính điểm.",
@@ -40,7 +40,7 @@ async function post(url: string, body?: unknown) {
   return value.dispute;
 }
 
-/** "Chấm sai?" under a graded answer: dispute it, follow its status, and ask a parent when still unsure. */
+/** "Chấm sai?" under a graded answer: dispute it, follow its status, and request a review. */
 export function DisputeControl({ attemptId, dispute, readOnly, onChanged }: { attemptId: string; dispute: DisputeState; readOnly: boolean; onChanged: () => void }) {
   const [open, setOpen] = useState(false),
     [reason, setReason] = useState<(typeof reasons)[number][0]>("answer_correct"),

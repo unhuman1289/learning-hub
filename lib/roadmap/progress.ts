@@ -1,3 +1,4 @@
+import { sealedListeningEvidenceSql } from '../evidence/engine-revision-2.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { Db } from '../subjects/service.ts';
 import { DAILY_LESSON_MINUTES, EXTRA_LESSON_MINUTES } from '../ai-jobs/adaptive.ts';
@@ -111,11 +112,12 @@ export async function roadmapSignals(db:Db,learnerId:string,subjectId:string,day
  const [independent, recent]=await Promise.all([
   db.prepare(`SELECT DISTINCT x.value AS skill FROM attempts a JOIN grades g ON g.id=a.current_grade_id
    JOIN learning_lessons l ON l.id=a.lesson_id AND l.user_id=a.learner_id AND l.subject_id=a.subject_id
+   JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id
    CROSS JOIN json_each(a.skill_ids) x WHERE a.learner_id=? AND a.subject_id=? AND a.status='graded'
    AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND g.result='correct'
-   AND ${ordinaryRoadmapLesson('l')}`).bind(learnerId,subjectId).all<{skill:string}>(),
+   AND ${sealedListeningEvidenceSql()} AND ${ordinaryRoadmapLesson('l')}`).bind(learnerId,subjectId).all<{skill:string}>(),
   db.prepare(`WITH completed AS (
-    SELECT id,user_id,subject_id,kind,origin_job_id FROM learning_lessons
+    SELECT id,user_id,subject_id,kind,origin_job_id,payload FROM learning_lessons
     WHERE user_id=?1 AND subject_id=?2 AND slot IN ('primary','review')
       AND assigned_date<=?4 AND completed_at IS NOT NULL
     ORDER BY assigned_date DESC,updated DESC,id DESC LIMIT 2
@@ -140,6 +142,7 @@ export async function roadmapSignals(db:Db,learnerId:string,subjectId:string,day
       AND i.learner_id=l.user_id AND i.subject_id=l.subject_id
     WHERE a.lesson_id=l.id AND a.learner_id=l.user_id AND a.subject_id=l.subject_id
       AND a.status='graded' AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND g.result<>'ungradable'
+      AND ${sealedListeningEvidenceSql()}
       AND i.stage IN ('independent','analyze','output','check') AND i.flag IS NOT 'item_void'
    ) ELSE -1 END AS practised
    FROM completed l
@@ -219,6 +222,7 @@ export function roadmapProgressWrite(db:EvidenceDb,learnerId:string,lessonId:str
             JOIN learning_lessons source ON source.id=a.lesson_id AND source.user_id=a.learner_id AND source.subject_id=a.subject_id
             WHERE a.learner_id=s.learner_id AND a.subject_id=s.subject_id AND a.status='graded' AND g.result='correct'
               AND a.attempt_no=1 AND a.support='none' AND a.tutor_evidence='none' AND i.stage='independent'
+              AND ${sealedListeningEvidenceSql('source')}
               AND i.activity IN (SELECT value FROM json_each(?))
               AND (source.roadmap_step_id=s.id OR source.step_role IS NULL)
               AND ${ordinaryRoadmapLesson('source')}

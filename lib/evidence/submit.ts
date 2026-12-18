@@ -206,13 +206,15 @@ async function readItemPayloads(db: Db, lessonId: string, learnerId: string, ids
   return results;
 }
 
-export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: string, input: SubmissionInput, now = new Date(), postCommitDb = db) {
+export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: string, input: SubmissionInput, now = new Date(),
+  postCommitDb = db, prepareNextDay?: (createdAt: string) => Promise<void>) {
   const hash = await requestHash(input);
   const respond = async (saved: SavedKey, replayed: boolean) => {
     if (saved.lesson_id !== lessonId || saved.request_hash !== hash)
       throw new ApiError(409, 'Mã lượt nộp đã dùng với dữ liệu khác.', 'submission_conflict');
     const { submission, draft, completedAt } = await readSubmittedLesson(db, learnerId, saved.id);
     const response = { ...submission, replayed, draft, completedAt };
+    await prepareNextDay?.(submission.created_at);
     try {
       if (replayed) await recoverEvidenceOnReplay(postCommitDb, learnerId, saved.id, now);
       await recomputeSubmission(postCommitDb, learnerId, saved.id, now);
@@ -231,6 +233,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     db.prepare(`SELECT l.subject_id,json_extract(l.payload,'$.gradingMode') AS grading_mode,l.draft,l.draft_revision,
       coalesce(json_extract(l.payload,'$.engineRevision'),1) AS engine_revision,
       l.support,l.listen_log,l.kind,l.completed_at,s.sensitivity,
+      json_extract(l.payload,'$.listeningRevision') AS listening_revision,
       json_extract(j.outcome,'$.errorRevisit.transferFamily') AS transfer_family,
       CASE WHEN json_extract(j.outcome,'$.errorRevisit.evidencePolicy')='transfer_item'
         THEN json_extract(j.outcome,'$.errorRevisit.itemId') END AS transfer_item,
@@ -246,7 +249,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
       LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=l.user_id AND j.subject_id=l.subject_id AND json_valid(j.outcome)
       WHERE l.id=? AND l.user_id=? AND l.package_version IN ('2','3')`)
       .bind(since, lessonId, learnerId).first<{
-        engine_revision: 1 | 2; subject_id: string; grading_mode: string | null; draft: string; draft_revision: number; support: string;
+        listening_revision: 1 | null; engine_revision: 1 | 2; subject_id: string; grading_mode: string | null; draft: string; draft_revision: number; support: string;
         listen_log: string; text_preference: string | null; kind: string; completed_at: string | null;
         sensitivity: 'normal' | 'clinical' | 'child_dev'; recent: number; goal_assignment: number;
         transfer_family: string | undefined; transfer_item: string | null; witness_hash: string | null;
@@ -345,7 +348,8 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     // Only a correction actually shown (or a manually revealed solution) counts as solution support.
     const shownCorrection = previous?.has_correction && previous.result !== 'correct' && !hiddenCorrection(previous, support).correctionHidden;
     const itemSupport = shownCorrection ? 'solution' : (support[row.item_id] ?? 'none');
-    const textSupport = lesson.goal_assignment === 1 && (itemSupport === 'hint2' || itemSupport === 'solution');
+    const sealedListening = lesson.listening_revision === 1 && !!item.audio;
+    const textSupport = (sealedListening || lesson.goal_assignment === 1) && (itemSupport === 'hint2' || itemSupport === 'solution');
     const stimulus = item.audio && !textSupport && lesson.text_preference !== 'true' && plays[row.item_id] > 0 ? 'audio' : 'text';
     const attemptId = makeId('att_'),
       gradeId = makeId('gr_'),
@@ -367,6 +371,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
       number, previous?.id ?? null, answer, JSON.stringify(photos), itemSupport,
       lesson.kind === 'review' ? 'review' : 'lesson', grade ? 'graded' : 'pending',
       grade ? gradeId : null, day, stamp, stimulus, 'none',
+      ...(lesson.listening_revision === 1 ? [sealedListening ? plays[row.item_id] ?? 0 : null] : []),
     ]);
     if (grade) {
       const choiceAnswer = item.input === 'choice' ? answer.trim() : '';
@@ -414,7 +419,7 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
       insert, id, token: makeId('submit_'), learnerId, lessonId, subjectId: lesson.subject_id,
       clientKey: input.clientSubmissionId, hash, draft: input.answers ? JSON.stringify(draft) : null,
       revision: input.draftRevision, now, pending, vision, attempts, grades, managed,
-      work: needsAssessment,
+      work: needsAssessment, listening: lesson.listening_revision === 1,
     }));
   } catch (error) {
     commitError = error;

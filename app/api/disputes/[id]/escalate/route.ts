@@ -6,7 +6,7 @@ import { privateHeaders } from '../../../../../lib/lesson-v2/route-helpers';
 import { escalateDispute } from '../../../../../lib/disputes/service';
 export const dynamic = 'force-dynamic';
 
-/** "Nhờ phụ huynh xem": the learner asks a person (a guardian or administrator) to decide. */
+/** Escalate a review to an authorized guardian or administrator. */
 export async function POST(req: Request, context: { params: Promise<{ id: string }> }) {
   const user = await getHubUser();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers: privateHeaders });
@@ -19,6 +19,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     if (learner instanceof Response) return learner;
     return Response.json({ dispute: await escalateDispute(db, learner, id) }, { headers: privateHeaders });
   } catch (e) {
-    return apiFailure(e, 'Chưa chuyển được cho phụ huynh.', privateHeaders);
+    return apiFailure(e, 'Chưa gửi được yêu cầu xem lại.', privateHeaders);
   }
 }

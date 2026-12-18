@@ -67,6 +67,7 @@ export const speakingAction = z.discriminatedUnion('action',[
   // `delivery`: the page's own summary of the learner's microphone signal (lib/speaking/delivery.ts), numbers only.
   z.strictObject({action:z.literal('end'),playback:z.array(z.strictObject(playbackRange)).max(8).optional(),delivery:deliverySummary.optional()}),
   z.strictObject({action:z.literal('captions'),generation:z.number().int().min(1).max(2)}),
+  z.strictObject({action:z.literal('hint'),generation:z.number().int().min(1).max(2)}),
   z.strictObject({action:z.literal('playback'),...playbackRange}),
   z.strictObject({action:z.literal('result'),completeAssignment:z.boolean(),answer:z.enum(['thu-5-1030','thu-5-1130','thu-6-1030']).nullable()}),
   // Marks the assignment done from an already saved result that passed. Only on an explicit tap, never automatically.
@@ -97,6 +98,11 @@ export function practiceTopic(locale:SpeakingLocale,setting:keyof typeof situati
     learnerRole:'Người đặt hẹn',partnerRole:partner,goal:'Đề nghị đổi giờ và xác nhận lại lịch đã nghe.',
     criteria:['Nêu yêu cầu đổi giờ','Xác nhận đúng ngày và giờ mới'],maxSeconds:300,
   };
+}
+
+/** Pin the rubric when issuing a new Goal scenario or admitting a new free-practice call. */
+export function issueSpeakingScenario(scenario:SpeakingScenario,enabled:string|undefined):SpeakingScenario {
+  return enabled==='true' ? {...scenario,rubricVersion:2} : scenario;
 }
 
 export const speakingModeOf = (scenario:Pick<SpeakingScenario,'mode'>) => scenario.mode ?? 'roleplay';

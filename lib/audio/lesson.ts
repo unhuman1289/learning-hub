@@ -1,6 +1,7 @@
 import type { PlanContext } from '../contracts/ai-common.ts';
 import type { LessonPackage } from '../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
+import { verifyAudioBytes, type AudioReadBucket } from './content-receipt.ts';
 import { audioVariant } from './hash.mjs';
 import { realtimeSynthesisPair } from './openai-voices.ts';
 
@@ -12,8 +13,21 @@ export async function confirmedAudioAsset(db: EvidenceDb, bucket: Pick<R2Bucket,
   return row && (await bucket.head(row.r2_key))?.size === row.bytes ? { hash, durationMs: row.duration_ms } : null;
 }
 
+/** A new managed seal may only bind the exact variants whose bytes were read back. */
+export async function verifyVersionedLessonAudio(db: EvidenceDb, bucket: AudioReadBucket | undefined, audio: ReadonlyMap<string, LessonAudio>) {
+  if (!bucket?.get) return false;
+  const hashes = [...new Set([...audio.values()].flatMap(asset=>[asset.hashF,asset.hashM]))];
+  const {results:rows=[]} = await db.prepare(`SELECT a.hash,a.bytes,a.r2_key,d.byte_sha256 FROM json_each(?) h
+    JOIN audio_assets a ON a.hash=h.value JOIN audio_asset_digests d ON d.hash=a.hash`)
+    .bind(JSON.stringify(hashes)).all<{hash:string;bytes:number;r2_key:string;byte_sha256:string}>();
+  if (rows.length !== hashes.length) return false;
+  for (const row of rows)
+    if (!await verifyAudioBytes(bucket,row.r2_key,row.bytes,row.byte_sha256)) return false;
+  return true;
+}
+
 export async function resolveLessonAudio(
-  db: EvidenceDb, lesson: LessonPackage, tts: PlanContext['tts'], bucket?: Pick<R2Bucket, 'head'>,
+  db: EvidenceDb, lesson: LessonPackage, tts: PlanContext['tts'], bucket?: AudioReadBucket,
   internalRealtime = false,
 ) {
   const assets = new Map<string, LessonAudio>();
@@ -26,12 +40,12 @@ export async function resolveLessonAudio(
       const audio = item.audio;
       const [f, m] = await Promise.all((['f', 'm'] as const).map(async variant => {
         const { hash } = await audioVariant(audio, pair, variant);
-        const saved = await confirmedAudioAsset(db, bucket, hash);
+        const saved = await confirmedAudioAsset(db,bucket,hash);
         if (saved || !internalRealtime) return saved;
         const synthesisPair = realtimeSynthesisPair(pair);
         if (!synthesisPair || (synthesisPair.f === pair.f && synthesisPair.m === pair.m)) return null;
         const synthesis = await audioVariant(audio, synthesisPair, variant);
-        return confirmedAudioAsset(db, bucket, synthesis.hash);
+        return confirmedAudioAsset(db,bucket,synthesis.hash);
       }));
       if (f && m) {
         assets.set(item.id, { hashF: f.hash, hashM: m.hash, durationMs: Math.max(f.durationMs, m.durationMs) });

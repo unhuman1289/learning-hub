@@ -112,7 +112,11 @@ export function SpeakingCallScreen({call,remoteLevel,brief}:{call:Call;remoteLev
           <span><SketchIcon name="captions" size={20}/></span>Phụ đề
         </button>
         <button type="button" ref={hintsButton} disabled={!active} aria-label="Gợi ý" aria-pressed={hints}
-          aria-expanded={hints} aria-controls={hints ? "speaking-hints" : undefined} onClick={event=>setHintsOpenedBy(hints ? null : event.detail===0 ? "keyboard" : "pointer")}>
+          aria-expanded={hints} aria-controls={hints ? "speaking-hints" : undefined} onClick={async event=>{
+            if (hints) { setHintsOpenedBy(null); return; }
+            const openedBy=event.detail===0 ? "keyboard" : "pointer";
+            if (call.session?.rubricVersion!==2 || await call.recordHint()) setHintsOpenedBy(openedBy);
+          }}>
           <span><SketchIcon name="bulb" size={20}/></span>Gợi ý
         </button>
         {call.phase==="ending" ? <button type="button" onClick={()=>void call.close(false)} aria-label="Kiểm tra kết thúc">

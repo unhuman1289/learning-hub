@@ -141,6 +141,118 @@
         "type": "string"
       }
     },
+    "managedEngineListening": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "subjectId": {
+          "type": "string"
+        },
+        "subjectRevision": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "requestId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "primary",
+            "extra",
+            "language",
+            "goal_primary",
+            "goal_extra"
+          ]
+        },
+        "requestMode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "learn",
+                "practice",
+                "personal"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "jobId",
+        "subjectId",
+        "subjectRevision",
+        "requestId",
+        "scope"
+      ],
+      "additionalProperties": false
+    },
+    "managedEngineExtra": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "const": 1
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "subjectId": {
+          "type": "string"
+        },
+        "subjectRevision": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "kind": {
+          "type": "string",
+          "const": "extra_practice"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "learn",
+                "practice",
+                "personal"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "jobId",
+        "requestId",
+        "subjectId",
+        "subjectRevision",
+        "kind",
+        "mode"
+      ],
+      "additionalProperties": false
+    },
     "ownedSourceIds": {
       "minItems": 1,
       "maxItems": 6,

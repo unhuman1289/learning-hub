@@ -79,7 +79,7 @@ export async function createDispute(
     .prepare('SELECT count(*) AS n FROM disputes WHERE learner_id=? AND created_at>?')
     .bind(learnerId, new Date(now.getTime() - 86400000).toISOString())
     .first<{ n: number }>();
-  if ((recent?.n ?? 0) >= DISPUTES_PER_DAY) throw new ApiError(429, 'Hôm nay đã gửi nhiều phản đối. Nhờ phụ huynh xem giúp.');
+  if ((recent?.n ?? 0) >= DISPUTES_PER_DAY) throw new ApiError(429, 'Hôm nay đã gửi nhiều phản đối. Hãy nhờ người phụ trách xem lại.');
   const id = makeId('dsp_'),
     stamp = now.toISOString();
   // Status changes only from 'graded', so a double click cannot open two disputes.

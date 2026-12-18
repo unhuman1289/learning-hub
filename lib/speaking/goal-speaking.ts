@@ -5,7 +5,7 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 import { sha256Hex } from '../hash.ts';
 import { addDays } from '../learner-model/rules.ts';
 import type { Job } from '../ai-jobs/context/common.ts';
-import { discussionTopic, plannedDiscussion, practiceTopic, type SpeakingScenario } from './contracts.ts';
+import { discussionTopic, issueSpeakingScenario, plannedDiscussion, practiceTopic } from './contracts.ts';
 import { profileGrantGuard, profileSpeakingConfig } from './profile-access.ts';
 import { readySpeakingLocale, speakingAccess, type SpeakingBindings } from './store.ts';
 
@@ -85,9 +85,10 @@ export async function goalSpeakingWrite(db: EvidenceDb, env: SpeakingBindings, j
   const consent=access.revision ? await profileGrantGuard(job.learner_id,config.project,access.revision) : {sql:'1',params:[]};
   const id = 'la_' + (await sha256Hex(job.id + ':speak')).slice(0, 20);
   const pick = Number.parseInt(id.at(-1)!, 16) % 2;
-  const scenario: SpeakingScenario = choice.mode === 'roleplay'
+  const task = choice.mode === 'roleplay'
     ? practiceTopic(offer.locale, pick ? 'community' : 'library')
     : choice.topic ? plannedDiscussion(offer.locale, choice.topic) : discussionTopic(offer.locale, pick ? 'study' : 'weekend');
+  const scenario=issueSpeakingScenario(task,env.SPEAKING_RUBRIC_V2_ENABLED);
   plan.assignmentId = id;
   const statement = db.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,reader_lesson_id,scenario,est_minutes,created_at)
     SELECT ?,s.learner_id,s.id,?,'speak',?,NULL,?,?,? FROM subjects s

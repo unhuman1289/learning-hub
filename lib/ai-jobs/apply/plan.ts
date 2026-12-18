@@ -1,3 +1,5 @@
+import type { AudioReadBucket } from '../../audio/content-receipt.ts';
+import { sealListeningPackage } from '../managed-listening.ts';
 import { managedEngineSeal, managedEngineSubject } from '../managed-engine.ts';
 import { canonicalProfileOwnerAllowlistCte,canonicalProfileReachability } from '../../subjects/canonical-profile-reachability.ts';
 import { householdMode } from '../../household.ts';
@@ -6,7 +8,7 @@ import type { GuidedPlanSnapshot } from '../learn-profile-author.ts';
 import { bindPlanLessonSources } from './source-citation.ts';
 import { skillIdForKey } from '../../hash.ts';
 import { openAiGermanVoices } from '../../audio/openai-voices.ts';
-import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
+import { audioColumns, resolveLessonAudio, verifyVersionedLessonAudio } from '../../audio/lesson.ts';
 import { openAiLeaseClientId } from '../assessment-recovery.ts';
 import {applyRoadmapChanges,listSteps} from '../../roadmap/store.ts';
 import { RoadmapChangeError } from '../../roadmap/changes.ts';
@@ -32,7 +34,7 @@ import { canonical } from '../context/common.ts';
 import { fixedGoalListenError, fixedGoalListenRequest, fixedGoalListenResult } from '../fixed-goal-listen.ts';
 import { goalListenLessonAudio, type GoalListenReference } from '../goal-listen.ts';
 export type ValidationIssue = { path: string; code: string; message: string };
-export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], goalListen?: GoalListenReference, speaking: SpeakingBindings = {}) {
+export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: AudioReadBucket, ttsSubjectIds: readonly string[] = [], goalListen?: GoalListenReference, speaking: SpeakingBindings = {}) {
   const errors: ValidationIssue[] = [],
     statements: ReturnType<EvidenceDb['prepare']>[] = [],
     applyGuards: ReturnType<EvidenceDb['prepare']>[] = [],
@@ -70,6 +72,11 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
   if (ids.length !== new Set(ids).size || ids.length !== expected.length || expected.some((id) => !ids.includes(id)))
     issue('/subjects', 'unknown_reference', 'Mỗi sổ trong ngữ cảnh phải xuất hiện đúng một lần.');
   const guidedProfile = Boolean((context as GuidedPlanSnapshot).learnProfileReceipt);
+  if ((context.managedEngineExtra || context.managedEngineListening?.requestId) && result.subjects.some(s =>
+    s.action !== 'no_action' || s.primaryLesson || s.reviewSet || s.notebookSetup || s.requestsHandled.length || s.masteryProposals.length)) {
+    issue('/subjects', 'schema', 'Bài xin thêm chỉ được ghi qua yêu cầu của lượt này.');
+    return { errors, statements, guards:applyGuards, outcomes, savedIds:[] };
+  }
   const extendRoadmap = context.adaptive?.roadmapTask === 'extend';
   if (guidedProfile &&
       (result.subjects.some(s => s.action !== 'no_action' || s.primaryLesson || s.reviewSet || s.roadmap ||
@@ -390,11 +397,11 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       const listening = goalAssignment ? { min: 0, max: lessonListen ? 1 : 0 } : context.adaptive?.listening;
       const validationFramework = classifiedOpening ? stepFramework : c.framework?.key;
       const itemKinds = c.opening && !c.opening.explicitItemKinds ? itemPolicy(validationFramework).kinds : c.limits.itemKinds;
-      const managedEngine = field === 'primaryLesson' && job.purpose === 'daily' &&
+      const managedText = field === 'primaryLesson' && job.purpose === 'daily' &&
         c.sensitivity === 'normal' && !context.languagePlan &&
         !context.goalAssignment?.listen && !context.goalAssignment?.speaking && !context.goalAssignment?.dueRecall &&
         !context.errorRevisitTarget && managedEngineSubject(context,s.subjectId);
-      if (managedEngine && packageInput.engineRevision !== 2)
+      if (managedText && packageInput.engineRevision !== 2)
         issue(lessonPath + '/engineRevision', 'schema', 'Bài chính cần dùng phiên bản chấm đã được cấp.');
       const draftIssues = listeningIssues(packageInput.items, listening, validationFramework, lessonListen?.locale);
       for (const problem of draftIssues) issue(path + '/' + field + problem.path, problem.code, problem.message);
@@ -402,12 +409,20 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       const audio = goalAssignment
         ? goalListenLessonAudio(preparedInput, lessonListen)
         : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId);
-      const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale, maxDifficulty: context.adaptive?.difficulty?.max ?? c.limits.maxDifficulty, minDifficulty: context.adaptive?.difficulty?.min, sensitivity: c.sensitivity, subjectTitle:c.title, frameworkKey:validationFramework, itemKinds, managedEngine, aiSizes: true, adaptive: !!context.adaptive });
+      const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale, maxDifficulty: context.adaptive?.difficulty?.max ?? c.limits.maxDifficulty, minDifficulty: context.adaptive?.difficulty?.min, sensitivity: c.sensitivity, subjectTitle:c.title, frameworkKey:validationFramework, itemKinds, managedEngine:managedText, aiSizes: true, adaptive: !!context.adaptive });
       for (const e of checked.issues) issue(path + '/' + field + e.path, e.code, e.message);
       if (!checked.lesson) continue;
       if(modern&&checked.lesson.template==='reading'&&context.knowledge?.missingForStepIds?.includes(context.adaptive?.step?.id??''))
         issue(path+'/'+field+'/template','roadmap','Bước chưa có nguồn. Hãy soạn bài kỹ năng.');
-      const l = checked.lesson,
+      const revisedListening = field === 'primaryLesson' && (!goalAssignment || lessonListen) ?
+        sealListeningPackage(checked.lesson, audio.assets, packageInput.items.filter(item => item.audio).length,
+          context, s.subjectId, goalAssignment ? 'goal_primary' : 'primary') : undefined;
+      if (revisedListening && !goalAssignment && !await verifyVersionedLessonAudio(db,audioBucket,audio.assets)) {
+        issue(lessonPath+'/items','listening_audio_unverified','Chưa xác nhận đủ hai bản âm thanh.');
+        continue;
+      }
+      const managedEngine = managedText || !!revisedListening;
+      const l = revisedListening ?? checked.lesson,
         slotKind = field === 'reviewSet' ? 'review' : 'primary';
       if ((field === 'reviewSet' && l.kind !== 'review') || (field === 'primaryLesson' && (l.kind === 'exploration' || (!context.adaptive && l.kind === 'review'))))
         issue(path + '/' + field, 'schema', 'Loại bài không khớp slot.');

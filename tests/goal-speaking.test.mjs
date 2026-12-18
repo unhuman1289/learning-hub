@@ -139,6 +139,20 @@ test('role-play keeps the server scenario; the planner may also choose no Speak'
   assert.ok(discussionTopic('de-DE'));
 });
 
+test('Goal pins rubric 2 at issuance and an off switch leaves the existing assignment and replay intact',async t=>{
+  const db=await setup(t);
+  const env={DB:db,...pilot,...writer,SPEAKING_RUBRIC_V2_ENABLED:'true'};
+  const run=await scheduled(t,db,env,book,()=>({mode:'discussion',topic}));
+  const [row]=speakRows(db);
+  assert.equal(run.job.status,'succeeded');
+  assert.deepEqual(JSON.parse(row.scenario),{...plannedDiscussion('de-DE',topic),rubricVersion:2});
+  assert.equal(speakingAssessment(JSON.parse(row.scenario)),'discussion');
+  delete env.SPEAKING_RUBRIC_V2_ENABLED;
+  await run.rerun();
+  assert.deepEqual(speakRows(db),[row]);
+  assert.deepEqual((await readOpenSpeakingAssignments(db,owner,'2026-03-30',book)).map(open=>open.id),[row.id]);
+});
+
 for (const [label,subject,change] of [
   ['another profile',otherBook,()=>{}],
   ['another notebook of the owner',sibling,()=>{}],

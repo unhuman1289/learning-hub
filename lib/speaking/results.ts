@@ -54,7 +54,7 @@ export async function saveSpeakingResult(db:EvidenceDb,call:StoredCall,evidence:
   const scenario=JSON.parse(call.scenario) as SpeakingScenario;
   const notebook=await resolveSpeakingNotebook(db,call.learner_id,call.subject_id);
   if (notebook.locale!==scenario.locale) throw new ApiError(409,'Ngôn ngữ của sổ vừa thay đổi.');
-  const {level,feedback}=assessSpeakingPractice(speakingAssessment(scenario),evidence,answer,delivery);
+  const {level,feedback}=assessSpeakingPractice(speakingAssessment(scenario),evidence,answer,delivery,scenario.rubricVersion);
   const completeAssignment=Boolean(complete && call.assignment_id && level!=='insufficient');
   const finishedAt=now.toISOString();
   await db.batch([

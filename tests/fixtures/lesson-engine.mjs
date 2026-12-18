@@ -80,3 +80,29 @@ export function engineAssessment(context, quote) {
     usage:{model:'gpt-6.2-sol',inputTokens:10,outputTokens:20,ms:1},
   };
 }
+
+export function extraEnginePlan(context, family, label = '') {
+  const result = enginePlan(context, family);
+  const subject = result.subjects[0];
+  const lesson = subject.primaryLesson;
+  const request = context.explorations[0];
+  lesson.kind = {learn:'new',practice:'remediation',personal:'exploration'}[context.adaptive?.mode] ?? 'new';
+  if (label) {
+    lesson.title = label;
+    for (const item of lesson.items) item.prompt = label + ' · ' + item.prompt;
+  }
+  Object.assign(subject,{action:'no_action',primaryLesson:null,reason:context.adaptive?.reason ?? subject.reason});
+  result.explorations = [{requestId:request.requestId,subjectId:request.subjectId,action:'assign',reason:'Luyện dữ kiện.',lesson}];
+  if (!context.goalAssignment) delete result.goalAssignment;
+  return result;
+}
+
+export const listeningEngineFixture = {
+  book:'sub_81000000000000000071',
+  skill:'sk_engineListening01',
+  lesson:'les_81000000000000000071',
+  hashF:'a'.repeat(64),
+  hashM:'b'.repeat(64),
+  transcript:'Fixture: Der Bus fährt heute nur bis zum Markt.',
+  answer:'Der Bus fährt nur bis zum Markt.',
+};

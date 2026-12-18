@@ -13,7 +13,7 @@ import type { AudioFeedback } from "../../lib/speaking/audio-feedback";
 
 const ownerStepUpCode="owner_step_up";
 
-export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string;fullAudioFeedback?:boolean;fullAudioUploadAllowed?:boolean;closeOnly?:boolean};
+export type CallSession={id:string;phase:string;generation:number;startedAt:number;deadlineAt:number;serverNow:number;answer?:string;fullAudioFeedback?:boolean;fullAudioUploadAllowed?:boolean;closeOnly?:boolean;rubricVersion?:2};
 export type SpeakingResult={id:string;level:string;feedback:string;completedAssignment:number;subjectId:string;assignmentId:string|null;locale:string;title:string;delivery?:DeliverySummary|null};
 type OwnerPreflight={steppedUp:boolean;signedIn?:boolean;consent?:boolean;ready?:boolean;fullAudioFeedback?:boolean;startScope?:string};
 export type AudioFeedbackState={state:"unavailable"}|{state:"sending"}|{state:"done";feedback:AudioFeedback}|{state:"error";message:string};
@@ -260,7 +260,7 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,locale
     }
   },[clearCaptions,dispose,dropClip,leaveCloseOnly,sendAudioFeedback]);
 
-  const record=useCallback(async (action:"playback"|"captions",observation?:AudioWindow)=>{
+  const record=useCallback(async (action:"playback"|"captions"|"hint",observation?:AudioWindow)=>{
     const current=active.current;
     const turn=operation.current;
     if (!current) return null;
@@ -911,9 +911,20 @@ export function useSpeakingCall(subjectId:string,assignmentId:string|null,locale
       setReviewCaptions(reviewBuffer.current);
   }
 
+  async function recordHint() {
+    const turn=operation.current;
+    const message="Chưa mở được gợi ý. Hãy thử lại.";
+    const accepted=!!await record("hint");
+    if (operation.current===turn) {
+      if (accepted) setError(error=>error===message ? "" : error);
+      else setError(message);
+    }
+    return accepted;
+  }
+
   const ui={phase,error,session,result,remaining,muted,talking,unstable,allowAudio,cc,captions:captionLines(captions),
     reviewCaptions:captionLines(reviewCaptions),reviewAvailable,transcript,saving,
     audioFeedback,
-    connect,close,save,complete,openPrevious,startOver,toggleMute,toggleCaptions,showReviewCaptions,startAudio};
+    connect,close,save,complete,openPrevious,startOver,toggleMute,toggleCaptions,recordHint,showReviewCaptions,startAudio};
   return {ui,audio,remoteLevel};
 }
