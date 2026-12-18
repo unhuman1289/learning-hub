@@ -1,6 +1,7 @@
+import type { AudioReadBucket } from '../../audio/content-receipt.ts';
 import { sealListeningPackage } from '../managed-listening.ts';
 import { managedEngineSeal, managedLanguageReader } from '../managed-engine.ts';
-import { audioColumns, resolveLessonAudio, type LessonAudio } from '../../audio/lesson.ts';
+import { audioColumns, resolveLessonAudio, verifyVersionedLessonAudio, type LessonAudio } from '../../audio/lesson.ts';
 import { openAiLeaseClientId } from '../assessment-recovery.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../../automation/privacy.ts';
 import type { PlanContext, PlanResult } from '../../contracts/ai-common.ts';
@@ -43,7 +44,7 @@ function containsUnsafeScenario(entry: Extract<LanguagePlanResult['assignments']
 }
 
 export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult,
-  token: string, now: Date, bucket: Pick<R2Bucket,'head'> | undefined, speaking: SpeakingBindings,
+  token: string, now: Date, bucket: AudioReadBucket | undefined, speaking: SpeakingBindings,
 ) {
   const errors: ValidationIssue[] = [];
   const statements: ReturnType<EvidenceDb['prepare']>[] = [];
@@ -239,6 +240,10 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
     }
     const revisedListening = entry.skill === 'listen' && !entry.recallItemId ?
       sealListeningPackage(validated, audio.assets, requestedAudio.length, context, subject.subjectId, 'language') : undefined;
+    if (revisedListening && !await verifyVersionedLessonAudio(db,bucket,audio.assets)) {
+      issue(path+'/lesson/items','language_audio_missing','Chưa xác nhận đủ hai bản âm thanh.');
+      continue;
+    }
     const managedEngine = managedText || !!revisedListening;
     if (revisedListening) validated = revisedListening;
     const readerId = await stableId('les_',job.id,entry.skill);

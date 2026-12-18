@@ -1,6 +1,6 @@
-import type { speakingAssessment, SpeakingFeedbackLevel } from './contracts.ts';
+import type { speakingAssessment, SpeakingFeedbackLevel, SpeakingScenario } from './contracts.ts';
 import type { DeliverySummary } from './delivery.ts';
-import { classifyDiscussionEvidence, classifySpeakingEvidence, discussionExchangesNeeded, type SpeakingEvidence } from './evidence.ts';
+import { classifyDiscussionEvidence, classifySpeakingEvidence, discussionExchangesNeeded, emptySpeakingEvidence, type SpeakingEvidence } from './evidence.ts';
 
 type PracticeTask = ReturnType<typeof speakingAssessment> | 'monologue';
 
@@ -55,7 +55,9 @@ function nextStep(task:PracticeTask,level:SpeakingFeedbackLevel,form:SpeakingEvi
 
 /** Save only short, fixed teacher comments and counts in the existing feedback field (500 characters).
  * No examples drawn from learner text. Acoustic details come from the separate numeric summary on readback. */
-export function assessSpeakingPractice(task:PracticeTask,evidence:SpeakingEvidence,answer:string|null,delivery:DeliverySummary|null) {
+export function assessSpeakingPractice(task:PracticeTask,evidence:SpeakingEvidence,answer:string|null,delivery:DeliverySummary|null,
+  rubricVersion?:SpeakingScenario['rubricVersion']) {
+  if (rubricVersion===2 && evidence.rubricVersion!==2) evidence=emptySpeakingEvidence();
   const level=task==='rescheduling' ? classifySpeakingEvidence(evidence,answer)
     : task==='discussion' && answer===null ? classifyDiscussionEvidence(evidence) : 'insufficient';
   const heard=evidence.observed && evidence.playback && evidence.heard;
@@ -64,7 +66,9 @@ export function assessSpeakingPractice(task:PracticeTask,evidence:SpeakingEviden
   const target=practiceTarget(task);
   const support=evidence.givenAnswer ? 'Đã nghe câu mẫu.' : evidence.assisted ? 'Có hỗ trợ.'
     : level==='independent' ? 'Chưa ghi nhận hỗ trợ.' : '';
-  const fulfillment=taskRemark(task,level,answer,heard,confirmed);
+  const fulfillment=rubricVersion===2 && task==='rescheduling' && !heard ? 'Chưa ghi nhận đã phát lời đề nghị giờ mới.'
+    : rubricVersion===2 && confirmed && answer!==null && answer!=='thu-5-1030' ? 'Bạn đã nói lời xác nhận. Giờ bạn chọn chưa khớp.'
+    : taskRemark(task,level,answer,heard,confirmed);
   const language=confirmed ? 'Bản chép có mẫu đề nghị đổi lịch và cách xác nhận giờ hẹn.'
     : form ? languageRemarks[form] : 'Chưa đủ bằng chứng để nhận xét cách dùng từ và đặt câu.';
   const feedback=[

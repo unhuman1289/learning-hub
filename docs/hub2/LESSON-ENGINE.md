@@ -144,6 +144,36 @@ của lượt soạn. Với Goal, cung cấp bản manifest đã duyệt tương
 lượt khác nhau. Mỗi bản thu phải có đúng số byte, thời lượng và SHA-256
 trong manifest đã chốt. Kiểm tra kho đích trước khi mở lại đường đọc.
 
+Với bài Nghe không thuộc Goal, migration `0102_audio_content_receipts.sql`
+lưu SHA-256 của byte từ lượt tải lên đã được cấp quyền. Trước khi gắn bản
+thu vào bài mới, Worker đọc lại tệp từ kho đích và đối chiếu SHA-256.
+Khi khôi phục bản sao trước `0102`, dùng `--listening-audio-digests` với
+bảng mã bản thu và SHA-256 đã lưu từ nguồn tin cậy, cùng với các tệp lấy
+từ kho đích. Bản thu cũ tiếp tục phát theo quyền hiện hành. Chỉ bài mới
+cần biên nhận để gắn bản thu vào gói bài đã chốt.
+
+### Thứ tự chuyển phiên bản trên staging
+
+1. Sau khi chủ hệ thống cho phép thao tác staging, xác nhận build theo SHA
+   đã kiểm thử, D1 và Worker `learning-hub-staging`, Queue
+   `learning-hub-ai-staging`, kho staging và các binding HTTP, cron, Queue,
+   automation, runner và phòng Nói. Giữ cả ba cờ Learn ở trên và
+   `SPEAKING_RUBRIC_V2_ENABLED` ở trạng thái tắt. Giữ nguyên quyền và
+   đồng ý hiện hành.
+2. Tạm dừng giao việc mới. Sao lưu D1 và các tệp liên quan, diễn tập khôi
+   phục bằng dữ liệu giả lập, rồi áp dụng các migration bổ sung còn thiếu
+   trên staging sau khi được duyệt. Giữ các migration khi quay lại bản dự phòng.
+3. Cho lượt đang xử lý hoàn tất hoặc đợi lease hết hạn rồi kiểm tra
+   token và kết quả chuẩn bị đã bị vô hiệu hóa. Giữ phòng Nói đã bắt đầu đến
+   khi có kết quả hoặc xác nhận bản dự phòng có thể tiếp tục từ hồ sơ đang
+   lưu. Đưa mọi điểm vào của đường ghi và đọc sang Worker tương thích.
+   Xác minh đường ghi cũ đã rời định tuyến trước khi xét cấp bài mới.
+4. Khi cờ vẫn tắt, dùng dữ liệu giả lập để kiểm tra bài đã chốt còn đọc,
+   nộp và chấm được, yêu cầu lặp giữ đúng kết quả, lượt Nói đã bắt đầu tiếp
+   tục được và kho đích có đúng byte. Dùng bản dự phòng đã qua cùng kiểm
+   tra. Dừng tại đây để chủ hệ thống duyệt riêng việc kích hoạt. Production
+   nằm ngoài quy trình này.
+
 Rubric đầy đủ nằm trong gói bài đã chốt. Bản chiếu câu dùng cho reader
 không lưu rubric của bài phiên bản 2. Giải quyết phản đối bằng điểm mới
 cùng phiên bản với lần nộp, liên kết điểm cũ sang điểm mới. Xóa câu trả lời,

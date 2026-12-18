@@ -1,3 +1,4 @@
+import type { AudioReadBucket } from '../../audio/content-receipt.ts';
 import { sealListeningPackage } from '../managed-listening.ts';
 import { managedEngineSeal, managedEngineSubject } from '../managed-engine.ts';
 import { canonicalProfileOwnerAllowlistCte,canonicalProfileReachability } from '../../subjects/canonical-profile-reachability.ts';
@@ -7,7 +8,7 @@ import type { GuidedPlanSnapshot } from '../learn-profile-author.ts';
 import { bindPlanLessonSources } from './source-citation.ts';
 import { skillIdForKey } from '../../hash.ts';
 import { openAiGermanVoices } from '../../audio/openai-voices.ts';
-import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
+import { audioColumns, resolveLessonAudio, verifyVersionedLessonAudio } from '../../audio/lesson.ts';
 import { openAiLeaseClientId } from '../assessment-recovery.ts';
 import {applyRoadmapChanges,listSteps} from '../../roadmap/store.ts';
 import { RoadmapChangeError } from '../../roadmap/changes.ts';
@@ -33,7 +34,7 @@ import { canonical } from '../context/common.ts';
 import { fixedGoalListenError, fixedGoalListenRequest, fixedGoalListenResult } from '../fixed-goal-listen.ts';
 import { goalListenLessonAudio, type GoalListenReference } from '../goal-listen.ts';
 export type ValidationIssue = { path: string; code: string; message: string };
-export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], goalListen?: GoalListenReference, speaking: SpeakingBindings = {}) {
+export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: AudioReadBucket, ttsSubjectIds: readonly string[] = [], goalListen?: GoalListenReference, speaking: SpeakingBindings = {}) {
   const errors: ValidationIssue[] = [],
     statements: ReturnType<EvidenceDb['prepare']>[] = [],
     applyGuards: ReturnType<EvidenceDb['prepare']>[] = [],
@@ -416,6 +417,10 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       const revisedListening = field === 'primaryLesson' && (!goalAssignment || lessonListen) ?
         sealListeningPackage(checked.lesson, audio.assets, packageInput.items.filter(item => item.audio).length,
           context, s.subjectId, goalAssignment ? 'goal_primary' : 'primary') : undefined;
+      if (revisedListening && !goalAssignment && !await verifyVersionedLessonAudio(db,audioBucket,audio.assets)) {
+        issue(lessonPath+'/items','listening_audio_unverified','Chưa xác nhận đủ hai bản âm thanh.');
+        continue;
+      }
       const managedEngine = managedText || !!revisedListening;
       const l = revisedListening ?? checked.lesson,
         slotKind = field === 'reviewSet' ? 'review' : 'primary';

@@ -4,13 +4,15 @@ import { resolve } from 'node:path';
 export function restoreListeningInputs(args) {
   const manifests = process.argv.flatMap((arg,index) => arg === '--goal-listening-manifest' ? [process.argv[index+1]] : []);
   const directory = args['listening-audio-dir'];
-  if (!manifests.length && !directory) return {};
-  if (!manifests.length || manifests.some(file=>!file || file.startsWith('--')) || !directory)
-    throw Error('Provide both --goal-listening-manifest and --listening-audio-dir for sealed Goal listening restore.');
+  const digests = args['listening-audio-digests'];
+  if (!manifests.length && !directory && !digests) return {};
+  if (manifests.some(file=>!file || file.startsWith('--')) || !directory)
+    throw Error('Provide --listening-audio-dir and any required trusted manifests for sealed listening restore.');
   return {
     goalAudioManifest:manifests.map(file=>readFileSync(resolve(file),'utf8')),
-    readGoalAudio(key,size) {
-      if (!/^audio\/[a-f0-9]{64}\.wav$/.test(key)) return;
+    ...(digests && {trustedAudioDigests:JSON.parse(readFileSync(resolve(digests),'utf8'))}),
+    readListeningAudio(key,size) {
+      if (!/^audio\/[a-f0-9]{64}\.(?:wav|aac|m4a)$/.test(key)) return;
       const fd = openSync(resolve(directory,key),'r');
       try {
         const stat = fstatSync(fd);

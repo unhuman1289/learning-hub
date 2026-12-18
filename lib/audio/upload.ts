@@ -5,6 +5,7 @@ import type { PlanContext } from '../contracts/ai-common.ts';
 import type { Job } from '../ai-jobs/context/common.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../automation/privacy.ts';
+import { audioByteDigest, verifyAudioBytes, type AudioReadBucket } from './content-receipt.ts';
 import { AUDIO_HASH, audioVariant } from './hash.mjs';
 import { m4aDurationMs } from './mp4.ts';
 import { aacDurationMs } from './aac.ts';
@@ -59,7 +60,7 @@ async function readAudio(req: Request, wav: boolean) {
 }
 
 export async function uploadAudio(
-  db: EvidenceDb, bucket: Pick<R2Bucket, 'put' | 'head'>, req: Request, job: Job, hash: string,
+  db: EvidenceDb, bucket: Pick<R2Bucket, 'put'> & AudioReadBucket, req: Request, job: Job, hash: string,
   recheckLease: () => Promise<unknown>, now = new Date(), allowInternalWav = false,
 ) {
   if (job.kind !== 'plan' || !AUDIO_HASH.test(hash)) throw new ApiError(404, 'Không tìm thấy âm thanh.');
@@ -96,6 +97,7 @@ export async function uploadAudio(
   } catch {
     throw new AudioStorageError('r2_put_failed');
   }
+  const wroteObject = !!object;
   if (!object) {
     try {
       object = await bucket.head(key);
@@ -106,13 +108,24 @@ export async function uploadAudio(
   const storedDuration = Number(object?.customMetadata?.durationMs);
   if (!object || !Number.isSafeInteger(storedDuration) || storedDuration <= 0)
     throw new AudioStorageError('r2_object_unconfirmed');
+  const managed = context.managedEngineListening && !context.goalAssignment;
+  const digest = managed ? await audioByteDigest(bytes) : null;
+  if (digest && (object.size !== bytes.byteLength || storedDuration !== durationMs ||
+      (!wroteObject && !await verifyAudioBytes(bucket,key,bytes.byteLength,digest))))
+    throw new AudioStorageError('r2_object_unconfirmed');
   try {
-    await db.prepare(`INSERT INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
+    const asset = db.prepare(`INSERT INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
       SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9
       WHERE NOT EXISTS(SELECT 1 FROM audio_assets WHERE hash=?1 AND duration_ms=?5 AND bytes=?6)
       ON CONFLICT(hash) DO UPDATE SET duration_ms=excluded.duration_ms,bytes=excluded.bytes
       WHERE audio_assets.duration_ms<>excluded.duration_ms OR audio_assets.bytes<>excluded.bytes`)
-      .bind(hash, audio.lang, audio.rate, JSON.stringify(expected.voices), storedDuration, object.size, key, job.id, now.toISOString()).run();
+      .bind(hash, audio.lang, audio.rate, JSON.stringify(expected.voices), storedDuration, object.size, key, job.id, now.toISOString());
+    if (digest) {
+      await recheckLease();
+      const receipt = db.prepare(`INSERT INTO audio_asset_digests(hash,byte_sha256) VALUES(?,?)
+        ON CONFLICT(hash) DO NOTHING`).bind(hash,digest);
+      await db.batch([asset,receipt]);
+    } else await asset.run();
   } catch {
     throw new AudioStorageError('audio_asset_write_failed');
   }

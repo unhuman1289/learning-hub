@@ -51,6 +51,27 @@ async function targets(locator) {
   }));
 }
 
+test('the mute perimeter toggles only the mic at 320×568', async ({ context, page }, info) => {
+  await mount(context);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(origin);
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Phụ đề' }).tap();
+  await dialog.getByRole('button', { name: 'Gợi ý', exact: true }).tap();
+  const mic = dialog.getByRole('button', { name: /^(Tắt|Bật) mic$/ });
+  const { x, y, width, height } = await mic.boundingBox();
+  let muted = false;
+  for (const [dx, dy] of [[6, 6], [width - 6, 6], [6, height - 6], [width - 6, height - 6]]) {
+    await page.touchscreen.tap(x + dx, y + dy);
+    muted = !muted;
+    await expect(mic).toHaveAttribute('aria-pressed', String(muted));
+    await expect(dialog.getByRole('list', { name: 'Phụ đề đang chạy' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Đóng gợi ý' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Kết thúc', exact: true })).toBeVisible();
+  }
+  await page.screenshot({path: info.outputPath('mute-perimeter-320.png')});
+});
+
 test('caption and hint targets stay separate from End under text scaling and safe-area insets', async ({ context, page, browserName }, info) => {
   await mount(context);
   for (const [width, height] of [[320, 568], [568, 320], [390, 844], [844, 390], [1440, 900]]) {
@@ -74,7 +95,8 @@ test('caption and hint targets stay separate from End under text scaling and saf
         await hints.tap();
         const currentEnd = await end.boundingBox();
         for (const dimension of ['x', 'y', 'height', 'width']) {
-          expect(Math.abs(currentEnd[dimension] - initialEnd[dimension])).toBeLessThan(0.5);
+          expect(Math.abs(currentEnd[dimension] - initialEnd[dimension]),
+            `${width}×${height} ${factor}% insets=${safeArea} End ${dimension}`).toBeLessThan(0.5);
         }
         await expect(close, `${width}×${height} ${factor}% with insets=${safeArea}`).toBeInViewport({ ratio: 0.98 });
         const controls = dialog.locator('.speaking-controls button, .speaking-dismiss');
@@ -84,10 +106,27 @@ test('caption and hint targets stay separate from End under text scaling and saf
           expect(result.height, scenario).toBeGreaterThanOrEqual(44);
           expect(result.hits, scenario).toEqual([true, true, true, true, true]);
         }
-        if (factor === 200 && safeArea && width <= 568) await page.screenshot({ path: info.outputPath(`${width}-large-both.png`) });
+        if (factor === 200 && safeArea && width <= 568) {
+          await expect(dialog.getByRole('status'),`${width}×${height} status`).toBeInViewport({ratio:0.98});
+          for (const body of [dialog.getByRole('list',{name:'Phụ đề đang chạy'}),
+            dialog.getByRole('group',{name:'Nội dung gợi ý'})]) {
+            const box=await body.boundingBox();
+            expect(box.height).toBeGreaterThanOrEqual(24);
+            await expect(body).toBeInViewport({ratio:0.98});
+          }
+          await page.screenshot({ path: info.outputPath(`${width}-large-both.png`) });
+        }
         await close.tap();
         await expect(dialog.getByRole('list', { name: 'Phụ đề đang chạy' })).toBeVisible();
         await expect(hints).toBeFocused();
+        if (factor === 200 && safeArea && width <= 568) {
+          await page.keyboard.press('Enter');
+          await expect(dialog.getByRole('heading', { name: 'Gợi ý cho lượt nói' })).toBeFocused();
+          await close.focus();
+          await expect(close).toBeInViewport({ ratio: 0.98 });
+          await page.keyboard.press('Enter');
+          await expect(hints).toBeFocused();
+        }
         await page.keyboard.press(browserName === 'webkit' ? 'Alt+Tab' : 'Tab');
         await expect(end).toBeFocused();
         await captions.tap();

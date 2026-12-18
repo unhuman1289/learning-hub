@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -69,7 +70,7 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
   ].map(([prompt, solution], index) => ({ ...short, id: 'i' + (index + 4), prompt, solution })));
   lesson.stages[1].itemIds = lesson.items.slice(2).map(item => item.id);
   for (const item of lesson.items) item.estMinutes = item === listening ? 5 : 2;
-  const db = memoryDb(managed ? {through:'0101'} : {});
+  const db = memoryDb(managed ? {through:'0102'} : {});
   t.after(() => db.sqlite.close());
   const { subject, learner, request } = await seedListeningRequest(db, { at: new Date() });
   db.sqlite.prepare("UPDATE roadmap_steps SET listening=1 WHERE id='time-2'").run();
@@ -566,6 +567,10 @@ test('existing ordinary listening extra uses the same quota and cached pair when
       put.run(hash,audio.lang,audio.rate,JSON.stringify(voices),'audio/'+hash+'.aac',job.job_id);
     }
   }
+  const bytes=new Uint8Array(512).fill(10);
+  db.sqlite.prepare('INSERT INTO audio_asset_digests SELECT hash,? FROM audio_assets')
+    .run(createHash('sha256').update(bytes).digest('hex'));
+  env.UPLOADS.get=async key=>({key,size:bytes.byteLength,arrayBuffer:async()=>bytes.buffer});
   await setAiControls(db,env,subject.id,{ttsEnabled:true},'admin');
   await run();
   assert.deepEqual(counts(),{terraCalls:1,acks:1});

@@ -168,6 +168,10 @@ class FixtureSocket extends EventTarget {
         emitText(output,'prompt-'+i,at,at+250,question);
         emitText(input,'reply-'+i,at+400,at+900,reply);
       });
+      if (this.scenario.rubricVersion===2) {
+        emitText(output,'discussion-end',3600,3850,'Danke.');
+        for (let i=0;i<100;i++) emitText(input,'discussion-tail-'+i,4200+i*200,4380+i*200,'Wort ');
+      }
       return;
     }
     emitText(input,'request',0,85,mandarin ? '我想改一下预约时间。' : 'Ich möchte meinen Termin verschieben.');
@@ -257,6 +261,13 @@ export default {...app, async fetch(request, env, ctx) {
       local.OPENAI_ENABLED = 'true';
     if (path === ${JSON.stringify('/api/subjects/'+acceptance.acceptanceFamilies.find(entry=>entry.ordinary).book+'/daily-plan')})
       local.GOAL_ASSIGNMENT_WRITER = '';
+    if (path === '/api/__e2e/engine-prepared' && request.method === 'GET') {
+      const lesson=new URL(request.url).searchParams.get('lesson') ?? '';
+      if (!/^les_[a-f0-9]{20}$/.test(lesson)) return new Response(null,{status:400});
+      const job=await env.DB.prepare("SELECT ref_id,learning_day,status FROM ai_jobs WHERE purpose='daily' AND learner_id='demo-ech' AND ref_id=?")
+        .bind(lesson).first();
+      return Response.json({job});
+    }
     if (path === '/api/__e2e/engine-assessment' && request.method === 'POST') {
       // Advance the local admission probe between fixtures without waiting 15 minutes.
       await env.DB.prepare("UPDATE assessment_admission SET next_probe=0 WHERE id=1 AND NOT EXISTS (" +
@@ -346,6 +357,7 @@ if (testSpeaking && process.env.E2E_SPEAKING_OWNER === '1') args.push(
   '--var','RESEND_API_KEY:synthetic-mail-fixture','--var','EMAIL_FROM:Learning Hub <no-reply@example.test>',
   // Trial pronunciation feedback (docs/ops/SPEAKING-AUDIO-FEEDBACK.md): only its own spec switches it on.
   ...(process.env.E2E_SPEAKING_AUDIO_FEEDBACK === '1' ? ['--var','SPEAKING_AUDIO_FEEDBACK:true'] : []),
+  ...(process.env.E2E_SPEAKING_RUBRIC === '1' ? ['--var','SPEAKING_RUBRIC_V2_ENABLED:true'] : []),
 );
 else if (testSpeaking) args.push(
   '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture',

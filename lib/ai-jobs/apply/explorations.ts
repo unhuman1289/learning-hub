@@ -1,6 +1,7 @@
+import type { AudioReadBucket } from '../../audio/content-receipt.ts';
 import { sealListeningPackage } from '../managed-listening.ts';
 import { bindPlanLessonSources } from './source-citation.ts';
-import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
+import { audioColumns, resolveLessonAudio, verifyVersionedLessonAudio } from '../../audio/lesson.ts';
 import { openAiLeaseClientId } from '../assessment-recovery.ts';
 import {checkRoadmapLesson,guardRoadmapIntroduction,openRoadmapStep} from '../../roadmap/lesson.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
@@ -35,7 +36,7 @@ export async function prepareExplorations(
   token: string,
   now: Date,
   issue: Issue,
-  audioBucket?: Pick<R2Bucket, 'head'>,
+  audioBucket?: AudioReadBucket,
   goalListen?: GoalListenReference,
 ) {
   const statements: Statement[] = [],
@@ -130,6 +131,10 @@ export async function prepareExplorations(
     const revisedListening = (!context.goalAssignment || lessonListen) && e.requestId === context.managedEngineListening?.requestId ?
       sealListeningPackage(checked.lesson, audio.assets, e.lesson.items.filter(item => item.audio).length,
         context, targetId, context.goalAssignment ? 'goal_extra' : 'extra') : undefined;
+    if (revisedListening && !context.goalAssignment && !await verifyVersionedLessonAudio(db,audioBucket,audio.assets)) {
+      issue(lessonPath+'/items','listening_audio_unverified','Chưa xác nhận đủ hai bản âm thanh.');
+      continue;
+    }
     const managedEngine = managedText || !!revisedListening;
     const lesson = revisedListening ?? checked.lesson;
     if(context.roadmapProtocol===2&&lesson.template==='reading'&&context.knowledge?.missingForStepIds?.includes(context.adaptive?.step?.id??''))

@@ -14,7 +14,7 @@ export const speakingLocale = z.enum(['de-DE','zh-CN']);
 
 // One Speak kind with two modes. Rows saved before modes existed are role-play.
 export const speakingMode = z.enum(['roleplay','discussion']);
-export const speakingScenario = z.strictObject({
+const plannerSpeakingScenario = z.strictObject({
   locale: speakingLocale,
   mode: speakingMode.optional(),
   assessmentVersion: z.literal(1).optional(),
@@ -26,6 +26,9 @@ export const speakingScenario = z.strictObject({
   criteria: z.array(z.string().trim().min(1).max(160)).min(2).max(5),
   maxSeconds: z.literal(300),
 });
+
+// Stored scenarios keep the existing completion marker. Only the server issues rubric revisions.
+export const speakingScenario = plannerSpeakingScenario.extend({rubricVersion:z.literal(2).optional()});
 
 const legacyLanguagePlanContext = z.strictObject({
   protocol: z.literal(1),
@@ -52,7 +55,7 @@ const legacyLanguagePlanResult = z.strictObject({
   assignments: z.array(z.discriminatedUnion('type', [
     z.strictObject({ type: z.literal('reader'), skill: languageReaderSkill, lesson: authoredLessonPackageV3, sourceIds:z.array(z.string()).min(1).max(6).optional(),
       recallItemId: z.string().regex(/^i\d{1,2}$/).optional() }),
-    z.strictObject({ type: z.literal('call'), skill: z.literal('speak'), scenario: speakingScenario }),
+    z.strictObject({ type: z.literal('call'), skill: z.literal('speak'), scenario: plannerSpeakingScenario }),
   ])).max(4),
   reason: z.string().trim().max(500),
 });
@@ -66,7 +69,7 @@ export const journeyScenario = z.strictObject({
 export const languageJourneyContext = legacyLanguagePlanContext.extend({
   protocol: z.literal(2),
   priority: languageReaderSkill.nullable(),
-  speakingTopic: speakingScenario.nullable(),
+  speakingTopic: plannerSpeakingScenario.nullable(),
   coverage: z.array(z.strictObject({
     skill: languageSkill,
     opportunities: z.number().int().nonnegative(),

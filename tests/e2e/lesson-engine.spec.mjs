@@ -359,6 +359,8 @@ test('existing Toán 7 notebook uses the same reader, local grade and review con
   const {submission} = await response.json();
   expect(submission.attempts).toMatchObject([{item_id:'i1',result:'incorrect',support:'none',attempt_no:1}]);
   expect(submission.aiPending).toBe(false);
+  const prepared=await page.request.get('/api/__e2e/engine-prepared?lesson='+id);
+  expect(await prepared.json()).toMatchObject({job:{ref_id:id,status:'queued'}});
   await summary.getByRole('button',{name:/^Câu 1\b/}).tap();
   await expect(input).toBeVisible();
   await active.locator('summary').filter({hasText:'Chi tiết lời phê'}).tap();

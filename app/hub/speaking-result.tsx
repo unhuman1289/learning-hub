@@ -29,6 +29,8 @@ function contentObservation(feedback: string) {
   // Saved rubric observations have fixed labels. Only render recognized task evidence.
   const lines=feedback.split("\n");
   const task=lines.find(line=>line.startsWith("Nhiệm vụ · "))?.slice("Nhiệm vụ · ".length);
+  if (task?.startsWith("Chưa ghi nhận đã phát lời đề nghị giờ mới.")) return "Chưa ghi nhận đã phát lời đề nghị giờ mới.";
+  if (task?.startsWith("Bạn đã nói lời xác nhận. Giờ bạn chọn chưa khớp.")) return "Bạn đã nói lời xác nhận. Giờ bạn chọn chưa khớp.";
   if (task?.startsWith("Đủ số lượt trao đổi.")) return "Bạn đã nghe và đáp lại Bột trong cuộc trò chuyện.";
   if (task?.startsWith("Bạn đã đề nghị đổi lịch và chọn đúng giờ vừa nghe.")) return "Bạn đã đề nghị đổi lịch và chọn đúng giờ vừa nghe.";
   if (task?.startsWith("Bạn chọn đúng giờ vừa nghe.")) return "Bạn chọn đúng giờ vừa nghe.";

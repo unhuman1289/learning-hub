@@ -1,3 +1,4 @@
+import type { AudioReadBucket } from '../audio/content-receipt.ts';
 import { managedListeningAssessmentGuard, managedListeningGuard } from './managed-listening.ts';
 import { assertWeeklyPracticeCurrent,weeklyPracticeStatement } from './weekly-profile.ts';
 import { learnProfileAuthorGuard } from './learn-profile-author.ts';
@@ -44,7 +45,7 @@ export async function applyResult(
   dryRun = false,
   now = new Date(),
   priceTable?: string,
-  audioBucket?: Pick<R2Bucket, 'head'>,
+  audioBucket?: AudioReadBucket,
   ttsSubjectIds: readonly string[] = [],
   options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: RevisitBindings; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings; managedEngineIssuance?: string; managedExtraIssuance?: string; managedListeningIssuance?: string } = {},
 ) {
@@ -530,7 +531,7 @@ export async function applyResult(
 }
 
 /** Apply stored plans once on their learning day; no runner or model call is involved. */
-export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: Pick<R2Bucket, 'head'>, ttsSubjectIds: readonly string[] = [], speaking: RevisitBindings = {}, options: { goalListen?: GoalListenBindings; managedEngineIssuance?: string; managedListeningIssuance?: string } = {}) {
+export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: AudioReadBucket, ttsSubjectIds: readonly string[] = [], speaking: RevisitBindings = {}, options: { goalListen?: GoalListenBindings; managedEngineIssuance?: string; managedListeningIssuance?: string } = {}) {
   const day = berlinDay(now), stamp = now.toISOString();
   let failed=0;
   await db.batch([

@@ -1,3 +1,6 @@
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { enginePackage } from './fixtures/lesson-engine.mjs';
 import { reveal } from '../lib/lesson-v2/actions.ts';
 import { openTutorTurn } from '../lib/tutor/service.ts';
@@ -1617,7 +1620,7 @@ test('language journey keeps its shared situation and legacy package under globa
 
 for (const mode of ['managed','dictation','flag-off','text-only','short without transcript authority']) {
   test(`protocol 1 Listen rollout keeps the existing lane and item choice (${mode})`,async t=>{
-    const db=setup(t,'de-DE','0101');
+    const db=setup(t,'de-DE','0102');
     const on=mode==='flag-off' ? undefined : 'true';
     const {job,lease,context}=await start(db,{...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices},
       {LEARN_ENGINE_REV2_LISTEN_ENABLED:on});
@@ -1638,9 +1641,26 @@ for (const mode of ['managed','dictation','flag-off','text-only','short without 
     }
     await seedCachedVoices(db,job,context,lane);
     const body=result(context,mode==='text-only'?[reading()]:[lane]);
-    const bucket={head:async()=>({size:512})};
+    const original=new Uint8Array(512).fill(11);
+    const digest=createHash('sha256').update(original).digest('hex');
+    let destination=original;
+    const bucket={head:async()=>({size:512}),get:async key=>({
+      key,size:512,arrayBuffer:async()=>destination.buffer,
+    })};
     const apply=(flag=on)=>applyResult(db,client,job.id,lease.leaseToken,body,false,now,undefined,bucket,[],{managedListeningIssuance:flag});
     if (on) await assert.rejects(apply('false'),DailyContextChanged);
+    if (mode==='managed') {
+      const probe=()=>applyResult(db,client,job.id,lease.leaseToken,body,true,now,undefined,bucket,[],{
+        managedListeningIssuance:'true',
+      });
+      assert.equal((await probe()).status,422,'same size without trusted digest');
+      db.sqlite.prepare('INSERT INTO audio_asset_digests SELECT hash,? FROM audio_assets').run(digest);
+      destination=Uint8Array.from(original);
+      destination[0]^=1;
+      assert.equal((await probe()).status,422,'same-size byte tampering in destination');
+      destination=original;
+      assert.equal((await probe()).status,200);
+    }
     const saved=await apply();
     assert.equal(saved.status,200,JSON.stringify(saved));
     const lesson=db.sqlite.prepare('SELECT id,payload,language_skill FROM learning_lessons WHERE origin_job_id=?').get(job.id);
@@ -1648,10 +1668,14 @@ for (const mode of ['managed','dictation','flag-off','text-only','short without 
     assert.equal(JSON.parse(lesson.payload).listeningRevision,mode==='managed'?1:undefined);
     assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,Number(mode==='managed'));
     if (mode==='managed') {
+      assert.deepEqual(await apply('false'),{...saved,replayed:true});
       const backup=await createBackup(db,learner,now);
-      const restored=memoryDb({through:'0101'});
+      const restored=memoryDb({through:'0102'});
       t.after(()=>restored.sqlite.close());
-      restored.sqlite.exec(buildRestoreSql(backup));
+      const proof={readListeningAudio:()=>original};
+      assert.throws(()=>buildRestoreSql(backup),/matching verified audio objects/);
+      assert.throws(()=>buildRestoreSql(backup,{readListeningAudio:()=>new Uint8Array(512)}),/matching verified audio objects/);
+      restored.sqlite.exec(buildRestoreSql(backup,proof));
       assert.deepEqual(await readLessonV2(restored,learner,lesson.id),await readLessonV2(db,learner,lesson.id));
       for (const change of ['swap','script']) {
         const tampered=structuredClone(backup);
@@ -1665,7 +1689,7 @@ for (const mode of ['managed','dictation','flag-off','text-only','short without 
         }
         issued.payload=JSON.stringify(payload);
         row.payload=JSON.stringify(projection);
-        assert.throws(()=>buildRestoreSql(tampered),/invalid sealed listening audio/,change);
+        assert.throws(()=>buildRestoreSql(tampered,proof),/invalid sealed listening audio/,change);
       }
     }
     if (mode==='dictation') {
@@ -1676,3 +1700,65 @@ for (const mode of ['managed','dictation','flag-off','text-only','short without 
     }
   });
 }
+
+
+// Point at a clean archive of 6056fb38 to exercise the exact prior writer on the same local DB.
+const previousLearnTree = process.env.LEARN_CUTOVER_OLD_TREE;
+test('two-version listening handoff drains the old lease before issuance and replays on standby',
+  {skip:!previousLearnTree}, async t=>{
+    const oldImport = file => import(pathToFileURL(resolve(previousLearnTree,file)).href);
+    const oldLease = await oldImport('lib/ai-jobs/lease.ts');
+    const oldWriter = await oldImport('lib/ai-jobs/result.ts');
+    const db = setup(t,'de-DE','0101');
+    const capabilities = {...request,capabilities:[...request.capabilities,'tts'],ttsVoices:openAiLanguageVoices};
+    await queueDaily(db,{},now);
+    const [prior] = await oldLease.leaseJobs(db,client,capabilities,'test',now,{});
+    const oldJob = await readJob(db,prior.jobId);
+    const oldBasis = JSON.parse(oldJob.context_snapshot);
+    assert.equal(oldBasis.managedEngineListening,undefined);
+    let priorRoute = oldWriter.applyResult;
+    const lane = listening();
+    delete lane.lesson.items[2].key;
+    lane.lesson.items[2].rubric=[
+      {criterion:'Chi tiết',points:1,description:'Nêu một chi tiết đúng ngữ cảnh.'},
+      {criterion:'Diễn đạt',points:1,description:'Viết thành câu đầy đủ.'},
+    ];
+    for (const criterion of lane.lesson.items[1].rubric) criterion.description='Đối chiếu lời thoại.';
+    await seedCachedVoices(db,oldJob,oldBasis,lane);
+    const bytes=new Uint8Array(512).fill(7);
+    const bucket={head:async()=>({size:512}),get:async key=>({key,size:512,arrayBuffer:async()=>bytes.buffer})};
+    const oldBody=result(oldBasis,[lane]);
+    assert.equal((await priorRoute(db,client,oldJob.id,prior.leaseToken,oldBody,true,now,undefined,bucket)).status,200);
+
+    // Remove the local old route and prove the in-flight lease has been fenced before staging would issue.
+    priorRoute = null;
+    db.sqlite.exec(readFileSync(new URL('../drizzle/0102_audio_content_receipts.sql',import.meta.url),'utf8'));
+    db.sqlite.prepare('INSERT INTO audio_asset_digests SELECT hash,? FROM audio_assets')
+      .run(createHash('sha256').update(bytes).digest('hex'));
+    assert.equal(priorRoute,null);
+    const after=new Date(Date.parse(oldJob.lease_expires_at)+1000);
+    db.setSqlClock(after);
+    await leaseJobs(db,client,{...capabilities,max:0},'test',after,{});
+    assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE status='leased' OR apply_token IS NOT NULL").get().n,0);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM prepared_daily_plans').get().n,0);
+
+    const [current]=await leaseJobs(db,client,capabilities,'test',after,{LEARN_ENGINE_REV2_LISTEN_ENABLED:'true'});
+    assert.equal(current.jobId,oldJob.id);
+    assert.notEqual(current.leaseToken,prior.leaseToken);
+    await assert.rejects(oldWriter.applyResult(db,client,oldJob.id,prior.leaseToken,oldBody,false,after,undefined,bucket),{status:401});
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,0);
+    const basis=JSON.parse((await readJob(db,current.jobId)).context_snapshot);
+    assert.equal(basis.managedEngineListening.scope,'language');
+    const apply=flag=>applyResult(db,client,current.jobId,current.leaseToken,result(basis,[lane]),false,after,undefined,bucket,[],{
+      managedListeningIssuance:flag,
+    });
+    await assert.rejects(apply(undefined),DailyContextChanged);
+    const saved=await apply('true');
+    assert.equal(saved.status,200,JSON.stringify(saved));
+    assert.deepEqual(await apply(undefined),{...saved,replayed:true});
+    const lesson=await readLessonV2(db,learner,saved.outcome.languagePlan.lanes.find(lane=>lane.skill==='listen').readerLessonId);
+    const answered=await submitLesson(db,learner,lesson.id,{clientSubmissionId:crypto.randomUUID(),draftRevision:0,
+      answers:{i1:{answer:JSON.stringify(lane.lesson.items[0].key.correct)}}},after);
+    assert.equal(answered.attempts[0].result,'correct');
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,1);
+  });

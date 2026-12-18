@@ -206,13 +206,15 @@ async function readItemPayloads(db: Db, lessonId: string, learnerId: string, ids
   return results;
 }
 
-export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: string, input: SubmissionInput, now = new Date(), postCommitDb = db) {
+export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: string, input: SubmissionInput, now = new Date(),
+  postCommitDb = db, prepareNextDay?: (createdAt: string) => Promise<void>) {
   const hash = await requestHash(input);
   const respond = async (saved: SavedKey, replayed: boolean) => {
     if (saved.lesson_id !== lessonId || saved.request_hash !== hash)
       throw new ApiError(409, 'Mã lượt nộp đã dùng với dữ liệu khác.', 'submission_conflict');
     const { submission, draft, completedAt } = await readSubmittedLesson(db, learnerId, saved.id);
     const response = { ...submission, replayed, draft, completedAt };
+    await prepareNextDay?.(submission.created_at);
     try {
       if (replayed) await recoverEvidenceOnReplay(postCommitDb, learnerId, saved.id, now);
       await recomputeSubmission(postCommitDb, learnerId, saved.id, now);
