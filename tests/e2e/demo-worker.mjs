@@ -44,6 +44,21 @@ if (process.env.E2E_NOTEBOOK_VISUAL === '1') {
       SELECT id,1,0,'e2e-fixture','t' FROM subjects WHERE id IN ('sub_92000000000000000001','sub_92000000000000000002');
   `]);
 }
+if (process.env.E2E_WEEKLY_AI_DESIGNATION === '1') {
+  runLocalD1(['execute', 'learning-hub', '--command', `
+    INSERT INTO subjects(id,learner_id,title,template,status,topic_key,learning_purpose,target_language,source_scope,created_by,created_at,updated_at)
+    VALUES
+      ('sub_92000000000000000011','demo-adult','Sổ kiến thức chưa chọn','skill','active','python','knowledge',NULL,'supplemental','demo-adult','t','t'),
+      ('sub_92000000000000000012','demo-adult','Sổ SDK Safari','skill','active','python','knowledge',NULL,'supplemental','demo-adult','t','t'),
+      ('sub_92000000000000000013','demo-adult','Sổ SDK Chrome','skill','active','python','knowledge',NULL,'supplemental','demo-adult','t','t'),
+      ('sub_92000000000000000014','demo-adult','Sổ đóng nguồn công khai','skill','active','de-cefr','language','de-DE','notebook','demo-adult','t','t');
+    INSERT INTO weekly_ai_reference_consents(subject_id,learner_id,version,opted_in_at,ai_designated)
+      SELECT id,learner_id,1,'2026-12-01T10:00:00Z',1 FROM subjects
+      WHERE id IN ('sub_92000000000000000012','sub_92000000000000000013');
+    INSERT INTO weekly_ai_references(release_id,tag,url,published_at,retrieved_at)
+    VALUES(1,'v0.12.0','https://github.com/openai/openai-agents-python/releases/tag/v0.12.0','2026-12-08T10:00:00Z','2026-12-13T04:10:00Z');
+  `]);
+}
 if (process.env.E2E_LEARN_PROFILE === '1') {
   runLocalD1(['execute', 'learning-hub', '--file',
     fileURLToPath(new URL('../fixtures/learn-profile-demo.sql', import.meta.url))]);

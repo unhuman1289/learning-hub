@@ -336,9 +336,10 @@ test('0094 deploys additively after the already applied 0095 profile fence', asy
 });
 
 
-test('actual scheduled Week needs exact opt-in, rotates one same-family supplement for 3/4, never 2/4, and remains local',async t=>{
+test('scheduled Week evaluates 3/4 and 2/4 without SDK enrollment, with writes separately gated',async t=>{
   const worker=await loadWorker({runWeeklyKnowledgeMaintenance(db,scheduledAt,options){
-    return runWeeklyKnowledgeMaintenance(db,scheduledAt,{...options,now:()=>new Date(at)});
+    return runWeeklyKnowledgeMaintenance(db,scheduledAt,{...options,now:()=>new Date(at),
+      discoveryFetcher:()=>assert.fail('Weekly rotation does not need a public lookup')});
   }},weeklySchedule);
   const flag='LH_WEEKLY_NOTEBOOK_SOURCE_ROTATION';
   async function setup() {
@@ -359,7 +360,15 @@ test('actual scheduled Week needs exact opt-in, rotates one same-family suppleme
     const {db,sql}=await setup();
     await tick(worker,db,at,'*/5 * * * *',settings);
     assert.equal(sql.prepare('SELECT count(*) n FROM notebook_public_source_rotations').get().n,0);
-    assert.equal(JSON.parse(sql.prepare('SELECT receipt FROM knowledge_weekly_runs').get().receipt).rotation.writesEnabled,false);
+    const receipt=JSON.parse(sql.prepare('SELECT receipt FROM knowledge_weekly_runs').get().receipt);
+    assert.equal(sql.prepare('SELECT count(*) n FROM weekly_ai_reference_consents').get().n,0);
+    assert.equal(receipt.measures.scannedNotebooks,5);
+    assert.equal(receipt.measures.scannedProfiles,5);
+    assert.equal(receipt.rotation.passedThreshold,1);
+    assert.equal(receipt.rotation.belowThreshold,1);
+    assert.equal(receipt.rotation.reviewedCandidates,1);
+    assert.equal(receipt.rotation.writesEnabled,false);
+    assert.equal(receipt.discovery.status,'disabled');
   }
   const {db,sql,ready,half}=await setup();
   const prior=sql.prepare(`SELECT (SELECT count(*) FROM learning_lessons) lessons,
