@@ -298,28 +298,33 @@ function AudioTranscript({ audio, item, answered = false, automatic = false, act
   const transcriptTab = useRef<HTMLButtonElement>(null);
   const [transcript, setTranscript] = useState("");
   const [confirm, setConfirm] = useState(false);
-  const [request, setRequest] = useState(0);
+  const request = useRef<"idle" | "pending" | "loaded" | "failed">("idle");
   const [status, setStatus] = useState("");
-
-  useEffect(() => {
-    if (!active) return;
-    if (!automatic && request === 0) return;
-    let live = true;
-    function unavailable() {
-      if (live) setStatus("Lời thoại chưa sẵn sàng.");
-    }
-    void revealTranscript({ lessonId: item.lessonId, itemId: item.itemId, readOnly: item.readOnly }).then(text => {
-      if (!text) unavailable();
-      else if (live) { setTranscript(text); setStatus(""); }
-    }, unavailable);
-    return () => { live = false; };
-  }, [active, automatic, request, item.lessonId, item.itemId, item.readOnly]);
+  const loadingMessage = "Đang tải lời thoại…";
+  const failureMessage = "Lời thoại chưa sẵn sàng.";
 
   function load() {
+    if (!active || request.current === "pending" || request.current === "loaded") return;
+    request.current = "pending";
     setConfirm(false);
-    setStatus("Đang tải lời thoại…");
-    setRequest(previous => previous + 1);
+    setStatus(loadingMessage);
+
+    function receive(text: string | null) {
+      request.current = text ? "loaded" : "failed";
+      if (text) setTranscript(text);
+      setStatus(text ? "" : failureMessage);
+    }
+
+    // The mounted transcript owns the receipt even while the work page is hidden.
+    void revealTranscript(item).then(receive, () => receive(null));
   }
+
+  const loadAutomatically = useEffectEvent(() => {
+    if (request.current === "idle") load();
+  });
+  useEffect(() => {
+    if (active && automatic) loadAutomatically();
+  }, [active, automatic]);
 
   if (transcript) return <div className="border-y border-rule py-1">
     <p className="font-hand text-lg text-muted-paper">Lời thoại</p>
@@ -327,12 +332,12 @@ function AudioTranscript({ audio, item, answered = false, automatic = false, act
   </div>;
   return <div>
     {!automatic && <button type="button" ref={transcriptTab} className={confirm ? "sr-only" : "notebook-button audio-transcript-tab"}
-      aria-hidden={confirm || undefined} tabIndex={confirm ? -1 : undefined} disabled={status === "Đang tải lời thoại…"}
-      onClick={() => answered ? load() : setConfirm(true)}><FileText size={16} aria-hidden /> Lời thoại</button>}
-    <PaperConfirm open={confirm} message="Xem lời thoại bây giờ thì câu này tính là đã dùng gợi ý nha."
+      aria-hidden={confirm || undefined} tabIndex={confirm ? -1 : undefined} disabled={status === loadingMessage}
+      onClick={() => answered && status !== failureMessage ? load() : setConfirm(true)}><FileText size={16} aria-hidden /> Lời thoại</button>}
+    <PaperConfirm open={confirm} message={answered ? "Mở lời thoại để xem lại?" : "Xem lời thoại bây giờ thì câu này tính là đã dùng gợi ý nha."}
       confirmLabel="Mở xem" cancelLabel="Thôi" returnFocus={transcriptTab} onCancel={() => setConfirm(false)} onConfirm={load} />
-    {(status || automatic) && <p role="status" className="text-sm text-muted-paper">{status || "Đang tải lời thoại…"}</p>}
-    {automatic && status === "Lời thoại chưa sẵn sàng." && !item.readOnly &&
+    {(status || automatic) && <p role="status" className="text-sm text-muted-paper">{status || loadingMessage}</p>}
+    {automatic && status === failureMessage && !item.readOnly &&
       <button type="button" className={buttonClass("secondary")} onClick={load}>Thử lại</button>}
   </div>;
 }

@@ -1,6 +1,6 @@
 import { deskReady, lessonWork, openBook } from './room.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
-import { ASSISTED_LESSONS, DICTATION_RETRY_LESSON, HELP_PANEL_LISTENING_LESSON, KEYBOARD_LISTENING_LESSONS, LISTENING_LESSON, TRANSCRIPT, VOICE_HASHES, WAV_BYTES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
+import { ASSISTED_LESSONS, DICTATION_RETRY_LESSON, HELP_PANEL_LISTENING_LESSON, KEYBOARD_LISTENING_LESSONS, LISTENING_LESSON, TRANSCRIPT, TRANSCRIPT_LIFECYCLE_LESSON, VOICE_HASHES, WAV_BYTES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
 import { expect, test } from '@playwright/test';
 import { routeMetrics } from './route-metrics.mjs';
 
@@ -543,4 +543,124 @@ test.describe('listening shortcuts only affect visible work', () => {
       expect(result.submission.attempts).toEqual([expect.objectContaining({ item_id: 'i1', support: exhausted ? 'hint1' : 'none' })]);
     });
   }
+});
+
+test.describe('transcript request lifecycle', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  test('only Mở xem initiates a transcript request across Materials switches', async ({ page }) => {
+    await page.route(/https?:\/\/(?!127\.0\.0\.1:)/, route => route.abort());
+    await page.goto('/');
+    await page.getByRole('button', { name: /Người học thử/ }).tap();
+    await deskReady(page);
+    const id = TRANSCRIPT_LIFECYCLE_LESSON;
+    await page.goto('/?bai2=' + id);
+    await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
+
+    const api = '/api/lessons/' + id;
+    const revealPath = api + '/items/i1/reveal';
+    const writes = [];
+    let releaseRetry;
+    const heldRetry = new Promise(resolve => { releaseRetry = resolve; });
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === 'POST' && path.startsWith(api + '/') && /\/(?:reveal|plays|submissions)$/.test(path)) {
+        writes.push({ path, data: request.postDataJSON() });
+      }
+    });
+    let requests = 0;
+    await page.route('**' + revealPath, async route => {
+      const number = ++requests;
+      if (number === 1) return route.fulfill({ status: 503, json: { error: 'Synthetic rejection before support write' } });
+      if (number === 2) await heldRetry;
+      return route.continue();
+    });
+
+    const item = page.locator('article.lesson-item:visible');
+    const dock = page.getByRole('navigation', { name: 'Điều hướng bài học' });
+    const materials = dock.getByRole('button', { name: 'Tài liệu', exact: true });
+    const work = dock.getByRole('button', { name: 'Bài làm', exact: true });
+    const open = item.getByRole('button', { name: 'Lời thoại', exact: true });
+    const confirm = item.getByRole('button', { name: 'Mở xem', exact: true });
+    const error = item.getByText('Lời thoại chưa sẵn sàng.', { exact: true });
+    const pending = item.getByText('Đang tải lời thoại…', { exact: true });
+    const text = item.getByText(TRANSCRIPT, { exact: true });
+    const transcriptWrite = { path: revealPath, data: { level: 'transcript' } };
+    const feedback = async () => {
+      const response = await page.request.get(api + '/feedback');
+      expect(response.status()).toBe(200);
+      return (await response.json()).submissions;
+    };
+    const switchToMaterials = async () => {
+      await materials.tap();
+      await expect(page.getByRole('heading', { name: 'Tài liệu', exact: true })).toBeFocused();
+      await expect(item).toHaveCount(0);
+    };
+    const returnToWork = async () => {
+      await work.tap();
+      await expect(item).toBeVisible();
+      // Let the committed view run its effects before checking for hidden writes.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+
+    const gradesBefore = await feedback();
+    await open.tap();
+    expect(writes).toEqual([]);
+    const rejected = page.waitForResponse(response => response.url().endsWith(revealPath));
+    await confirm.tap();
+    expect((await rejected).status()).toBe(503);
+    await expect(error).toBeVisible();
+    await switchToMaterials();
+    await returnToWork();
+    await expect(error).toBeVisible();
+    await expect(text).toHaveCount(0);
+    expect(writes).toEqual([transcriptWrite]);
+
+    try {
+      await open.tap();
+      expect(writes).toEqual([transcriptWrite]);
+      await confirm.tap();
+      await expect(pending).toBeVisible();
+      await expect.poll(() => requests).toBe(2);
+      await switchToMaterials();
+      await returnToWork();
+      await expect(pending).toBeVisible();
+      expect(writes).toEqual([transcriptWrite, transcriptWrite]);
+      await switchToMaterials();
+      const saved = page.waitForResponse(response => response.url().endsWith(revealPath));
+      releaseRetry();
+      const response = await saved;
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toMatchObject({ transcript: TRANSCRIPT, support: 'hint2' });
+      await expect(page.locator('.lesson-flow-leaf[hidden] p[lang="de-DE"]')).toHaveText(TRANSCRIPT);
+      await returnToWork();
+      await expect(text).toBeVisible();
+    } finally {
+      releaseRetry();
+    }
+    await switchToMaterials();
+    await returnToWork();
+    await expect(text).toBeVisible();
+    expect(writes).toEqual([transcriptWrite, transcriptWrite]);
+    expect(await feedback()).toEqual(gradesBefore);
+
+    // An intentional submission still uses exactly the server-confirmed assistance.
+    await item.getByRole('textbox', { name: 'Bài làm của bạn' }).fill(TRANSCRIPT);
+    const summary = await openLessonSummary(page);
+    const submitted = page.waitForResponse(response => response.url().endsWith(api + '/submissions') &&
+      response.request().method() === 'POST');
+    await summary.getByRole('button', { name: /^Nộp bài/ }).tap();
+    const response = await submitted;
+    expect(response.status()).toBe(200);
+    expect((await response.json()).submission.attempts).toEqual([
+      expect.objectContaining({ item_id: 'i1', support: 'hint2', result: 'correct' }),
+    ]);
+    const graded = await feedback();
+    await switchToMaterials();
+    await dock.getByRole('button', { name: 'Tổng kết', exact: true }).tap();
+    await expect(summary).toBeVisible();
+    expect(await feedback()).toEqual(graded);
+    expect(writes.filter(write => write.path === revealPath)).toEqual([transcriptWrite, transcriptWrite]);
+    expect(writes.map(write => write.path)).toEqual([revealPath, revealPath, api + '/submissions']);
+  });
 });
