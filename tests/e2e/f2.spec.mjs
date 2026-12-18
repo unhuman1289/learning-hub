@@ -390,8 +390,9 @@ test('bàn học offline và đổi hồ sơ trên hai tab', async ({ page, cont
   expect(response.request().postDataJSON()).toMatchObject({ itemIds: null, stage: null });
   await expect(summary.getByText('Đã có kết quả bài làm.', { exact: true })).toBeVisible();
   const switchPerson = second.getByRole('button', { name: 'Đổi người', exact: true });
-  await expect(switchPerson).toHaveClass(/notebook-switch/);
+  await expect(switchPerson).toHaveClass(/lh-profile-trigger/);
   await switchPerson.tap();
+  await second.getByRole("button", { name: "Chọn người học" }).tap();
   await second.getByRole('button', { name: /Người học thử/ }).tap();
   await expect.poll(() => page.evaluate(() => localStorage.getItem('lh-offline-profile'))).toBe('demo-adult');
   await page.waitForLoadState('domcontentloaded');

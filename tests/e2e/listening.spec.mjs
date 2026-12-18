@@ -144,7 +144,7 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   await expect.poll(async () => (await (await context.request.get(lessonUrl)).json()).lesson.draft.i1?.answer).toBe(TRANSCRIPT);
   const currentUrl = page.url();
   await page.goto('/');
-  await page.getByRole('button', { name: 'Đổi biểu tượng hồ sơ', exact: true }).tap();
+  await page.getByRole('button', { name: 'Đổi người', exact: true }).tap();
   await page.getByRole('button', { name: 'Hồ sơ', exact: true }).tap();
   const form = page.getByRole('form', { name: 'Cài đặt cá nhân' });
   await form.getByLabel('Thay âm thanh bằng chữ').check();

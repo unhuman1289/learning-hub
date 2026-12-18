@@ -3,28 +3,27 @@
   border-radius: 16px;
   background: var(--lh-oak-grain) center / auto, var(--color-oak);
 }
-.lh-reader-shell:has(.reader-dock) .lh-book-bar {
-  max-width: 53rem;
-  margin: 0 auto .65rem;
-  padding: .2rem .55rem;
+.lh-reader-shell:has(.reader-dock) .lh-book-bar .lh-text-button {
+  padding-inline: .55rem;
+  border-radius: 8px;
   background: var(--color-paper);
   color: var(--color-ink-paper);
-  border-radius: 12px 12px 4px 4px;
-  flex-wrap: wrap;
-  column-gap: .4rem;
 }
-.reader-bar-info {
-  flex: 1;
+.reader-paper-header {
   min-width: 0;
   display: grid;
-  padding-block: .25rem;
-  gap: .25rem;
+  grid-template-columns: minmax(0, 1fr) fit-content(65%);
+  align-items: baseline;
+  padding-block: .1rem;
+  margin-block-end: 1.15rem;
+  gap: .35rem .7rem;
   color: var(--color-ink-paper);
+  font-size: .8rem;
   overflow-wrap: anywhere;
 }
-.reader-bar-info strong { font-weight: 650; }
-.reader-bar-info [role="status"] { font-size: .75rem; }
-.reader-progress { height: 7px; background: #e3cfc5; border-radius: 8px; }
+.reader-paper-header strong { font-weight: 650; }
+.reader-paper-header [role="status"] { grid-column: 2; grid-row: 1; font-size: .75rem; }
+.reader-progress { grid-column: 1 / -1; height: 4px; background: #e3cfc5; border-radius: 8px; }
 .reader-progress > span {
   display: block;
   height: 100%;
@@ -32,15 +31,22 @@
   background: linear-gradient(90deg, #965c73, #ecc4d3);
   border-inline-end: 3px solid #77394f;
 }
-.reader-dock {
+.reader-controls {
   position: sticky;
   z-index: 4;
   bottom: max(.45rem, env(safe-area-inset-bottom));
-  width: min(100%, 28rem);
+  width: min(100%, 33rem);
   margin: .55rem auto max(.5rem, env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+.reader-dock {
+  flex: 1;
+  min-width: 0;
   padding: .25rem;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: .25rem;
   border: 1px solid #fff9eb;
   border-radius: 24px;
@@ -50,7 +56,7 @@
   overflow-wrap: anywhere;
 }
 /* Paper modals inside the lesson leaf must take priority over the sticky reader controls. */
-body:has([aria-modal="true"]:is([role="dialog"], [role="alertdialog"])) .reader-dock {
+body:has([aria-modal="true"]:is([role="dialog"], [role="alertdialog"])) .reader-controls {
   visibility: hidden;
   pointer-events: none;
 }
@@ -69,11 +75,39 @@ body:has([aria-modal="true"]:is([role="dialog"], [role="alertdialog"])) .reader-
   font-weight: 650;
 }
 .reader-dock > button[aria-current="page"] { text-decoration: underline 2px; text-underline-offset: .3em; background: #fffbf2; }
-.reader-dock > .reader-bot-trigger { border: 1px solid transparent; }
-.reader-dock > .reader-bot-trigger[aria-expanded="true"] { border-color: #884e61; }
-.reader-dock :focus-visible { outline: 2px solid #9b4268; outline-offset: 1px; }
+.reader-bot-trigger {
+  flex: none;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  width: 3.15rem;
+  min-width: 44px;
+  min-height: 3.15rem;
+  aspect-ratio: 1;
+  padding: .14rem;
+  border: 1px solid #fff9eb;
+  border-radius: 50%;
+  background: #fff7e7;
+  color: #633c46;
+  box-shadow: 0 5px 13px #39230f45;
+  font-size: .74rem;
+  font-weight: 650;
+  line-height: 1.1;
+}
+.reader-bot-trigger[aria-expanded="true"] { border-color: #884e61; }
+.reader-controls :focus-visible { outline: 2px solid #9b4268; outline-offset: 1px; }
 .reader-bot-trigger .tutor-pet, .reader-help-header .tutor-pet { --pet-width: 27px; --pet-height: 30px; }
-.lesson-flow:has(.reader-dock) { touch-action: auto; }
+@media (max-width: 30rem) {
+  .reader-dock > button svg { display: none; }
+}
+.lesson-flow:has(.reader-dock) { touch-action: auto; container: reader-flow / inline-size; }
+@container reader-flow (max-width: 16rem) {
+  .reader-controls { position: static; }
+}
+.lesson-flow :is(input, textarea, select, [contenteditable], [data-lesson-item] button, .reader-summary-jump) {
+  scroll-margin-block-end: 4.5rem;
+}
+.reader-materials > div > * { min-width: 0; overflow-wrap: anywhere; }
 .lesson-flow:has(.reader-dock) .lesson-flow-page {
   --margin-x: 20px;
   padding-inline: 32px;
@@ -112,6 +146,6 @@ body:has([aria-modal="true"]:is([role="dialog"], [role="alertdialog"])) .reader-
   .lesson-flow:has(.reader-help[open]) .lesson-flow-page { padding-inline-end: calc(32px + min(43%, 20rem)); }
 }
 @media (max-height: 480px) {
-  .reader-dock { position: static; }
+  .reader-controls { position: static; }
   .lesson-flow:has(.reader-dock) .lesson-flow-page { min-height: 15rem; }
 }

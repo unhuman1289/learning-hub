@@ -156,16 +156,14 @@ export function LessonReader({
     ? history.find(entry => entry.attempts.length > 0 && entry.attempts.every(attempt => attempt.result))
     : undefined;
   const hasMaterials = lesson.sheet || lesson.sections.length || lesson.diagram || lesson.knowledge?.length || lesson.sources.length;
-  const materials = !!hasMaterials && <details className="mb-5" data-lesson-notes>
-    <summary className="min-h-11 cursor-pointer content-center font-hand text-xl text-accent-paper">Tài liệu bài học</summary>
-    <LessonNotes lesson={lesson} formatText={formatText} />
-  </details>;
+  const materials = hasMaterials ? <LessonNotes lesson={lesson} formatText={formatText} />
+    : <p>Bài này chưa có tài liệu kèm theo.</p>;
   const workError = error;
   const status = lesson.completedAt ? "Đã xong bài" :
     pending && !session.mayRetrySubmission ? busy ? "Đang kiểm tra lượt nộp…" : "Chưa xác nhận được lượt nộp" :
     pending ? "Chưa nhận lượt nộp" :
     state || (session.waitingForGrade ? "Đã nhận bài" : history.length ? "Đã nộp" : savedCount ? "Đã lưu nháp" : "");
-  const readerBar = <div className="reader-bar-info">
+  const paperHeader = <header className="reader-paper-header">
     <strong>{subject}</strong>
     {eligible.length > 0 && <div className="reader-progress" role="progressbar" aria-label="Tiến độ bài làm"
       aria-valuemin={0} aria-valuemax={eligible.length} aria-valuenow={answerCount}
@@ -173,11 +171,11 @@ export function LessonReader({
       {answerCount > 0 && <span style={{ width: `${100 * answerCount / eligible.length}%` }} />}
     </div>}
     {status && <span role="status">{status === "Đã lưu" ? "Đã lưu nháp" : status}</span>}
-  </div>;
+  </header>;
   const comparison = session.conflict?.canResolve ? session.conflict : null;
 
   performance.mark("f3:reader-render-ready");
-  return <Book id={lesson.subjectId} title={subject} page="lesson" go={go} returnTo={returnTo} readerBar={readerBar} focusedLesson>
+  return <Book id={lesson.subjectId} title={subject} page="lesson" go={go} returnTo={returnTo} readerLayout focusedLesson>
     {session.offline && <p role="status" className="mb-1 bg-[#f5ebd8] px-3 py-1 text-sm text-[#6e4a10]">Mất mạng</p>}
     {readonly && <p className="mb-1 font-hand text-lg text-oak-ink">Bạn đang xem bài của người học.</p>}
     {feedbackError && <p role="alert" className="mb-1 bg-paper px-3 py-2 text-ink-paper">
@@ -199,7 +197,7 @@ export function LessonReader({
       </div>
     </details>}
     {hasListening && <ListeningBrowserNotice />}
-    <LessonFlow initialItem={initialItem} initialWork={() => readLessonWorkPosition(ownerId, learner, id, positions)} positions={positions} onPosition={remember} onWorkStart={frozen ? undefined : startWork} groups={questionPages} deferGrouping={false} count={lesson.items.length} materials={materials}
+    <LessonFlow initialItem={initialItem} initialWork={() => readLessonWorkPosition(ownerId, learner, id, positions)} positions={positions} onPosition={remember} onWorkStart={frozen ? undefined : startWork} groups={questionPages} deferGrouping={false} count={lesson.items.length} materials={materials} paperHeader={paperHeader}
       locked={busy || uploadingPhotos.length > 0 || savingPlays.length > 0} hint={session.pageEdgeHint} onHintSeen={session.pageEdgeHintSeen}
       workError={comparison ? "" : workError}
       help={current => {
@@ -218,7 +216,6 @@ export function LessonReader({
           {lesson.assignment && <p className="mt-3">{lesson.assignment.situation}</p>}
           <p className="mt-3">{lesson.assignment?.objective ?? lesson.objective}</p>
           {(lesson.estMinutes || lesson.why) && <p className={pencil}>{[lesson.estMinutes ? `${lesson.estMinutes} phút` : "", lesson.why].filter(Boolean).join(" · ")}</p>}
-          {lesson.template === "reading" || fromJourney || lesson.assignment ? <LessonNotes lesson={lesson} formatText={formatText} /> : materials}
         </>;
         if (index === summaryIndex) return <>
           <LessonSummary unsubmittedIds={unsubmitted.map(item => item.id)} uncertain={pending && !session.mayRetrySubmission && !busy} offlinePending={session.offline && pending} workError={comparison ? "" : workError} items={lesson.items} answers={answers} savedAnswers={session.savedAnswers} history={history} lessonId={id} subjectId={lesson.subjectId} ownerId={ownerId} drafts={drafts.values} learner={learner} waiting={session.waitingForGrade} pending={pending} readOnly={readonly} go={go} journeyRoute={returnTo?.view==="journey" ? returnTo : undefined}

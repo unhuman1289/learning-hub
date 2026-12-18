@@ -99,6 +99,7 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
     deskStudy && viewingId === null ? shelf.load : undefined,
     route.view === "lesson" && lessonClock?.id === route.id ? lessonClock.study : undefined,
   );
+  const lessonTarget = route.view === "lesson" && lessonClock?.id === route.id && (!room || shelf.today) ? clock : undefined;
   const labelFor = (key: string) => (isTrack(key) ? trackInfo(key).title : shelf.subjects?.find((item) => item.id === key)?.title ?? "Sổ khác");
 
   const name = userName.trim() || userEmail.split("@")[0];
@@ -112,15 +113,14 @@ export default function Home({ userId, userEmail, userName, userRole,profileMode
   return (
     <div className={cx("lh-study-room", room && "lh-oak-room", route.view === "book" && "lh-editorial-room")}>
       {route.view !== "book" && <header className="lh-mast lh-width" style={{ viewTransitionName: "site-header" }}>
-        <RouteLink route={{ view: "desk" }} go={go} aria-label={words.place.brand + " · " + words.place.desk} className="lh-brand">
-          <SketchIcon name="house" size={16} /><span>{words.place.brand}</span>
+        <RouteLink route={{ view: "desk" }} go={go} aria-label={"Nhà Học · " + words.place.desk} className="lh-brand lh-brand-glass">
+          <SketchIcon name="house" size={16} /><span>Nhà Học</span>
         </RouteLink>
         <div className="lh-mast-tools">
-          {route.view !== "admin" && route.view !== "desk" && (!room || shelf.today) &&
-            (route.view !== "lesson" || lessonClock?.id === route.id) && <StudyMeter clock={clock} labelFor={labelFor} />}
+          {route.view !== "admin" && route.view !== "desk" && route.view !== "lesson" && (!room || shelf.today) && <StudyMeter clock={clock} labelFor={labelFor} />}
           {isAdmin && <RouteLink route={{view:"admin"}} go={go} aria-label="Quản trị" title="Quản trị"
             aria-current={route.view === "admin" ? "page" : undefined} className="lh-text-button"><SketchIcon name="key" size={18} /></RouteLink>}
-          {profileMode ? <ProfileControls name={name} manage={isAdmin} initialAvatar={profileAvatar} settingsLearner={userId} /> : <Suspense fallback={null}><AuthControls name={name} email={userEmail} /></Suspense>}
+          {profileMode ? <ProfileControls name={name} manage={isAdmin} initialAvatar={profileAvatar} settingsLearner={userId} studyClock={lessonTarget} /> : <Suspense fallback={null}><AuthControls name={name} email={userEmail} studyClock={lessonTarget} /></Suspense>}
         </div>
       </header>}
 

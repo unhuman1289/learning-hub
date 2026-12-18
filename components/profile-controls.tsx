@@ -6,6 +6,8 @@ import { SketchIcon } from "../app/hub/sketch-icons";
 import { PaperDialog } from "../app/hub/paper-dialog";
 import { LazyProfileSettings, LazySpeakingSettings } from "../app/hub/profile-settings-loader";
 import { LocalFractionConsent } from "../app/hub/local-fraction-consent";
+import { StudyTargetDialog } from "../app/hub/study-meter";
+import type { StudyClock } from "../app/hub/use-study-clock";
 import { OPEN_SPEAKING_SETTINGS } from "../lib/speaking/events";
 
 type Profile = { id: string; displayName: string; avatar: string };
@@ -280,86 +282,96 @@ function ManageButton({ busy, onManage }: { busy: boolean; onManage: (pin: strin
 }
 
 /** Header controls in profile mode: who is studying, switch person, manage mode on/off. */
-export function ProfileControls({ name, manage, initialAvatar, settingsLearner }: { name: string; manage: boolean; initialAvatar: string; settingsLearner?: string }) {
+export function ProfileControls({ name, manage, initialAvatar, settingsLearner, studyClock }: { name: string; manage: boolean; initialAvatar: string; settingsLearner?: string; studyClock?: StudyClock }) {
   const [busy, setBusy] = useState(false), [editing, setEditing] = useState(false), [avatar, setAvatar] = useState(initialAvatar);
   const editorId = useId();
+  const [menu, setMenu] = useState(false), [error, setError] = useState("");
   const [settings, setSettings] = useState(false);
+  const [targetOpen, setTargetOpen] = useState(false);
   // Opened from a Speak exercise whose setup is missing: the dialog shows its Bài Nói section first.
   const [speakingFocus, setSpeakingFocus] = useState(false);
   const closeSettings = useCallback(() => { setSettings(false); setSpeakingFocus(false); }, []);
   useEffect(() => {
     if (!settingsLearner || manage) return;
-    const open = () => { setEditing(false); setSettings(true); setSpeakingFocus(true); };
+    const open = () => { setMenu(false); setEditing(false); setSettings(true); setSpeakingFocus(true); };
     window.addEventListener(OPEN_SPEAKING_SETTINGS, open);
     return () => window.removeEventListener(OPEN_SPEAKING_SETTINGS, open);
   }, [settingsLearner, manage]);
   const avatarButton = useRef<HTMLButtonElement>(null);
+  const menuContainer = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menuContainer.current?.contains(event.target)) {
+        setMenu(false);
+        setEditing(false);
+      }
+    };
+    document.addEventListener("pointerdown", dismissOutside);
+    return () => document.removeEventListener("pointerdown", dismissOutside);
+  }, [menu]);
   function closeEditor() {
+    setEditing(false);
+    document.getElementById(editorId + "-edit")?.focus();
+  }
+  function closeMenu() {
+    setMenu(false);
     setEditing(false);
     avatarButton.current?.focus();
   }
   async function act(body: unknown) {
+    setError("");
     setBusy(true);
     try {
       await post(body);
       // The server page decides between the picker and the hub, so load it again.
       window.location.reload();
+    } catch (e) {
+      setError((e as Error).message);
     } finally {
       setBusy(false);
     }
   }
   return (
-    <div className="relative flex min-w-0 items-center gap-2">
-      <button
-        ref={avatarButton}
-        type="button"
-        aria-label="Đổi biểu tượng hồ sơ"
-        title="Đổi biểu tượng hồ sơ"
-        aria-expanded={editing}
-        aria-controls={editing ? editorId : undefined}
-        onClick={() => setEditing((open) => !open)}
-        className="notebook-button notebook-wood size-11 shrink-0 px-0"
-      >
+    <div ref={menuContainer} className="relative flex min-w-0 items-center"
+      onBlur={event => {
+        if (menu && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+          setMenu(false);
+          setEditing(false);
+        }
+      }}
+      onKeyDown={event => {
+        if (menu && event.key === "Escape") { event.stopPropagation(); closeMenu(); }
+      }}>
+      <button ref={avatarButton} type="button" aria-label="Đổi người" title={name}
+        aria-expanded={menu} aria-controls={menu ? editorId : undefined} aria-describedby={editorId + "-name"}
+        onClick={event => {
+          if (menu) closeMenu();
+          else { event.currentTarget.focus({ preventScroll: true }); setMenu(true); }
+        }}
+        className="lh-profile-trigger">
         <Badge avatar={avatar} />
+        <span id={editorId + "-name"} className="sr-only text-sm md:not-sr-only md:max-w-36 md:truncate">{name}{manage ? " · quản lý" : ""}</span>
       </button>
-      {editing && (
-        <div id={editorId} className="absolute right-0 top-full z-10 mt-2 w-[min(18rem,calc(100vw-2rem))] rounded-lg border border-line bg-paper p-4 text-ink-paper">
-          <EmojiForm
-            avatar={avatar}
-            name={name}
-            onSaved={(icon) => { setAvatar(icon); closeEditor(); }}
-            onClose={closeEditor}
-          />
-          {settingsLearner && <button type="button" className="mt-2 min-h-11 text-sm text-accent underline" onClick={() => {setEditing(false); setSettings(true);}}>Hồ sơ</button>}
+      {menu && (
+        <div id={editorId} className="lh-profile-menu">
+          <button type="button" disabled={busy} onClick={() => void act({ action: "leave" })}>Chọn người học</button>
+          {settingsLearner && <button type="button" onClick={() => { closeMenu(); setSettings(true); }}>Hồ sơ</button>}
+          {studyClock && <button type="button" onClick={() => { closeMenu(); setTargetOpen(true); }}>Mục tiêu học</button>}
+          <button id={editorId + "-edit"} type="button" aria-expanded={editing}
+            onClick={() => setEditing(value => !value)}>Đổi biểu tượng hồ sơ</button>
+          {editing && <EmojiForm avatar={avatar} name={name}
+            onSaved={icon => { setAvatar(icon); closeEditor(); }} onClose={closeEditor} />}
+          {manage && <button type="button" disabled={busy} onClick={() => void act({ action: "unmanage" })}>Thoát quản lý</button>}
+          {error && <p role="alert">{error}</p>}
         </div>
       )}
+      {targetOpen && studyClock && <StudyTargetDialog clock={studyClock} onClose={() => setTargetOpen(false)} />}
       {settings && settingsLearner && <PaperDialog title="Hồ sơ" labelId={editorId + "-settings"} onClose={closeSettings}>
         <div className="text-ink"><LazyProfileSettings learner={settingsLearner} title="Cài đặt cá nhân" /></div>
         {!manage && <LocalFractionConsent key={settingsLearner} owner={settingsLearner} />}
         {!manage && <LazySpeakingSettings key={settingsLearner} ownProfile={settingsLearner} ownName={name} focus={speakingFocus} />}
       </PaperDialog>}
-      <span className="hidden max-w-40 truncate text-sm opacity-80 md:inline">
-        {name}
-        {manage ? " · quản lý" : ""}
-      </span>
-      {manage && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void act({ action: "unmanage" })}
-          className="notebook-button notebook-ghost notebook-wood shrink-0"
-        >
-          Thoát quản lý
-        </button>
-      )}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => void act({ action: "leave" })}
-        className="notebook-button notebook-wood notebook-switch shrink-0"
-      >
-        Đổi người
-      </button>
     </div>
   );
 }

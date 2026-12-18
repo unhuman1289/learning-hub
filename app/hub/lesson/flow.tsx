@@ -5,7 +5,7 @@ import { RuledPage } from "../../../components/notebook/paper";
 import { rumAfterPaint, rumNavigationStart } from "../rum";
 import { lessonPageWindow } from "./page-window";
 import { buttonClass } from "../ui";
-import { BookOpen, List } from "lucide-react";
+import { BookOpen, FileText, List } from "lucide-react";
 import "./reader-workspace.css";
 
 type Side = "left" | "right";
@@ -15,7 +15,7 @@ type Corner = "top" | "bottom";
 const SWIPE = 64;
 const interactiveSelector = "input, textarea, select, button:not([data-turn-edge]), a, summary, [contenteditable], dialog, [role=dialog]";
 
-export function LessonFlow({ initialItem, positions, onPosition, initialWork, onWorkStart, groups: groupedPages, deferGrouping, count, materials, page, workError, locked: blocked, help, hint = false, onHintSeen = () => {} }: {
+export function LessonFlow({ initialItem, positions, onPosition, initialWork, onWorkStart, groups: groupedPages, deferGrouping, count, materials, paperHeader, page, workError, locked: blocked, help, hint = false, onHintSeen = () => {} }: {
   initialItem: () => { number: number; resume?: boolean };
   positions: string[];
   onPosition?: (position: string, work?: { position: string; scrollY: number }) => void;
@@ -25,6 +25,7 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
   deferGrouping: boolean;
   count: number;
   materials: ReactNode;
+  paperHeader: ReactNode;
   page: (index: number, jump: (index: number) => void, active: boolean, activate: () => void) => ReactNode;
   workError?: string;
   locked: boolean;
@@ -42,6 +43,13 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
   const groups = preparingGroups ? positions.slice(1, -1).map((_, index) => [index + 1]) : groupedPages;
   const locked = blocked || preparingGroups;
   const [activeQuestion, setActiveQuestion] = useState<number>();
+  const [materialsVisited, setMaterialsVisited] = useState(false);
+  const [materialsOpen, setMaterialsOpen] = useState(false);
+  const materialsPage = useRef<HTMLDivElement>(null);
+  const paperView = useRef<{ focus?: HTMLElement; scrollY: number }>({ scrollY: 0 });
+  const materialsView = useRef<{ focus?: HTMLElement; scrollY: number }>({ scrollY: 0 });
+  const restoreTab = useRef(false);
+  const summaryReturnFocus = useRef<{ id: string; selection?: [number, number] } | undefined>(undefined);
   const [direction, setDirection] = useState<"next" | "previous">();
   const root = useRef<HTMLDivElement>(null);
   const paper = useRef<HTMLDivElement>(null);
@@ -64,10 +72,31 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
   const first = current[0];
   const question = index > 0 && !end;
 
+  useLayoutEffect(() => {
+    if (!restoreTab.current) return;
+    restoreTab.current = false;
+    const view = materialsOpen ? materialsView.current : paperView.current;
+    const container = materialsOpen ? materialsPage.current : paper.current;
+    const focus = view.focus && container?.contains(view.focus)
+      ? view.focus : container?.querySelector<HTMLElement>("[data-active] [data-lesson-heading], [data-active] [data-question-number], [data-materials-heading]");
+    focus?.focus({ preventScroll: true });
+    window.scrollTo({ top: view.scrollY, behavior: "instant" });
+  }, [materialsOpen]);
+
+  function switchMaterials(open: boolean, restore: boolean) {
+    if (pendingTurn.current || document.documentElement.dataset.lessonTurn) return false;
+    const origin = open ? paperView.current : materialsView.current;
+    origin.scrollY = window.scrollY;
+    if (open) setMaterialsVisited(true);
+    restoreTab.current = restore;
+    setMaterialsOpen(open);
+    return true;
+  }
+
   useEffect(() => {
     // Includes an unfinished question restored directly after reopening.
-    if (question) onWorkStart?.();
-  }, [question, target, onWorkStart]);
+    if (question && !materialsOpen) onWorkStart?.();
+  }, [question, target, materialsOpen, onWorkStart]);
 
   useLayoutEffect(() => { performance.mark("f3:flow-commit"); }, []);
   useLayoutEffect(() => { pendingTurn.current = false; }, [selected]);
@@ -101,7 +130,13 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
     if (locked || pendingTurn.current || document.documentElement.dataset.lessonTurn ||
       next < 0 || next > count + 1 || next === target) return;
     const nextPosition = positions[next];
-    const work = next === count + 1 && target <= count ? { number: activeQuestion ?? target, scrollY: window.scrollY } : undefined;
+    const work = next === count + 1 && target <= count ? { number: activeQuestion ?? target, scrollY: materialsOpen ? paperView.current.scrollY : window.scrollY } : undefined;
+    if (work) {
+      const field = paperView.current.focus;
+      summaryReturnFocus.current = field?.id && paper.current?.contains(field) ? {
+        id: field.id, selection: field instanceof HTMLTextAreaElement ? [field.selectionStart, field.selectionEnd] : undefined,
+      } : undefined;
+    }
     const direction = next > target ? "next" : "previous";
     const update = () => {
       if (!paper.current) return;
@@ -111,7 +146,7 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
       setActiveQuestion(undefined);
       onPosition?.(nextPosition, work && { position: positions[work.number], scrollY: work.scrollY });
     };
-    if (current.includes(next)) update();
+    if (materialsOpen || current.includes(next)) update();
     else {
       pendingTurn.current = true;
       void import("./turn-leaf").then(({ turnLeaf, turnPrepared }) => {
@@ -170,12 +205,19 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
       const section = root.current;
       const heading = section?.querySelector<HTMLElement>(`[data-question-number="${target}"]`) ??
         section?.querySelector<HTMLElement>("[data-lesson-heading]");
-      heading?.focus({ preventScroll: true });
       if (restoreWork.current !== null) {
+        const saved = summaryReturnFocus.current;
+        const field = saved ? document.getElementById(saved.id) : null;
+        const answer = field?.closest("[data-active]") ? field : heading;
+        answer?.focus({ preventScroll: true });
+        if (answer instanceof HTMLTextAreaElement && saved?.selection) answer.setSelectionRange(...saved.selection);
         window.scrollTo({ top: restoreWork.current, behavior: "instant" });
         restoreWork.current = null;
-      } else if (target !== first) heading?.scrollIntoView({ block: "start" });
-      else if (section && section.getBoundingClientRect().top < 85) section.scrollIntoView({ block: "start" });
+      } else {
+        heading?.focus({ preventScroll: true });
+        if (target !== first) heading?.scrollIntoView({ block: "start" });
+        else if (section && section.getBoundingClientRect().top < 85) section.scrollIntoView({ block: "start" });
+      }
     };
     if (document.documentElement.dataset.lessonTurn) {
       document.addEventListener("lesson-turn-finished", position, { once: true });
@@ -231,10 +273,10 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
 
   const nextNumbers = pages[index + 1];
   const nextLabel = index === 0 ? "Bắt đầu bài" : nextNumbers?.[0] === count + 1 ? "Xem tổng kết" : "Câu tiếp";
-  const protectedContent = interactiveSelector + ", label, pre, table, [data-lesson-notes], [data-reader-dock], [data-reader-help]";
+  const protectedContent = interactiveSelector + ", label, pre, table, [data-reader-materials], [data-reader-controls], [data-reader-help]";
 
   function activate(number: number) {
-    if (!question || !current.includes(number)) return;
+    if (materialsOpen || !question || !current.includes(number) || activeQuestion === number) return;
     setActiveQuestion(number);
     onPosition?.(positions[number]);
   }
@@ -246,13 +288,15 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
   return <div ref={root} className="lesson-flow scroll-mt-24" tabIndex={-1}
     aria-label="Các trang bài học"
     onFocus={event => {
+      if (materialsPage.current?.contains(event.target)) materialsView.current.focus = event.target;
+      else if (paper.current?.contains(event.target) && !event.target.matches("[data-turn-edge]")) paperView.current.focus = event.target;
       if (event.target.matches("input, textarea, select, [contenteditable], [role=radio], [role=checkbox]")) activateFrom(event.target);
     }}
     onClickCapture={event => {
       if (event.target instanceof Element && event.target.closest(interactiveSelector + ", label")) activateFrom(event.target);
     }}
     onKeyDown={event => {
-      if (locked || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      if (materialsOpen || locked || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
           !(event.target instanceof Element) || event.target.closest(protectedContent) || window.getSelection()?.toString()) return;
       if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
         event.preventDefault();
@@ -285,7 +329,7 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
       if (Math.abs(dx) >= SWIPE && Math.abs(dx) > Math.abs(dy) * 1.5 && pages[index + offset]) turnFrom(offset, start.corner, event.timeStamp);
       else pull(null);
     }}>
-    <div id={paperId} ref={paper} className="lesson-flow-leaf" onAnimationEnd={event => {
+    <div id={paperId} ref={paper} className="lesson-flow-leaf" hidden={materialsOpen} onAnimationEnd={event => {
       if (event.animationName === "lesson-leaf-arrive" && paper.current) delete paper.current.dataset.fallbackTurn;
     }}>
       <span className="lesson-flow-curl" aria-hidden="true" />
@@ -299,7 +343,7 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
           data-active={active ? "" : undefined} inert={!active} aria-hidden={active ? undefined : true}
           className="lesson-flow-window-page">
       <RuledPage as="section" className="lesson-flow-page">
-        {pageIsQuestion && materials}
+        {paperHeader}
         <div className="lesson-flow-questions">
           {numbers.map(number => <div key={positions[number]} data-lesson-item={pageIsQuestion ? number : undefined}
             className="min-w-0">{page(number, jump, active, () => activate(number))}</div>)}
@@ -335,18 +379,36 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
       </div>;
       })}
     </div>
-    <nav className="reader-dock" aria-label="Điều hướng bài học" data-reader-dock>
-      <button type="button" aria-current={!end ? "page" : undefined} disabled={locked && end}
-        onClick={() => {
-          if (!end || pendingTurn.current || document.documentElement.dataset.lessonTurn) return;
-          const { number, scrollY } = workPosition.current;
-          restoreWork.current = scrollY;
-          jump(number);
-        }}><BookOpen size={17} aria-hidden /> Bài làm</button>
-      {help(question ? activeQuestion ?? target : 0)}
-      <button type="button" aria-current={end ? "page" : undefined} disabled={locked && !end}
-        onClick={() => jump(count + 1)}><List size={17} aria-hidden /> Tổng kết</button>
-    </nav>
+    {materialsVisited && <div ref={materialsPage} hidden={!materialsOpen} data-reader-materials>
+      <RuledPage as="section" className="lesson-flow-page reader-materials">
+        {paperHeader}
+        <h1 tabIndex={-1} data-materials-heading className="mb-3 font-print text-3xl">Tài liệu</h1>
+        {materials}
+      </RuledPage>
+    </div>}
+    <div className="reader-controls" data-reader-controls>
+      <nav className="reader-dock" aria-label="Điều hướng bài học" data-reader-dock>
+        <button type="button" aria-current={materialsOpen ? "page" : undefined}
+          onClick={() => { if (!materialsOpen) switchMaterials(true, true); }}>
+          <FileText size={17} aria-hidden /> Tài liệu
+        </button>
+        <button type="button" aria-current={!materialsOpen && !end ? "page" : undefined} disabled={locked && end}
+          onClick={() => {
+            if (end && (pendingTurn.current || document.documentElement.dataset.lessonTurn)) return;
+            if (materialsOpen && !switchMaterials(false, !end)) return;
+            if (!end) return;
+            const { number, scrollY } = workPosition.current;
+            restoreWork.current = scrollY;
+            jump(number);
+          }}><BookOpen size={17} aria-hidden /> Bài làm</button>
+        <button type="button" aria-current={!materialsOpen && end ? "page" : undefined} disabled={locked && !end}
+          onClick={() => {
+            if (materialsOpen && !switchMaterials(false, end)) return;
+            jump(count + 1);
+          }}><List size={17} aria-hidden /> Tổng kết</button>
+      </nav>
+      {help(question && !materialsOpen ? activeQuestion ?? target : 0)}
+    </div>
   </div>;
 }
 
@@ -358,7 +420,7 @@ function showResumedAnswer(item: HTMLElement) {
   const field = answer.getBoundingClientRect();
   const viewportTop = window.visualViewport?.offsetTop ?? 0;
   const viewportBottom = viewportTop + (window.visualViewport?.height ?? window.innerHeight);
-  const dock = document.querySelector<HTMLElement>(".lh-glass-dock");
+  const dock = document.querySelector<HTMLElement>("[data-reader-controls], .lh-glass-dock");
   const top = viewportTop + 16;
   const bottom = Math.min(viewportBottom, dock?.getClientRects().length ? dock.getBoundingClientRect().top : Infinity) - 16;
   const available = bottom - top;

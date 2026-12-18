@@ -86,7 +86,7 @@ export function SpeakingDeclarationSettings({ ownProfile, ownName }: { ownProfil
     {current && <p className="text-sm text-muted">Hồ sơ đang xác nhận: {ownName}</p>}
     {current?.recorded && <p className="text-sm">Đang có lời xác nhận đã lưu.</p>}
     {current?.blocked && <p className="text-sm">Hồ sơ này không thể lưu lời xác nhận mới.</p>}
-    {status?.reselect && <p className="text-sm">Nếu phiên biểu mẫu 30 phút đã hết hoặc chưa được tạo, chọn lại hồ sơ bằng nút “Đổi người”. Không cần đăng nhập lại.</p>}
+    {status?.reselect && <p className="text-sm">Nếu phiên biểu mẫu 30 phút đã hết hoặc chưa được tạo, bấm ảnh hồ sơ rồi chọn “Chọn người học” để chọn lại hồ sơ. Không cần đăng nhập lại.</p>}
     {current?.declare && <>
       <p className="text-sm">{DECLARATION_RETENTION}</p>
       <label className="flex items-start gap-2 text-sm">

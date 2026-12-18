@@ -8,7 +8,7 @@ const panel = page => page.getByRole('region', {name:'Lời xác nhận cho Bài
 const save = page => panel(page).getByRole('button',{name:'Lưu lời xác nhận'});
 const withdraw = page => panel(page).getByRole('button',{name:'Rút lời xác nhận'});
 const checkbox = page => panel(page).getByRole('checkbox');
-const profileButton = page => page.getByRole('button',{name:'Đổi biểu tượng hồ sơ'});
+const profileButton = page => page.getByRole('button',{name:'Đổi người'});
 async function open(page, focusSensitive = false) {
   const dialog = page.getByRole('dialog',{name:'Hồ sơ'});
   await expect(async () => {

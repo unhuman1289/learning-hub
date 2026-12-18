@@ -190,7 +190,7 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
   const shortcut = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
         event.shiftKey || !(event.target instanceof Element) ||
-        event.target.closest("input, textarea, select, [contenteditable], dialog, [role=alertdialog], [data-reader-dock]") ||
+        event.target.closest("input, textarea, select, [contenteditable], dialog, [role=alertdialog], [data-reader-controls]") ||
         document.querySelector(".reader-help[open]")) return;
     if (event.code === "Space" && !event.target.closest("button, a, summary")) {
       event.preventDefault();

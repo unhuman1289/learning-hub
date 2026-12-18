@@ -203,10 +203,10 @@ for (const example of acceptanceFamilies) {
     const choiceLabel = example.family.choices[0];
     const choice = flow.active.getByRole('radio',{name:choiceLabel,exact:true});
     await flow.open(lessonId,choice);
-    const notes = flow.active.getByText('Tài liệu bài học',{exact:true});
-    await notes.tap();
-    await expect(flow.active.getByRole('table').getByRole('cell',{name:example.family.table?.rows[0][0] ?? example.family.stimulus,exact:true})).toBeVisible();
-    await notes.tap();
+    await page.getByRole('button',{name:'Tài liệu',exact:true}).tap();
+    const notes = page.locator('[data-reader-materials]');
+    await expect(notes.getByRole('table').getByRole('cell',{name:example.family.table?.rows[0][0] ?? example.family.stimulus,exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'Bài làm',exact:true}).tap();
     await flow.active.locator('label').getByText(choiceLabel,{exact:true}).tap();
     await expect(choice).toBeChecked();
     await expect.poll(async()=> (await flow.lesson(lessonId)).draft.i1?.answer).toBe('["a"]');

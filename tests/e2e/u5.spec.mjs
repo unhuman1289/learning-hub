@@ -684,6 +684,7 @@ test.describe('F3 xác nhận và hồ sơ', () => {
     await readerCodeReady(page);
     await page.locator('.lh-editorial-back').click();
     await page.getByRole('button', { name: /Đổi người/ }).tap();
+    await page.getByRole("button", { name: "Chọn người học" }).tap();
     await page.getByRole('button', { name: /Người học thử/ }).tap();
     await expect.poll(() => page.evaluate(() => localStorage.getItem('lh-offline-profile'))).toBe('demo-adult');
     await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('link', { name: 'Bàn học' }).click();

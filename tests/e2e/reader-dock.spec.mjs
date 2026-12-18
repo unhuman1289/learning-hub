@@ -28,21 +28,151 @@ async function noOverflow(page) {
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 }
 
-async function hitTarget(control) {
+async function hitTarget(control, rounded = false) {
   await expect(control).toBeVisible();
   const box = await control.boundingBox();
   expect(box.width).toBeGreaterThanOrEqual(44);
   expect(box.height).toBeGreaterThanOrEqual(44);
-  expect(await control.evaluate(el => {
+  expect(await control.evaluate((el, rounded) => {
     const { left, top, width, height } = el.getBoundingClientRect();
-    return [[width / 2, height / 2], [6, 6], [width - 6, 6], [6, height - 6], [width - 6, height - 6]]
+    const points = rounded
+      ? [[width / 2, 6], [6, height / 2], [width - 6, height / 2], [width / 2, height - 6]]
+      : [[6, 6], [width - 6, 6], [6, height - 6], [width - 6, height - 6]];
+    return [[width / 2, height / 2], ...points]
       .every(([x, y]) => el.contains(document.elementFromPoint(left + x, top + y)));
-  })).toBe(true);
+  }, rounded)).toBe(true);
 }
 
 test.beforeEach(async ({ page }) => {
   // Synthetic Worker and tests only. Browser requests to any other origin are blocked.
   await page.route(/https?:\/\/(?!127\.0\.0\.1:)/, route => route.abort());
+});
+
+test('Nhà Học chrome, Materials and floating Bột preserve the current work', async ({ page }, testInfo) => {
+  const attachmentId = 'img_000000000000000000000005';
+  const posts = [];
+  let emptyMaterials = false;
+  let withAttachment = false;
+  await page.route('**/api/uploads/' + attachmentId, route => route.fulfill({
+    contentType: 'image/png',
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL1wQAAAABJRU5ErkJggg==', 'base64'),
+  }));
+  await page.route('**/api/lessons/*?*view=reader*', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if (!data.lesson) return route.fulfill({ response });
+    data.lesson.sections = emptyMaterials ? [] : [{
+      heading: 'Modalverb · tài liệu mẫu',
+      text: 'Đọc tài liệu trước khi quay lại câu đang làm.\n'.repeat(65),
+    }];
+    data.lesson.sources = emptyMaterials ? [] : [{
+      url: 'https://example.test/lesson-source',
+      title: 'Nguồn mẫu',
+      readScope: 'full',
+      retrievedAt: '2026-12-18T07:00:00Z',
+    }];
+    data.lesson.sheet = null;
+    data.lesson.diagram = null;
+    data.lesson.knowledge = [];
+    // Pre-existing synthetic private receipt. No image upload is performed.
+    if (withAttachment) data.lesson.draft.i5 ??= { answer: '', attachmentIds: [attachmentId] };
+    await route.fulfill({ response, json: data });
+  });
+  await page.route('**/api/lessons/*/tutor', route => route.fulfill({ json: {
+    turns: [], enabled: true, remaining: 20,
+  } }));
+  page.on('request', request => {
+    if (request.method() === 'POST' && /submissions|reveal|uploads/.test(request.url())) posts.push(request.url());
+  });
+  const url = await open(page);
+  const mast = page.locator('.lh-mast');
+  const profile = mast.getByRole('button', { name: 'Đổi người', exact: true });
+  const bot = page.getByRole('button', { name: 'Bột', exact: true });
+  const materials = dock(page).getByRole('button', { name: 'Tài liệu', exact: true });
+  const workTab = dock(page).getByRole('button', { name: 'Bài làm', exact: true });
+  const materialsPage = page.locator('[data-reader-materials]');
+  await expect(mast.getByRole('link', { name: 'Nhà Học · Bàn học' })).toBeVisible();
+  await expect(mast.getByText(/\d+ phút|Đổi người/)).toHaveCount(0);
+  await expect(profile).toHaveCount(1);
+  await hitTarget(profile, true);
+  await profile.click();
+  await expect(mast.getByRole('button', { name: 'Chọn người học', exact: true })).toBeVisible();
+  await mast.getByRole('button', { name: 'Mục tiêu học', exact: true }).click();
+  const target = page.getByRole('dialog', { name: 'Mục tiêu học', exact: true });
+  await expect(target.getByRole('spinbutton')).toBeFocused();
+  await target.getByRole('button', { name: '45', exact: true }).click();
+  const targetSaved = page.waitForResponse(response => response.url().endsWith('/api/study') &&
+    response.request().postDataJSON()?.targetMinutes === 45);
+  await target.getByRole('button', { name: 'Lưu mục tiêu' }).click();
+  expect((await targetSaved).ok()).toBe(true);
+  await expect(profile).toBeFocused();
+  await expect(dock(page).getByRole('button')).toHaveText(['Tài liệu', 'Bài làm', 'Tổng kết']);
+  await expect(dock(page).getByRole('button', { name: 'Bột' })).toHaveCount(0);
+
+  await page.screenshot({ path: testInfo.outputPath('nha-hoc-portrait.png') });
+  await goTo(page, 2);
+  const work = active(page).getByRole('textbox', { name: 'Bài làm của bạn' });
+  await work.fill('Nháp Q2 · Lena kann heute Suppe kochen.');
+  await work.evaluate(field => {
+    field.focus();
+    field.setSelectionRange(5, 9);
+    window.scrollBy({top: 60, behavior: "instant"});
+  });
+  const workY = await page.evaluate(() => window.scrollY);
+  await expect(progress(page).locator('xpath=ancestor::section[contains(@class,"lesson-flow-page")]')).toBeVisible();
+  await expect(progress(page)).toHaveText('');
+  await expect(active(page).getByText('Tài liệu bài học', { exact: true })).toHaveCount(0);
+  await materials.click();
+  await expect(materials).toHaveAttribute('aria-current', 'page');
+  await expect(materialsPage.getByRole('heading', { name: 'Tài liệu', exact: true })).toBeFocused();
+  await expect(work).toBeHidden();
+  const source = materialsPage.getByRole('link', { name: 'Nguồn mẫu' });
+  await expect(source).toHaveAttribute('href', 'https://example.test/lesson-source');
+  await page.screenshot({ path: testInfo.outputPath('materials-portrait.png') });
+  await source.focus();
+  const materialsY = await page.evaluate(() => window.scrollY);
+  await workTab.click();
+  await expect(work).toBeFocused();
+  expect(await work.evaluate(field => [field.selectionStart, field.selectionEnd])).toEqual([5, 9]);
+  expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(workY, 0);
+  await expect(work).toHaveValue('Nháp Q2 · Lena kann heute Suppe kochen.');
+  await materials.click();
+  await expect(source).toBeFocused();
+  expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(materialsY, 0);
+  await workTab.click();
+  await page.screenshot({ path: testInfo.outputPath('paper-portrait.png') });
+  expect(posts).toEqual([]);
+  const scrollBeforeBột = await page.evaluate(() => window.scrollY);
+  await bot.click();
+  await expect(panel(page).getByRole('heading', { name: 'Bột · Câu 2' })).toBeFocused();
+  await panel(page).getByRole('button', { name: 'Gợi ý', exact: true }).click();
+  await expect(panel(page).getByText(/Sau Modalverb/)).toBeVisible();
+  await expect(panel(page).locator('.reader-help-header [data-pet-state]')).toHaveAttribute('data-pet-state', 'nod');
+  await page.keyboard.press('Escape');
+  await expect(bot).toBeFocused();
+  expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(scrollBeforeBột, 0);
+  await expect.poll(async () => (await page.request.get(url + '?view=reader').then(r => r.json())).lesson.draft.i2?.answer)
+    .toBe('Nháp Q2 · Lena kann heute Suppe kochen.');
+  withAttachment = true;
+  await page.reload();
+  await goTo(page, 5);
+  const receipt = active(page).getByRole('link', { name: 'Xem ảnh 1' });
+  await expect(receipt).toHaveAttribute('href', '/api/uploads/' + attachmentId);
+  await materials.click();
+  await workTab.click();
+  await expect(receipt).toBeVisible();
+  await expect(active(page).getByText('Đã lưu ảnh', { exact: true })).toBeVisible();
+  await expect(active(page).getByRole('button', { name: 'Gỡ ảnh 1' })).toBeVisible();
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({ path: testInfo.outputPath('paper-desktop.png') });
+  emptyMaterials = true;
+  await page.reload();
+  await materials.click();
+  await expect(materialsPage.getByText('Bài này chưa có tài liệu kèm theo.')).toBeVisible();
+  await expect(materialsPage.getByRole('link', { name: 'Nguồn mẫu' })).toHaveCount(0);
+  expect(posts.map(post => new URL(post).pathname)).toEqual([url + '/items/i2/reveal']);
 });
 
 test('from Sổ to Q2, Bột, Q3, photo-only draft and uncertain submission', async ({ page }) => {
@@ -86,7 +216,7 @@ test('from Sổ to Q2, Bột, Q3, photo-only draft and uncertain submission', as
   await work.fill('Lena kann heute Suppe kochen.');
   await work.evaluate(el => el.setSelectionRange(5, 9));
   await expect(progress(page)).toHaveAttribute('aria-valuenow', '1');
-  const bot = dock(page).getByRole('button', { name: 'Bột', exact: true });
+  const bot = page.getByRole('button', { name: 'Bột', exact: true });
   await bot.click();
   await expect(panel(page).getByRole('heading', { name: 'Bột · Câu 2' })).toBeFocused();
   expect(await panel(page).evaluate(el => el.matches(':modal'))).toBe(true);
@@ -278,7 +408,7 @@ test('narrow, enlarged, short keyboard viewport, and safe corners', async ({ pag
   await page.evaluate(() => {
     Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 195 });
   });
-  await dock(page).getByRole('button', { name: 'Bột', exact: true }).click();
+  await page.getByRole('button', { name: 'Bột', exact: true }).click();
   const close = panel(page).getByRole('button', { name: 'Đóng Bột' });
   await hitTarget(close);
   const composer = panel(page).getByRole('textbox');
@@ -296,7 +426,7 @@ test('narrow, enlarged, short keyboard viewport, and safe corners', async ({ pag
     Reflect.deleteProperty(window.visualViewport, 'height');
   });
   await enlargedText.evaluate(style => style.remove());
-  await dock(page).getByRole('button', { name: 'Bột', exact: true }).click();
+  await page.getByRole('button', { name: 'Bột', exact: true }).click();
   await expect(panel(page)).toBeVisible();
   await noOverflow(page);
   await expect.poll(async () => {
@@ -327,7 +457,7 @@ test('one-tap solution and replay expose the answer line at 195 px with 200% tex
   await page.goto('/?bai2=' + id);
   await goTo(page, 2);
   await page.setViewportSize({ width: 568, height: 320 });
-  const trigger = dock(page).getByRole('button', { name: 'Bột', exact: true });
+  const trigger = page.getByRole('button', { name: 'Bột', exact: true });
   await trigger.tap();
   const chat = panel(page);
   const close = chat.getByRole('button', { name: 'Đóng Bột' });

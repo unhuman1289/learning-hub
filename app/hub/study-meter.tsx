@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { PaperDialog } from "./paper-dialog";
 import { SketchIcon } from "./sketch-icons";
 import { buttonClass } from "./ui";
 import type { StudyClock } from "./use-study-clock";
@@ -72,12 +73,19 @@ export function StudyMeter({ clock, labelFor }: { clock: StudyClock; labelFor: (
   );
 }
 
-function TargetEditor({ clock, onDone }: { clock: StudyClock; onDone: () => void }) {
+export function StudyTargetDialog({ clock, onClose }: { clock: StudyClock; onClose: () => void }) {
+  const titleId = useId();
+  return <PaperDialog title="Mục tiêu học" labelId={titleId} onClose={onClose}>
+    <TargetEditor clock={clock} onDone={onClose} inline />
+  </PaperDialog>;
+}
+
+function TargetEditor({ clock, onDone, inline = false }: { clock: StudyClock; onDone: () => void; inline?: boolean }) {
   const [value, setValue] = useState(String(clock.targetMinutes));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => input.current?.select(), []);
+  useEffect(() => { if (!inline) input.current?.select(); }, [inline]);
   const minutes = Number(value);
   const valid = Number.isInteger(minutes) && minutes >= 5 && minutes <= 720;
 
@@ -96,10 +104,10 @@ function TargetEditor({ clock, onDone }: { clock: StudyClock; onDone: () => void
 
   return (
     <form
-      role="dialog"
+      role={inline ? undefined : "dialog"}
       aria-label="Mục tiêu học mỗi ngày"
       onSubmit={(event) => { event.preventDefault(); if (valid) void save(); }}
-      className="postit absolute right-0 top-full z-30 mt-3 w-72 animate-sheet-in rounded-[1px] bg-postit-yellow p-4 text-left max-sm:fixed max-sm:inset-x-4 max-sm:top-16 max-sm:w-auto"
+      className={inline ? "my-4" : "postit absolute right-0 top-full z-30 mt-3 w-72 animate-sheet-in rounded-[1px] bg-postit-yellow p-4 text-left max-sm:fixed max-sm:inset-x-4 max-sm:top-16 max-sm:w-auto"}
     >
       <label htmlFor="study-target" className="font-hand text-lg leading-6">Mục tiêu mỗi ngày</label>
       <div className="mt-2 flex items-center gap-2">
@@ -112,6 +120,7 @@ function TargetEditor({ clock, onDone }: { clock: StudyClock; onDone: () => void
           max={720}
           step={5}
           value={value}
+          onFocus={inline ? event => event.currentTarget.select() : undefined}
           onChange={(event) => setValue(event.target.value)}
           className="w-24 border-0 border-b-2 border-postit-ink/40 bg-transparent px-1 text-xl font-semibold tabular-nums text-postit-ink focus:border-brick"
         />

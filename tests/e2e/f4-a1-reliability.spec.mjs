@@ -448,6 +448,7 @@ test('A1 an in-flight reply stays scoped to the original learner', async ({ page
   const switcher = await context.newPage();
   const selectProfile = async (label, profile) => {
     await switcher.getByRole('button', { name: 'Đổi người' }).tap();
+    await switcher.getByRole("button", { name: "Chọn người học" }).tap();
     await Promise.all([
       switcher.waitForEvent('framenavigated', frame => frame === switcher.mainFrame()),
       switcher.getByRole('button', { name: label }).tap(),

@@ -113,7 +113,7 @@ test('Settings remembers a private browser; three calls end three ways and count
 
   // "Tắt Bài Nói", then "Đăng xuất trên máy này": the lesson goes back to the one Settings link.
   dialog=await (async()=>{
-    await page.getByRole('button',{name:'Đổi biểu tượng hồ sơ'}).click();
+    await page.getByRole('button',{name:'Đổi người'}).click();
     await page.getByRole('button',{name:'Hồ sơ',exact:true}).click();
     return page.getByRole('dialog',{name:'Hồ sơ'});
   })();

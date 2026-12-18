@@ -660,3 +660,43 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   .lh-desk-progress { grid-template-columns: minmax(0, 1fr); }
   .lh-desk-today { padding: 0 0 8px; border: 0; border-bottom: 1px solid var(--lh-edge); }
 }
+
+.lh-brand-glass, .lh-profile-trigger {
+  min-height: 44px;
+  min-width: 44px;
+  border: 1px solid #8a604529;
+  border-radius: 999px;
+  background: #faf3e6;
+  color: #38281f;
+}
+.lh-brand-glass { padding-inline: .8rem; gap: .45rem; letter-spacing: -.015em; }
+.lh-profile-trigger { display: flex; align-items: center; justify-content: center; gap: .35rem; padding-inline: .4rem; }
+.lh-profile-menu {
+  position: absolute;
+  inset: calc(100% + .35rem) 0 auto auto;
+  z-index: 1;
+  width: min(18rem, calc(100vw - 2rem));
+  padding: .5rem;
+  border: 1px solid var(--lh-edge);
+  border-radius: 12px;
+  background: var(--color-paper);
+  color: var(--color-ink-paper);
+  box-shadow: 0 6px 20px #39230f29;
+}
+.lh-profile-menu > button {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding-inline: .5rem;
+  text-align: start;
+}
+.lh-profile-menu > button:hover { text-decoration: underline; }
+:is(.lh-brand-glass, .lh-profile-trigger, .lh-profile-menu button):focus-visible {
+  outline: 2px solid var(--color-accent-paper);
+  outline-offset: 2px;
+}
+@supports (backdrop-filter: blur(8px)) {
+  @media (prefers-reduced-transparency: no-preference) {
+    .lh-brand-glass { background: #faf3e6c9; backdrop-filter: blur(8px); }
+  }
+}

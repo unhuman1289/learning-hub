@@ -320,7 +320,7 @@ test("study minute reports start at editable lesson work and stop on leaving", a
   });
   await expect(studyMeter).toHaveAccessibleName(/đang tính giờ/);
   await page.clock.runFor(3400);
-  await page.getByRole("link",{name:"Learning Hub · Bàn học"}).click();
+  await page.getByRole("link",{name:"Nhà Học · Bàn học"}).click();
   await expect.poll(seconds).toBeGreaterThanOrEqual(initial+3);
   const final=seconds();
   expect(final).toBeLessThan(14);

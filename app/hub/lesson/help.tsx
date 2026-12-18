@@ -8,6 +8,7 @@ import { TutorPet } from "./tutor-pet";
 import "./tutor.css";
 
 const Tutor = lazy(() => import("./tutor"));
+type Activity = "think" | "nod" | "listen";
 type Level = "hint1" | "hint2" | "solution";
 const sidePanel = "(min-width: 42rem) and (orientation: landscape)";
 
@@ -29,7 +30,7 @@ export function LessonHelp({ current, item, unavailable, tutor, formatText, onRe
         if (open) setOpen(false);
         else { setWave(value => value + 1); setOpen(true); }
       }}>
-      <TutorPet size="corner" state="idle" /> Bột
+      <TutorPet size="corner" state={open ? "listen" : "idle"} /> Bột
     </button>
     {open && <HelpPanel id={panelId} current={current} item={item} unavailable={unavailable} tutor={tutor}
       formatText={formatText} onReveal={onReveal} trigger={trigger} key={wave}
@@ -49,6 +50,11 @@ function HelpPanel({ id, current, item, unavailable, tutor, formatText, onReveal
   close: () => void;
 }) {
   const [wave, setWave] = useState(true);
+  const [activity, setActivity] = useState<{ item?: string; state: Activity }>({ state: "listen" });
+  const itemId = item?.id;
+  const petState = activity.item === itemId ? activity.state : "listen";
+  const updateActivity = useCallback((state: Activity) => setActivity({ item: itemId, state }), [itemId]);
+
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
@@ -58,7 +64,7 @@ function HelpPanel({ id, current, item, unavailable, tutor, formatText, onReveal
     if (!panel) return;
     const layout = window.matchMedia(sidePanel);
     const viewport = window.visualViewport;
-    const dock = opener?.closest<HTMLElement>("[data-reader-dock]");
+    const dock = opener?.closest<HTMLElement>("[data-reader-controls]");
     const fit = () => {
       const height = viewport?.height ?? innerHeight;
       const bottom = Math.max(0, innerHeight - height - (viewport?.offsetTop ?? 0));
@@ -112,26 +118,31 @@ function HelpPanel({ id, current, item, unavailable, tutor, formatText, onReveal
       (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
     }}>
     <header className="reader-help-header">
-      <TutorPet size="corner" state={wave ? "greet" : "idle"} />
+      <TutorPet size="corner" state={petState === "listen" && wave ? "greet" : petState} />
       <h2 id={titleId} ref={heading} tabIndex={-1}>Bột{item && <> · <span>Câu {current}</span></>}</h2>
       <button type="button" aria-label="Đóng Bột" className="reader-help-close" onClick={close}><X size={20} aria-hidden /></button>
     </header>
     <QuestionHelp key={item?.id ?? "none"} item={item} number={current} unavailable={unavailable}
-      tutor={tutor} formatText={formatText} onReveal={onReveal} />
+      tutor={tutor} formatText={formatText} onReveal={onReveal} onActivity={updateActivity} />
   </dialog>;
 }
 
-function QuestionHelp({ item, number, unavailable, tutor, formatText, onReveal }: {
+function QuestionHelp({ item, number, unavailable, tutor, formatText, onReveal, onActivity }: {
   item?: ItemView;
   number: number;
   unavailable: string;
   tutor?: { lessonId: string; ownerId: string };
   formatText: (text: string) => string;
   onReveal: (itemId: string, level: Level) => Promise<boolean>;
+  onActivity: (state: Activity) => void;
 }) {
   const [mode, setMode] = useState<"hint" | "solution">();
   const [loading, setLoading] = useState<Level>();
   const [failed, setFailed] = useState(false);
+  const [chatActivity, setChatActivity] = useState<Activity>("listen");
+  const [revealedNow, setRevealedNow] = useState(false);
+  const activity = loading || chatActivity === "think" ? "think" : revealedNow ? "nod" : chatActivity;
+  useLayoutEffect(() => { onActivity(activity); }, [activity, onActivity]);
   const receipt = useRef<HTMLDivElement>(null);
   const reasonId = useId();
   const hints = item?.revealed.hints ?? [];
@@ -160,11 +171,13 @@ function QuestionHelp({ item, number, unavailable, tutor, formatText, onReveal }
     setFailed(false);
     const destination = level === "solution" ? "solution" : "hint";
     if (level === "solution" ? seen || (solution && unavailable) : (!next || unavailable) && hints.length) { setMode(destination); showReceipt(); return; }
+    setRevealedNow(false);
     setLoading(level);
     setMode(destination);
     const ok = await onReveal(item.id, level);
     setLoading(undefined);
     setFailed(!ok);
+    setRevealedNow(ok);
   }
 
   const help = mode && <div ref={receipt} className="reader-help-result" role="status">
@@ -178,7 +191,7 @@ function QuestionHelp({ item, number, unavailable, tutor, formatText, onReveal }
   return <>
     {item && tutor && !unavailable
       ? <Suspense fallback={<div className="tutor-messages" role="status">Đang mở Hỏi Bột…{help}</div>}>
-          <Tutor {...tutor} itemId={item.id} number={number} disabled={!!loading}>{help}</Tutor>
+          <Tutor {...tutor} itemId={item.id} number={number} disabled={!!loading} onActivity={state => { setRevealedNow(false); setChatActivity(state); }}>{help}</Tutor>
         </Suspense>
       : <div className="tutor-messages">{unavailable && <p>{unavailable}</p>}{help}</div>}
     <div className="reader-help-actions" aria-describedby={unavailable ? undefined : reasonId}>

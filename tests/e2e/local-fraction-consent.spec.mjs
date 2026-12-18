@@ -28,7 +28,7 @@ test('exact personal adult opts in only for one child book and revocation immedi
   expect((await (await page.request.get(identityPath)).json()).granted).toBe(false);
   const initial=await (await get()).json();
   expect(initial).toMatchObject({available:true,title:'Phân số thử',enabled:false});
-  await page.getByRole('button',{name:'Đổi biểu tượng hồ sơ'}).click();
+  await page.getByRole('button',{name:'Đổi người'}).click();
   await page.getByRole('button',{name:'Hồ sơ',exact:true}).click();
   const toggle=page.getByRole('button',{name:'Cho phép ôn phân số trong sổ này'});
   await expect(toggle).toBeVisible();

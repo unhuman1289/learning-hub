@@ -16,7 +16,7 @@ async function readTutor(url:string, ownerId:string, signal?:AbortSignal): Promi
   return response.json();
 }
 
-export default function Tutor({lessonId,ownerId,itemId,number,disabled,children}: {lessonId:string;ownerId:string;itemId:string;number:number;disabled:boolean;children:ReactNode}) {
+export default function Tutor({lessonId,ownerId,itemId,number,disabled,children,onActivity}: {lessonId:string;ownerId:string;itemId:string;number:number;disabled:boolean;children:ReactNode;onActivity?: (state: "think" | "nod" | "listen") => void}) {
   const [address,setAddress]=useState<TutorAddress>({self:'con',call:''});
   const {self, call}=address;
   const Self=capitalize(self), formal=self==='cháu';
@@ -75,6 +75,8 @@ export default function Tutor({lessonId,ownerId,itemId,number,disabled,children}
     const text=question.trim(); if(!text || sending || disabled || !enabled || remaining===0) return;
     const id=String(Date.now()); setQuestion(''); setSending(true); setOffline(false); setNotice('');
     setMessages(previous=>[...previous,{id,itemId,question:text,answer:'',status:'streaming'}]);
+    onActivity?.('think');
+    let answered = false;
     try {
       const response=await fetch('/api/tutor',{method:'POST',headers:{'Content-Type':'application/json','X-LH-Profile':ownerId},body:JSON.stringify({lessonId,itemId,question:text})}).catch(()=>{throw new Error('offline');});
       if(!response.ok || !response.body) {
@@ -100,7 +102,7 @@ export default function Tutor({lessonId,ownerId,itemId,number,disabled,children}
           const data=JSON.parse(raw) as {id?:string;text?:string;message?:string;blocked?:boolean;confirmable?:number};
           if(event==='delta' && data.text) { const part=data.text; setMessages(prev=>prev.map(m=>m.id===id?{...m,answer:m.answer+part}:m)); }
           if(event==='queued') { finished=true; setMessages(prev=>prev.map(m=>m.id===id?{...m,status:'queued'}:m)); }
-          if(event==='done') { finished=true; setMessages(prev=>prev.map(m=>m.id===id?{...m,id:data.id ?? m.id,status:'answered',confirmable:data.confirmable}:m)); }
+          if(event==='done') { finished=true; answered=!data.blocked; setMessages(prev=>prev.map(m=>m.id===id?{...m,id:data.id ?? m.id,status:'answered',confirmable:data.confirmable}:m)); }
           if(event==='error') { finished=true; setNotice(data.message || 'Chưa nhận được câu trả lời.'); }
         }
         if(done) break;
@@ -110,7 +112,7 @@ export default function Tutor({lessonId,ownerId,itemId,number,disabled,children}
     } catch(error) {
       if(error instanceof Error && error.message !== 'offline' && error.message !== 'Failed to fetch' && error.message !== 'Load failed') setNotice(error.message);
       else { setOffline(true); }
-    } finally { setSending(false); }
+    } finally { setSending(false); onActivity?.(answered ? 'nod' : 'listen'); }
   }
   if (enabled === undefined) return <div role="status" className="tutor-messages">
     <p>{offline ? 'Chưa mở được Hỏi Bột. Đóng rồi mở lại để thử.' : 'Đang mở Hỏi Bột…'}</p>{children}
