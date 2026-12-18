@@ -294,8 +294,10 @@ test('dictation gives a hint in the summary and shows the fix only after a retry
   await expect(retry.summary.getByText(/tag → morgen/i)).toBeVisible();
   expect(retry.attempt.correction).toBeTruthy();
   await retry.summary.getByRole('button', { name: /^Câu 1 ·/ }).tap();
-  const details = article.getByText('Chi tiết lời phê', { exact: true });
-  if (!(await feedback.isVisible())) await details.tap();
+  // The worksheet is retained while the summary turns back to it.
+  await expect(article).toBeVisible();
+  const toggle = article.getByText('Chi tiết lời phê', { exact: true });
+  if (!(await toggle.evaluate(summary => summary.closest('details').open))) await toggle.tap();
   await expect(feedback).toContainText(/tag → morgen/i);
 });
 
