@@ -155,7 +155,7 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
   releaseClose();
   await expect(page.getByRole('heading',{name:'Kết quả bài Nói'})).toBeVisible();
   const drill=page.getByRole('region',{name:'Luyện tiếp một điểm'});
-  await expect(drill.getByRole('button',{name:'Luyện ngay'})).toBeVisible();
+  await expect(drill.getByRole('button',{name:'Nói lại câu này'})).toBeVisible();
   await expect(drill.getByText('Gợi ý luyện chung · Không ghi âm, không chấm điểm')).toBeVisible();
   await expect.poll(()=>posted.length).toBe(1);
   const [{metadata,samples}]=posted;
@@ -182,7 +182,7 @@ test('auto-sends one WAV after confirmed close, preserves early turns and waits 
   const recordRequest=request=>{if (new URL(request.url()).pathname.startsWith('/api/speaking/')) practiceRequests.push(request.url());};
   page.on('request',recordRequest);
   const micBefore=await page.evaluate(()=>window.__micRequests);
-  const reveal=drill.getByRole('button',{name:'Luyện ngay'});
+  const reveal=drill.getByRole('button',{name:'Nói lại câu này'});
   const frame=drill.locator('[lang="de-DE"]');
   await expect(frame).toBeHidden();
   await page.setViewportSize({...viewport,width:320});

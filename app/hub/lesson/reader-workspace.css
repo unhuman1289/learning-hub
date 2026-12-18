@@ -1,0 +1,112 @@
+.lh-reader-shell:has(.reader-dock) {
+  padding: clamp(.25rem, 1vw, .65rem);
+  border-radius: 16px;
+  background: var(--lh-oak-grain) center / auto, var(--color-oak);
+}
+.lh-reader-shell:has(.reader-dock) .lh-book-bar {
+  max-width: 53rem;
+  margin: 0 auto .65rem;
+  padding: .2rem .55rem;
+  background: var(--color-paper);
+  color: var(--color-ink-paper);
+  border-radius: 12px 12px 4px 4px;
+  flex-wrap: wrap;
+  column-gap: .4rem;
+}
+.reader-bar-info {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  padding-block: .25rem;
+  gap: .25rem;
+  color: var(--color-ink-paper);
+  overflow-wrap: anywhere;
+}
+.reader-bar-info strong { font-weight: 650; }
+.reader-bar-info [role="status"] { font-size: .75rem; }
+.reader-progress { height: 7px; background: #e3cfc5; border-radius: 8px; }
+.reader-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #965c73, #ecc4d3);
+  border-inline-end: 3px solid #77394f;
+}
+.reader-dock {
+  position: sticky;
+  z-index: 4;
+  bottom: max(.45rem, env(safe-area-inset-bottom));
+  width: min(100%, 28rem);
+  margin: .55rem auto max(.5rem, env(safe-area-inset-bottom));
+  padding: .25rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: .25rem;
+  border: 1px solid #fff9eb;
+  border-radius: 24px;
+  background: linear-gradient(110deg, #f8efe2, #dfcabb);
+  color: #633c46;
+  box-shadow: 0 6px 16px #39230f35;
+  overflow-wrap: anywhere;
+}
+.reader-dock > button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: .2rem .35rem;
+  border-radius: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
+  align-items: center;
+  gap: .25rem;
+  font-size: .85rem;
+  font-weight: 650;
+}
+.reader-dock > button[aria-current="page"] { text-decoration: underline 2px; text-underline-offset: .3em; background: #fffbf2; }
+.reader-dock > .reader-bot-trigger { border: 1px solid transparent; }
+.reader-dock > .reader-bot-trigger[aria-expanded="true"] { border-color: #884e61; }
+.reader-dock :focus-visible { outline: 2px solid #9b4268; outline-offset: 1px; }
+.reader-bot-trigger .tutor-pet, .reader-help-header .tutor-pet { --pet-width: 27px; --pet-height: 30px; }
+.lesson-flow:has(.reader-dock) { touch-action: auto; }
+.lesson-flow:has(.reader-dock) .lesson-flow-page {
+  --margin-x: 20px;
+  padding-inline: 32px;
+  min-height: max(19rem, calc(100svh - 12rem));
+  background-color: var(--color-paper);
+}
+.lesson-flow:has(.reader-dock) .lesson-flow-edge { width: 26px; touch-action: pan-y pinch-zoom; }
+.lesson-flow:has(.reader-dock) .lesson-flow-edge[data-corner="top"] { height: 44px; }
+.lesson-flow:has(.reader-dock) .lesson-flow-edge[data-corner="bottom"] { top: auto; height: 44px; }
+.lesson-flow .reader-primary { min-height: 44px; }
+.lesson-flow .notebook-primary.reader-primary {
+  border-radius: 8px;
+  padding: .5em .8em;
+  color: #fffaf3;
+  background: #7d4b3b;
+  font: 650 1rem/1.35 system-ui, sans-serif;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.lesson-flow .notebook-primary.reader-primary::before,
+.lesson-flow .notebook-primary.reader-primary::after { content: none; }
+.lesson-flow .notebook-primary.reader-primary:hover { background: #643a30; }
+.reader-summary-jump {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  row-gap: .15rem;
+}
+.reader-summary-jump > span { grid-column: 1; }
+.reader-summary-arrow { grid-column: 2; grid-row: 1 / span 2; color: var(--color-accent-paper); }
+.lesson-flow .lesson-item { grid-template-columns: minmax(0, 1fr); min-width: 0; overflow-wrap: anywhere; }
+.lesson-flow .lesson-item label:has(input:is([type="radio"],[type="checkbox"]):checked) {
+  background: color-mix(in srgb, var(--color-margin) 18%, transparent);
+}
+@media (min-width: 42rem) and (orientation: landscape) {
+  .lesson-flow:has(.reader-help[open]) .lesson-flow-page { padding-inline-end: calc(32px + min(43%, 20rem)); }
+}
+@media (max-height: 480px) {
+  .reader-dock { position: static; }
+  .lesson-flow:has(.reader-dock) .lesson-flow-page { min-height: 15rem; }
+}

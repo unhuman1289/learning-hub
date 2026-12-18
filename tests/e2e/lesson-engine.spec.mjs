@@ -53,7 +53,7 @@ async function acceptanceBrowser(page, context, automation) {
     await expect(question).toBeVisible();
   };
   const submit = async id => {
-    await active.getByRole('button',{name:'Sang Tổng kết',exact:true}).tap();
+    await active.getByRole('button',{name:'Xem tổng kết',exact:true}).tap();
     const pending = page.waitForResponse(response=>new URL(response.url()).pathname==='/api/lessons/'+id+'/submissions'&&response.request().method()==='POST');
     await review.getByRole('button',{name:'Nộp bài',exact:true}).tap();
     return read(await pending);
@@ -87,7 +87,7 @@ async function makeLegacyControl(flow) {
   await flow.open(lessonId,flow.active.locator('#answer-i1'));
   for (let index=1;index<=3;index++) {
     await flow.active.locator('#answer-i'+index).fill(legacyControl.family.answer);
-    if (index<3) await flow.active.getByRole('button',{name:'Trang sau: Câu '+(index+1),exact:true}).tap();
+    if (index<3) await flow.active.getByRole('button',{name:'Câu tiếp',exact:true}).tap();
   }
   await flow.submit(lessonId);
   const grader = await flow.assess(legacyControl.book);
@@ -135,7 +135,7 @@ for (const example of acceptanceFamilies) {
     const field = flow.active.locator('#answer-i3');
     if (example.ordinary) {
       await expect(choice).toBeChecked();
-      await flow.active.getByRole('button',{name:'Trang sau: Câu 2',exact:true}).tap();
+      await flow.active.getByRole('button',{name:'Câu tiếp',exact:true}).tap();
     }
     await expect(field).toBeVisible();
     const resumed = await flow.lesson(lessonId);
@@ -227,11 +227,11 @@ test('normal daily authoring, two tabs and mixed grading on the local Learn desk
   await expect(secondPage.locator('#answer-i2')).toBeVisible();
   expect((await read()).items.map(item=>({id:item.id,prompt:item.prompt,choices:item.choices}))).toEqual(issued);
 
-  await active.getByRole('button',{name:'Trang sau: Câu 2',exact:true}).tap();
+  await active.getByRole('button',{name:'Câu tiếp',exact:true}).tap();
   await active.locator('#answer-i2').fill('2');
-  await active.getByRole('button',{name:'Trang sau: Câu 3',exact:true}).tap();
+  await active.getByRole('button',{name:'Câu tiếp',exact:true}).tap();
   await active.locator('#answer-i3').fill('Chia 6 kg cho 3 để được 2 kg mỗi túi.');
-  await active.getByRole('button',{name:'Sang Tổng kết',exact:true}).tap();
+  await active.getByRole('button',{name:'Xem tổng kết',exact:true}).tap();
   const review = page.getByRole('region',{name:'Tổng kết bài'});
   const requestDone = page.waitForResponse(response=>response.url().endsWith(api+'/submissions')&&response.request().method()==='POST');
   await review.getByRole('button',{name:'Nộp bài',exact:true}).tap();

@@ -1,5 +1,5 @@
 import { tutorAddress, type TutorSelf } from './address.ts';
-import type { Viewer } from '../access.ts';
+import { requireExpectedViewer, type Viewer } from '../access.ts';
 import { apiFailure } from '../api-error.ts';
 import { berlinDay, cutoffFor } from '../daily-policy.ts';
 import { addDays } from '../learner-model/rules.ts';
@@ -11,6 +11,8 @@ import { confirmTutorHelp, openTutorTurn, readTutorTurns } from './service.ts';
 
 export async function postTutorConfirmation(req: Request, user: Viewer | null, storage: () => EvidenceDb, id: string) {
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers: privateHeaders });
+  const viewerChanged = requireExpectedViewer(req, user);
+  if (viewerChanged) return viewerChanged;
   try {
     const db = storage();
     const learnerId = await lessonTarget(db, user, req, id, 'edit_work');
@@ -29,6 +31,8 @@ export async function postTutor(req: Request, user: Viewer | null, storage: () =
   const timing={body_ms:0,access_ms:0,notebook_ms:0,open_turn_ms:0};
   let phase=Date.now();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers: privateHeaders });
+  const viewerChanged = requireExpectedViewer(req, user);
+  if (viewerChanged) return viewerChanged;
   if (req.headers.get('origin') !== new URL(req.url).origin) {
     return Response.json({ error: 'Origin rejected' }, { status: 403, headers: privateHeaders });
   }
@@ -79,6 +83,8 @@ export async function postTutor(req: Request, user: Viewer | null, storage: () =
 
 export async function getTutor(req: Request, user: Viewer | null, storage: () => EvidenceDb, id: string, enabled = true) {
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers: privateHeaders });
+  const viewerChanged = requireExpectedViewer(req, user);
+  if (viewerChanged) return viewerChanged;
   try {
     const db = storage();
     const learnerId = await lessonTarget(db, user, req, id, 'read_work');

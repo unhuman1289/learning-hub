@@ -347,7 +347,7 @@ test('thông báo thu hồi từ tab khác chặn cả phản hồi 200 trễ v�
   await expect(page.getByText(answer)).toHaveCount(0);
   expect((await select('demo-ech')).ok()).toBe(true);
   await page.getByRole('button', { name: 'Thử kết nối lại' }).tap();
-  await expect(page.getByRole('button', { name: 'Thử nộp lại' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Kiểm tra lượt nộp' })).toBeVisible();
   await deny();
   await expect(page.locator('.lesson-flow')).toHaveCount(0);
   expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(record);

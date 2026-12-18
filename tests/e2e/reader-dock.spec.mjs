@@ -1,0 +1,307 @@
+import { test, expect } from '@playwright/test';
+import { deskReady, openBook } from './room.mjs';
+
+const active = page => page.locator('.lesson-flow-window-page[data-active]');
+const dock = page => page.getByRole('navigation', { name: 'Điều hướng bài học' });
+const progress = page => page.getByRole('progressbar', { name: 'Tiến độ bài làm' });
+const panel = page => page.getByRole('dialog', { name: /^Bột/ });
+const summary = page => page.getByRole('region', { name: 'Tổng kết bài' });
+
+async function open(page) {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Ếch thử', exact: true }).click();
+  await openBook(page, 'Deutsch');
+  await page.locator('summary').filter({ hasText: 'Bài khác trong sổ' }).click();
+  const id = 'les_00000000000000000001';
+  await page.locator(`a[href="/?bai2=${id}"]`).click();
+  await expect(dock(page)).toBeVisible();
+  return '/api/lessons/' + id;
+}
+
+async function goTo(page, number) {
+  await dock(page).getByRole('button', { name: 'Tổng kết', exact: true }).click();
+  await summary(page).getByRole('button', { name: new RegExp(`^Câu ${number} ·`) }).click();
+  await expect(active(page)).toHaveAttribute('data-question-page', String(number));
+}
+
+async function noOverflow(page) {
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+}
+
+async function hitTarget(control) {
+  await expect(control).toBeVisible();
+  const box = await control.boundingBox();
+  expect(box.width).toBeGreaterThanOrEqual(44);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(await control.evaluate(el => {
+    const { left, top, width, height } = el.getBoundingClientRect();
+    return [[width / 2, height / 2], [6, 6], [width - 6, 6], [6, height - 6], [width - 6, height - 6]]
+      .every(([x, y]) => el.contains(document.elementFromPoint(left + x, top + y)));
+  })).toBe(true);
+}
+
+test.beforeEach(async ({ page }) => {
+  // Synthetic Worker and tests only. Browser requests to any other origin are blocked.
+  await page.route(/https?:\/\/(?!127\.0\.0\.1:)/, route => route.abort());
+});
+
+test('from Sổ to Q2, Bột, Q3, photo-only draft and uncertain submission', async ({ page }) => {
+  const reveals = [];
+  let held = false;
+  let releaseReveal;
+  const lateReveal = new Promise(resolve => { releaseReveal = resolve; });
+  let failReveal = false;
+  let enabled = true;
+  let remaining = 20;
+  const chat = [];
+  await page.route('**/api/lessons/*/tutor', route => route.fulfill({ json: {
+    turns: chat,
+    enabled, remaining, displayName: 'Ếch', self: 'em', call: 'chị Ếch',
+  } }));
+  await page.route('**/api/tutor', async route => {
+    const data = route.request().postDataJSON();
+    expect(route.request().headers()['x-lh-profile']).toBe('demo-ech');
+    chat.push({ id: 'synthetic-turn-2', item_id: data.itemId, question: data.question, answer: 'Tìm động từ cuối câu.', status: 'answered' });
+    await route.fulfill({ contentType: 'text/event-stream',
+      body: 'event: delta\ndata: {"text":"Tìm động từ cuối câu."}\n\nevent: done\ndata: {"id":"synthetic-turn-2"}\n\n' });
+  });
+  await page.route('**/items/*/reveal', async route => {
+    reveals.push([new URL(route.request().url()).pathname.split('/').at(-2), route.request().postDataJSON().level]);
+    if (failReveal) return route.fulfill({ status: 409, json: { error: 'Synthetic rejection' } });
+    if (held) await lateReveal;
+    await route.continue();
+  });
+  const url = await open(page);
+  const read = () => page.evaluate(async url => (await fetch(url + '?view=reader')).json(), url);
+  const old = await read();
+  const total = old.lesson.items.length;
+  await expect(progress(page)).toHaveAttribute('aria-valuenow', '0');
+  await goTo(page, 2);
+  const work = active(page).getByRole('textbox', { name: 'Bài làm của bạn' });
+  await page.route('**/draft', route => route.fulfill({ status: 503, json: { error: 'Lưu nháp chưa khả dụng.' } }));
+  await work.fill('Nháp khi mất kết nối');
+  await expect(page.getByText('Lưu nháp chưa khả dụng.', { exact: true })).toBeVisible();
+  await expect(work).toHaveValue('Nháp khi mất kết nối');
+  await page.unroute('**/draft');
+  await work.fill('Lena kann heute Suppe kochen.');
+  await work.evaluate(el => el.setSelectionRange(5, 9));
+  await expect(progress(page)).toHaveAttribute('aria-valuenow', '1');
+  const bot = dock(page).getByRole('button', { name: 'Bột', exact: true });
+  await bot.click();
+  await expect(panel(page).getByRole('heading', { name: 'Bột · Câu 2' })).toBeFocused();
+  expect(await panel(page).evaluate(el => el.matches(':modal'))).toBe(true);
+  await expect(panel(page).getByRole('textbox')).toBeVisible();
+  expect(reveals).toEqual([]);
+  const stale = await page.request.post(url + '/items/i2/reveal', {
+    headers: { Origin: new URL(page.url()).origin, 'X-LH-Profile': 'demo-adult' }, data: { level: 'solution' },
+  });
+  expect(stale.status()).toBe(403);
+  await stale.json();
+  expect((await read()).lesson.items[1].revealed.solutionSeen).toBe(false);
+  await page.keyboard.press('Escape');
+  await expect(bot).toBeFocused();
+  expect(await work.evaluate(el => [el.selectionStart, el.selectionEnd])).toEqual([5, 9]);
+
+  await bot.click();
+  await panel(page).getByRole('textbox').fill('Bắt đầu từ đâu?');
+  await panel(page).getByRole('button', { name: 'Gửi', exact: true }).click();
+  await expect(panel(page).getByText('Tìm động từ cuối câu.', { exact: true })).toBeVisible();
+  expect(chat[0].item_id).toBe('i2');
+  const hint = panel(page).getByRole('button', { name: 'Gợi ý', exact: true });
+  const answer = panel(page).getByRole('button', { name: 'Đáp án', exact: true });
+  await hitTarget(hint);
+  await hitTarget(answer);
+  await page.screenshot({ path: test.info().outputPath('portrait-bot.png') });
+  await hint.click();
+  await expect(panel(page).getByText(/Sau Modalverb/)).toBeVisible();
+  failReveal = true;
+  await answer.click();
+  await expect(panel(page).getByText(/Chưa nhận được đáp án/)).toBeVisible();
+  expect((await read()).lesson.items[1].revealed.solutionSeen).toBe(false);
+  failReveal = false;
+  await answer.click();
+  const seen = panel(page).getByRole('button', { name: 'Đã xem đáp án', exact: true });
+  await expect(seen).toBeEnabled();
+  await expect(panel(page).locator('.reader-help-result')).toContainText('Lena kann heute Suppe kochen.');
+  await seen.click();
+  expect(reveals).toEqual([['i2', 'hint1'], ['i2', 'solution'], ['i2', 'solution']]);
+  await page.keyboard.press('Escape');
+  await expect(work).toHaveValue('Lena kann heute Suppe kochen.');
+  await expect(progress(page)).toHaveAttribute('aria-valuenow', '1');
+  await dock(page).getByRole('button', { name: 'Tổng kết', exact: true }).click();
+  await expect(summary(page)).toContainText(`Đã trả lời 1/${total} câu`);
+  await page.screenshot({ path: test.info().outputPath('portrait-summary.png') });
+  await expect(summary(page).getByRole('list', { name: 'Từng câu' }).getByRole('button').first()).not.toContainText('Câu 2');
+  await dock(page).getByRole('button', { name: 'Bài làm' }).click();
+  await expect(active(page)).toHaveAttribute('data-question-page', '2');
+  await expect(work).toHaveValue('Lena kann heute Suppe kochen.');
+  await dock(page).getByRole('button', { name: 'Tổng kết', exact: true }).click();
+  await expect(summary(page)).toBeVisible();
+  await page.reload();
+  await expect(summary(page)).toBeVisible();
+  await dock(page).getByRole('button', { name: 'Bài làm' }).click();
+  await expect(active(page)).toHaveAttribute('data-question-page', '2');
+  await expect(work).toHaveValue('Lena kann heute Suppe kochen.');
+  await active(page).getByRole('button', { name: 'Câu tiếp' }).click();
+  await expect(active(page)).toHaveAttribute('data-question-page', '3');
+
+  await page.setViewportSize({ width: 740, height: 360 });
+  remaining = 0;
+  await bot.click();
+  await expect(panel(page).getByText(/đã đủ/)).toBeVisible();
+  await expect(panel(page).getByRole('button', { name: 'Gợi ý', exact: true })).toBeEnabled();
+  expect(await panel(page).evaluate(el => el.matches(':modal'))).toBe(false);
+  await page.screenshot({ path: test.info().outputPath('wide-bot.png') });
+  await expect(panel(page).getByText('Tìm động từ cuối câu.', { exact: true })).toHaveCount(0);
+  held = true;
+  await panel(page).getByRole('button', { name: 'Đáp án', exact: true }).click();
+  await expect.poll(() => reveals.at(-1)).toEqual(['i3', 'solution']);
+  await panel(page).getByRole('button', { name: 'Đóng Bột' }).click();
+  await goTo(page, 5);
+  releaseReveal();
+  held = false;
+  await expect.poll(async () => (await read()).lesson.items[2].revealed.solutionSeen).toBe(true);
+  enabled = false;
+  await bot.click();
+  await expect(panel(page).getByText('Hỏi Bột hiện chưa khả dụng cho hồ sơ này.')).toBeVisible();
+  await expect(panel(page).getByRole('button', { name: 'Đáp án', exact: true })).toBeEnabled();
+  await panel(page).getByRole('button', { name: 'Đóng Bột' }).click();
+  await expect(progress(page)).toHaveAttribute('aria-valuenow', '1');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const writing = active(page).getByRole('textbox', { name: 'Bài làm của bạn' });
+  const file = active(page).getByLabel('Đính kèm ảnh bài làm');
+  // Draw on the browser canvas so both engines exercise the real private upload route.
+  const bytes = Buffer.from(await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 40;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#9b4268'; context.fillRect(0, 0, 40, 40);
+    return [...new Uint8Array(await (await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))).arrayBuffer())];
+  }));
+  let denyUpload = true;
+  await page.route('**/api/uploads', route => denyUpload
+    ? route.fulfill({ status: 401, json: { error: 'Phiên tải ảnh hết hạn.' } }) : route.continue());
+  await writing.fill('Entwurf');
+  await file.setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: bytes });
+  await expect(active(page).getByText(/Phiên tải ảnh hết hạn/)).toBeVisible();
+  await expect(writing).toHaveValue('Entwurf');
+  await writing.fill('');
+  denyUpload = false;
+  await file.setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: bytes });
+  await expect(active(page).getByText('Đã lưu ảnh', { exact: true })).toBeVisible();
+  await expect(progress(page)).toHaveAttribute('aria-valuenow', '2');
+  const imageURL = await active(page).getByRole('link', { name: 'Xem ảnh 1' }).getAttribute('href');
+  expect((await page.request.get(imageURL)).status()).toBe(200);
+  expect((await page.request.get(imageURL, { headers: { Cookie: '' } })).status()).not.toBe(200);
+  await page.reload();
+  await expect(dock(page)).toBeVisible();
+  await goTo(page, 5);
+  await expect(active(page).getByRole('button', { name: 'Gỡ ảnh 1' })).toBeVisible();
+  await expect(progress(page)).toHaveAttribute('aria-valuenow', '2');
+
+  const submissionPosts = [];
+  const checked = [];
+  await page.route('**/submissions*', async route => {
+    const request = route.request();
+    if (request.method() === 'GET') {
+      checked.push(new URL(request.url()).searchParams.get('clientSubmissionId'));
+      return route.continue();
+    }
+    submissionPosts.push(request.postDataJSON().clientSubmissionId);
+    const server = await route.fetch();
+    expect(server.ok()).toBeTruthy();
+    await route.abort();
+  });
+  await dock(page).getByRole('button', { name: 'Tổng kết', exact: true }).click();
+  await summary(page).getByRole('button', { name: /^Nộp bài/ }).click();
+  const verify = summary(page).getByRole('button', { name: 'Kiểm tra lượt nộp' });
+  await expect(verify).toBeVisible();
+  await verify.click();
+  await expect(verify).toHaveCount(0);
+  expect(submissionPosts).toHaveLength(1);
+  expect(checked).toEqual([submissionPosts[0], submissionPosts[0]]);
+  await expect(progress(page)).toHaveAttribute('aria-valuenow', '2');
+  const saved = await read();
+  expect(saved.lesson.draft.i5).toEqual({ answer: '', attachmentIds: [imageURL.split('/').at(-1)] });
+  expect(saved.lesson.completedAt).toBeNull();
+});
+
+test('narrow, enlarged, short keyboard viewport, and safe corners', async ({ page }, testInfo) => {
+  await page.route('**/api/lessons/*/tutor', route => route.fulfill({ json: {
+    turns: [], enabled: true, remaining: 20,
+  } }));
+  // Synthetic layout fields injected into the response consumed by the real reader.
+  await page.route('**/api/lessons/*?*view=reader*', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    if (!data.lesson) return route.fulfill({ response });
+    const [q1, q2, q3] = data.lesson.items;
+    const long = 'Donaudampfschifffahrtsgesellschaftskapitänsmützenverordnung'.repeat(4);
+    q1.prompt = long;
+    q2.input = 'table';
+    q2.headers = Array.from({ length: 10 }, (_, index) => long + index);
+    q2.rowLabels = ['Zeile'];
+    q3.input = 'code';
+    q3.language = 'python';
+    q3.starter = '# ' + long;
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Ếch thử', exact: true }).click();
+  await deskReady(page);
+  await page.goto('/?bai2=les_00000000000000000001');
+  await expect(dock(page)).toBeVisible();
+  await goTo(page, 1);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await noOverflow(page);
+  await expect(active(page).getByRole('radio').first()).toBeVisible();
+  const enlargedText = await page.addStyleTag({ content: 'html { font-size: 200% !important }' });
+  await noOverflow(page);
+  await goTo(page, 2);
+  const table = active(page).getByRole('table');
+  await table.evaluate(el => { el.parentElement.scrollLeft = 200; });
+  expect(await table.evaluate(el => el.parentElement.scrollLeft)).toBeGreaterThan(0);
+  await expect(active(page)).toHaveAttribute('data-question-page', '2');
+  await noOverflow(page);
+  await goTo(page, 3);
+  const code = active(page).locator('textarea').first();
+  await code.evaluate(el => { el.scrollLeft = 200; });
+  expect(await code.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+  await code.press('ArrowRight');
+  await expect(active(page)).toHaveAttribute('data-question-page', '3');
+  await noOverflow(page);
+  const corner = active(page).locator('[data-turn-edge="right"]');
+  await corner.click();
+  await expect(active(page)).toHaveAttribute('data-question-page', '4');
+  await page.setViewportSize({ width: 568, height: 320 });
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 195 });
+  });
+  await dock(page).getByRole('button', { name: 'Bột', exact: true }).click();
+  const close = panel(page).getByRole('button', { name: 'Đóng Bột' });
+  await hitTarget(close);
+  const composer = panel(page).getByRole('textbox');
+  await composer.fill('Hỏi khi bàn phím đang mở');
+  await expect(composer).toBeFocused();
+  await panel(page).getByRole('button', { name: 'Gửi', exact: true }).scrollIntoViewIfNeeded();
+  await hitTarget(panel(page).getByRole('button', { name: 'Gửi', exact: true }));
+  await hitTarget(close);
+  await noOverflow(page);
+  await page.screenshot({ path: testInfo.outputPath('short-viewport.png') });
+  await close.click();
+  await expect(active(page)).toHaveAttribute('data-question-page', '4');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.evaluate(() => {
+    Reflect.deleteProperty(window.visualViewport, 'height');
+  });
+  await enlargedText.evaluate(style => style.remove());
+  await dock(page).getByRole('button', { name: 'Bột', exact: true }).click();
+  await expect(panel(page)).toBeVisible();
+  await noOverflow(page);
+  await expect.poll(async () => {
+    const [chat, controls] = await Promise.all([panel(page).boundingBox(), dock(page).boundingBox()]);
+    return chat.y + chat.height <= controls.y;
+  }).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('desktop-bot.png') });
+});

@@ -133,7 +133,7 @@ test('A1 late autosave acknowledgement leaves the persisted newer draft intact',
   const newer = envelope(draft('Bản từ thẻ thứ hai', 8));
   await records(second, { [server.storage]: newer });
   release();
-  await expect(page.getByText('Đã lưu', { exact: true })).toBeVisible();
+  await expect(page.getByText('Đã lưu nháp', { exact: true })).toBeVisible();
   expect(await second.evaluate(key => localStorage.getItem(key), server.storage)).toBe(newer);
 });
 
@@ -147,7 +147,7 @@ test('A1 an autosave recovered after a lost response keeps the exact server revi
   };
   await page.goto(path);
   await field(page).fill('Nội dung chính xác');
-  await expect(page.getByText('Đã lưu', { exact: true })).toBeVisible();
+  await expect(page.getByText('Đã lưu nháp', { exact: true })).toBeVisible();
   await page.reload();
   await expect(field(page)).toHaveValue('Nội dung chính xác');
   expect(server.requests.filter(r => r.method === 'PUT')).toHaveLength(1);
@@ -158,6 +158,12 @@ test('A1 an autosave recovered after a lost response keeps the exact server revi
   expect(server.requests.filter(r => r.method === 'PUT').map(r => r.data.revision)).toEqual([7, 8]);
   expect(server.state.draft).toEqual(answer('Nội dung sau khi tải lại'));
 });
+
+const checkSubmission = summary => summary.getByRole('button', { name: 'Kiểm tra lượt nộp', exact: true });
+const retrySubmission = async summary => {
+  await checkSubmission(summary).tap();
+  await summary.getByRole('button', { name: 'Thử nộp lại', exact: true }).tap();
+};
 
 for (const newer of [false, true]) {
   test('A1 lost submit response acknowledges once' + (newer ? ' and preserves a second tab' : ' after a later server draft'), async ({ page, context }) => {
@@ -171,9 +177,8 @@ for (const newer of [false, true]) {
     };
     await page.goto(path);
     const summary = await openLessonSummary(page);
-    const retry = summary.getByRole('button', { name: 'Thử nộp lại' });
-    await retry.tap();
-    await expect(page.getByText(/kiểm tra lại khi có mạng/)).toBeVisible();
+    await retrySubmission(summary);
+    await expect(checkSubmission(summary)).toBeVisible();
     let expected = { [server.storage]: null, [server.storage + ':submission']: null };
     if (newer) {
       let release;
@@ -184,8 +189,8 @@ for (const newer of [false, true]) {
           ...server.state, submission: received(saved), requestHash: hash(saved), keyConflict: false,
         } });
       };
-      await retry.tap();
-      await expect.poll(() => server.requests.filter(r => r.endpoint === '/submissions').length).toBe(3);
+      await checkSubmission(summary).tap();
+      await expect.poll(() => server.requests.filter(r => r.endpoint === '/submissions').length).toBe(4);
       const second = await context.newPage();
       await second.goto('/');
       expected = {
@@ -194,10 +199,10 @@ for (const newer of [false, true]) {
       };
       await records(second, expected);
       release();
-    } else await retry.tap();
+    } else await checkSubmission(summary).tap();
     await expect(page.getByText(/Lượt nộp đã lưu. Có bản nháp mới hơn/)).toBeVisible();
     for (const [key, value] of Object.entries(expected)) expect(await page.evaluate(k => localStorage.getItem(k), key)).toBe(value);
-    expect(server.requests.filter(r => r.endpoint === '/submissions').map(r => r.method)).toEqual(['GET', 'POST', 'GET']);
+    expect(server.requests.filter(r => r.endpoint === '/submissions').map(r => r.method)).toEqual(['GET', 'GET', 'POST', 'GET']);
     expect(server.history.map(({ entry }) => entry.attempts.length)).toEqual([1]);
   });
 }
@@ -215,8 +220,8 @@ for (const code of ['revision_conflict', 'submission_conflict', 'lesson_complete
     };
     await page.goto(path);
     const summary = await openLessonSummary(page);
-    await summary.getByRole('button', { name: 'Thử nộp lại' }).tap();
-    await expect.poll(() => server.requests.filter(r => r.endpoint === '/submissions').map(r => r.method)).toEqual(['GET', 'POST', 'GET']);
+    await retrySubmission(summary);
+    await expect.poll(() => server.requests.filter(r => r.endpoint === '/submissions').map(r => r.method)).toEqual(['GET', 'GET', 'POST', 'GET']);
     if (code === 'lesson_completed') {
       await expect(summary.getByRole('button', { name: /Mở lại|Bỏ dấu/ })).toBeEnabled();
       await expect(summary.getByRole('button', { name: 'Thử nộp lại' })).toHaveCount(0);
@@ -257,13 +262,12 @@ test('A1 retries the same key when assessment finishes between 409 and reconcile
   };
   await page.goto(path);
   const summary = await openLessonSummary(page);
-  const retry = summary.getByRole('button', { name: 'Thử nộp lại' });
-  await retry.tap();
+  await retrySubmission(summary);
   await expect.poll(() => server.requests.filter(r => r.endpoint === '/submissions').map(r => r.method))
-    .toEqual(['GET', 'POST', 'GET']);
-  await expect(retry).toBeEnabled();
+    .toEqual(['GET', 'GET', 'POST', 'GET']);
+  await expect(checkSubmission(summary)).toBeEnabled();
   await expect(page.getByText('So sánh hai bản bài làm')).toHaveCount(0);
-  await retry.tap();
+  await retrySubmission(summary);
   await expect.poll(() => server.history.length).toBe(1);
   expect(server.history[0].data).toEqual(saved);
 });
@@ -285,7 +289,7 @@ for (const status of [400, 413, 422]) {
       };
     }, server.storage);
     const summary = await openLessonSummary(page);
-    await summary.getByRole('button', { name: 'Thử nộp lại' }).tap();
+    await retrySubmission(summary);
     await expect(page.getByText('Hãy sửa bài làm.')).toBeVisible();
     expect(server.history).toHaveLength(0);
     await summary.getByRole('button', { name: /^Câu 1/ }).tap();
@@ -309,8 +313,7 @@ test('A1 failed preflight and 429 retain the immutable payload', async ({ page }
   server.onPost = route => route.fulfill({ status: 429, headers: { 'Retry-After': '60' }, json: { error: 'Synthetic wait' } });
   await page.goto(path);
   const summary = await openLessonSummary(page);
-  const retry = summary.getByRole('button', { name: 'Thử nộp lại' });
-  const [preflight] = await Promise.all([lessonResponse(page, '/submissions', 'GET'), retry.tap()]);
+  const [preflight] = await Promise.all([lessonResponse(page, '/submissions', 'GET'), checkSubmission(summary).tap()]);
   expect(preflight.status()).toBe(422);
   expect(await preflight.json()).toEqual({ error: 'Synthetic GET error' });
   expect(new URL(preflight.url()).searchParams.get('clientSubmissionId')).toBe(saved.clientSubmissionId);
@@ -318,21 +321,21 @@ test('A1 failed preflight and 429 retain the immutable payload', async ({ page }
   expect(await page.evaluate(key => localStorage.getItem(key + ':submission'), server.storage)).toBe(envelope(saved));
   expect(server.requests.filter(r => r.method === 'POST')).toEqual([]);
   server.onReconcile = null;
-  const [limited] = await Promise.all([lessonResponse(page, '/submissions', 'POST'), retry.tap()]);
+  const [limited] = await Promise.all([lessonResponse(page, '/submissions', 'POST'), retrySubmission(summary)]);
   expect(limited.status()).toBe(429);
   expect(await limited.json()).toEqual({ error: 'Synthetic wait' });
   expect(limited.headers()['retry-after']).toBe('60');
   await expect(summary.getByRole('alert').filter({ hasText: 'Synthetic wait' })).toBeVisible();
-  await retry.tap();
+  await checkSubmission(summary).tap();
   await expect(summary.getByRole('alert').filter({ hasText: 'Hãy đợi trước khi thử lại' })).toBeVisible();
   expect(server.requests.filter(r => r.endpoint === '/submissions').map(r => [r.method, r.key ?? r.data.clientSubmissionId]))
-    .toEqual([['GET', saved.clientSubmissionId], ['GET', saved.clientSubmissionId], ['POST', saved.clientSubmissionId]]);
+    .toEqual([['GET', saved.clientSubmissionId], ['GET', saved.clientSubmissionId], ['GET', saved.clientSubmissionId], ['POST', saved.clientSubmissionId]]);
   expect(limited.request().postDataJSON()).toEqual(saved);
   expect(server.state.draftRevision).toBe(7);
   expect(server.history).toEqual([]);
   await page.clock.setFixedTime(new Date(Date.now() + 61_000));
   server.onPost = null;
-  await retry.tap();
+  await retrySubmission(summary);
   await expect.poll(() => server.history.length).toBe(1);
   expect(server.requests.filter(r => r.method === 'POST').map(r => r.data)).toEqual([saved, saved]);
 });
@@ -439,7 +442,7 @@ test('A1 an in-flight reply stays scoped to the original learner', async ({ page
   };
   await page.goto(path);
   const summary = await openLessonSummary(page);
-  await summary.getByRole('button', { name: 'Thử nộp lại' }).tap();
+  await retrySubmission(summary);
   await expect.poll(() => server.requests.filter(r => r.method === 'POST').length).toBe(1);
 
   const switcher = await context.newPage();
@@ -461,7 +464,7 @@ test('A1 an in-flight reply stays scoped to the original learner', async ({ page
 
   await selectProfile(/Ếch thử/, 'demo-ech');
   await switcher.goto(path);
-  await expect(switcher.getByRole('button', { name: 'Thử nộp lại' })).toBeVisible();
+  await expect(checkSubmission(switcher)).toBeVisible();
   expect(server.requests.filter(r => r.method === 'POST')).toHaveLength(1);
   expect(server.history).toHaveLength(0);
 });
@@ -513,7 +516,7 @@ test('A1 restores two unsynced editors independently and requires a conflict cho
     return route.fulfill({ json: { revision: server.state.draftRevision } });
   };
   await second.evaluate(() => window.dispatchEvent(new Event('online')));
-  await expect(second.getByText('Đã lưu', { exact: true })).toBeVisible();
+  await expect(second.getByText('Đã lưu nháp', { exact: true })).toBeVisible();
   await page.clock.install();
   const writesBeforeChoice = putDraft().length;
   await page.reload();
@@ -534,7 +537,7 @@ test('A1 restores two unsynced editors independently and requires a conflict cho
   expect(response.request().postDataJSON()).toEqual({ revision: 8, answers: answer('Bài của thẻ thứ nhất') });
   expect(await response.json()).toEqual({ revision: 9 });
   await expect.poll(() => server.state.draft).toEqual(answer('Bài của thẻ thứ nhất'));
-  await expect(page.getByText('Đã lưu', { exact: true })).toBeVisible();
+  await expect(page.getByText('Đã lưu nháp', { exact: true })).toBeVisible();
 });
 
 test('A1 a confirmed correction survives reload when rejected-envelope writes fail', async ({ page }) => {
@@ -555,7 +558,7 @@ test('A1 a confirmed correction survives reload when rejected-envelope writes fa
   const summary = await openLessonSummary(page);
   const [rejection] = await Promise.all([
     lessonResponse(page, '/submissions', 'POST'),
-    summary.getByRole('button', { name: 'Thử nộp lại' }).tap(),
+    retrySubmission(summary),
   ]);
   expect(rejection.status()).toBe(422);
   expect(rejection.request().postDataJSON()).toEqual(rejected);
@@ -568,7 +571,7 @@ test('A1 a confirmed correction survives reload when rejected-envelope writes fa
   await expect(field(page)).toBeEditable();
   await expect(field(page)).toHaveValue('Bản bị từ chối');
   await field(page).fill('Bản đã sửa');
-  await expect(page.getByText('Đã lưu', { exact: true })).toBeVisible();
+  await expect(page.getByText('Đã lưu nháp', { exact: true })).toBeVisible();
   expect(server.requests.filter(r => r.method === 'PUT')).toEqual([
     expect.objectContaining({ endpoint: '/draft', data: { revision: 7, answers: answer('Bản đã sửa') } }),
   ]);
@@ -594,12 +597,12 @@ for (const inline of [true, false]) {
       return route.fulfill({ json: { ...server.state, submission: entry } });
     };
     await page.goto(path);
-    await (await openLessonSummary(page)).getByRole('button', { name: 'Thử nộp lại' }).tap();
-    await expect(page.getByText(/kiểm tra lại khi có mạng/)).toBeVisible();
+    await retrySubmission(await openLessonSummary(page));
+    await expect(checkSubmission(await openLessonSummary(page))).toBeVisible();
     await page.reload();
-    await (await openLessonSummary(page)).getByRole('button', { name: 'Thử nộp lại' }).tap();
+    await retrySubmission(await openLessonSummary(page));
     await expect.poll(() => server.requests.filter(r => r.endpoint === '/submissions').map(r => [r.method, r.key ?? r.data.clientSubmissionId]))
-      .toEqual([['GET', saved.clientSubmissionId], ['POST', saved.clientSubmissionId], ['GET', saved.clientSubmissionId], ['POST', saved.clientSubmissionId]]);
+      .toEqual([['GET', saved.clientSubmissionId], ['GET', saved.clientSubmissionId], ['POST', saved.clientSubmissionId], ['GET', saved.clientSubmissionId], ['GET', saved.clientSubmissionId], ['POST', saved.clientSubmissionId]]);
     await expect.poll(() => page.evaluate(key => localStorage.getItem(key + ':submission'), server.storage)).toBeNull();
   });
 }

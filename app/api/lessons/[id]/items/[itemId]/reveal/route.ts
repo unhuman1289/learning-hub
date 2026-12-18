@@ -1,3 +1,4 @@
+import { requireExpectedViewer } from '../../../../../../../lib/access';
 import { readLessonSubmissions } from '../../../../../../../lib/evidence/submit';
 import { getHubUser } from '../../../../../../../lib/auth/session';
 import { storage } from '../../../../../../../db/storage';
@@ -12,6 +13,8 @@ type Context = { params: Promise<{ id: string; itemId: string }> };
 export async function POST(req: Request, context: Context) {
   const user = await getHubUser();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers: privateHeaders });
+  const viewerChanged = requireExpectedViewer(req, user);
+  if (viewerChanged) return viewerChanged;
   try {
     const { id, itemId } = await context.params;
     const db = storage();

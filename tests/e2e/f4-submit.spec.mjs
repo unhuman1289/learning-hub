@@ -12,9 +12,9 @@ test('câu có đáp án và câu mở được chấm trong cùng lượt nộp
   await page.goto('/?bai2=les_00000000000000000004');
   await page.getByRole('button', { name: 'Bắt đầu bài', exact: true }).tap();
   const active = page.locator('.lesson-flow-window-page[data-active]');
-  await page.getByRole('button', { name: 'Trang sau: Câu 2', exact: true }).tap();
+  await page.getByRole('button', { name: 'Câu tiếp', exact: true }).tap();
   await active.locator('#answer-i2').fill('Lena kann heute Suppe kochen.');
-  await page.getByRole('button', { name: 'Trang sau: Câu 3', exact: true }).tap();
+  await page.getByRole('button', { name: 'Câu tiếp', exact: true }).tap();
   await active.locator('#answer-i3').fill('Paul möchte einen Kuchen kaufen.');
 
   const summary = await openLessonSummary(page);
@@ -100,6 +100,7 @@ test('thử lại lượt nộp từng câu cũ với đúng mã và phạm vi',
   await page.goto('/?bai2=' + id);
   const summary = await openLessonSummary(page);
   const posted = page.waitForResponse(response => response.url().endsWith(url + '/submissions') && response.request().method() === 'POST');
+  await summary.getByRole('button', { name: 'Kiểm tra lượt nộp', exact: true }).tap();
   await summary.getByRole('button', { name: 'Thử nộp lại', exact: true }).tap();
   expect((await posted).ok()).toBe(true);
   await expect(summary.getByRole('button', { name: 'Thử nộp lại', exact: true })).toHaveCount(0);
@@ -136,12 +137,12 @@ test('mất phản hồi sau khi lưu: đọc lại trước khi thử, không t
   await expect(page.locator(`[data-question-number="${lesson.items.findIndex(i => i.id === item.id) + 1}"]:visible`)).toBeVisible();
   await (await openLessonSummary(page)).getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   await expect.poll(() => posts).toBe(1);
-  await expect(page.getByText(/kiểm tra lại khi có mạng/)).toBeVisible();
+  await expect(page.getByText(/Chưa xác nhận được lượt nộp\. Hãy kiểm tra lượt này/)).toBeVisible();
   await context.setOffline(true);
   await context.setOffline(false);
   await expect.poll(async () => (await (await page.request.get(api + '/submissions?clientSubmissionId=' + key)).json()).submission?.id).toBeTruthy();
   await expect.poll(() => posts).toBe(1);
-  await expect(page.getByText(/kiểm tra lại khi có mạng/)).toHaveCount(0);
+  await expect(page.getByText(/Chưa xác nhận được lượt nộp\. Hãy kiểm tra lượt này/)).toHaveCount(0);
   const history = await (await page.request.get(api + '/feedback')).json();
   const previous = new Set(oldHistory.submissions.map(entry => entry.id));
   const created = history.submissions.filter(entry => !previous.has(entry.id));
@@ -172,7 +173,7 @@ test('mất mạng trước POST: tự gửi một lần khi có mạng', async 
   expect(posts).toHaveLength(0);
   await context.setOffline(false);
   await expect.poll(() => posts.length).toBe(1);
-  await expect(page.getByText(/kiểm tra lại khi có mạng/)).toHaveCount(0);
+  await expect(page.getByText(/Chưa xác nhận được lượt nộp\. Hãy kiểm tra lượt này/)).toHaveCount(0);
   const found = await (await page.request.get(api + '/submissions?clientSubmissionId=' + posts[0])).json();
   expect(found.submission.attempts.filter(a => a.item_id === item.id)).toHaveLength(1);
 });

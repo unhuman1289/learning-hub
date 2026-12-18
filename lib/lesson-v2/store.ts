@@ -74,7 +74,7 @@ type PublicAudio = Omit<AudioSpec, 'lines'> & {
 type PublicItem<T> = T extends LessonItemAny ? Omit<T, 'key' | 'hints' | 'solution' | 'explanation' | 'audio'> : never;
 export type ItemView = PublicItem<LessonItemAny> & {
   audio?: PublicAudio;
-  stage: string; helpLocked?: boolean; witness?: WitnessFields; hintCount: number; revealed: { hints: string[]; solution?: string; explanation?: string; solutionSeen: boolean }; flag: string | null;
+  stage: string; singleChoice?: boolean; helpLocked?: boolean; witness?: WitnessFields; hintCount: number; revealed: { hints: string[]; solution?: string; explanation?: string; solutionSeen: boolean }; flag: string | null;
 };
 export type Support = Record<string, 'hint1' | 'hint2' | 'solution'>;
 
@@ -87,6 +87,7 @@ export function itemView(item: LessonItemAny & { audio?: AudioSpec & Partial<Les
   if (!graded && visible.choices) visible.choices = visible.choices.map(({ errorLabel: _label, ...choice }) => (void _label, choice));
   return {
     ...visible, stage, hintCount: hints.length, flag,
+    ...(key?.type === "choice" && key.correct.length === 1 ? { singleChoice: true } : {}),
     ...(audio ? { audio: {
       ...(audio.hashF && audio.hashM ? { src: { f: '/api/audio/' + audio.hashF, m: '/api/audio/' + audio.hashM } } : {}),
       lang: audio.lang, rate: audio.rate, maxPlays: audio.maxPlays,

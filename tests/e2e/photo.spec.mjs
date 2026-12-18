@@ -15,7 +15,7 @@ test('iPhone canvas photo uploads and appears attached', async ({ page, context 
   const draft = await context.request.put(url + '/draft', { headers: { origin: new URL(page.url()).origin }, data: { revision: lesson.draftRevision, answers: { [item.id]: { answer: 'Haus' } } } });
   expect(draft.ok()).toBe(true);
   await page.goto('/?bai2=' + id);
-  const file = page.locator('.lesson-flow-page:visible').getByLabel('Nộp ảnh bài làm').first();
+  const file = page.locator('.lesson-flow-page:visible').getByLabel('Đính kèm ảnh bài làm').first();
   await expect(file).toBeVisible();
   // The app itself uses the real WebKit canvas and sends its result to the real local Worker.
   const image = await page.evaluate(async () => {
@@ -27,7 +27,7 @@ test('iPhone canvas photo uploads and appears attached', async ({ page, context 
   const response = page.waitForResponse(r => r.url().endsWith('/api/uploads') && r.request().method() === 'POST');
   await file.setInputFiles({ name: 'photo.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(image) });
   expect((await response).status()).toBe(201);
-  await expect(page.getByRole('link', { name: 'Xem ảnh đã đính kèm' }).first()).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Xem ảnh 1' }).first()).toBeVisible();
   await expect(page.getByText(/Ảnh bài làm.*giữ tối đa/)).toHaveCount(0);
   const summary = await openLessonSummary(page);
   await expect(summary.getByText('Quyền riêng tư của ảnh')).toHaveCount(0);

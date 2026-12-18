@@ -10,7 +10,7 @@ import { hubLongFrame } from './turn-frame.mjs';
 const flow = page => page.locator('.lesson-flow');
 const firstQuestion = page => flow(page).locator('[data-question-number]').first();
 // The right page edge turns forward; its name says where it goes.
-const nextEdge = page => flow(page).getByRole('button', { name: /^(Bắt đầu bài|Trang sau: Câu [\d–]+|Sang Tổng kết)$/ });
+const nextEdge = page => flow(page).getByRole('button', { name: /^(Bắt đầu bài|Câu tiếp|Xem tổng kết)$/ });
 const previousEdge = page => flow(page).getByRole('button', { name: 'Trang trước', exact: true });
 
 function checkTime(info, metric, ms, localLimit) {
@@ -131,8 +131,9 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   await expect(field).toHaveValue('Lena kann heute Suppe kochen.');
   await expect(card.getByRole('button', { name: /^Kiểm tra/ })).toHaveCount(0);
   const summary = await openLessonSummary(page);
-  await expect(summary.getByRole('button', { name: /^Câu 2 .*Đã làm/ })).toBeVisible();
+  await expect(summary.getByRole('button', { name: /^Câu 2 .*Đã trả lời/ })).toBeVisible();
   await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
+  await summary.getByRole('button', { name: 'Kiểm tra lượt nộp', exact: true }).tap();
   const retry = summary.getByRole('button', { name: 'Thử nộp lại', exact: true });
   await expect(retry).toBeEnabled();
   failSubmission = false;
