@@ -154,21 +154,6 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canUseMemor
           {!shelf.learner && book.localFractionReview && <Suspense>
             <FractionReview key={book.localFractionReview.id} exercise={book.localFractionReview} />
           </Suspense>}
-          {subject.status === "active" && subject.systemKind !== "explore" && <details className="lh-folio-parent">
-            <summary className="lh-editorial-section">
-              Nguồn học hằng tuần<SketchIcon name="chevron" size={17} />
-            </summary>
-            <div className="lh-folio-archive">
-              <p>Các sổ đang học được xét tự động mỗi tuần. Chỉ sổ đã cho phép nguồn bổ sung mới được xét tra cứu, và chỉ khi hơn một nửa
-                số nguồn hiện tại, tính mỗi nguồn một lần, đã được dùng trong bài tập có bằng chứng đạt yêu cầu.
-                Tra cứu chỉ lấy thông tin công khai từ nhà cung cấp được cấp quyền cho chủ đề đó, không gửi dữ liệu học tập.</p>
-              <p>Nguồn mới cần được duyệt quyền sử dụng. Mỗi lần thay, một nguồn mới vào và một nguồn cũ ra.
-                Trích dẫn trong bài đã lưu vẫn được giữ.</p>
-              <p>Sổ dùng nguồn riêng, sổ nhạy cảm và hồ sơ đã tắt nguồn công khai đều được giữ nguyên.
-                Sổ cũng giữ nguyên nguồn khi chủ đề chưa có nguồn phù hợp được duyệt.
-                Người quản lý có thể tắt nguồn công khai cho từng hồ sơ.</p>
-            </div>
-          </details>}
           {!shelf.learner && book.weeklyAiReferences?.optedIn &&
             <WeeklyAiReferencesPanel state={book.weeklyAiReferences} subjectId={id} viewerId={ownerId} refresh={refreshBook} />}
           <details className="lh-folio-parent" open={historyOpen}>
