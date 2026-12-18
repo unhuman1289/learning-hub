@@ -3,12 +3,6 @@
   border-radius: 16px;
   background: var(--lh-oak-grain) center / auto, var(--color-oak);
 }
-.lh-reader-shell:has(.reader-dock) .lh-book-bar .lh-text-button {
-  padding-inline: .55rem;
-  border-radius: 8px;
-  background: var(--color-paper);
-  color: var(--color-ink-paper);
-}
 .reader-paper-header {
   min-width: 0;
   display: grid;
@@ -21,6 +15,19 @@
   font-size: .8rem;
   overflow-wrap: anywhere;
 }
+.reader-paper-context { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .75rem; min-width: 0; }
+.reader-return {
+  display: inline-flex;
+  align-items: center;
+  gap: .2rem;
+  min-width: 44px;
+  min-height: 44px;
+  color: var(--color-accent-paper);
+  font-weight: 650;
+}
+.reader-return svg { flex: none; rotate: 90deg; }
+.reader-return:hover { text-decoration: underline; text-underline-offset: .2em; }
+.reader-return:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .reader-paper-header strong { font-weight: 650; }
 .reader-paper-header [role="status"] { grid-column: 2; grid-row: 1; font-size: .75rem; }
 .reader-progress { grid-column: 1 / -1; height: 4px; background: #e3cfc5; border-radius: 8px; }

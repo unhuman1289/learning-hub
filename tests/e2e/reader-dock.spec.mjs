@@ -153,6 +153,25 @@ test('Nhà Học chrome, Materials and floating Bột preserve the current work'
   expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(scrollBeforeBột, 0);
   await expect.poll(async () => (await page.request.get(url + '?view=reader').then(r => r.json())).lesson.draft.i2?.answer)
     .toBe('Nháp Q2 · Lena kann heute Suppe kochen.');
+  const returnToBook = active(page).getByRole('link', {name:'Về sổ', exact:true});
+  await expect(returnToBook).toHaveAttribute('href', '/?sach=sub_dddddddddddddddddddd');
+  await expect(returnToBook.locator('xpath=ancestor::header[contains(@class,"reader-paper-header")]')).toBeVisible();
+  await expect(page.locator('.lh-reader-shell .lh-book-bar')).toHaveCount(0);
+  const portrait = page.viewportSize();
+  for (const [label, viewport] of [['mobile', portrait], ['desktop', {width:1280, height:800}]]) {
+    await page.setViewportSize(viewport);
+    await page.evaluate(() => window.scrollTo({top:0, behavior:'instant'}));
+    await expect(returnToBook).toBeVisible();
+    await page.screenshot({path:testInfo.outputPath(label + '-ve-so.png')});
+  }
+  await page.setViewportSize(portrait);
+  await returnToBook.click();
+  const lesson = page.locator(`a[href="/?bai2=${READER_CHROME_LESSON}"]`);
+  if (!(await lesson.isVisible())) await page.locator('summary').filter({hasText:'Bài khác trong sổ'}).click();
+  await expect(lesson).toBeVisible();
+  await lesson.click();
+  await expect(active(page)).toHaveAttribute('data-question-page', '2');
+  await expect(work).toHaveValue('Nháp Q2 · Lena kann heute Suppe kochen.');
   withAttachment = true;
   await page.reload();
   await goTo(page, 5);

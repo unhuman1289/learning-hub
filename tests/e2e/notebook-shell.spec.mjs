@@ -59,7 +59,7 @@ test("one primary, lazy archive and keyboard navigation at 320, 390, 1366 and do
   await expect(old).toHaveAttribute("href", "/?bai2=" + archivedId);
   await old.focus();
   await old.press("Enter");
-  await expect(page.getByRole("heading", {name:"Tổng kết bài"})).toBeVisible();
+  await expect(page.getByRole("region", {name:"Tổng kết bài"})).toBeVisible();
   await expect(page.locator("button[data-notebook-next]")).toHaveText("Bắt đầu · " + lessonTitle);
   await page.goBack();
   await expect(old).toBeFocused();
@@ -89,6 +89,60 @@ test("one primary, lazy archive and keyboard navigation at 320, 390, 1366 and do
 
   await page.goto(bookUrl + "&trang=muc-luc");
   await expect(month).toBeVisible();
+});
+
+test("notebook bottom dock and profile actions remain reachable", async ({page}, testInfo) => {
+  await enter(page);
+  const avatar = page.getByRole("button", {name:"Đổi người", exact:true});
+  await avatar.press("Enter");
+  await expect(page.getByRole("button", {name:"Chọn người học", exact:true})).toBeVisible();
+  await page.getByRole("button", {name:"Đổi biểu tượng hồ sơ", exact:true}).click();
+  await expect(page.getByRole("textbox", {name:"Biểu tượng", exact:true})).toBeFocused();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", {name:"Hồ sơ", exact:true}).click();
+  const profile = page.getByRole("dialog", {name:"Hồ sơ", exact:true});
+  await expect(profile).toBeVisible();
+  await profile.getByRole("button", {name:"Đóng", exact:true}).click();
+  await expect(avatar).toBeFocused();
+
+  await openBook(page, bookTitle);
+  const tabBar = tabs(page);
+  const lessons = tabBar.getByRole("link", {name:"Bài học", exact:true});
+  const syllabus = tabBar.getByRole("link", {name:"Giáo án", exact:true});
+  const paper = page.locator(".lh-notebook-page");
+  await expect(tabBar.getByRole("link")).toHaveText(["Bài học", "Giáo án"]);
+  await expect(page.locator(".lh-editorial-cover").getByRole("navigation")).toHaveCount(0);
+  await expect(lessons).toHaveAttribute("href", bookUrl);
+  await expect(syllabus).toHaveAttribute("href", bookUrl + "&trang=tien-do");
+  for (const [label, viewport] of [
+    ["mobile", {width:390,height:844}], ["desktop", {width:1366,height:900}],
+  ]) {
+    await page.setViewportSize(viewport);
+    await expect(lessons).toHaveAttribute("aria-current", "page");
+    await expect(active(page)).toBeVisible();
+    for (const link of [lessons, syllabus]) {
+      const bounds = await link.boundingBox();
+      expect(bounds.width).toBeGreaterThanOrEqual(44);
+      expect(bounds.height).toBeGreaterThanOrEqual(44);
+    }
+    const above = await paper.boundingBox();
+    const below = await tabBar.boundingBox();
+    expect(below.y).toBeGreaterThanOrEqual(above.y + above.height - 1);
+    await page.screenshot({path:testInfo.outputPath(label + "-bai-hoc.png"), fullPage:true});
+
+    await syllabus.press("Enter");
+    await expect(syllabus).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("heading", {name:bookTitle, exact:true})).toBeFocused();
+    await expect(page.getByRole("region", {name:"Giáo án", exact:true})).toBeVisible();
+    await expect(page.getByRole("button", {name:"Hồ sơ học", exact:true})).toBeVisible();
+    const syllabusPaper = await paper.boundingBox();
+    expect((await tabBar.boundingBox()).y).toBeGreaterThanOrEqual(syllabusPaper.y + syllabusPaper.height - 1);
+    await noOverflow(page);
+    await page.screenshot({path:testInfo.outputPath(label + "-giao-an.png"), fullPage:true});
+    await lessons.press("Enter");
+  }
+  await page.goto(bookUrl + "&trang=tien-do");
+  await expect(syllabus).toHaveAttribute("aria-current", "page");
 });
 
 test("a stale primary is refreshed without opening a different lesson or issuing a write", async ({page}) => {
@@ -213,11 +267,12 @@ test("guardian can view a lesson without using owner drafts or receiving learner
 test("frozen desk and shelf match the approved base with the same demo data", async ({browser, baseURL}) => {
   const baseline = process.env.NOTEBOOK_BASELINE_URL;
   test.skip(!baseline, "Requires a separately seeded approved-base local Worker");
+  const now = new Date();
   async function capture(url) {
     const context = await browser.newContext({baseURL:url, viewport:{width:1366, height:940}, reducedMotion:"reduce", serviceWorkers:"block"});
     try {
       const page = await context.newPage();
-      await page.clock.setFixedTime(new Date("2026-12-15T10:00:00+01:00"));
+      await page.clock.setFixedTime(now);
       await enter(page);
       const snapshot = () => page.getByRole("main").evaluate(main => {
         const copy = main.cloneNode(true);
@@ -293,16 +348,19 @@ test("study minute reports start at editable lesson work and stop on leaving", a
   await page.keyboard.press("Escape");
   expect(seconds()).toBe(0);
   await page.goto("/?bai2="+archivedId);
-  await expect(page.getByRole("heading",{name:"Tổng kết bài"})).toBeVisible();
+  await expect(page.getByRole("region",{name:"Tổng kết bài"})).toBeVisible();
   await page.clock.fastForward(35000);
   expect(seconds()).toBe(0);
   await page.goto("/?bai2="+readerId);
   await expect(page.getByRole("heading",{name:lessonTitle,exact:true})).toBeVisible();
   await page.clock.fastForward(35000);
   expect(seconds()).toBe(0);
-  await expect(studyMeter).not.toHaveAccessibleName(/đang tính giờ/);
+  await expect(studyMeter).toHaveCount(0);
   await page.getByRole("button",{name:"Bắt đầu bài"}).first().click();
-  await expect(studyMeter).toHaveAccessibleName(/đang tính giờ/);
+  const answer = page.locator(".lesson-flow-window-page[data-active]")
+    .getByRole("textbox", {name:"Bài làm của bạn"});
+  await expect(answer).toBeVisible();
+  await expect(studyMeter).toHaveCount(0);
   await page.clock.runFor(7200);
   await page.evaluate(()=>{
     Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});
@@ -314,11 +372,12 @@ test("study minute reports start at editable lesson work and stop on leaving", a
   await page.clock.runFor(35000);
   expect(seconds()).toBe(initial);
   await page.evaluate(()=>{
-    Reflect.deleteProperty(document,"visibilityState");
-    Reflect.deleteProperty(document,"hidden");
+    Object.defineProperty(document,"visibilityState",{configurable:true,value:"visible"});
+    Object.defineProperty(document,"hidden",{configurable:true,value:false});
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  await expect(studyMeter).toHaveAccessibleName(/đang tính giờ/);
+  await expect(studyMeter).toHaveCount(0);
+  await expect(answer).toBeVisible();
   await page.clock.runFor(3400);
   await page.getByRole("link",{name:"Nhà Học · Bàn học"}).click();
   await expect.poll(seconds).toBeGreaterThanOrEqual(initial+3);

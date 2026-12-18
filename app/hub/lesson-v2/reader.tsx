@@ -12,10 +12,11 @@ import { LessonHelp } from "../lesson/help";
 import { ListeningBrowserNotice, useListeningSettings } from "../lesson/listening";
 import { recordPlay, type ListeningAudio } from "../lesson/listen-api";
 import { LessonSummary } from "../lesson/summary";
-import { Book } from "../notebook/book";
+import { Book, lessonReturnRoute } from "../notebook/book";
+import { SketchIcon } from "../sketch-icons";
 import { PaperConfirm } from "../paper-confirm";
 import { pencil, pencilLink, shortDay } from "../paper-bits";
-import { buttonClass } from "../ui";
+import { buttonClass, RouteLink } from "../ui";
 import { words } from "../words";
 import type { StudyDay } from "../../../lib/study-sql";
 import type { Route } from "../use-route";
@@ -163,8 +164,16 @@ export function LessonReader({
     pending && !session.mayRetrySubmission ? busy ? "Đang kiểm tra lượt nộp…" : "Chưa xác nhận được lượt nộp" :
     pending ? "Chưa nhận lượt nộp" :
     state || (session.waitingForGrade ? "Đã nhận bài" : history.length ? "Đã nộp" : savedCount ? "Đã lưu nháp" : "");
+  const back = lessonReturnRoute(lesson.subjectId, returnTo);
+  const backLabel = back.view === "journey" ? "Về tình huống" : back.view === "desk" ? "Về bàn học" :
+    back.view === "shelf" ? "Về tủ sách" : "Về sổ";
   const paperHeader = <header className="reader-paper-header">
-    <strong>{subject}</strong>
+    <div className="reader-paper-context">
+      <RouteLink route={back} go={go} className="reader-return">
+        <SketchIcon name="chevron" size={16} />{backLabel}
+      </RouteLink>
+      <strong>{subject}</strong>
+    </div>
     {eligible.length > 0 && <div className="reader-progress" role="progressbar" aria-label="Tiến độ bài làm"
       aria-valuemin={0} aria-valuemax={eligible.length} aria-valuenow={answerCount}
       aria-valuetext={`Đã trả lời ${answerCount} trên ${eligible.length} câu`}>

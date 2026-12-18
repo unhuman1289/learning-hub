@@ -14,11 +14,19 @@ async function enter(page) {
 
 test("paper, ribbon and existing controls fit both tabs at 320–1366 and 200 percent", async ({page}) => {
   await enter(page);
+  const longStep = "Viết lời hẹn và trao đổi về kế hoạch dài hạn bằng tiếng Đức khi lịch của cả nhóm thay đổi.";
+  await page.route("**/api/subjects/" + german + "?view=overview", async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.report.progress = null;
+    data.report.next = [longStep];
+    await route.fulfill({response, json:data});
+  });
   await page.route("**/api/subjects/" + german + "?view=book", async route => {
     const response = await route.fetch();
     const data = await response.json();
     data.subject.title = "Sổ tiếng Đức cho cuộc hẹn và lịch làm việc của cả nhóm";
-    data.subject.goal = "Viết lời hẹn và trao đổi về kế hoạch dài hạn bằng tiếng Đức khi lịch của cả nhóm thay đổi.";
+    data.subject.goal = longStep;
     for (const item of data.today) {
       item.title += " trong cuộc họp kế hoạch học tiếng Đức của nhóm cộng tác";
       if (item.lessonId) {item.hasDraft = true;item.category = "review";}
@@ -53,10 +61,11 @@ test("paper, ribbon and existing controls fit both tabs at 320–1366 and 200 pe
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     }
     await page.getByRole("link",{name:"Giáo án",exact:true}).click();
-    await expect(page.getByRole("heading",{name:/Viết lời hẹn và trao đổi/})).toBeVisible();
+    const step = page.getByText(longStep, {exact:true});
+    await expect(step).toBeVisible();
     await expect(ribbon).toBeVisible();
     const pathRibbon = await ribbon.boundingBox();
-    const goal = await page.getByRole("heading",{name:/Viết lời hẹn và trao đổi/}).boundingBox();
+    const goal = await step.boundingBox();
     expect(goal.y).toBeGreaterThanOrEqual(pathRibbon.y + pathRibbon.height);
     await expect(paper.getByText("Lübeck",{exact:true})).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);

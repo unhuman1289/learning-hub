@@ -39,6 +39,13 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canUseMemor
   const [opening, setOpening] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const memoryButton = useRef<HTMLButtonElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const dockDestination = useRef<BookPage>(undefined);
+  useEffect(() => {
+    if (dockDestination.current !== page) return;
+    dockDestination.current = undefined;
+    title.current?.focus({ preventScroll: true });
+  }, [page]);
   useEffect(() => {
     const close = () => setMemoryOpen(false);
     window.addEventListener("pagehide", close);
@@ -120,6 +127,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canUseMemor
     : undefined;
   const changeTab = (next: Route) => {
     setOpenError("");
+    if (next.view === "book" && next.page !== page) dockDestination.current = next.page;
     go(next);
   };
   const practice = () => go({view:"book", id, page:"hom-nay"});
@@ -127,16 +135,10 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canUseMemor
     <article className="lh-notebook-page">
       <div className="lh-editorial-cover">
         <header className="lh-notebook-heading">
-          <h1 className="lh-title">{subject.title}</h1>
+          <h1 ref={title} tabIndex={-1} className="lh-title">{subject.title}</h1>
           {subject.level && <p>{subject.level}</p>}
         </header>
         {!!book.week?.assigned && <p className="lh-book-glance">Tuần này · {book.week.completed}/{book.week.assigned} bài đã xong</p>}
-        <nav className="lh-folio-nav" aria-label="Trang trong sổ">
-          <RouteLink route={{view:"book", id, page:"hom-nay"}} go={changeTab} className="lh-text-button"
-            aria-current={!showPath ? "page" : undefined}>Bài học{!showPath && <SketchIcon name="forward" size={16} />}</RouteLink>
-          <RouteLink route={{view:"book", id, page:"tien-do"}} go={changeTab} className="lh-text-button"
-            aria-current={showPath ? "page" : undefined}>Giáo án{showPath && <SketchIcon name="forward" size={16} />}</RouteLink>
-        </nav>
       </div>
       <div className="lh-folio">
         <i className="lh-folio-ribbon" aria-hidden="true" />
@@ -168,6 +170,12 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canUseMemor
         </>}
       </div>
     </article>
+    <nav className="lh-notebook-dock" aria-label="Trang trong sổ">
+      <RouteLink route={{view:"book", id, page:"hom-nay"}} go={changeTab}
+        aria-current={!showPath ? "page" : undefined}>Bài học</RouteLink>
+      <RouteLink route={{view:"book", id, page:"tien-do"}} go={changeTab}
+        aria-current={showPath ? "page" : undefined}>Giáo án</RouteLink>
+    </nav>
     {(page === "cai-dat" || memoryOpen) &&
       <Suspense fallback={<p role="status">Đang mở Hồ sơ học…</p>}>
         <ProfileSettings subject={subject} shelf={shelf} viewer={ownerId}
