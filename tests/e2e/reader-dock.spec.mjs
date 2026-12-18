@@ -48,6 +48,105 @@ test.beforeEach(async ({ page }) => {
   await page.route(/https?:\/\/(?!127\.0\.0\.1:)/, route => route.abort());
 });
 
+test.describe('reader tab turns', () => {
+  test.use({ reducedMotion: 'no-preference' });
+
+  test('turns in dock order and keeps the worksheet mounted', async ({ page }, testInfo) => {
+    await open(page, READER_CHROME_LESSON);
+    await goTo(page, 2);
+    const html = page.locator('html');
+    await expect(html).not.toHaveAttribute('data-lesson-turn');
+    const field = active(page).getByRole('textbox', { name: 'Bài làm của bạn' });
+    await field.fill('Lena kann heute Suppe kochen.');
+    const y = await field.evaluate(element => {
+      window.readerFixtureField = element;
+      element.setSelectionRange(5, 9);
+      return window.scrollY;
+    });
+    const tab = name => dock(page).getByRole('button', { name, exact: true });
+
+    await page.evaluate(() => {
+      window.readerFixtureTurns = [];
+      const start = document.startViewTransition.bind(document);
+      document.startViewTransition = update => {
+        const turn = {
+          direction: document.documentElement.dataset.lessonTurn,
+          dock: getComputedStyle(document.querySelector('[data-reader-controls]')).viewTransitionName,
+          ready: false,
+        };
+        window.readerFixtureTurns.push(turn);
+        const transition = start(update);
+        void transition.ready.then(() => { turn.ready = true; }, () => {});
+        return transition;
+      };
+    });
+    const turn = async (name, direction, viaKeyboard = false, screenshot) => {
+      if (viaKeyboard) {
+        await tab(name).focus();
+        await page.keyboard.press('Enter');
+      } else {
+        await tab(name).click();
+      }
+      await expect(tab(name)).toHaveAttribute('aria-current', 'page');
+      await expect.poll(() => page.evaluate(() => window.readerFixtureTurns.at(-1))).toEqual({
+        direction, dock: 'reader-controls', ready: true,
+      });
+      if (screenshot) await page.screenshot({ path: testInfo.outputPath(screenshot) });
+      await expect(html).not.toHaveAttribute('data-lesson-turn');
+      await expect(html).not.toHaveAttribute('data-reader-dock-turn');
+    };
+
+    await turn('Tài liệu', 'previous', true, 'native-previous.png');
+    const materials = page.locator('[data-reader-materials]');
+    const work = page.locator('[data-reader-paper]');
+    await expect(materials.getByRole('heading', { name: 'Tài liệu', exact: true })).toBeFocused();
+    await expect(work).toHaveAttribute('inert');
+    await page.keyboard.press('ArrowRight');
+    await expect(tab('Tài liệu')).toHaveAttribute('aria-current', 'page');
+
+    await turn('Tổng kết', 'next', false, 'native-next.png');
+    await expect(summary(page).getByRole('heading', { level: 1 })).toBeFocused();
+    await expect(materials).toHaveAttribute('inert');
+    expect(await page.evaluate(() => {
+      const field = window.readerFixtureField;
+      field.focus();
+      return [field.isConnected, field.closest('[inert]').getAttribute('aria-hidden'), field === document.activeElement];
+    })).toEqual([true, 'true', false]);
+
+    await turn('Bài làm', 'previous', true);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate(element => [element === window.readerFixtureField, element.selectionStart, element.selectionEnd])).toEqual([true, 5, 9]);
+    expect(await page.evaluate(() => scrollY)).toBeCloseTo(y, 0);
+    await expect(field).toHaveValue('Lena kann heute Suppe kochen.');
+    await field.press('ArrowRight');
+    await expect(active(page)).toHaveAttribute('data-question-page', '2');
+    await turn('Tổng kết', 'next');
+    await turn('Tài liệu', 'previous');
+    await turn('Bài làm', 'next');
+    expect(await page.evaluate(() => window.readerFixtureTurns.map(turn => turn.direction))).toEqual([
+      'previous', 'next', 'previous', 'next', 'previous', 'next',
+    ]);
+
+    await page.evaluate(() => {
+      window.readerFixtureStart = document.startViewTransition;
+      document.startViewTransition = undefined;
+    });
+    await tab('Tài liệu').click();
+    await expect(page.locator('.lesson-flow-leaf')).toHaveAttribute('data-fallback-turn', 'previous');
+    await page.screenshot({ path: testInfo.outputPath('materials-fallback.png') });
+    await expect(page.locator('.lesson-flow-leaf')).not.toHaveAttribute('data-fallback-turn');
+
+    await page.evaluate(() => { document.startViewTransition = window.readerFixtureStart; });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await tab('Bài làm').click();
+    await expect(field).toBeFocused();
+    await expect(page.locator('.lesson-flow-leaf')).not.toHaveAttribute('data-fallback-turn');
+    await expect(html).not.toHaveAttribute('data-lesson-turn');
+    expect(await page.evaluate(() => window.readerFixtureTurns.length)).toBe(6);
+    await page.screenshot({ path: testInfo.outputPath('work-reduced-motion.png') });
+  });
+});
+
 test('Nhà Học chrome, Materials and floating Bột preserve the current work', async ({ page }, testInfo) => {
   const attachmentId = 'img_000000000000000000000005';
   const posts = [];

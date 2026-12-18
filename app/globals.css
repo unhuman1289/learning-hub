@@ -986,6 +986,7 @@ html[data-lesson-turn] .lesson-flow-curl { view-transition-name: lesson-curl; }
 html[data-lesson-turn] .lesson-flow-edge [data-curl] { opacity: 0; transition: none; }
 html[data-lesson-turn-in] .lesson-flow-leaf { view-transition-name: lesson-leaf-in; }
 html[data-lesson-turn-in] .lesson-flow-curl { view-transition-name: none; }
+html[data-reader-dock-turn] .reader-controls { view-transition-name: reader-controls; }
 @media (prefers-reduced-motion: no-preference) {
   html[data-lesson-turn] { --lesson-turn: 650ms linear both; --curl-w: 48px; --fold-sign: 1; }
   /* From a top corner the fold line leans the other way. */
@@ -997,6 +998,10 @@ html[data-lesson-turn-in] .lesson-flow-curl { view-transition-name: none; }
   html[data-lesson-turn]::view-transition-new(lesson-leaf-in) { animation: none; mix-blend-mode: normal; }
   html[data-lesson-turn]::view-transition-group(lesson-leaf-in) { z-index: 1; animation: none; clip-path: var(--in-clip, none); }
   html[data-lesson-turn]::view-transition-group(site-header) { z-index: 4; }
+  html[data-reader-dock-turn]::view-transition-group(reader-controls) { z-index: 4; }
+  /* Keep the dock above the folding sheet until the new selection is painted live. */
+  html[data-reader-dock-turn]::view-transition-old(reader-controls) { animation: none; mix-blend-mode: normal; }
+  html[data-reader-dock-turn]::view-transition-new(reader-controls) { display: none; }
   html[data-lesson-turn]::view-transition-group(lesson-leaf) { z-index: 2; overflow: clip; animation: none; clip-path: var(--out-clip, none); }
   html[data-lesson-turn]::view-transition-group(lesson-curl) { z-index: 3; overflow: clip; clip-path: var(--out-clip, none); animation: lesson-curl-fade var(--lesson-turn); }
   html[data-lesson-turn]::view-transition-image-pair(lesson-leaf),
@@ -1080,7 +1085,9 @@ html[data-lesson-turn-in] .lesson-flow-curl { view-transition-name: none; }
     100% { transform: translate(calc(var(--leaf-w) - (var(--leaf-w) - var(--turn-from)) * 0), var(--curl-y)) rotate(calc(var(--fold-sign) * 0deg)) scaleX(0.5) translate(0px, calc(var(--turn-l) * -.5)); }
   }
   @keyframes lesson-curl-fade { 70% { opacity: 1; } to { opacity: 0; } }
-  .lesson-flow-leaf[data-fallback-turn] .lesson-flow-page { animation: lesson-leaf-arrive 380ms cubic-bezier(.16, 1, .3, 1); }
+  .lesson-flow-leaf[data-fallback-turn] :is([data-active], [data-reader-materials]:not([hidden])) > .lesson-flow-page {
+    animation: lesson-leaf-arrive 380ms cubic-bezier(.16, 1, .3, 1);
+  }
   .lesson-flow-leaf[data-fallback-turn="next"] .lesson-flow-page { transform-origin: right center; --leaf-arrival: 26deg; }
   .lesson-flow-leaf[data-fallback-turn="previous"] .lesson-flow-page { transform-origin: left center; --leaf-arrival: -26deg; }
   @keyframes lesson-leaf-arrive {

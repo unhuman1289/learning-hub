@@ -70,7 +70,8 @@ export function turnPrepared(leaf: HTMLElement, outgoing: HTMLElement, incoming:
  * turn starts from what the learner already sees. Both sheets are cut to the screen area
  * they share, so pages of different lengths, or a page scrolled down, turn as sheets of one size.
  */
-export function turnLeaf(id: string, direction: "next" | "previous", update: () => void, curl = 0, corner: "top" | "bottom" = "bottom") {
+export function turnLeaf(id: string, direction: "next" | "previous", update: () => void,
+  { curl = 0, corner = "bottom", readerDock = false }: { curl?: number; corner?: "top" | "bottom"; readerDock?: boolean } = {}) {
   const html = document.documentElement;
   const diag = (window as Window & { __e2eTurnDiag?: boolean }).__e2eTurnDiag;
   const mark = (phase: string) => { if (diag) performance.mark(`turn:${phase}`); };
@@ -89,6 +90,7 @@ export function turnLeaf(id: string, direction: "next" | "previous", update: () 
   const old = leaf.getBoundingClientRect();
   html.dataset.lessonTurn = direction;
   html.dataset.lessonFold = corner;
+  if (readerDock) html.dataset.readerDockTurn = "";
   mark("transition-start");
   void document.startViewTransition(() => {
     mark("update-start");
@@ -113,6 +115,7 @@ export function turnLeaf(id: string, direction: "next" | "previous", update: () 
     delete html.dataset.lessonTurn;
     delete html.dataset.lessonTurnIn;
     delete html.dataset.lessonFold;
+    delete html.dataset.readerDockTurn;
     geometry.forEach(name => html.style.removeProperty(name));
     document.dispatchEvent(new Event("lesson-turn-finished"));
   });

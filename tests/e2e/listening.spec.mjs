@@ -517,7 +517,7 @@ test.describe('listening shortcuts only affect visible work', () => {
         }
         expect((await confirmed).status()).toBe(200);
         // Wait for the hidden player to consume the response before reopening.
-        await expect(page.locator('.lesson-flow-leaf[hidden]').getByRole('button', {
+        await expect(page.locator('[data-reader-paper][hidden]').getByRole('button', {
           name: 'Phát âm thanh', exact: true, includeHidden: true,
         })).toHaveCount(1);
         expect(await plays()).toBe(initialPlays);
@@ -626,13 +626,22 @@ test.describe('transcript request lifecycle', () => {
       await returnToWork();
       await expect(pending).toBeVisible();
       expect(writes).toEqual([transcriptWrite, transcriptWrite]);
+      await page.waitForFunction(() => !document.documentElement.dataset.lessonTurn);
+      await dock.getByRole('button', { name: 'Tổng kết', exact: true }).tap();
+      await expect(dock.getByRole('button', { name: 'Tổng kết', exact: true })).toHaveAttribute('aria-current', 'page');
+      await expect(page.locator('[data-reader-paper] [inert]').getByText('Đang tải lời thoại…', { exact: true })).toBeAttached();
+      await page.waitForFunction(() => !document.documentElement.dataset.lessonTurn);
+      await returnToWork();
+      await expect(pending).toBeVisible();
+      expect(writes).toEqual([transcriptWrite, transcriptWrite]);
+      await page.waitForFunction(() => !document.documentElement.dataset.lessonTurn);
       await switchToMaterials();
       const saved = page.waitForResponse(response => response.url().endsWith(revealPath));
       releaseRetry();
       const response = await saved;
       expect(response.status()).toBe(200);
       expect(await response.json()).toMatchObject({ transcript: TRANSCRIPT, support: 'hint2' });
-      await expect(page.locator('.lesson-flow-leaf[hidden] p[lang="de-DE"]')).toHaveText(TRANSCRIPT);
+      await expect(page.locator('[data-reader-paper][hidden] p[lang="de-DE"]')).toHaveText(TRANSCRIPT);
       await returnToWork();
       await expect(text).toBeVisible();
     } finally {

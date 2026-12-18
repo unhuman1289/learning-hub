@@ -10,6 +10,8 @@ import "./reader-workspace.css";
 
 type Side = "left" | "right";
 type Corner = "top" | "bottom";
+const readerTabs = ["materials", "work", "summary"] as const;
+type ReaderTab = typeof readerTabs[number];
 
 /** A swipe this far (px) turns the page; shorter pulls spring back. */
 const SWIPE = 64;
@@ -45,6 +47,7 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
   const [activeQuestion, setActiveQuestion] = useState<number>();
   const [materialsVisited, setMaterialsVisited] = useState(false);
   const [materialsOpen, setMaterialsOpen] = useState(false);
+  const [keptWork, setKeptWork] = useState<number>();
   const materialsPage = useRef<HTMLDivElement>(null);
   const paperView = useRef<{ focus?: HTMLElement; scrollY: number }>({ scrollY: 0 });
   const materialsView = useRef<{ focus?: HTMLElement; scrollY: number }>({ scrollY: 0 });
@@ -71,6 +74,12 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
   const current = pages[index];
   const first = current[0];
   const question = index > 0 && !end;
+  const readerTab: ReaderTab = materialsOpen ? "materials" : end ? "summary" : "work";
+  const visibleWork = question ? lessonPageWindow(groups, target) : [current];
+  // Keep the worksheet window alive behind the summary, including its audio and reveal state.
+  const renderedPages = end && keptWork !== undefined
+    ? [...(keptWork === 0 ? [pages[0]] : lessonPageWindow(groups, keptWork)), current]
+    : visibleWork;
 
   useLayoutEffect(() => {
     if (!restoreTab.current) return;
@@ -83,14 +92,34 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
     window.scrollTo({ top: view.scrollY, behavior: "instant" });
   }, [materialsOpen]);
 
-  function switchMaterials(open: boolean, restore: boolean) {
-    if (pendingTurn.current || document.documentElement.dataset.lessonTurn) return false;
-    const origin = open ? paperView.current : materialsView.current;
+  function switchReaderTab(next: ReaderTab) {
+    if (next === readerTab || pendingTurn.current || document.documentElement.dataset.lessonTurn) return;
+    const open = next === "materials";
+    const nextPosition = next === "summary" && !end ? count + 1 : next === "work" && end ? workPosition.current.number : undefined;
+    if (nextPosition !== undefined && locked) return;
+    const origin = materialsOpen ? materialsView.current : paperView.current;
     origin.scrollY = window.scrollY;
-    if (open) setMaterialsVisited(true);
-    restoreTab.current = restore;
-    setMaterialsOpen(open);
-    return true;
+    const changePosition = nextPosition === undefined ? undefined : positionUpdate(nextPosition);
+    const turnDirection = readerTabs.indexOf(next) > readerTabs.indexOf(readerTab) ? "next" : "previous";
+    pendingTurn.current = true;
+    const update = () => {
+      pendingTurn.current = false;
+      if (!paper.current) return;
+      if (open) setMaterialsVisited(true);
+      restoreTab.current = !changePosition;
+      setMaterialsOpen(open);
+      if (changePosition) {
+        if (next === "work") restoreWork.current = workPosition.current.scrollY;
+        changePosition();
+      }
+    };
+    void import("./turn-leaf").then(({ turnLeaf }) => {
+      if (!root.current || document.documentElement.dataset.lessonTurn) {
+        pendingTurn.current = false;
+        return;
+      }
+      turnLeaf(paperId, turnDirection, update, { readerDock: true });
+    }, update);
   }
 
   useEffect(() => {
@@ -126,26 +155,32 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
     }
   }, [question]);
 
-  function jump(next: number, curl = 0, corner: Corner = "bottom") {
-    if (locked || pendingTurn.current || document.documentElement.dataset.lessonTurn ||
-      next < 0 || next > count + 1 || next === target) return;
+  function positionUpdate(next: number) {
     const nextPosition = positions[next];
     const work = next === count + 1 && target <= count ? { number: activeQuestion ?? target, scrollY: materialsOpen ? paperView.current.scrollY : window.scrollY } : undefined;
-    if (work) {
-      const field = paperView.current.focus;
-      summaryReturnFocus.current = field?.id && paper.current?.contains(field) ? {
-        id: field.id, selection: field instanceof HTMLTextAreaElement ? [field.selectionStart, field.selectionEnd] : undefined,
-      } : undefined;
-    }
-    const direction = next > target ? "next" : "previous";
-    const update = () => {
+    const field = paperView.current.focus;
+    const returnFocus = work && field?.id && paper.current?.contains(field) ? {
+      id: field.id, selection: field instanceof HTMLTextAreaElement ? [field.selectionStart, field.selectionEnd] as [number, number] : undefined,
+    } : undefined;
+    return () => {
       if (!paper.current) return;
-      if (work) workPosition.current = work;
-      setDirection(direction);
+      if (work) {
+        setKeptWork(work.number);
+        workPosition.current = work;
+        summaryReturnFocus.current = returnFocus;
+      }
+      setDirection(next > target ? "next" : "previous");
       setSelected(nextPosition);
       setActiveQuestion(undefined);
       onPosition?.(nextPosition, work && { position: positions[work.number], scrollY: work.scrollY });
     };
+  }
+
+  function jump(next: number, curl = 0, corner: Corner = "bottom") {
+    if (locked || pendingTurn.current || document.documentElement.dataset.lessonTurn ||
+      next < 0 || next > count + 1 || next === target) return;
+    const direction = next > target ? "next" : "previous";
+    const update = positionUpdate(next);
     if (materialsOpen || current.includes(next)) update();
     else {
       pendingTurn.current = true;
@@ -163,7 +198,7 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
         if (question && outgoing && incoming && oldHeight && nextHeight) {
           turnPrepared(leaf, outgoing, incoming, { old: oldHeight, next: nextHeight }, direction,
             () => startTransition(update), curl, corner);
-        } else turnLeaf(paperId, direction, update, curl, corner);
+        } else turnLeaf(paperId, direction, update, { curl, corner });
       }, () => {
         if (document.getElementById(paperId)) update();
         else pendingTurn.current = false;
@@ -203,8 +238,8 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
     const position = () => {
       positioned.current = selected;
       const section = root.current;
-      const heading = section?.querySelector<HTMLElement>(`[data-question-number="${target}"]`) ??
-        section?.querySelector<HTMLElement>("[data-lesson-heading]");
+      const activePage = paper.current?.querySelector("[data-active]");
+      const heading = activePage?.querySelector<HTMLElement>(`[data-question-number="${target}"], [data-lesson-heading]`);
       if (restoreWork.current !== null) {
         const saved = summaryReturnFocus.current;
         const field = saved ? document.getElementById(saved.id) : null;
@@ -329,13 +364,14 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
       if (Math.abs(dx) >= SWIPE && Math.abs(dx) > Math.abs(dy) * 1.5 && pages[index + offset]) turnFrom(offset, start.corner, event.timeStamp);
       else pull(null);
     }}>
-    <div id={paperId} ref={paper} className="lesson-flow-leaf" hidden={materialsOpen} onAnimationEnd={event => {
-      if (event.animationName === "lesson-leaf-arrive" && paper.current) delete paper.current.dataset.fallbackTurn;
+    <div id={paperId} className="lesson-flow-leaf" onAnimationEnd={event => {
+      if (event.animationName === "lesson-leaf-arrive") delete event.currentTarget.dataset.fallbackTurn;
     }}>
       <span className="lesson-flow-curl" aria-hidden="true" />
+      <div ref={paper} hidden={materialsOpen} inert={materialsOpen} data-reader-paper>
       {/* jump reads measurement refs only when a learner activates a control. */}
       {/* eslint-disable-next-line react-hooks/refs */}
-      {(question ? lessonPageWindow(groups, target) : [current]).map(numbers => {
+      {renderedPages.map(numbers => {
         const active = !materialsOpen && numbers.includes(target);
         const pageFirst = numbers[0];
         const pageIsQuestion = pageFirst > 0 && pageFirst <= count;
@@ -379,33 +415,24 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
       </div>;
       })}
     </div>
-    {materialsVisited && <div ref={materialsPage} hidden={!materialsOpen} data-reader-materials>
+    {materialsVisited && <div ref={materialsPage} hidden={!materialsOpen} inert={!materialsOpen} data-reader-materials>
       <RuledPage as="section" className="lesson-flow-page reader-materials">
         {paperHeader}
         <h1 tabIndex={-1} data-materials-heading className="mb-3 font-print text-3xl">Tài liệu</h1>
         {materials}
       </RuledPage>
     </div>}
+    </div>
     <div className="reader-controls" data-reader-controls>
       <nav className="reader-dock" aria-label="Điều hướng bài học" data-reader-dock>
         <button type="button" aria-current={materialsOpen ? "page" : undefined}
-          onClick={() => { if (!materialsOpen) switchMaterials(true, true); }}>
+          onClick={() => switchReaderTab("materials")}>
           <FileText size={17} aria-hidden /> Tài liệu
         </button>
         <button type="button" aria-current={!materialsOpen && !end ? "page" : undefined} disabled={locked && end}
-          onClick={() => {
-            if (end && (pendingTurn.current || document.documentElement.dataset.lessonTurn)) return;
-            if (materialsOpen && !switchMaterials(false, !end)) return;
-            if (!end) return;
-            const { number, scrollY } = workPosition.current;
-            restoreWork.current = scrollY;
-            jump(number);
-          }}><BookOpen size={17} aria-hidden /> Bài làm</button>
+          onClick={() => switchReaderTab("work")}><BookOpen size={17} aria-hidden /> Bài làm</button>
         <button type="button" aria-current={!materialsOpen && end ? "page" : undefined} disabled={locked && !end}
-          onClick={() => {
-            if (materialsOpen && !switchMaterials(false, end)) return;
-            jump(count + 1);
-          }}><List size={17} aria-hidden /> Tổng kết</button>
+          onClick={() => switchReaderTab("summary")}><List size={17} aria-hidden /> Tổng kết</button>
       </nav>
       {help(question && !materialsOpen ? activeQuestion ?? target : 0)}
     </div>
