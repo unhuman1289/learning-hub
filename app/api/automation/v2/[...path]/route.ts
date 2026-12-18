@@ -189,6 +189,10 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
       await assertManagedListeningCurrent(db,job,context,env.LEARN_ENGINE_REV2_LISTEN_ENABLED);
       await assertManagedExtraCurrent(db,job,context,env.LEARN_ENGINE_REV2_EXTRA_ENABLED);
       delete context.weeklyPracticeProof;
+      delete context.managedEngineListening;
+      delete context.listeningRevision;
+      // A lease saved by an earlier release may still have the private playback receipt.
+      for (const attempt of context.attempts ?? []) delete attempt.listening;
       return Response.json(context, { headers });
     }
     if (action === 'fail' && req.method === 'POST') {

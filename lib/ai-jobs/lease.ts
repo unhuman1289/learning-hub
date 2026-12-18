@@ -1,4 +1,4 @@
-import { managedListeningCapability } from './managed-listening.ts';
+import { managedListeningCapability, managedListeningGuard } from './managed-listening.ts';
 import { adaptFromWeeklyPractice } from './weekly-profile.ts';
 import { guidedPlanSnapshot } from './learn-profile-author.ts';
 import type { BriefBindings } from '../subjects/learn-profile-scope.ts';
@@ -195,9 +195,10 @@ export async function leaseJobs(
         continue;
       }
       const written = managedWrittenGuard(job, context, bindings.LEARN_ENGINE_REV2_ENABLED);
+      const listening = 'subjects' in context ? managedListeningGuard(job,context,bindings.LEARN_ENGINE_REV2_LISTEN_ENABLED) : {sql:'1',bindings:[]};
       const changed = await db
-        .prepare(`UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND (${written.sql})`)
-        .bind(JSON.stringify(context), context.contextHash, job.id, hash, ...written.bindings)
+        .prepare(`UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND (${written.sql}) AND (${listening.sql})`)
+        .bind(JSON.stringify(context), context.contextHash, job.id, hash, ...written.bindings, ...listening.bindings)
         .run();
       if (!changed.meta.changes) throw new ApiError(409, 'Lease đã thay đổi khi dựng ngữ cảnh.');
       jobs.push({

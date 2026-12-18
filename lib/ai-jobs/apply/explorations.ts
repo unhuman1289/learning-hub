@@ -91,6 +91,12 @@ export async function prepareExplorations(
       issue(path,'goal_scope','Bài thêm phải thuộc đúng sổ và yêu cầu của lượt soạn.');
       continue;
     }
+    const listeningGrant = context.managedEngineListening;
+    if (listeningGrant?.requestId && (e.requestId !== listeningGrant.requestId ||
+        e.subjectId !== listeningGrant.subjectId || targetId !== listeningGrant.subjectId)) {
+      issue(path, 'listening_scope', 'Bài nghe phải thuộc đúng sổ và yêu cầu của lượt soạn.');
+      continue;
+    }
     const lessonPath = path + '/lesson';
     const managedText = !!managedSubject && known === managedSubject && e.requestId === context.managedEngineExtra?.requestId;
     if (managedText && (e.subjectId !== managedSubject.subjectId || e.lesson.engineRevision !== 2)) {

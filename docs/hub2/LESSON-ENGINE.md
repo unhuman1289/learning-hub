@@ -131,6 +131,19 @@ báo `lesson-engine-listening-v1`. Khi dừng cấp, tắt
 chốt. Dùng Worker tương thích để tiếp tục đọc, nộp và chấm các bài đã
 giao. SQL từ chối lượt nộp và điểm từ writer cũ thiếu phiên bản Nghe.
 
+Số lượt phát và loại ngữ liệu đã dùng được lưu để tính tiến bộ trên máy
+chủ. Bộ chấm nhận lời thoại trong phạm vi đã được phép của dạng câu đó
+cùng câu trả lời, mức trợ giúp và tiêu chí đã giao. Bài nghe xin thêm cần
+do chủ sổ gửi và gắn đúng lượt soạn, sổ và chế độ yêu cầu.
+
+Khi khôi phục, đối chiếu mã từng giọng với lời thoại và cấu hình giọng
+của lượt soạn. Với Goal, cung cấp bản manifest đã duyệt tương ứng qua
+`--goal-listening-manifest` và các bản thu từ kho đích qua
+`--listening-audio-dir` khi chạy `restore-drill.mjs` hoặc
+`restore-export.mjs`. Có thể truyền nhiều manifest đã duyệt cho các
+lượt khác nhau. Mỗi bản thu phải có đúng số byte, thời lượng và SHA-256
+trong manifest đã chốt. Kiểm tra kho đích trước khi mở lại đường đọc.
+
 Rubric đầy đủ nằm trong gói bài đã chốt. Bản chiếu câu dùng cho reader
 không lưu rubric của bài phiên bản 2. Giải quyết phản đối bằng điểm mới
 cùng phiên bản với lần nộp, liên kết điểm cũ sang điểm mới. Xóa câu trả lời,

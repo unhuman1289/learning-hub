@@ -1,6 +1,6 @@
 import { managedWrittenDisclosureSql, managedWrittenFormats, managedExtraGuard } from '../managed-engine.ts';
 import { sealedListeningEvidenceSql } from '../../evidence/engine-revision-2.ts';
-import { managedListeningGrant } from '../managed-listening.ts';
+import { managedListeningGrant, selfRequestedListening } from '../managed-listening.ts';
 import { verifiedDailyListeningPin, type DailyListeningBindings } from '../daily-listen-authority.ts';
 import { fixedGoalListenFocuses, fixedListeningSkillDigest, verifiedFixedListeningSkill, type FixedGoalListenBindings } from '../fixed-goal-listen.ts';
 import { isLegacyDailyGroup, LegacyDailySourceSplit } from '../legacy-daily-sources.ts';
@@ -104,6 +104,10 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       .bind(job.ref_id,job.learner_id,job.subject_id)
       .first<{id:string;kind:'explore'|'extra_practice';subject_id:string|null;text:string;urgency:string;metadata:string|null}>()
     : null;
+  if (job.purpose === 'request' && (tts || goalListenGrant) && !await selfRequestedListening(db,job)) {
+    tts = undefined;
+    goalListenGrant = undefined;
+  }
   const requested = JSON.parse(request?.metadata ?? '{}');
   const scopeFor = (subject:typeof subjects[number]) =>
     (request?.subject_id === subject.id ? requested.sourceScope : undefined) ?? subject.source_scope ?? 'supplemental';
@@ -510,7 +514,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       const withListen = { ...safe, goalAssignment: { ...goal, listen, listeningLanguages: [listen.locale] } };
       if (bytesOf(withListen) <= hardCap) {
         const parsed = planContext.parse(withListen);
-        const managedListening = await managedListeningGrant(db, job, parsed, speaking.LEARN_ENGINE_REV2_LISTEN_ENABLED);
+        const managedListening = await managedListeningGrant(db, job, parsed, speaking.LEARN_ENGINE_REV2_LISTEN_ENABLED, requested.mode);
         if (managedListening && bytesOf({...parsed, managedEngineListening:managedListening}) <= hardCap)
           parsed.managedEngineListening = managedListening;
         parsed.contextHash = await contextHash({ ...parsed, contextHash: undefined });
@@ -539,7 +543,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       safe.managedEngineExtra = grant;
   }
   if (safe.managedEngineExtra && bytesOf(safe) > hardCap) delete safe.managedEngineExtra;
-  const managedListening = await managedListeningGrant(db, job, safe as PlanContext, speaking.LEARN_ENGINE_REV2_LISTEN_ENABLED);
+  const managedListening = await managedListeningGrant(db, job, safe as PlanContext, speaking.LEARN_ENGINE_REV2_LISTEN_ENABLED, requested.mode);
   if (managedListening && bytesOf({...safe, managedEngineListening:managedListening}) <= hardCap)
     safe.managedEngineListening = managedListening;
   safe.contextHash = await contextHash({ ...safe, contextHash: undefined });

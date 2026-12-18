@@ -335,6 +335,7 @@ export const planContext = z
       subjectRevision: z.number().int(),
       requestId: z.string().nullable(),
       scope: z.enum(['primary', 'extra', 'language', 'goal_primary', 'goal_extra']),
+      requestMode: z.enum(['learn', 'practice', 'personal']).nullable().optional(),
     }).strict().optional(),
     managedEngineExtra: z.object({
       version: z.literal(1),
@@ -401,10 +402,6 @@ const assessmentAttempt = z
     language: z.enum(['rust', 'python', 'text']).optional(),
     starter: text(5000).optional(),
     transcript: audioSpec.shape.lines.optional(),
-    listening: z.object({
-      stimulus: z.enum(['text', 'audio']),
-      plays: z.number().int().nonnegative(),
-    }).strict().optional(),
     skills: z.array(ref).max(3),
     prompt: text(2000),
     instructions: text(1000).optional(),

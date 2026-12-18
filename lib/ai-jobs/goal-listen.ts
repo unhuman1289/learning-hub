@@ -1,3 +1,4 @@
+import { scopedExtraRequestSql } from './managed-engine.ts';
 import { dailyListeningAuthorityArgs, dailyListeningAuthoritySql, dailyListeningItemBound, dailyListeningPin, defaultDailyListeningScope, verifiedDailyListeningPin, type DailyListeningBindings } from './daily-listen-authority.ts';
 import { activeFixedListeningSkillSql, fixedGoalListenFocusForNote, fixedGoalListenRequest, fixedListeningSkillArgs, fixedListeningSkillDigest, fixedListeningSkillGuardArgs, fixedListeningSkillPin, germanFixedListenFocus, germanListeningSeedPin, verifiedFixedListeningSkill, type FixedGoalListenBindings, type FixedGoalListenFocus } from './fixed-goal-listen.ts';
 import { goalListenAllowlisted, goalListenCapability, goalListenIssuance, resolveGoalListenLocale, validateGoalListenPlacement } from '../audio/goal-listen-policy.ts';
@@ -42,7 +43,8 @@ async function readGoalListenEligibility(db: EvidenceDb, job: Job, env?: GoalLis
   const row = await db.prepare(`SELECT s.status,s.sensitivity,s.revision,s.goal,coalesce(c.tts_enabled,1) AS tts,
     u.status AS learner_status,u.name,ls.role,ls.display_name,NOT (${noGuardianSql}) AS has_guardian
     ${subjectFactsSql} JOIN ai_jobs j ON j.subject_id=s.id AND j.learner_id=s.learner_id
-    WHERE j.id=? AND s.id=? AND s.learner_id=? AND s.system_kind IS NOT 'explore' AND ${supplementalGoalAudioSql('j','s')}`)
+    WHERE j.id=? AND s.id=? AND s.learner_id=? AND s.system_kind IS NOT 'explore' AND ${supplementalGoalAudioSql('j','s')}
+      AND (j.purpose<>'request' OR EXISTS(SELECT 1 FROM learner_requests r WHERE ${scopedExtraRequestSql('j')}))`)
     .bind(job.id, job.subject_id, job.learner_id).first<SubjectFacts>();
   if (!row) return null;
   const capability = await goalListenIssuance({

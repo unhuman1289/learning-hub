@@ -302,6 +302,16 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   assert.equal(db.sqlite.prepare('SELECT lesson_id FROM lesson_engine_seals').get().lesson_id,lessonId);
   const readIssued = () => db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(lessonId);
   const issuedBeforeMigration = readIssued();
+  const baselineBackup = await createBackup(db,learner,now);
+  const oldRestore = memoryDb({through:'0100'}), upgradedRestore = memoryDb({through:'0101'});
+  t.after(() => { oldRestore.sqlite.close(); upgradedRestore.sqlite.close(); });
+  const sql = buildRestoreSql(baselineBackup);
+  for (const target of [oldRestore,upgradedRestore]) {
+    target.sqlite.exec(sql);
+    assert.deepEqual(await readLessonV2(target,learner,legacyId),beforeDeployment);
+    assert.deepEqual(target.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(lessonId),issuedBeforeMigration);
+    assert.deepEqual(target.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+  }
   db.sqlite.exec(readFileSync(new URL('../drizzle/0101_lesson_engine_listening.sql',import.meta.url),'utf8'));
   assert.deepEqual(readIssued(),issuedBeforeMigration);
   assert.equal(db.sqlite.prepare('SELECT lesson_id FROM lesson_engine_seals').get().lesson_id,lessonId);

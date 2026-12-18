@@ -174,6 +174,21 @@
             "goal_primary",
             "goal_extra"
           ]
+        },
+        "requestMode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "learn",
+                "practice",
+                "personal"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

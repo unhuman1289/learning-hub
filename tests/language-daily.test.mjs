@@ -337,9 +337,9 @@ test('rollback pauses new recall leases and drains saved preparations on a fresh
 async function seedCachedVoices(db,job,context,entry) {
   const voice=context.tts.voices['de-DE'];
   for (const {audio} of entry.lesson.items) if (audio) for (const variant of ['f','m']) {
-    const {hash}=await audioVariant(audio,voice,variant);
+    const {hash,voices}=await audioVariant(audio,voice,variant);
     db.sqlite.prepare(`INSERT OR IGNORE INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
-      VALUES(?,?,?,'{}',1800,512,?,?,?)`).run(hash,audio.lang,audio.rate,'audio/'+hash+'.wav',job.id,now.toISOString());
+      VALUES(?,?,?,?,1800,512,?,?,?)`).run(hash,audio.lang,audio.rate,JSON.stringify(voices),'audio/'+hash+'.aac',job.id,now.toISOString());
   }
 }
 function afterAudioProof(t,db,afterRead) {
@@ -1615,7 +1615,7 @@ test('language journey keeps its shared situation and legacy package under globa
   assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM lesson_engine_seals').get().n,0);
 });
 
-for (const mode of ['managed','dictation','flag-off','text-only']) {
+for (const mode of ['managed','dictation','flag-off','text-only','short without transcript authority']) {
   test(`protocol 1 Listen rollout keeps the existing lane and item choice (${mode})`,async t=>{
     const db=setup(t,'de-DE','0101');
     const on=mode==='flag-off' ? undefined : 'true';
@@ -1630,6 +1630,7 @@ for (const mode of ['managed','dictation','flag-off','text-only']) {
     text.rubric=[{criterion:'Giải thích được ý',points:1,description:'Nêu một chi tiết đúng ngữ cảnh.'},
       {criterion:'Diễn đạt rõ',points:1,description:'Dùng câu đầy đủ để trả lời.'}];
     for (const criterion of open.rubric) criterion.description='Đối chiếu ý trong lời thoại với câu trả lời.';
+    if (mode==='short without transcript authority') open.input='short';
     if (mode==='dictation') {
       closed.input='short';
       delete closed.choices;
@@ -1646,6 +1647,27 @@ for (const mode of ['managed','dictation','flag-off','text-only']) {
     assert.equal(lesson.language_skill,mode==='text-only'?'read':'listen');
     assert.equal(JSON.parse(lesson.payload).listeningRevision,mode==='managed'?1:undefined);
     assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,Number(mode==='managed'));
+    if (mode==='managed') {
+      const backup=await createBackup(db,learner,now);
+      const restored=memoryDb({through:'0101'});
+      t.after(()=>restored.sqlite.close());
+      restored.sqlite.exec(buildRestoreSql(backup));
+      assert.deepEqual(await readLessonV2(restored,learner,lesson.id),await readLessonV2(db,learner,lesson.id));
+      for (const change of ['swap','script']) {
+        const tampered=structuredClone(backup);
+        const row=tampered.tables.lesson_items.find(row=>row.lesson_id===lesson.id && row.stimulus==='audio');
+        const issued=tampered.tables.learning_lessons.find(row=>row.id===lesson.id);
+        const payload=JSON.parse(issued.payload), projection=JSON.parse(row.payload);
+        if (change==='swap') [row.audio_hash_f,row.audio_hash_m]=[row.audio_hash_m,row.audio_hash_f];
+        for (const audio of [payload.items.find(item=>item.id===row.item_id).audio,projection.audio]) {
+          if (change==='swap') [audio.hashF,audio.hashM]=[audio.hashM,audio.hashF];
+          else audio.lines[0].text='Verändertes Beispiel.';
+        }
+        issued.payload=JSON.stringify(payload);
+        row.payload=JSON.stringify(projection);
+        assert.throws(()=>buildRestoreSql(tampered),/invalid sealed listening audio/,change);
+      }
+    }
     if (mode==='dictation') {
       const submission=await submitLesson(db,learner,lesson.id,{clientSubmissionId:'dictation-fixture',
         draftRevision:0,answers:{i1:{answer:closed.key.text}}},now);

@@ -344,28 +344,6 @@
               "additionalProperties": false
             }
           },
-          "listening": {
-            "type": "object",
-            "properties": {
-              "stimulus": {
-                "type": "string",
-                "enum": [
-                  "text",
-                  "audio"
-                ]
-              },
-              "plays": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              }
-            },
-            "required": [
-              "stimulus",
-              "plays"
-            ],
-            "additionalProperties": false
-          },
           "skills": {
             "maxItems": 3,
             "type": "array",

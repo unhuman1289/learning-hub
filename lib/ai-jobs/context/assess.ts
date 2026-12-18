@@ -129,7 +129,6 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     rawRubrics.push(rubric ?? null);
     items.push({
       ...(transcript?.success ? { transcript: transcript.data.map(line => ({ ...line, text: safeText(line.text, sensitivity) })) } : {}),
-      ...(lesson.listeningRevision === 1 && issued?.audio ? { listening: { stimulus:a.stimulus, plays:a.listening_plays } } : {}),
       attemptId: a.id,
       itemId: a.item_id,
       stage: a.stage,

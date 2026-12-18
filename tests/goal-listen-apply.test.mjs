@@ -491,7 +491,7 @@ test('request audio with a different request ID fails before R2 and cannot use a
   foreign.explorations[0].requestId = refId;
   const changeRequestTarget = db.sqlite.prepare('UPDATE learner_requests SET subject_id=? WHERE id=?');
   changeRequestTarget.run(null, refId);
-  assert422(await apply(foreign),'goal_audio');
+  await assert.rejects(apply(foreign),{status:409});
   changeRequestTarget.run(target, refId);
   const nonPractice = structuredClone(context);
   nonPractice.explorations[0].kind = 'explore';
@@ -1422,7 +1422,7 @@ test('default listening never enables Gọi Bột: the production config keeps l
 
 for (const [purpose, mode] of [['daily','audio'],['request','transcript'],['daily','help'],['request','no-play']]) {
   test(`sealed Goal ${purpose} grades ${mode} against the original item and records only independent hearing`, async t => {
-    const { db,id,env,lease,hashes,entry } = await fixture(t,{purpose,managed:true,locale:'de-DE'});
+    const { db,id,env,lease,hashes,entry,objects } = await fixture(t,{purpose,managed:true,locale:'de-DE'});
     const { context,apply,body } = await lease();
     assert.equal(context.managedEngineListening?.scope,purpose === 'daily' ? 'goal_primary' : 'goal_extra');
     const off = {...env, LEARN_ENGINE_REV2_LISTEN_ENABLED:undefined};
@@ -1493,7 +1493,7 @@ for (const [purpose, mode] of [['daily','audio'],['request','transcript'],['dail
     const snapshot = JSON.parse((await readJob(db,assessmentId)).context_snapshot);
     assert.equal(snapshot.listeningRevision,1);
     assert.deepEqual(snapshot.attempts[0].transcript,entry.audio.lines);
-    assert.deepEqual(snapshot.attempts[0].listening,{stimulus:attempt.stimulus,plays:playCount});
+    assert.ok(!('listening' in snapshot.attempts[0]));
     assert.throws(()=>db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,job_id,engine_revision,result,score,feedback,created_at)
       VALUES('old-grader',?,'ai',?,2,'correct',1,'Wrong engine','t')`).run(attempt.id,assessmentId),/listening_grader_required/);
     const result = engineAssessment(snapshot,'ungueltiger Ausschnitt');
@@ -1502,7 +1502,10 @@ for (const [purpose, mode] of [['daily','audio'],['request','transcript'],['dail
         if (index > 0 || heard) score.quote=snapshot.attempts[index].answer;
     let calls=0;
     const graded = await processJob({
-      context:async()=>snapshot, heartbeat:async()=>({}), state:async()=>{
+      // A runner can still be handed a snapshot written by the previous binary.
+      context:async()=>({...snapshot,attempts:snapshot.attempts.map(a=>({
+        ...a,listening:{stimulus:attempt.stimulus,plays:playCount},hashF:hashes.f,
+      }))}), heartbeat:async()=>({}), state:async()=>{
         const job=await readJob(db,assessmentId);
         return {...job,outcome:JSON.parse(job.outcome??'null')};
       },
@@ -1515,7 +1518,10 @@ for (const [purpose, mode] of [['daily','audio'],['request','transcript'],['dail
       calls++;
       assert.equal(modelOverride,'gpt-6.2-sol');
       assert.equal(images.length,0);
-      assert.deepEqual(JSON.parse(user).attempts[0].transcript,entry.audio.lines);
+      const sent = JSON.parse(user);
+      assert.deepEqual(sent.attempts[0].transcript,entry.audio.lines);
+      assert.ok(sent.attempts.every(item=>!('listening' in item) && !('stimulus' in item) && !('plays' in item)));
+      assert.ok(!('listeningRevision' in sent));
       assert.ok(!user.includes(hashes.f));
       return {json:result,usage:result.usage};
     }});
@@ -1532,12 +1538,41 @@ for (const [purpose, mode] of [['daily','audio'],['request','transcript'],['dail
     assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(id).speech_calls,0);
     if (mode === 'audio') {
       const backup = await createBackup(db,learner,next);
+      const proof={goalAudioManifest:env.GOAL_LISTEN_AUDIO_MANIFEST,readGoalAudio:key=>objects.get(key)?.bytes};
+      assert.throws(()=>buildRestoreSql(backup),/trusted audio manifest/);
+      assert.throws(()=>buildRestoreSql(backup,{...proof,readGoalAudio:key=>{
+        const bytes=objects.get(key)?.bytes.slice();
+        bytes[bytes.length-1]^=1;
+        return bytes;
+      }}),/verified audio objects/);
       assert.throws(()=>buildRestoreSql({...backup,tables:{...backup.tables,
         audio_assets:backup.tables.audio_assets.filter(asset=>asset.hash!==hashes.f),
-      }}),/invalid sealed listening audio/);
+      }},proof),/invalid sealed listening audio/);
+      for (const change of ['swap','script','voices']) {
+        const tampered = structuredClone(backup);
+        const row=tampered.tables.lesson_items.find(row=>row.lesson_id===lesson && row.item_id==='i1');
+        const issued=tampered.tables.learning_lessons.find(row=>row.id===lesson);
+        const payload=JSON.parse(issued.payload), projection=JSON.parse(row.payload);
+        if (change==='swap') {
+          [row.audio_hash_f,row.audio_hash_m]=[row.audio_hash_m,row.audio_hash_f];
+          const origin=tampered.tables.ai_jobs.find(row=>row.id===id);
+          const outcome=JSON.parse(origin.outcome);
+          outcome.goalAssignment.delivery.audioRefs=[['i1',hashes.m,hashes.f]];
+          origin.outcome=JSON.stringify(outcome);
+        }
+        if (change==='voices')
+          tampered.tables.audio_assets.find(row=>row.hash===hashes.f).voices='["untrusted","untrusted"]';
+        for (const audio of [payload.items[0].audio, projection.audio]) {
+          if (change==='swap') [audio.hashF,audio.hashM]=[audio.hashM,audio.hashF];
+          if (change==='script') audio.lines[0].text='Verändertes Beispiel.';
+        }
+        issued.payload=JSON.stringify(payload);
+        row.payload=JSON.stringify(projection);
+        assert.throws(()=>buildRestoreSql(tampered,proof),/invalid sealed listening audio/,change);
+      }
       const restored = memoryDb({through:'0101'});
       t.after(()=>restored.sqlite.close());
-      restored.sqlite.exec(buildRestoreSql(backup));
+      restored.sqlite.exec(buildRestoreSql(backup,proof));
       assert.deepEqual(restored.sqlite.prepare('SELECT * FROM grades WHERE id=?').get(grade.id),grade);
       assert.deepEqual(await readLessonV2(restored,learner,lesson),await readLessonV2(db,learner,lesson));
       assert.deepEqual(restored.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
@@ -1562,4 +1597,46 @@ test('flag-off discards the prepared listening grant without publishing or repla
   assert.deepEqual(JSON.parse(ended.outcome),{reason:'daily_context_changed',goalAssignment:{protocol:1}});
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM prepared_daily_plans WHERE job_id=?').get(id).n,0);
   assert.deepEqual(db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(prior),before);
+});
+
+test('listening extras require self-request before authoring, at result intake, and inside the write batch', async t=>{
+  for (const stage of ['before lease','before result','mode changed','inside batch']) {
+    const {db,id,lease,env,refId,issue,entry,bucket}=await fixture(t,{purpose:'request',managed:true});
+    const delegate=()=>db.sqlite.prepare('UPDATE learner_requests SET created_by=? WHERE id=?').run(otherLearner,refId);
+    if (stage==='before lease') {
+      delegate();
+      assert.equal(await issue(),undefined);
+      const [active]=await leaseJobs(db,client,{kinds:['plan'],jobId:id,max:1,capabilities,runner},'test',now,env);
+      const context=JSON.parse((await readJob(db,id)).context_snapshot);
+      assert.equal(context.goalAssignment.listen,undefined);
+      assert.equal(context.managedEngineListening,undefined);
+      const unscoped=draft(context,entry,refId);
+      assert.equal((await applyResult(db,client,id,active.leaseToken,unscoped,true,now,undefined,bucket,[],{
+        goalListen:env,managedListeningIssuance:'true',
+      })).status,422);
+    } else {
+      const {apply,body,context}=await lease();
+      assert.equal(context.managedEngineListening.requestId,refId);
+      for (const item of itemsOf(body))
+        for (const criterion of item.rubric) criterion.description ??= 'Chấm ý phù hợp với ngữ liệu đã giao.';
+      if (stage==='before result') {
+        const unscoped=structuredClone(body);
+        unscoped.explorations[0].subjectId=null;
+        assert422(await apply(unscoped),'listening_scope');
+        delegate();
+      }
+      else if (stage==='mode changed')
+        db.sqlite.prepare("UPDATE learner_requests SET metadata=json_set(metadata,'$.mode','practice') WHERE id=?").run(refId);
+      else {
+        const batch=db.batch;
+        db.batch=async statements=>{
+          if (statements.some(statement=>statement.sql.startsWith('UPDATE ai_jobs SET apply_token='))) delegate();
+          return batch(statements);
+        };
+      }
+      await assert.rejects(apply(body,false),{status:409});
+    }
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,0);
+    assert.equal(db.sqlite.prepare('SELECT result_lesson_id FROM learner_requests WHERE id=?').get(refId).result_lesson_id,null);
+  }
 });

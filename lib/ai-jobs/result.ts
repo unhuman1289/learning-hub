@@ -65,7 +65,7 @@ export async function applyResult(
   const assessSnapshot = 'subjects' in context ? null : context;
   const managedAudio = planContext ? managedListeningGuard(job,planContext,options.managedListeningIssuance)
     : managedListeningAssessmentGuard(job,assessSnapshot!);
-  if ((planContext?.managedEngineListening || assessSnapshot?.listeningRevision) &&
+  if (managedAudio.sql !== '1' &&
       !await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND (${managedAudio.sql})`).bind(id,...managedAudio.bindings).first()) {
     // A competing identical writer can finish while this caller checks the live grant.
     const current = !internalPreparedJob && await readJob(db,id);

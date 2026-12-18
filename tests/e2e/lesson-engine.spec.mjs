@@ -424,10 +424,16 @@ test('sealed listening resumes a draft and grades only the recorded text respons
   await flow.submit(lesson);
   // The earlier text control can leave one deferred assessment before this submission.
   const grader = await flow.assess(book,2);
-  expect(grader.snapshot.listeningRevision).toBe(1);
+  expect(grader.snapshot).not.toHaveProperty('listeningRevision');
   expect(grader.snapshot.attempts).toEqual([expect.objectContaining({itemId:'i3',answer,
-    transcript:[{speaker:'a',text:transcript}],listening:{stimulus:'audio',plays:1}})]);
-  await grader.apply(engineAssessment(grader.snapshot,'bis zum Markt'));
+    transcript:[{speaker:'a',text:transcript}]})]);
+  for (const key of ['listening','stimulus','plays','hashF']) expect(grader.snapshot.attempts[0]).not.toHaveProperty(key);
+  const grade = engineAssessment(grader.snapshot,'bis zum Markt');
+  const outcome = await grader.apply(grade);
   const [graded] = await flow.feedback(lesson);
   expect(graded.attempts.map(a=>[a.item_id,a.result])).toEqual([['i1','correct'],['i3','correct']]);
+  const replay = await grader.result(grade);
+  expect(replay.ok(),await replay.text()).toBe(true);
+  expect(await replay.json()).toMatchObject({outcome,replayed:true});
+  expect(await flow.feedback(lesson)).toEqual([graded]);
 });

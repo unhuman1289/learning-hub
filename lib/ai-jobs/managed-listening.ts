@@ -5,13 +5,23 @@ import type { EvidenceDb } from '../evidence/submit.ts';
 import { issuedStimulus } from '../evidence/engine-revision-2.ts';
 import type { Job } from './context/common.ts';
 import { ApiError } from '../api-error.ts';
-import { managedWrittenDisclosureSql } from './managed-engine.ts';
+import { managedWrittenDisclosureSql, scopedExtraRequestSql } from './managed-engine.ts';
 
 export const managedListeningCapability = 'lesson-engine-listening-v1';
 
 type Grant = NonNullable<PlanContext['managedEngineListening']>;
 const denied = { sql: '0', bindings: [] };
 const unrestricted = { sql: '1', bindings: [] };
+const selfRequestedExtraSql = `EXISTS(SELECT 1 FROM learner_requests r WHERE ${scopedExtraRequestSql()})`;
+
+export function listeningRequestGuard(job: Job, context: PlanContext) {
+  return job.purpose === 'request' && (context.goalAssignment?.listen || context.tts && context.adaptive?.listening?.max)
+    ? { sql: selfRequestedExtraSql, bindings: [] } : unrestricted;
+}
+
+export async function selfRequestedListening(db: EvidenceDb, job: Job) {
+  return !!await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND ${selfRequestedExtraSql}`).bind(job.id).first();
+}
 
 function listeningScope(job: Job, context: PlanContext): Grant['scope'] | undefined {
   if (!job.subject_id || job.kind !== 'plan' || job.id !== context.jobId || job.purpose !== context.purpose ||
@@ -38,11 +48,13 @@ function listeningScope(job: Job, context: PlanContext): Grant['scope'] | undefi
 }
 
 export function managedListeningGuard(job: Job, context: PlanContext, enabled: string | undefined, grant = context.managedEngineListening) {
-  if (!grant) return unrestricted;
+  if (!grant) return listeningRequestGuard(job,context);
   const scope = listeningScope(job, context);
   if (enabled !== 'true' || !scope || grant.version !== 1 || grant.scope !== scope || grant.jobId !== job.id ||
       grant.subjectId !== job.subject_id || grant.subjectRevision !== context.subjects[0].revision ||
       grant.requestId !== (scope.endsWith('extra') ? job.ref_id : null)) return denied;
+  const extra = scope.endsWith('extra');
+  if (extra && grant.requestMode === undefined) return denied;
   return {
     sql: `ai_jobs.kind='plan' AND ai_jobs.purpose=? AND ai_jobs.subject_id=? AND ai_jobs.learner_id=?
       AND coalesce(ai_jobs.language_plan,0)=? AND coalesce(ai_jobs.assignment_protocol,0)=?
@@ -51,23 +63,25 @@ export function managedListeningGuard(job: Job, context: PlanContext, enabled: s
         WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.revision=?
         AND s.status='active' AND s.sensitivity='normal' AND s.system_kind IS NOT 'explore' AND coalesce(c.tts_enabled,1)=1)
       ${scope.startsWith('goal_') ? 'AND NOT EXISTS(SELECT 1 FROM guardians WHERE learner_id=ai_jobs.learner_id)' : ''}
-      ${scope.endsWith('extra') ? `AND ai_jobs.ref_id=? AND EXISTS(SELECT 1 FROM learner_requests r
-        WHERE r.id=ai_jobs.ref_id AND r.job_id=ai_jobs.id AND r.subject_id=ai_jobs.subject_id
-        AND r.learner_id=ai_jobs.learner_id AND r.kind='extra_practice' AND r.status IN ('queued','in_job')
-        AND r.result_lesson_id IS NULL)` : ''}`,
+      ${extra ? `AND ai_jobs.ref_id=? AND EXISTS(SELECT 1 FROM learner_requests r WHERE ${scopedExtraRequestSql()}
+        AND json_extract(r.metadata,'$.mode') IS ? AND json_extract(r.metadata,'$.focus') IS ?)` : ''}`,
     bindings: [job.purpose, grant.subjectId, job.learner_id, Number(scope === 'language'),
       Number(scope.startsWith('goal_')), job.learner_id, grant.subjectRevision,
-      ...(scope.endsWith('extra') ? [grant.requestId] : [])],
+      ...(extra ? [grant.requestId, grant.requestMode ?? null, context.explorations[0].focus ?? null] : [])],
   };
 }
 
-export async function managedListeningGrant(db: EvidenceDb, job: Job, context: PlanContext, enabled?: string) {
+export async function managedListeningGrant(db: EvidenceDb, job: Job, context: PlanContext, enabled?: string, requestMode?: unknown) {
   if (enabled !== 'true') return;
   const scope = listeningScope(job, context);
   if (!scope) return;
+  const extra = scope.endsWith('extra');
+  if (extra && requestMode != null && requestMode !== 'learn' && requestMode !== 'practice' && requestMode !== 'personal')
+    return;
   const subject = context.subjects[0];
   const grant: Grant = { version: 1, jobId: job.id, subjectId: subject.subjectId, subjectRevision: subject.revision,
-    requestId: scope.endsWith('extra') ? job.ref_id : null, scope };
+    requestId: extra ? job.ref_id : null, scope,
+    ...(extra && { requestMode: requestMode === 'learn' || requestMode === 'practice' || requestMode === 'personal' ? requestMode : null }), };
   const guard = managedListeningGuard(job, context, enabled, grant);
   if (await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND (${guard.sql})`).bind(job.id, ...guard.bindings).first())
     return grant;
@@ -79,7 +93,8 @@ export function sealListeningPackage(lesson: LessonPackage, audio: ReadonlyMap<s
   const grant = context.managedEngineListening;
   if (!grant || grant.scope !== scope || grant.subjectId !== subjectId || lesson.contract !== 'lesson-package/3' ||
       lesson.engineRevision || !audio.size || audio.size !== authoredAudioCount ||
-      lesson.items.some(item => Boolean(item.audio) !== audio.has(item.id)) ||
+      lesson.items.some(item => Boolean(item.audio) !== audio.has(item.id) ||
+        (item.audio && item.input === 'short' && !item.key && lesson.gradingMode !== 'whole-lesson')) ||
       new TextEncoder().encode(issuedStimulus(lesson)).length > 32_000) return;
   const revised = {
     ...lesson, engineRevision: 2 as const, listeningRevision: 1 as const, gradingMode: 'whole-lesson' as const,
@@ -104,8 +119,7 @@ export function managedListeningAssessmentGuard(job: Job, context: AssessContext
 }
 
 export async function assertManagedListeningCurrent(db: EvidenceDb, job: Job, context: PlanContext | AssessContext, enabled?: string) {
-  if (!('subjects' in context ? context.managedEngineListening : context.listeningRevision)) return;
   const guard = 'subjects' in context ? managedListeningGuard(job,context,enabled) : managedListeningAssessmentGuard(job,context);
-  if (!await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND (${guard.sql})`).bind(job.id,...guard.bindings).first())
+  if (guard.sql !== '1' && !await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND (${guard.sql})`).bind(job.id,...guard.bindings).first())
     throw new ApiError(409, 'Sổ hoặc quyền của lượt nghe vừa thay đổi.');
 }
