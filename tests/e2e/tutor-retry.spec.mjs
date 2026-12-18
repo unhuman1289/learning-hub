@@ -29,13 +29,11 @@ test('only confirmed Hỏi Bột marks a retry as assisted and survives reload',
     expect(response.ok()).toBe(true);
     return { ...(await response.json()).submission, key: response.request().postDataJSON().clientSubmissionId };
   };
-  const help = active.getByRole('button', {name:'Trợ giúp',exact:true});
+  const help = page.getByRole('button', {name:'Bột',exact:true});
   const panel = page.getByRole('dialog');
   const openTutor = async () => {
     await help.press('Enter');
-    await expect(panel.getByRole('heading', {name:'Trợ giúp · Câu 2'})).toBeFocused();
-    await panel.getByRole('button', {name:'Hỏi Bột',exact:true}).tap();
-    await expect(panel.getByRole('heading', {name:'Hỏi Bột · Câu 2'})).toBeFocused();
+    await expect(panel.getByRole('heading', {name:'Bột · Câu 2'})).toBeFocused();
   };
   const ask = async () => {
     const composer = panel.getByRole('textbox', { name: 'Câu hỏi cho Bột' });
@@ -157,10 +155,9 @@ test('late solution remains visible but submitting a sibling keeps the correct r
     return {submission:(await response.json()).submission,key:response.request().postDataJSON().clientSubmissionId};
   };
   const reveal = async () => {
-    await active.getByRole('button',{name:'Trợ giúp',exact:true}).press('Enter');
+    await page.getByRole('button',{name:'Bột',exact:true}).press('Enter');
     const help = page.getByRole('dialog');
-    await help.getByRole('button',{name:'Xem đáp án'}).tap();
-    await help.getByRole('button',{name:'Mở đáp án'}).tap();
+    await help.getByRole('button',{name:'Đáp án',exact:true}).tap();
     await expect(help.getByText('Đã xem lời giải',{exact:true})).toBeVisible();
     await page.keyboard.press('Escape');
   };
@@ -197,7 +194,7 @@ test('the help sheet hides answer text until reveal, keeps evidence and restores
   const summary = await openLessonSummary(page);
   await summary.getByRole('button',{name:/^Câu 3(?:\s|$)/}).tap();
   await active.locator('#answer-i3').focus();
-  const trigger = active.getByRole('button',{name:'Trợ giúp',exact:true});
+  const trigger = page.getByRole('button',{name:'Bột',exact:true});
   const panel = page.getByRole('dialog');
   const readItem = async () => (await (await page.request.get(reader)).json()).lesson.items.find(item => item.id==='i3');
   await expect(trigger).toHaveCount(1);
@@ -205,33 +202,30 @@ test('the help sheet hides answer text until reveal, keeps evidence and restores
   await trigger.press('Enter');
   await expect(panel.getByRole('heading')).toBeFocused();
   await page.keyboard.press('Shift+Tab');
-  await expect(panel.getByRole('button',{name:'Xem đáp án'})).toBeFocused();
+  await expect(panel.getByRole('button',{name:'Đáp án'})).toBeFocused();
   await page.keyboard.press('Tab');
-  await expect(panel.getByRole('button',{name:'Đóng',exact:true})).toBeFocused();
+  await expect(panel.getByRole('button',{name:'Đóng Bột',exact:true})).toBeFocused();
   await page.screenshot({path:info.outputPath('help-menu.png')});
   if (browserName==='chromium') {
     const mobile = page.viewportSize();
     await page.setViewportSize({width:1280,height:800});
-    await expect(panel.getByRole('button',{name:'Xem đáp án'})).toBeVisible();
+    await expect(panel.getByRole('button',{name:'Đáp án'})).toBeVisible();
     await page.screenshot({path:info.outputPath('help-desktop.png')});
     await page.setViewportSize(mobile);
   }
   await panel.getByRole('button',{name:'Gợi ý',exact:true}).tap();
-  await panel.getByRole('button',{name:'Mở gợi ý 1',exact:true}).tap();
-  await expect(panel.getByText(/^Gợi ý 1 · /)).toBeVisible();
-  await panel.getByRole('button',{name:'Về trợ giúp'}).tap();
-  await panel.getByRole('button',{name:'Xem đáp án',exact:true}).tap();
-  await panel.getByRole('button',{name:'Huỷ',exact:true}).tap();
+  await expect(panel.locator('.reader-help-result')).toContainText('Gợi ý 1');
   expect((await readItem()).revealed).toMatchObject({solutionSeen:false,hints:[expect.any(String)]});
   expect((await readItem()).revealed).not.toHaveProperty('solution');
-  await panel.getByRole('button',{name:'Xem đáp án',exact:true}).tap();
-  await panel.getByRole('button',{name:'Mở đáp án',exact:true}).tap();
+  await panel.getByRole('button',{name:'Đáp án',exact:true}).tap();
   await expect(panel.getByText('Đã xem lời giải',{exact:true})).toBeVisible();
   const revealed = (await readItem()).revealed;
   expect(revealed).toMatchObject({solutionSeen:true,solution:expect.any(String)});
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
   await page.reload();
-  await expect(active.getByText('Đã xem lời giải',{exact:true})).toBeVisible();
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  await expect(panel.getByRole('button',{name:'Đã xem đáp án',exact:true})).toBeVisible();
   expect((await readItem()).revealed).toEqual(revealed);
 });

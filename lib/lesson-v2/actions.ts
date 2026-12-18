@@ -71,20 +71,20 @@ export async function saveDraft(db: Db, learnerId: string, lessonId: string, inp
  */
 export async function reveal(db: Db, learnerId: string, lessonId: string, itemId: string, level: unknown) {
   if (!levels.includes(level as RevealLevel)) throw bad('Mức gợi ý không hợp lệ.');
-  const item = await readItem(db, learnerId, lessonId, itemId);
+  const item = await readItem(db, learnerId, lessonId, itemId, true);
   const wanted = level as RevealLevel;
   if (await db.prepare(`SELECT 1 FROM learning_lessons l WHERE l.id=? AND l.user_id=?
       AND (${pendingRevisitItem})=?`).bind(lessonId,learnerId,itemId).first())
     throw new ApiError(409, 'Lời giải sẽ có sau khi câu tự làm được chấm.');
   if (wanted === 'hint1' && item.hints.length < 1) throw bad('Câu này không có gợi ý.');
   if (wanted === 'hint2' && item.hints.length < 2) throw bad('Câu này không có gợi ý thứ hai.');
-  const next = (await writeSupport(db, learnerId, lessonId, itemId, wanted))!;
+  const next = (await writeSupport(db, learnerId, lessonId, itemId, wanted, { openItem: true }))!;
   const shown = next === 'solution' ? item.hints : next === 'hint2' ? item.hints.slice(0, 2) : item.hints.slice(0, 1);
   return { support: next, hints: shown, ...(next === 'solution' ? { solution: item.solution, ...(item.explanation ? { explanation: item.explanation } : {}) } : {}) };
 }
 
-async function readItem(db: Db, learnerId: string, lessonId: string, itemId: string) {
-  const row = await db.prepare('SELECT payload FROM lesson_items WHERE lesson_id=? AND item_id=? AND learner_id=?')
+async function readItem(db: Db, learnerId: string, lessonId: string, itemId: string, eligible = false) {
+  const row = await db.prepare(`SELECT payload FROM lesson_items WHERE lesson_id=? AND item_id=? AND learner_id=? ${eligible ? "AND flag IS NOT 'item_void'" : ''}`)
     .bind(lessonId, itemId, learnerId).first<{ payload: string }>();
   if (!row) throw new ApiError(404, 'Không tìm thấy câu.');
   return JSON.parse(row.payload) as LessonItemAny;
@@ -97,9 +97,10 @@ function raiseSupport(support: Support, itemId: string, wanted: RevealLevel) {
   return next;
 }
 
-async function writeSupport(db: Db, learnerId: string, lessonId: string, itemId: string, wanted: RevealLevel, beforeAnswer = false) {
+async function writeSupport(db: Db, learnerId: string, lessonId: string, itemId: string, wanted: RevealLevel, { beforeAnswer = false, openItem = false } = {}) {
   for (let retry = 0; retry < 3; retry++) {
     const row = await lessonRow(db, learnerId, lessonId);
+    if (openItem && row.completed_at) throw new ApiError(409, 'Bài đã xong.', 'lesson_completed');
     const support = JSON.parse(row.support) as Support;
     const current = support[itemId];
     const next = raiseSupport(support, itemId, wanted);
@@ -110,8 +111,11 @@ async function writeSupport(db: Db, learnerId: string, lessonId: string, itemId:
     // The submission gate checks the same support snapshot. Only one ordering can commit.
     const unanswered = beforeAnswer
       ? 'AND NOT EXISTS (SELECT 1 FROM attempts WHERE lesson_id=? AND item_id=? AND learner_id=?)' : '';
-    const result = await db.prepare(`UPDATE learning_lessons SET support=? WHERE id=? AND user_id=? AND support=? ${unanswered}`)
-      .bind(JSON.stringify(support), lessonId, learnerId, row.support, ...(beforeAnswer ? [lessonId, itemId, learnerId] : [])).run();
+    const eligible = openItem ? `AND completed_at IS NULL AND EXISTS (SELECT 1 FROM lesson_items
+      WHERE lesson_id=? AND item_id=? AND learner_id=? AND flag IS NOT 'item_void')` : '';
+    const scope = [lessonId, itemId, learnerId];
+    const result = await db.prepare(`UPDATE learning_lessons SET support=? WHERE id=? AND user_id=? AND support=? ${unanswered} ${eligible}`)
+      .bind(JSON.stringify(support), lessonId, learnerId, row.support, ...(beforeAnswer ? scope : []), ...(openItem ? scope : [])).run();
     if (result.meta.changes) return next;
   }
   throw new ApiError(409, 'Gợi ý vừa thay đổi. Thử lại.');
@@ -120,7 +124,7 @@ async function writeSupport(db: Db, learnerId: string, lessonId: string, itemId:
 /** Records support even for items with no authored hints. */
 export async function recordSupport(db: Db, learnerId: string, lessonId: string, itemId: string, level: RevealLevel, beforeAnswer = false) {
   await readItem(db, learnerId, lessonId, itemId);
-  return writeSupport(db, learnerId, lessonId, itemId, level, beforeAnswer);
+  return writeSupport(db, learnerId, lessonId, itemId, level, { beforeAnswer });
 }
 
 export async function revealListening(db: Db, learnerId: string, lessonId: string, itemId: string, level: 'slow' | 'extra' | 'transcript') {
@@ -144,7 +148,7 @@ export async function revealListening(db: Db, learnerId: string, lessonId: strin
       .bind(learnerId).first();
     if (!row) throw new ApiError(403, 'Câu này không mở lời thoại.');
   }
-  const support = await writeSupport(db, learnerId, lessonId, itemId, 'hint2', true);
+  const support = await writeSupport(db, learnerId, lessonId, itemId, 'hint2', { beforeAnswer: true });
   return { transcript: audio.lines.map(line => line.text).join('\n'), support };
 }
 

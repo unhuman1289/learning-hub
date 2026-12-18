@@ -5,28 +5,30 @@ import { RuledPage } from "../../../components/notebook/paper";
 import { rumAfterPaint, rumNavigationStart } from "../rum";
 import { lessonPageWindow } from "./page-window";
 import { buttonClass } from "../ui";
+import { BookOpen, List } from "lucide-react";
+import "./reader-workspace.css";
 
 type Side = "left" | "right";
 type Corner = "top" | "bottom";
 
 /** A swipe this far (px) turns the page; shorter pulls spring back. */
 const SWIPE = 64;
+const interactiveSelector = "input, textarea, select, button:not([data-turn-edge]), a, summary, [contenteditable], dialog, [role=dialog]";
 
-export function LessonFlow({ initialItem, positions, onPosition, onWorkStart, groups: groupedPages, deferGrouping, count, subject, materials, page, status, workError, locked: blocked, help, hint = false, onHintSeen = () => {} }: {
+export function LessonFlow({ initialItem, positions, onPosition, initialWork, onWorkStart, groups: groupedPages, deferGrouping, count, materials, page, workError, locked: blocked, help, hint = false, onHintSeen = () => {} }: {
   initialItem: () => { number: number; resume?: boolean };
   positions: string[];
-  onPosition?: (position: string) => void;
+  onPosition?: (position: string, work?: { position: string; scrollY: number }) => void;
+  initialWork: () => { number: number; scrollY: number } | undefined;
   onWorkStart?: () => void;
   groups: number[][];
   deferGrouping: boolean;
   count: number;
-  subject: string;
   materials: ReactNode;
   page: (index: number, jump: (index: number) => void, active: boolean, activate: () => void) => ReactNode;
-  status: string;
   workError?: string;
   locked: boolean;
-  help?: (current: number, pageQuestions: number[]) => ReactNode;
+  help: (current: number) => ReactNode;
   /** Show "Chạm mép giấy để lật" until the learner first turns a page. */
   hint?: boolean;
   onHintSeen?: () => void;
@@ -45,6 +47,10 @@ export function LessonFlow({ initialItem, positions, onPosition, onWorkStart, gr
   const paper = useRef<HTMLDivElement>(null);
   const paperId = useId();
   const positioned = useRef<string>(undefined);
+  const [initialWorkPosition] = useState(() => initial.number <= count ? { number: initial.number, scrollY: 0 } :
+    initialWork() ?? { number: count ? 1 : 0, scrollY: 0 });
+  const workPosition = useRef(initialWorkPosition);
+  const restoreWork = useRef<number | null>(null);
   const pendingTurn = useRef(false);
   const questionStarted = useRef<number | undefined>(undefined);
   const measuredQuestion = useRef(false);
@@ -95,13 +101,15 @@ export function LessonFlow({ initialItem, positions, onPosition, onWorkStart, gr
     if (locked || pendingTurn.current || document.documentElement.dataset.lessonTurn ||
       next < 0 || next > count + 1 || next === target) return;
     const nextPosition = positions[next];
+    const work = next === count + 1 && target <= count ? { number: activeQuestion ?? target, scrollY: window.scrollY } : undefined;
     const direction = next > target ? "next" : "previous";
     const update = () => {
       if (!paper.current) return;
+      if (work) workPosition.current = work;
       setDirection(direction);
       setSelected(nextPosition);
       setActiveQuestion(undefined);
-      onPosition?.(nextPosition);
+      onPosition?.(nextPosition, work && { position: positions[work.number], scrollY: work.scrollY });
     };
     if (current.includes(next)) update();
     else {
@@ -163,7 +171,10 @@ export function LessonFlow({ initialItem, positions, onPosition, onWorkStart, gr
       const heading = section?.querySelector<HTMLElement>(`[data-question-number="${target}"]`) ??
         section?.querySelector<HTMLElement>("[data-lesson-heading]");
       heading?.focus({ preventScroll: true });
-      if (target !== first) heading?.scrollIntoView({ block: "start" });
+      if (restoreWork.current !== null) {
+        window.scrollTo({ top: restoreWork.current, behavior: "instant" });
+        restoreWork.current = null;
+      } else if (target !== first) heading?.scrollIntoView({ block: "start" });
       else if (section && section.getBoundingClientRect().top < 85) section.scrollIntoView({ block: "start" });
     };
     if (document.documentElement.dataset.lessonTurn) {
@@ -219,9 +230,9 @@ export function LessonFlow({ initialItem, positions, onPosition, onWorkStart, gr
   }
 
   const nextNumbers = pages[index + 1];
-  const nextLabel = index === 0 ? "Bắt đầu bài" : index === pages.length - 2 ? "Sang Tổng kết" :
-    nextNumbers ? `Trang sau: Câu ${nextNumbers.length > 1 ? `${nextNumbers[0]}–${nextNumbers.at(-1)}` : nextNumbers[0]}` : "";
-  const interactive = "input, textarea, select, button:not([data-turn-edge]), a, summary, [contenteditable], dialog, [role=dialog]";
+  const nextLabel = index === 0 ? "Bắt đầu bài" : nextNumbers?.[0] === count + 1 ? "Xem tổng kết" : "Câu tiếp";
+  const protectedContent = interactiveSelector + ", label, pre, table, [data-lesson-notes], [data-reader-dock], [data-reader-help]";
+
   function activate(number: number) {
     if (!question || !current.includes(number)) return;
     setActiveQuestion(number);
@@ -238,11 +249,11 @@ export function LessonFlow({ initialItem, positions, onPosition, onWorkStart, gr
       if (event.target.matches("input, textarea, select, [contenteditable], [role=radio], [role=checkbox]")) activateFrom(event.target);
     }}
     onClickCapture={event => {
-      if (event.target instanceof Element && event.target.closest(interactive + ", label")) activateFrom(event.target);
+      if (event.target instanceof Element && event.target.closest(interactiveSelector + ", label")) activateFrom(event.target);
     }}
     onKeyDown={event => {
       if (locked || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-          !(event.target instanceof Element) || event.target.closest(interactive)) return;
+          !(event.target instanceof Element) || event.target.closest(protectedContent) || window.getSelection()?.toString()) return;
       if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
         event.preventDefault();
         turnFrom(event.key === "ArrowRight" ? 1 : -1, "bottom", event.timeStamp);
@@ -252,7 +263,7 @@ export function LessonFlow({ initialItem, positions, onPosition, onWorkStart, gr
       clearTouch();
       pull(null);
       if (locked || event.touches.length !== 1 || !(event.target instanceof Element) ||
-          event.target.closest(interactive + ", pre, table, [data-lesson-notes]")) return;
+          !event.target.closest("[data-turn-edge], [data-turn-corner]")) return;
       const { clientX: x, clientY: y } = event.touches[0];
       touch.current = { x, y, corner: cornerAt(y) };
     }}
@@ -283,33 +294,21 @@ export function LessonFlow({ initialItem, positions, onPosition, onWorkStart, gr
       {(question ? lessonPageWindow(groups, target) : [current]).map(numbers => {
         const active = numbers.includes(target);
         const pageFirst = numbers[0];
-        const pageLast = numbers.at(-1);
         const pageIsQuestion = pageFirst > 0 && pageFirst <= count;
         return <div key={positions[pageFirst]} data-question-page={pageIsQuestion ? pageFirst : undefined}
           data-active={active ? "" : undefined} inert={!active} aria-hidden={active ? undefined : true}
           className="lesson-flow-window-page">
       <RuledPage as="section" className="lesson-flow-page">
-        {pageIsQuestion && <>
-          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3">
-            <p className="font-hand text-lg text-muted-paper">{subject} · {pageFirst === pageLast ? `Câu ${pageFirst}/${count}` : `Câu ${pageFirst}–${pageLast}/${count}`}</p>
-            {active && help?.(activeQuestion ?? target, numbers)}
-          </div>
-          {materials}
-        </>}
+        {pageIsQuestion && materials}
         <div className="lesson-flow-questions">
           {numbers.map(number => <div key={positions[number]} data-lesson-item={pageIsQuestion ? number : undefined}
             className="min-w-0">{page(number, jump, active, () => activate(number))}</div>)}
         </div>
         {active && !end && workError && <p role="alert" className="mt-2 text-brick">{workError}</p>}
         {hint && !end && <p className="lesson-flow-hint font-hand">Chạm mép giấy để lật</p>}
-        {status && <p role="status" className="mt-5 border-t border-rule pt-2 text-sm text-muted-paper">{status}</p>}
-        {active && <nav aria-label="Lật trang bài học" className="mt-4 flex flex-wrap items-center gap-2">
-          {index > 0 && <button type="button" className={buttonClass("secondary")} disabled={locked}
-            onClick={event => turnFrom(-1, "bottom", event.timeStamp)}>Trang trước</button>}
-          {!end && <button type="button" className={buttonClass(question ? "secondary" : "primary")} disabled={locked}
+        {active && <div className="mt-4">
+          {!end && <button type="button" className={buttonClass("primary", "reader-primary")} disabled={locked}
             onClick={event => turnFrom(1, "bottom", event.timeStamp)}>{nextLabel}</button>}
-          {question && nextNumbers?.[0] !== count + 1 && <button type="button" className={buttonClass("ghost")}
-            disabled={locked} onClick={() => jump(count + 1)}>Xem tổng kết</button>}
 
           {index > 0 && <>
             <button type="button" ref={element => keepEdge("left-bottom", element)} data-turn-edge="left" data-side="left" data-corner="bottom"
@@ -331,11 +330,23 @@ export function LessonFlow({ initialItem, positions, onPosition, onWorkStart, gr
               <span data-curl />
             </span>
           </>}
-        </nav>}
+        </div>}
       </RuledPage>
       </div>;
       })}
     </div>
+    <nav className="reader-dock" aria-label="Điều hướng bài học" data-reader-dock>
+      <button type="button" aria-current={!end ? "page" : undefined} disabled={locked && end}
+        onClick={() => {
+          if (!end || pendingTurn.current || document.documentElement.dataset.lessonTurn) return;
+          const { number, scrollY } = workPosition.current;
+          restoreWork.current = scrollY;
+          jump(number);
+        }}><BookOpen size={17} aria-hidden /> Bài làm</button>
+      {help(question ? activeQuestion ?? target : 0)}
+      <button type="button" aria-current={end ? "page" : undefined} disabled={locked && !end}
+        onClick={() => jump(count + 1)}><List size={17} aria-hidden /> Tổng kết</button>
+    </nav>
   </div>;
 }
 

@@ -1,16 +1,20 @@
-import { deskReady, openReader } from './room.mjs';
+import { deskReady } from './room.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
 import {test,expect} from '@playwright/test';
 test.use({serviceWorkers:'block',reducedMotion:'reduce'});
 async function openTutor(page) {
-  const trigger=page.getByRole('button',{name:'Trợ giúp',exact:true});
+  const trigger=page.getByRole('button',{name:'Bột',exact:true});
   await expect(trigger).toHaveCount(1);
   await trigger.tap();
   const panel=page.getByRole('dialog');
-  await panel.getByRole('button',{name:'Hỏi Bột',exact:true}).tap();
   return {trigger,panel};
 }
-test('một Bột cho cả bài, chọn câu khác và giữ hội thoại khi lật trang',async ({page})=>{
+async function selectQuestion(page, number) {
+  const summary = await openLessonSummary(page);
+  await summary.getByRole('button', { name: new RegExp(`^Câu ${number}(?:\\s|$)`) }).tap();
+}
+
+test('mỗi câu mở đúng hội thoại đã lưu khi quay lại Bột',async ({page})=>{
   let sent;
   const turns = [];
   await page.route('**/api/lessons/*/tutor', route => route.fulfill({ json: {
@@ -22,7 +26,9 @@ test('một Bột cho cả bài, chọn câu khác và giữ hội thoại khi l
     await route.fulfill({ contentType: 'text/event-stream', body: 'event: delta\ndata: {"text":"Em gợi ý nha."}\n\nevent: done\ndata: {}\n\n' });
   });
   await page.goto('/'); await page.getByRole('button',{name:/Ếch thử/}).tap();
-  await openReader(page);
+  await deskReady(page);
+  await page.goto('/?bai2=les_00000000000000000001');
+  await selectQuestion(page, 2);
   const flow=page.locator('.lesson-flow');
   const active = flow.locator('.lesson-flow-window-page[data-active]');
   await expect(active).toBeVisible();
@@ -30,9 +36,7 @@ test('một Bột cho cả bài, chọn câu khác và giữ hội thoại khi l
   if (await start.isVisible()) await start.tap();
   const {trigger,panel}=await openTutor(page);
   await expect(panel.getByText(/Em chào chị Ếch ạ!/)).toBeVisible();
-  const pickSecond = panel.getByRole('button', { name: 'Câu 2', exact: true });
-  await pickSecond.tap();
-  await expect(pickSecond).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel.getByRole('heading', { name: 'Bột · Câu 2' })).toBeVisible();
   await panel.getByRole('textbox',{name:'Câu hỏi cho Bột'}).fill('Câu này khác gì?'); await panel.getByRole('button',{name:'Gửi'}).tap();
   await expect(panel.getByText('Em gợi ý nha.')).toBeVisible(); expect(sent.itemId).toBe('i2');
   await panel.getByRole('button',{name:/Đóng/}).tap(); await expect(trigger).toBeFocused();
@@ -46,6 +50,10 @@ test('một Bột cho cả bài, chọn câu khác và giữ hội thoại khi l
   await answerQuestion(3,'Paul möchte einen Kuchen kaufen.');
   await expect(trigger).toHaveCount(1);
   await openTutor(page);
+  await expect(panel.getByText('Em gợi ý nha.')).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Đóng Bột' }).tap();
+  await selectQuestion(page, 2);
+  await openTutor(page);
   await expect(panel.getByText('Em gợi ý nha.')).toBeVisible();
   await panel.getByRole('button', { name: /Đóng/ }).tap();
   const summary = await openLessonSummary(page);
@@ -58,10 +66,10 @@ test('một Bột cho cả bài, chọn câu khác và giữ hội thoại khi l
     expect.objectContaining({ item_id: 'i2', result: 'correct' }),
     expect.objectContaining({ item_id: 'i3', status: 'pending' }),
   ]);
-  await expect(trigger).toHaveCount(0);
+  await expect(trigger).toHaveCount(1);
 });
 
-test('câu 4 hỏi câu 2, bảo vệ đáp án và ghi ngoài phạm vi',async ({page})=>{
+test('sang đúng câu trước khi hỏi, bảo vệ đáp án và ghi ngoài phạm vi',async ({page})=>{
   await page.goto('/'); await page.getByRole('button',{name:/Ếch thử/}).tap();
   await deskReady(page);
   const id='les_00000000000000000001'; const path=`/api/lessons/${id}`;
@@ -69,10 +77,18 @@ test('câu 4 hỏi câu 2, bảo vệ đáp án và ghi ngoài phạm vi',async 
   const saved=await page.request.put(path+'/draft',{headers:{origin:new URL(page.url()).origin},data:{revision:current.lesson.draftRevision,answers:{i4:{answer:'Essai'}}}}); expect(saved.ok()).toBeTruthy();
   await page.goto('/?bai2='+id); const flow=page.locator('.lesson-flow');
   await expect(flow.locator('[data-question-number="4"]:visible')).toBeVisible({timeout:30000});
-  const {panel}=await openTutor(page);
-  await expect(panel.getByRole('button',{name:'Câu 4 · đang mở'})).toHaveAttribute('aria-pressed','true');
-  await panel.getByRole('button',{name:'Câu 2',exact:true}).tap(); const input=panel.getByRole('textbox',{name:'Câu hỏi cho Bột'});
-  const ask=async text=>{await input.fill(text);await panel.getByRole('button',{name:'Gửi'}).tap();await expect(panel.getByRole('button',{name:'Chờ chút'})).toHaveCount(0);};
+  let { panel } = await openTutor(page);
+  await expect(panel.getByRole('heading', { name: 'Bột · Câu 4' })).toBeVisible();
+  await panel.getByRole('button', { name: 'Đóng Bột' }).tap();
+  await selectQuestion(page, 2);
+  ({ panel } = await openTutor(page));
+  const input = panel.getByRole('textbox', { name: 'Câu hỏi cho Bột' });
+  const ask = async text => {
+    await input.fill(text);
+    const sent = page.waitForResponse(response => response.url().endsWith('/api/tutor') && response.request().method() === 'POST');
+    await panel.getByRole('button', { name: 'Gửi' }).tap();
+    await (await sent).finished();
+  };
   await ask('[e2e] đáp án câu khác'); await expect(panel.getByText(/Chỗ này lộ đáp án/)).toBeVisible();
   let data=await (await page.request.get(path+'/tutor')).json();
   expect(data.turns.at(-1)).toMatchObject({item_id:'i2',leak_blocked:1});

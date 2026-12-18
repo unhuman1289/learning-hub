@@ -57,7 +57,7 @@ async function acceptanceBrowser(page, context, automation) {
     await expect(question).toBeVisible();
   };
   const submit = async id => {
-    await active.getByRole('button',{name:'Sang Tổng kết',exact:true}).tap();
+    await active.getByRole('button',{name:'Xem tổng kết',exact:true}).tap();
     const pending = page.waitForResponse(response=>new URL(response.url()).pathname==='/api/lessons/'+id+'/submissions'&&response.request().method()==='POST');
     await review.getByRole('button',{name:'Nộp bài',exact:true}).tap();
     return read(await pending);
@@ -133,7 +133,7 @@ test('Luyện thêm recovers a lost reply and grades a sealed extra after issuan
   expect(refused.status(),await refused.text()).toBe(409);
   expect((await receipts()).find(row=>row.id===typed.id).resultLessonId).toBeNull();
 
-  const choice = flow.active.getByRole('checkbox',{name:'Có',exact:true});
+  const choice = flow.active.getByRole('radio',{name:'Có',exact:true});
   await flow.open(lessonId,choice);
   await flow.active.locator('label').getByText('Có',{exact:true}).tap();
   await expect.poll(async()=> (await flow.lesson(lessonId)).draft.i1?.answer).toBe('["a"]');
@@ -141,7 +141,7 @@ test('Luyện thêm recovers a lost reply and grades a sealed extra after issuan
   const number = flow.active.locator('#answer-i2');
   await expect(number).toBeVisible();
   await number.fill('2 kg');
-  await flow.active.getByRole('button',{name:'Trang sau: Câu 3',exact:true}).tap();
+  await flow.active.getByRole('button',{name:'Câu tiếp',exact:true}).tap();
   const answer = 'Chia 6 kg cho 3 để được 2 kg mỗi túi.';
   await flow.active.locator('#answer-i3').fill(answer);
   await flow.submit(lessonId);
@@ -170,7 +170,7 @@ async function makeLegacyControl(flow) {
   await flow.open(lessonId,flow.active.locator('#answer-i1'));
   for (let index=1;index<=3;index++) {
     await flow.active.locator('#answer-i'+index).fill(legacyControl.family.answer);
-    if (index<3) await flow.active.getByRole('button',{name:'Trang sau: Câu '+(index+1),exact:true}).tap();
+    if (index<3) await flow.active.getByRole('button',{name:'Câu tiếp',exact:true}).tap();
   }
   await flow.submit(lessonId);
   const grader = await flow.assess(legacyControl.book);
@@ -201,7 +201,7 @@ for (const example of acceptanceFamilies) {
     const saved = await author.apply(result);
     const lessonId = example.ordinary ? saved.subjects[0].lessonIds[0] : saved.goalAssignment.delivery.lessonId;
     const choiceLabel = example.family.choices[0];
-    const choice = flow.active.getByRole('checkbox',{name:choiceLabel,exact:true});
+    const choice = flow.active.getByRole('radio',{name:choiceLabel,exact:true});
     await flow.open(lessonId,choice);
     const notes = flow.active.getByText('Tài liệu bài học',{exact:true});
     await notes.tap();
@@ -218,7 +218,7 @@ for (const example of acceptanceFamilies) {
     const field = flow.active.locator('#answer-i3');
     if (example.ordinary) {
       await expect(choice).toBeChecked();
-      await flow.active.getByRole('button',{name:'Trang sau: Câu 2',exact:true}).tap();
+      await flow.active.getByRole('button',{name:'Câu tiếp',exact:true}).tap();
     }
     await expect(field).toBeVisible();
     const resumed = await flow.lesson(lessonId);
@@ -295,13 +295,13 @@ test('normal daily authoring, two tabs and mixed grading on the local Learn desk
   for (const tab of [page,second]) {
     await tab.goto('/?bai2='+lessonId);
     const start = tab.getByRole('button',{name:'Bắt đầu bài'});
-    const question = tab.locator('.lesson-flow-window-page[data-active]').getByRole('checkbox',{name:'Có',exact:true});
+    const question = tab.locator('.lesson-flow-window-page[data-active]').getByRole('radio',{name:'Có',exact:true});
     await expect(start.or(question)).toBeVisible();
     if (await start.isVisible()) await start.tap();
     await expect(question).toBeVisible();
   }
   const active = page.locator('.lesson-flow-window-page[data-active]');
-  const choice = active.getByRole('checkbox',{name:'Có',exact:true});
+  const choice = active.getByRole('radio',{name:'Có',exact:true});
   await active.getByText('Có',{exact:true}).tap();
   await expect(choice).toBeChecked();
   await expect.poll(async()=> (await read()).draft.i1?.answer).toMatch(/a/);
@@ -310,11 +310,11 @@ test('normal daily authoring, two tabs and mixed grading on the local Learn desk
   await expect(secondPage.locator('#answer-i2')).toBeVisible();
   expect((await read()).items.map(item=>({id:item.id,prompt:item.prompt,choices:item.choices}))).toEqual(issued);
 
-  await active.getByRole('button',{name:'Trang sau: Câu 2',exact:true}).tap();
+  await active.getByRole('button',{name:'Câu tiếp',exact:true}).tap();
   await active.locator('#answer-i2').fill('2');
-  await active.getByRole('button',{name:'Trang sau: Câu 3',exact:true}).tap();
+  await active.getByRole('button',{name:'Câu tiếp',exact:true}).tap();
   await active.locator('#answer-i3').fill('Chia 6 kg cho 3 để được 2 kg mỗi túi.');
-  await active.getByRole('button',{name:'Sang Tổng kết',exact:true}).tap();
+  await active.getByRole('button',{name:'Xem tổng kết',exact:true}).tap();
   const review = page.getByRole('region',{name:'Tổng kết bài'});
   const requestDone = page.waitForResponse(response=>response.url().endsWith(api+'/submissions')&&response.request().method()==='POST');
   await review.getByRole('button',{name:'Nộp bài',exact:true}).tap();
@@ -366,8 +366,11 @@ test('existing Toán 7 notebook uses the same reader, local grade and review con
   await active.locator('summary').filter({hasText:'Chi tiết lời phê'}).tap();
   await active.getByRole('button',{name:'Chấm sai?', exact:true}).tap();
   const review = page.getByRole('dialog',{name:'Chấm sai?'});
+  const dock = page.getByRole('navigation', {name:'Điều hướng bài học'});
+  await expect(dock).toBeHidden();
   await review.getByRole('checkbox',{name:'Yêu cầu chấm lại'}).uncheck();
   await review.getByRole('button',{name:'Gửi', exact:true}).tap();
+  await expect(dock).toBeVisible();
   await active.getByRole('button',{name:'Nhờ người phụ trách xem',exact:true}).tap();
   await expect(active.getByText('Đang chờ người phụ trách xem lại.')).toBeVisible();
 
@@ -402,10 +405,10 @@ test('sealed listening resumes a draft and grades only the recorded text respons
   await page.addInitScript(()=>{
     HTMLMediaElement.prototype.play = async function () { this.dispatchEvent(new Event('playing')); };
   });
-  const choice = flow.active.getByRole('checkbox',{name:'Um neun Uhr',exact:true});
+  const choice = flow.active.getByRole('radio',{name:'Um neun Uhr',exact:true});
   await flow.open(lesson,choice);
   await flow.active.locator('label').getByText('Um neun Uhr',{exact:true}).tap();
-  await flow.active.getByRole('button',{name:'Trang sau: Câu 2',exact:true}).tap();
+  await flow.active.getByRole('button',{name:'Câu tiếp',exact:true}).tap();
   const audio = flow.active.locator('audio');
   await expect(audio).toHaveAttribute('src','/api/audio/'+hashF);
   await expect(flow.active.getByRole('button',{name:'Lời thoại'})).toHaveCount(0);

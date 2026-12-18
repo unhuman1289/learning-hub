@@ -15,12 +15,12 @@ export function SpeakingFollowUp({brief}:{brief:CallBrief}) {
     <p>{brief.goal}</p>
     <div>
       <button type="button" className={buttonClass("secondary","lh-cta")} aria-expanded={open} aria-controls={task}
-        onClick={()=>setOpen(!open)}>{open ? "Thu gọn" : "Luyện ngay"}</button>
+        onClick={()=>setOpen(!open)}>{open ? "Thu gọn" : brief.aid?.frame ? "Nói lại câu này" : "Luyện ngay"}</button>
     </div>
     <div id={task} hidden={!open}>
       <p>{brief.aid?.frame ? "Điền ý của bạn vào chỗ trống rồi tự nói một câu mới."
         : brief.aid?.intent ?? "Tự nói một câu mới theo mục tiêu của bài."}</p>
-      {brief.aid?.frame && <p className="mt-1" lang={brief.locale}>{brief.aid.frame}</p>}
+      {brief.aid?.frame && <p className="mt-1">Câu mẫu để luyện · <span lang={brief.locale}>{brief.aid.frame}</span></p>}
     </div>
   </section>;
 }

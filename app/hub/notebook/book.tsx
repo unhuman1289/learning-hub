@@ -27,8 +27,8 @@ const notebookDate = new Intl.DateTimeFormat("vi-VN", {
   weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Berlin",
 });
 
-export function Book({ title, go, children, day, paged = false, focusedLesson = false, compactNotebook = false, returnTo, ...current }: {
-  title: string; go: (route: Route) => void; children: ReactNode; paged?: boolean; focusedLesson?: boolean; compactNotebook?: boolean; returnTo?: Route; day?: string;
+export function Book({ title, go, children, day, paged = false, focusedLesson = false, compactNotebook = false, readerBar, returnTo, ...current }: {
+  title: string; go: (route: Route) => void; children: ReactNode; paged?: boolean; focusedLesson?: boolean; compactNotebook?: boolean; returnTo?: Route; day?: string; readerBar?: ReactNode;
 } & BookNavigation) {
   const closeDrag = useRef<{ id: number; x: number; y: number } | null>(null);
   const legacy = "track" in current;
@@ -58,14 +58,15 @@ export function Book({ title, go, children, day, paged = false, focusedLesson = 
       }}
       onPointerCancel={() => { closeDrag.current = null; }}>
       <RouteLink route={close} go={go} className={compactNotebook ? "lh-text-button lh-editorial-back" : flat ? "lh-text-button" : "notebook-button notebook-ghost notebook-wood"}>
-        <SketchIcon name={compactNotebook ? "chevron" : "closeBook"} size={compactNotebook ? 16 : 24} />{close.view==="journey" ? "Về tình huống" : compactNotebook ? (close.view==="book" ? "Về sổ" : close.view === "shelf" ? "Tủ sách" : "Bàn học") : words.action.close}
+        <SketchIcon name={compactNotebook ? "chevron" : "closeBook"} size={compactNotebook ? 16 : 24} />{close.view==="journey" ? "Về tình huống" : compactNotebook ? (close.view==="book" ? "Về sổ" : close.view === "shelf" ? "Tủ sách" : "Bàn học") : readerBar ? "Sổ" : words.action.close}
       </RouteLink>
       {compactNotebook && day && <time className="lh-book-date" dateTime={day}>
         {notebookDate.format(new Date(day + "T12:00:00Z"))}
       </time>}
       {!legacy && !flat && <span aria-hidden="true" style={{ viewTransitionName: `cover-${current.id}` }}><MiniCover className="w-8" /></span>}
       {legacy && <h1 className="truncate rounded-sm bg-oak-dark px-2 font-print text-2xl" style={{ viewTransitionName: coverTransition[current.track] }}>{title}</h1>}
-      {!compactNotebook && <RouteLink route={settings} go={go} aria-label={words.place.settings}
+      {readerBar}
+      {!compactNotebook && !readerBar && <RouteLink route={settings} go={go} aria-label={words.place.settings}
         aria-current={active === "cai-dat" || active === "muc-tieu" ? "page" : undefined} className={flat ? "lh-text-button" : "notebook-button notebook-wood"}><SketchIcon name="settings" /></RouteLink>}
     </div>
     <div style={{ viewTransitionName: "book" }} className={`grid min-w-0 items-start gap-y-1 ${focusedLesson || compactNotebook ? "" : "sm:grid-cols-[minmax(0,1fr)_6rem]"}`}>

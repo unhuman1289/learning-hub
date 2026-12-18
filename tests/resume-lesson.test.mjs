@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { nextActions } from '../app/hub/next-action.ts';
 import { lessonDraftKey, writeOfflineDraft } from '../app/hub/lesson-v2/offline-draft.ts';
-import { lessonPositions, readLessonPosition, saveLessonPosition } from '../app/hub/lesson/position.ts';
+import { lessonPositions, readLessonPosition, readLessonWorkPosition, saveLessonPosition } from '../app/hub/lesson/position.ts';
 
 function storage(t) {
   const entries = new Map();
@@ -59,6 +59,16 @@ test('positions survive ordering changes but require a valid question and the sa
   const [key] = entries.keys();
   entries.set(key, JSON.stringify({ position: positions[2], expiresAt: 1 }));
   assert.equal(readLessonPosition('owner', null, 'lesson', positions), undefined);
+});
+
+test('summary re-entry remembers the last work and scroll in the same profile', t => {
+  storage(t);
+  const positions = lessonPositions([{ id: 'a' }, { id: 'b' }]);
+  saveLessonPosition('owner', null, 'lesson', 'summary', false, { position: 'item:b', scrollY: 184 });
+  assert.equal(readLessonPosition('owner', null, 'lesson', positions), 3);
+  assert.deepEqual(readLessonWorkPosition('owner', null, 'lesson', positions), { number: 2, scrollY: 184 });
+  assert.equal(readLessonWorkPosition('owner', 'other', 'lesson', positions), undefined);
+  assert.equal(readLessonWorkPosition('owner', null, 'lesson', lessonPositions([{ id: 'a' }])), undefined);
 });
 
 test('cleared gap drafts leave the correction first in memory and browser storage', t => {

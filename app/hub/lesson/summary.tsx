@@ -1,5 +1,6 @@
 "use client";
 import { renderEmphasis } from "../inline-emphasis";
+import { ChevronRight } from "lucide-react";
 import type { TutorTurn } from "../../../lib/contracts/tutor";
 import { Stamp } from "../../../components/notebook/paper";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -11,18 +12,17 @@ import type { Route } from "../use-route";
 import { assessmentMessage, type SubmissionView } from "../lesson-v2/feedback";
 import type { ItemView } from "../../../lib/lesson-v2/store";
 import type { DraftAnswers } from "../../../lib/lesson-v2/actions";
-import { hasLessonAnswer } from "../../../lib/lesson-v2/answer";
+import { hasReaderAnswer } from "../../../lib/lesson-v2/answer";
 import { summaryScore, summaryState } from "../../../lib/lesson-v2/summary-state";
 import { feedbackForItems } from "../../../lib/feedback-history";
-import { words } from "../words";
 import { SubmissionDate } from "./submission-date";
 import { notebookActions } from "../notebook/action-adapter";
 import { sameNotebookAction, type NotebookAction } from "../notebook/next-action";
 import { readNotebookActionsData } from "../notebook/use-book";
 
-export function LessonSummary({ lessonId, subjectId, ownerId, drafts, learner, waiting, pending, readOnly, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, history, unsubmittedIds, offlinePending, workError, journeyRoute, notebookOrigin }: {
+export function LessonSummary({ lessonId, subjectId, ownerId, drafts, learner, waiting, pending, readOnly, progressKey, onQuestion, completed = true, justCompleted = false, go, submission, finish, children, items, answers, savedAnswers, history, unsubmittedIds, uncertain, offlinePending, workError, journeyRoute, notebookOrigin }: {
   lessonId: string; ownerId: string; drafts: Record<string, string>; learner: string | null; waiting: boolean; pending: boolean; readOnly: boolean; progressKey?: string; onQuestion?: (id: string) => void;
-  items: ItemView[]; answers: DraftAnswers; history: SubmissionView[]; unsubmittedIds: string[]; offlinePending: boolean; workError?: string; journeyRoute?: Extract<Route,{view:"journey"}>; notebookOrigin?: Extract<Route,{view:"book"}>;
+  items: ItemView[]; answers: DraftAnswers; savedAnswers: DraftAnswers; history: SubmissionView[]; unsubmittedIds: string[]; offlinePending: boolean; uncertain: boolean; workError?: string; journeyRoute?: Extract<Route,{view:"journey"}>; notebookOrigin?: Extract<Route,{view:"book"}>;
   completed?: boolean; justCompleted?: boolean; subjectId: string; go: (route: Route) => void; submission: ReactNode; finish: (primary: boolean) => ReactNode; children: ReactNode;
 }) {
   const [data, setData] = useState<LessonSummaryData | null>(null), [error, setError] = useState("");
@@ -85,45 +85,55 @@ export function LessonSummary({ lessonId, subjectId, ownerId, drafts, learner, w
   }, [url, waiting, progressKey, offlinePending]);
   const entries = items.map(item => feedbackForItems(history, [item.id])[0]);
   const results = entries.map(entry => entry?.attempts[0]);
-  const answeredItems = items.map(item => !!answers[item.id]?.attachmentIds?.length ||
-    hasLessonAnswer(item.input, answers[item.id]?.answer ?? "", item.input === "code" ? item.starter : undefined));
-  const blanks = items.filter((item, index) => !results[index] && !item.revealed.solutionSeen && !answeredItems[index]);
-  const answeredCount = answeredItems.filter(Boolean).length;
-  const solutionsSeen = items.filter(item => item.revealed.solutionSeen).length;
+  const questionRows = items.map((item, index) => ({ item, index, answered: hasReaderAnswer(item, answers[item.id], savedAnswers[item.id]?.attachmentIds ?? []) }))
+    .filter(({ item }) => item.flag !== "item_void");
+  const unansweredCount = questionRows.filter(row => !row.answered).length;
+  const answeredCount = questionRows.length - unansweredCount;
+  const solutionsSeen = questionRows.filter(({ item }) => item.revealed.solutionSeen).length;
   const result = summaryState(results, waiting);
-  const ungradable = results.filter(a => a?.result === "ungradable").length;
+  const latestSubmission = history[0];
+  const latestAttempts = latestSubmission?.attempts ?? [];
+  const submittedResult = summaryState(latestAttempts, waiting);
+  const ungradable = latestAttempts.filter(attempt => attempt.result === "ungradable").length;
   const needsWork = data && (data.needsCorrection > 0 || data.unanswered > 0 || data.incomplete > 0 || ungradable > 0);
-  const gradedCount = results.filter(a => !!a?.result && a.result !== "ungradable").length;
+  const submittedGraded = latestAttempts.filter(attempt => !!attempt.result && attempt.result !== "ungradable").length;
+  const gradedCount = results.filter(attempt => !!attempt?.result && attempt.result !== "ungradable").length;
   const corrections = result.corrections.map(i => items[i].id);
-  const graded = result.graded;
+  const waitingForStart = results.some((attempt, index) => !attempt?.result &&
+    (attempt?.assessment_state === "handoff" || entries[index]?.job_status === "queued"));
   const correctNext = !readOnly && !completed && !submission && !waiting && corrections[0];
   return (
     <section aria-label="Tổng kết bài">
-      <h1 tabIndex={-1} data-lesson-heading className="mb-3 font-print text-4xl leading-tight">Tổng kết bài</h1>
+      <h1 tabIndex={-1} data-lesson-heading className="mb-3 font-print text-4xl leading-tight">
+        {submittedResult.graded ? "Kết quả bài làm" : !history.length && !pending && unansweredCount ? `Còn ${unansweredCount} câu trống` : "Tổng kết bài"}
+      </h1>
       {offlinePending && <p role="alert" className="my-5 rounded bg-[#f5ebd8] px-3 py-2 text-[#5e3f0e]">Mất mạng nên chưa xác nhận được lượt nộp. Khi có mạng, lượt nộp sẽ được kiểm tra lại.</p>}
+      {!offlinePending && uncertain && <p role="status">Chưa xác nhận được lượt nộp. Hãy kiểm tra lượt này trước khi thử nộp lại.</p>}
       {!offlinePending && error && <p role="alert">{error}</p>}
       {!offlinePending && !data && !error && <p role="status" className={pencil}>Đang đọc tổng kết…</p>}
       {data?.submission && <SubmissionDate {...data.submission} />}
-      {!history.length && <p>Đã làm {answeredCount}/{items.length} câu.{solutionsSeen > 0 && ` Đã xem lời giải của ${solutionsSeen} câu.`}</p>}
+      <p>Đã trả lời {answeredCount}/{questionRows.length} câu.{solutionsSeen > 0 && ` Đã xem đáp án của ${solutionsSeen} câu.`}</p>
       {!!history.length && !pending && !!unsubmittedIds.length && <p>{unsubmittedIds.length} câu có thay đổi chưa nộp.</p>}
       {waiting && <p className="font-hand text-lg text-muted-paper">{gradedCount} câu đã có kết quả.</p>}
-      {graded && <p className="font-hand text-lg text-muted-paper">{unsubmittedIds.length ? "Kết quả đã chấm của các lượt nộp trước." : "Đã có kết quả bài làm."}</p>}
-      {graded && <p className="font-hand text-3xl text-brick">{summaryScore(result.correct, gradedCount, items.length, blanks.length, ungradable)}</p>}
+      {submittedResult.graded && <p className="font-hand text-lg text-muted-paper">{unsubmittedIds.length ? "Kết quả lượt đã nộp." : "Đã có kết quả bài làm."}</p>}
+      {submittedResult.graded && <p className="font-hand text-3xl text-brick">{summaryScore(submittedResult.correct, submittedGraded, latestAttempts.length, 0, ungradable)}</p>}
       {completed && data && <Stamp label={needsWork ? "Cố lên!" : data.pending || data.solutionsSeen ? "Đã học" : "Giỏi lắm!"}
         className={needsWork ? "border-warn! text-warn!" : undefined} pressed={justCompleted} />}
       <ul aria-label="Từng câu" className="divide-y divide-rule">
-        {items.map((item, index) => {
+        {[...questionRows].sort((a, b) => Number(a.answered) - Number(b.answered)).map(({item, index, answered}) => {
           const attempt = results[index];
-          const answered = answeredItems[index];
           const changed = !!attempt && unsubmittedIds.includes(item.id);
           const mark = attempt?.result === "correct" ? "ĐÚNG" : attempt?.result === "incorrect" || attempt?.result === "partial" ? "SỬA LẠI" : attempt ? "· · ·" : answered ? "✓" : "–";
+          const earlier = !!attempt && entries[index]?.id !== latestSubmission?.id;
           const comment = changed ? "Có bản sửa chưa nộp" : attempt?.feedback || (attempt ? (attempt.result ? "Đã chấm" :
             assessmentMessage(attempt.assessment_state, entries[index]?.job_status) ?? "Chờ lời phê") :
-            item.revealed.solutionSeen ? "Đã xem lời giải" : answered ? "Đã làm" : "Chưa làm");
-          return <li key={item.id}><button type="button" onClick={() => onQuestion?.(item.id)} className="flex min-h-11 w-full flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-left focus-visible:outline-2 focus-visible:outline-accent-paper">
-            <span className="shrink-0 font-hand text-xl">Câu {index + 1}</span>
-            <span className={"rounded border px-2 font-hand text-lg leading-tight " + (mark === "ĐÚNG" ? "border-[#6d8a62] text-[#4f6b45]" : mark === "SỬA LẠI" ? "border-brick text-brick" : "border-rule text-muted-paper")}>{mark}</span>
-            <span className="min-w-0 basis-full text-sm leading-normal [overflow-wrap:anywhere]">{renderEmphasis(comment)}</span>
+            item.revealed.solutionSeen ? "Đã xem đáp án" : answered ? "Đã trả lời" : "Chưa trả lời");
+          return <li key={item.id}><button type="button" onClick={() => onQuestion?.(item.id)} className="reader-summary-jump min-h-11 w-full py-3 text-left focus-visible:outline-2 focus-visible:outline-accent-paper">
+            <span className="min-w-0 font-hand text-xl">Câu {index + 1} · {shortQuestion(item.prompt)}</span>
+            <span className="min-w-0 text-sm leading-normal [overflow-wrap:anywhere]">
+              {earlier && "Lượt trước · "}{attempt?.result && mark !== "· · ·" && <strong>{mark} · </strong>}{renderEmphasis(comment)}
+            </span>
+            <ChevronRight className="reader-summary-arrow" size={18} aria-hidden />
           </button></li>;
         })}
       </ul>
@@ -143,21 +153,28 @@ export function LessonSummary({ lessonId, subjectId, ownerId, drafts, learner, w
       </>}
       <div className="mt-5 flex flex-wrap items-center gap-3">
         {(pending || !waiting) && submission}
-        {!pending && !completed && waiting && <p role="status" className={pencil}>{words.status.grading}</p>}
+        {!pending && !completed && waiting && <p role="status" className={pencil}>
+          Đã nhận bài · {waitingForStart ? "Chờ chấm" : "Đang chấm"}
+        </p>}
         {correctNext && <button type="button" className={buttonClass("primary","lh-glass-control")} onClick={() => onQuestion?.(correctNext)}>
-          Sửa bài<span className="sr-only"> · Làm lại {corrections.length} câu cần sửa</span>
+          Sửa câu chưa đúng<span className="sr-only"> · Làm lại {corrections.length} câu cần sửa</span>
         </button>}
         {(completed || !!journeyRoute && !!history.length && !pending) && <button type="button" disabled={opening || !inJourney && !nextReady && !nextError} data-notebook-next={!inJourney || undefined} className={buttonClass(submission || !completed ? "secondary" : "primary","lh-glass-control")} onClick={() => void openNext()}>
           {journeyRoute ? "Tiếp tục tình huống" : opening ? "Đang kiểm tra…" :
             !nextReady ? "Kiểm tra bài tiếp theo" : next ? next.label + " · " + next.item.title : "Về sổ"}
         </button>}
-        {finish(!submission && !correctNext)}
+        {finish(!submission && !correctNext && !completed)}
       </div>
       {workError && <p role="alert" className="mt-2 text-brick">{workError}</p>}
       {children}
       {nextError && <p role="alert" className="mt-2 text-brick">{nextError}</p>}
     </section>
   );
+}
+
+function shortQuestion(prompt: string) {
+  const clean = prompt.trim().replace(/\s+/gu, " ");
+  return clean.length <= 60 ? clean : clean.slice(0, 60).replace(/\s+\S*$/u, "") + "…";
 }
 
 const tutorStatus: Record<TutorTurn["status"], string> = {

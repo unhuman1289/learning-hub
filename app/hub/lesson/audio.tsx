@@ -190,7 +190,8 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
   const shortcut = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
         event.shiftKey || !(event.target instanceof Element) ||
-        event.target.closest("input, textarea, select, [contenteditable], [role=alertdialog]")) return;
+        event.target.closest("input, textarea, select, [contenteditable], dialog, [role=alertdialog], [data-reader-dock]") ||
+        document.querySelector(".reader-help[open]")) return;
     if (event.code === "Space" && !event.target.closest("button, a, summary")) {
       event.preventDefault();
       toggle();
@@ -265,13 +266,14 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
       <div role="group" aria-label="Giọng đọc" className="flex items-center gap-1">
         <span aria-hidden="true">Giọng</span>
         {(["f", "m"] as const).map(v => <button type="button" key={v} aria-pressed={v === voice}
-          aria-label={v === "f" ? "Giọng nữ" : "Giọng nam"} className="notebook-button notebook-choice" disabled={voiceSaving || item.readOnly}
+          aria-label={v === "f" ? "Giọng nữ" : "Giọng nam"} className="notebook-button notebook-choice min-h-11 min-w-11" disabled={voiceSaving || item.readOnly}
           onClick={() => onVoice(v)}>{v === "f" ? "nữ" : "nam"}</button>)}
       </div>
       <span aria-hidden="true" className="mx-1 h-5 w-px bg-rule" />
-      <button type="button" aria-pressed={slow} aria-label="Nghe chậm"
+      <button type="button" aria-pressed={slow} aria-label="Nghe chậm" aria-describedby={item.itemId + "-slow-note"}
         disabled={playSaving || state === "authorizing" || state === "starting" || state === "retry"}
-        className="notebook-button notebook-choice" onClick={toggleSlow}><span aria-hidden="true">🐢</span> chậm</button>
+        className="notebook-button notebook-choice min-h-11" onClick={toggleSlow}>Nghe chậm</button>
+      <small id={item.itemId + "-slow-note"}>{item.readOnly ? "Đổi tốc độ nghe." : "Nghe chậm tính là dùng gợi ý."}</small>
     </div>
     {status && <p role="status" className="text-sm text-muted-paper">{status}</p>}
     {state === "playing" && <span role="status" className="sr-only">Đang phát</span>}

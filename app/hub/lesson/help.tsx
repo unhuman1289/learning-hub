@@ -1,132 +1,197 @@
 "use client";
 
-import { lazy, Suspense, useId, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import { BookOpenCheck, Lightbulb, X } from "lucide-react";
 import type { ItemView } from "../../../lib/lesson-v2/store";
 import { RevealedSolution } from "../lesson-v2/hints";
-import { pencilLink } from "../paper-bits";
+import { TutorPet } from "./tutor-pet";
 import "./tutor.css";
 
 const Tutor = lazy(() => import("./tutor"));
-type Mode = "menu" | "hint" | "tutor" | "solution";
+type Level = "hint1" | "hint2" | "solution";
+const sidePanel = "(min-width: 42rem) and (orientation: landscape)";
 
-export function LessonHelp({ current, questions, items, readOnly, disabled, tutor, formatText, onReveal, workError }: {
-  current: number; questions: number[]; items: ItemView[]; readOnly: boolean; disabled: boolean; tutor?: {lessonId:string; items:string[]};
-  formatText: (text: string) => string; onReveal: (itemId: string, level: "hint1" | "hint2" | "solution") => Promise<void>;
-  workError?: string;
+export function LessonHelp({ current, item, unavailable, tutor, formatText, onReveal }: {
+  current: number;
+  item?: ItemView;
+  unavailable: string;
+  tutor?: { lessonId: string; ownerId: string };
+  formatText: (text: string) => string;
+  onReveal: (itemId: string, level: Level) => Promise<boolean>;
 }) {
-  const [mode, setMode] = useState<Mode>();
-  const [picked, setPicked] = useState<number>();
-  const sheet = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  const [wave, setWave] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  return <>
+    <button ref={trigger} type="button" className="reader-bot-trigger" aria-expanded={open} aria-controls={open ? panelId : undefined}
+      onClick={() => {
+        if (open) setOpen(false);
+        else { setWave(value => value + 1); setOpen(true); }
+      }}>
+      <TutorPet size="corner" state="idle" /> Bột
+    </button>
+    {open && <HelpPanel id={panelId} current={current} item={item} unavailable={unavailable} tutor={tutor}
+      formatText={formatText} onReveal={onReveal} trigger={trigger} key={wave}
+      close={() => setOpen(false)} />}
+  </>;
+}
+
+function HelpPanel({ id, current, item, unavailable, tutor, formatText, onReveal, trigger, close }: {
+  id: string;
+  current: number;
+  item?: ItemView;
+  unavailable: string;
+  tutor?: { lessonId: string; ownerId: string };
+  formatText: (text: string) => string;
+  onReveal: (itemId: string, level: Level) => Promise<boolean>;
+  trigger: React.RefObject<HTMLButtonElement | null>;
+  close: () => void;
+}) {
+  const [wave, setWave] = useState(true);
+  const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
-  const available = questions.filter(number => {
-    const item = items[number - 1];
-    return !item.helpLocked && item.flag !== "item_void" && (!readOnly || item.revealed.hints.length > 0);
-  });
-  const number = picked ?? (available.includes(current) ? current : available[0]);
-  const item = items[number - 1];
-  const open = !!item && !!mode;
-  const hints = item?.revealed.hints ?? [];
-  const next = item && hints.length < item.hintCount ? hints.length ? "hint2" : "hint1" : undefined;
-
   useLayoutEffect(() => {
-    const dialog = sheet.current;
-    if (!open || !dialog) return;
-    dialog.showModal();
+    const panel = dialog.current;
+    const opener = trigger.current;
+    if (!panel) return;
+    const layout = window.matchMedia(sidePanel);
     const viewport = window.visualViewport;
+    const dock = opener?.closest<HTMLElement>("[data-reader-dock]");
     const fit = () => {
-      if (!viewport) return;
-      dialog.style.setProperty("--tutor-viewport-height", viewport.height + "px");
-      dialog.style.setProperty("--tutor-viewport-bottom", Math.max(0, innerHeight - viewport.height - viewport.offsetTop) + "px");
+      const height = viewport?.height ?? innerHeight;
+      const bottom = Math.max(0, innerHeight - height - (viewport?.offsetTop ?? 0));
+      panel.style.setProperty("--reader-visible-height", height + "px");
+      panel.style.setProperty("--reader-visible-bottom", bottom + "px");
+      if (layout.matches) {
+        const dockTop = dock?.getBoundingClientRect().top ?? innerHeight;
+        const clearance = height < 320 ? 8 : Math.max(8, innerHeight - bottom - dockTop + 8);
+        panel.style.setProperty("--reader-dock-space", clearance + "px");
+      }
     };
-    fit();
+    const position = () => {
+      const focused = panel.contains(document.activeElement) ? document.activeElement as HTMLElement : heading.current;
+      if (panel.open) panel.close();
+      if (layout.matches) panel.show();
+      else panel.showModal();
+      focused?.focus({ preventScroll: true });
+      fit();
+    };
+    position();
+    const flow = dock?.parentElement;
+    const observer = new ResizeObserver(fit);
+    if (flow) observer.observe(flow);
+    window.addEventListener("scroll", fit, { passive: true });
+    layout.addEventListener("change", position);
     viewport?.addEventListener("resize", fit);
     viewport?.addEventListener("scroll", fit);
     return () => {
-      dialog.close();
+      panel.close();
+      opener?.focus({ preventScroll: true });
+      observer.disconnect();
+      window.removeEventListener("scroll", fit);
+      layout.removeEventListener("change", position);
       viewport?.removeEventListener("resize", fit);
       viewport?.removeEventListener("scroll", fit);
     };
-  }, [open]);
-  useLayoutEffect(() => { if (open) heading.current?.focus({ preventScroll: true }); }, [open, mode]);
+  }, [trigger]);
+  useLayoutEffect(() => {
+    const timeout = setTimeout(() => setWave(false), 750);
+    return () => clearTimeout(timeout);
+  }, []);
+  return <dialog id={id} ref={dialog} className="reader-help" data-reader-help aria-labelledby={titleId}
+    onCancel={event => { event.preventDefault(); close(); }}
+    onKeyDown={event => {
+      if (event.key === "Escape") { event.preventDefault(); close(); }
+      if (event.key !== "Tab" || !event.currentTarget.matches(":modal")) return;
+      const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled), textarea:not(:disabled)"))
+        .filter(control => control.getClientRects().length > 0);
+      if (event.shiftKey ? event.target !== controls[0] && event.target !== heading.current : event.target !== controls.at(-1)) return;
+      event.preventDefault();
+      (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
+    }}>
+    <header className="reader-help-header">
+      <TutorPet size="corner" state={wave ? "greet" : "idle"} />
+      <h2 id={titleId} ref={heading} tabIndex={-1}>Bột{item && <> · <span>Câu {current}</span></>}</h2>
+      <button type="button" aria-label="Đóng Bột" className="reader-help-close" onClick={close}><X size={20} aria-hidden /></button>
+    </header>
+    <QuestionHelp key={item?.id ?? "none"} item={item} number={current} unavailable={unavailable}
+      tutor={tutor} formatText={formatText} onReveal={onReveal} />
+  </dialog>;
+}
 
-  function close() {
-    sheet.current?.close();
-    setMode(undefined);
-    setPicked(undefined);
-    trigger.current?.focus({ preventScroll: true });
+function QuestionHelp({ item, number, unavailable, tutor, formatText, onReveal }: {
+  item?: ItemView;
+  number: number;
+  unavailable: string;
+  tutor?: { lessonId: string; ownerId: string };
+  formatText: (text: string) => string;
+  onReveal: (itemId: string, level: Level) => Promise<boolean>;
+}) {
+  const [mode, setMode] = useState<"hint" | "solution">();
+  const [loading, setLoading] = useState<Level>();
+  const [failed, setFailed] = useState(false);
+  const receipt = useRef<HTMLDivElement>(null);
+  const reasonId = useId();
+  const hints = item?.revealed.hints ?? [];
+  const seen = !!(item?.revealed.solutionSeen && item.revealed.solution);
+  const solution = !!item?.revealed.solution;
+  const next = item && hints.length < item.hintCount ? hints.length ? "hint2" : "hint1" : undefined;
+  const hintUnavailable = unavailable || (item && !item.hintCount ? "Câu này chưa có gợi ý." : "");
+  const answerNote = unavailable || (!seen ? "Mở ngay · tính là đã xem" : "");
+
+  const showReceipt = useCallback(() => {
+    const result = receipt.current;
+    const log = result?.closest(".tutor-messages");
+    if (!result || !log) return;
+    log.scrollTop += result.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    // On a short viewport the sheet itself also scrolls to reach Đáp án.
+    // Bring the history back below Close without moving focus or the reader.
+    const panel = log.closest<HTMLDialogElement>(".reader-help");
+    if (mode === "solution" && panel) panel.scrollTop = 0;
+  }, [mode]);
+  useLayoutEffect(() => {
+    if (mode && !loading) showReceipt();
+  }, [mode, loading, hints.length, seen, failed, showReceipt]);
+
+  async function show(level: Level) {
+    if (!item || loading) return;
+    setFailed(false);
+    const destination = level === "solution" ? "solution" : "hint";
+    if (level === "solution" ? seen || (solution && unavailable) : (!next || unavailable) && hints.length) { setMode(destination); showReceipt(); return; }
+    setLoading(level);
+    setMode(destination);
+    const ok = await onReveal(item.id, level);
+    setLoading(undefined);
+    setFailed(!ok);
   }
-  if (!item) return null;
+
+  const help = mode && <div ref={receipt} className="reader-help-result" role="status">
+    {mode === "hint" && hints.map((hint, index) => <p key={index}><strong>Gợi ý {index + 1}</strong> · {formatText(hint)}</p>)}
+    {mode === "solution" && !loading && !failed && solution && item && (seen || unavailable) &&
+      <RevealedSolution item={item} formatText={formatText} />}
+    {loading && <p>Đang mở…</p>}
+    {failed && <p>Chưa nhận được {mode === "hint" ? "gợi ý" : "đáp án"}. Bạn có thể thử lại khi kết nối ổn định.</p>}
+  </div>;
 
   return <>
-    <button ref={trigger} type="button" className={pencilLink + " min-h-11 shrink-0"}
-      aria-haspopup="dialog" aria-expanded={open} onClick={event => {
-        event.currentTarget.focus({ preventScroll: true });
-        setPicked(number);
-        setMode("menu");
-      }}>Trợ giúp</button>
-    {open && <dialog ref={sheet} className="tutor-sheet lesson-help" data-mode={mode} aria-labelledby={titleId}
-      onCancel={event => { event.preventDefault(); close(); }}
-      onKeyDown={event => {
-        if (event.key !== "Tab") return;
-        const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled), textarea:not(:disabled), select:not(:disabled)"))
-          .filter(control => control.getClientRects().length > 0);
-        const first = controls[0], last = controls.at(-1);
-        if (event.shiftKey ? event.target !== first && event.target !== heading.current : event.target !== last) return;
-        event.preventDefault();
-        (event.shiftKey ? last : first)?.focus();
-      }}
-      onClick={event => {
-        if (event.target !== event.currentTarget) return;
-        const {left,right,top,bottom} = event.currentTarget.getBoundingClientRect();
-        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) close();
-      }}>
-      <header className="lesson-help-header">
-        <h2 ref={heading} tabIndex={-1} id={titleId}>
-          {mode === "hint" ? "Gợi ý" : mode === "tutor" ? "Hỏi Bột" : mode === "solution" ? "Xem đáp án" : "Trợ giúp"} · Câu {number}
-        </h2>
-        <button type="button" className={pencilLink + " min-h-11 min-w-11"} onClick={close}>Đóng</button>
-      </header>
-      {mode === "tutor" && tutor
-        ? <Suspense fallback={<p role="status" className="lesson-help-body">Đang mở Hỏi Bột…</p>}>
-            <Tutor {...tutor} number={number} disabled={disabled} />
-          </Suspense>
-        : <div className="lesson-help-body">
-          {mode === "menu" && <div className="lesson-help-actions">
-            {available.length > 1 && <label className="flex min-h-11 items-center gap-2">
-              Câu <select aria-label="Câu cần trợ giúp" className="min-h-11" value={number}
-                onChange={event => setPicked(Number(event.target.value))}>
-                {available.map(question => <option key={question} value={question}>{question}</option>)}
-              </select>
-            </label>}
-            {item.hintCount > 0 && <button type="button" className={pencilLink} onClick={() => setMode("hint")}>Gợi ý</button>}
-            {tutor && <button type="button" className={pencilLink} disabled={disabled} onClick={() => setMode("tutor")}>Hỏi Bột</button>}
-            {!readOnly && <button type="button" className={pencilLink} disabled={disabled && !item.revealed.solutionSeen}
-              onClick={() => setMode("solution")}>Xem đáp án</button>}
-          </div>}
-          {mode === "hint" && <>
-            <div aria-live="polite">
-              {hints.map((hint, index) => <p key={index}>Gợi ý {index + 1} · {formatText(hint)}</p>)}
-            </div>
-            {!readOnly && next && <button type="button" className={pencilLink + " min-h-11"} disabled={disabled}
-              onClick={() => void onReveal(item.id, next)}>{hints.length ? "Gợi ý tiếp" : "Mở gợi ý 1"}</button>}
-          </>}
-          {mode === "solution" && (item.revealed.solutionSeen
-            ? <div role="status"><RevealedSolution item={item} formatText={formatText} /></div>
-            : <>
-              <p>Sau khi xem đáp án, câu này sẽ được ghi là đã xem lời giải.</p>
-              <div className="flex flex-wrap gap-x-4">
-                <button type="button" className={pencilLink + " min-h-11"} onClick={() => setMode("menu")}>Huỷ</button>
-                <button type="button" className={pencilLink + " min-h-11"} disabled={disabled}
-                  onClick={() => void onReveal(item.id, "solution")}>Mở đáp án</button>
-              </div>
-            </>)}
-          {mode !== "menu" && workError && <p role="alert">{workError}</p>}
-        </div>}
-      {mode !== "menu" && <footer className="lesson-help-footer">
-        <button type="button" className={pencilLink + " min-h-11"} onClick={() => setMode("menu")}>Về trợ giúp</button>
-      </footer>}
-    </dialog>}
+    {item && tutor && !unavailable
+      ? <Suspense fallback={<div className="tutor-messages" role="status">Đang mở Hỏi Bột…{help}</div>}>
+          <Tutor {...tutor} itemId={item.id} number={number} disabled={!!loading}>{help}</Tutor>
+        </Suspense>
+      : <div className="tutor-messages">{unavailable && <p>{unavailable}</p>}{help}</div>}
+    <div className="reader-help-actions" aria-describedby={unavailable ? undefined : reasonId}>
+      <button type="button" className="reader-hint" disabled={!!loading || (!hints.length && !!hintUnavailable)}
+        aria-describedby={hintUnavailable ? reasonId : undefined}
+        onClick={() => void show(unavailable || !next ? "hint1" : next)}>
+        <Lightbulb size={17} aria-hidden />{mode === "hint" && next && hints.length ? "Gợi ý tiếp" : "Gợi ý"}
+      </button>
+      <button type="button" className="reader-answer" disabled={!!loading || (!!unavailable && !solution)}
+        aria-describedby={answerNote ? reasonId : undefined} onClick={() => void show("solution")}>
+        <BookOpenCheck size={17} aria-hidden />{seen ? "Đã xem đáp án" : "Đáp án"}
+      </button>
+      <p className="reader-help-note" id={reasonId}>{[hintUnavailable, answerNote].filter((value, i, all) => value && all.indexOf(value) === i).join(" · ")}</p>
+    </div>
   </>;
 }

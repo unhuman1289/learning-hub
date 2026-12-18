@@ -13,7 +13,7 @@ const deviceNotebook = {
 };
 const visiblePage = page => page.locator('.lesson-flow');
 
-async function turnUntil(page, target, direction = /^(Bắt đầu bài|Trang sau: Câu [\d–]+|Sang Tổng kết)$/) {
+async function turnUntil(page, target, direction = /^(Bắt đầu bài|Câu tiếp|Xem tổng kết)$/) {
   for (let offset = 0; offset < 20 && !await target.isVisible(); offset++) {
     const corner = page.getByRole('button', { name: direction });
     await expect(corner).toBeVisible();

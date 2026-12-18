@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { feedbackForItems } from "../../../lib/feedback-history";
 import { formatChemicalText, isChemistryNotebook } from "../../../lib/chemistry";
-import { hasLessonAnswer } from "../../../lib/lesson-v2/answer";
+import { hasReaderAnswer } from "../../../lib/lesson-v2/answer";
 import { waitingForFeedback, useLessonSession, type Lesson } from "../lesson/use-session";
 import { LessonFlow } from "../lesson/flow";
-import { lessonPositions, readLessonPosition, saveLessonPosition } from "../lesson/position";
+import { lessonPositions, readLessonPosition, readLessonWorkPosition, saveLessonPosition } from "../lesson/position";
 import { LessonItem } from "../lesson/item";
 import { LessonHelp } from "../lesson/help";
 import { ListeningBrowserNotice, useListeningSettings } from "../lesson/listening";
@@ -98,14 +98,13 @@ export function LessonReader({
   const formatText = isChemistryNotebook(lesson.subjectTitle ?? "") ? formatChemicalText : (text: string) => text;
   const subject = lesson.subjectTitle || lesson.title;
   const frozen = readonly || !!lesson.completedAt;
-  const tutor = !frozen && !lesson.tutorLocked ? {lessonId:id, items:lesson.items.map(item => item.id)} : undefined;
+  const tutor = !frozen && !lesson.tutorLocked ? { lessonId: id, ownerId } : undefined;
   const answered = new Set(history.flatMap(submission => submission.attempts.map(attempt => attempt.item_id)));
-  const hasAnswer = (item: Lesson["items"][number]) => {
-    const answer = answers[item.id]?.answer ?? "";
-    return !!answers[item.id]?.attachmentIds?.length ||
-      hasLessonAnswer(item.input, answer, item.input === "code" ? item.starter : undefined);
-  };
-  const unsubmitted = lesson.items.filter(item => {
+  const eligible = lesson.items.filter(item => item.flag !== "item_void");
+  const hasAnswer = (item: Lesson["items"][number]) => hasReaderAnswer(item, answers[item.id]);
+  const answerCount = eligible.filter(item => hasReaderAnswer(item, answers[item.id], session.savedAnswers[item.id]?.attachmentIds ?? [])).length;
+  const savedCount = eligible.filter(item => hasReaderAnswer(item, session.savedAnswers[item.id])).length;
+  const unsubmitted = eligible.filter(item => {
     const previous = feedbackForItems(history, [item.id])[0]?.attempts[0];
     const answer = answers[item.id]?.answer ?? "";
     return (hasAnswer(item) || item.revealed.solutionSeen) && (!previous || previous.answer !== answer ||
@@ -122,8 +121,8 @@ export function LessonReader({
   const canRetryGrading = repairIndex >= 0;
   const repairAttempt = canRetryGrading ? feedbackForItems(history, [lesson.items[repairIndex].id])[0]?.attempts[0]?.id : undefined;
   const showRepair = !!repairAttempt && repairing !== repairAttempt && !hasUnsubmittedWork && !pending && !session.waitingForGrade;
-  const blankCount = lesson.items.filter(item => !answered.has(item.id) && !item.revealed.solutionSeen && !hasAnswer(item)).length;
-  const emptyReview = blankCount === lesson.items.length && !history.length && !pending;
+  const blankCount = eligible.length - answerCount;
+  const emptyReview = blankCount === eligible.length && !history.length && !pending;
   const showSubmit = !readonly && (pending || (!lesson.completedAt && (hasUnsubmittedWork || canRetryGrading)));
   const confirmFinish = session.confirmFinish && !busy && !pending;
   const correctionIndex = correction ? lesson.items.findIndex(item => {
@@ -131,7 +130,7 @@ export function LessonReader({
     return result === "incorrect" || result === "partial" || (!!item.witness && result === "ungradable");
   }) : -1;
   const positions = lessonPositions(lesson.items);
-  const remember = (position: string) => saveLessonPosition(ownerId, learner, id, position, correction);
+  const remember = (position: string, work?: { position: string; scrollY: number }) => saveLessonPosition(ownerId, learner, id, position, correction, work);
   const summaryIndex = lesson.items.length + 1;
   const fromJourney = returnTo?.view==="journey";
   const initialItem = () => {
@@ -162,10 +161,23 @@ export function LessonReader({
     <LessonNotes lesson={lesson} formatText={formatText} />
   </details>;
   const workError = error;
+  const status = lesson.completedAt ? "Đã xong bài" :
+    pending && !session.mayRetrySubmission ? busy ? "Đang kiểm tra lượt nộp…" : "Chưa xác nhận được lượt nộp" :
+    pending ? "Chưa nhận lượt nộp" :
+    state || (session.waitingForGrade ? "Đã nhận bài" : history.length ? "Đã nộp" : savedCount ? "Đã lưu nháp" : "");
+  const readerBar = <div className="reader-bar-info">
+    <strong>{subject}</strong>
+    {eligible.length > 0 && <div className="reader-progress" role="progressbar" aria-label="Tiến độ bài làm"
+      aria-valuemin={0} aria-valuemax={eligible.length} aria-valuenow={answerCount}
+      aria-valuetext={`Đã trả lời ${answerCount} trên ${eligible.length} câu`}>
+      {answerCount > 0 && <span style={{ width: `${100 * answerCount / eligible.length}%` }} />}
+    </div>}
+    {status && <span role="status">{status === "Đã lưu" ? "Đã lưu nháp" : status}</span>}
+  </div>;
   const comparison = session.conflict?.canResolve ? session.conflict : null;
 
   performance.mark("f3:reader-render-ready");
-  return <Book id={lesson.subjectId} title={subject} page="lesson" go={go} returnTo={returnTo} focusedLesson>
+  return <Book id={lesson.subjectId} title={subject} page="lesson" go={go} returnTo={returnTo} readerBar={readerBar} focusedLesson>
     {session.offline && <p role="status" className="mb-1 bg-[#f5ebd8] px-3 py-1 text-sm text-[#6e4a10]">Mất mạng</p>}
     {readonly && <p className="mb-1 font-hand text-lg text-oak-ink">Bạn đang xem bài của người học.</p>}
     {feedbackError && <p role="alert" className="mb-1 bg-paper px-3 py-2 text-ink-paper">
@@ -187,12 +199,19 @@ export function LessonReader({
       </div>
     </details>}
     {hasListening && <ListeningBrowserNotice />}
-    <LessonFlow initialItem={initialItem} positions={positions} onPosition={remember} onWorkStart={frozen ? undefined : startWork} groups={questionPages} deferGrouping={false} count={lesson.items.length} subject={subject} materials={materials}
-      locked={busy || uploadingPhotos.length > 0} status={state} hint={session.pageEdgeHint} onHintSeen={session.pageEdgeHintSeen}
+    <LessonFlow initialItem={initialItem} initialWork={() => readLessonWorkPosition(ownerId, learner, id, positions)} positions={positions} onPosition={remember} onWorkStart={frozen ? undefined : startWork} groups={questionPages} deferGrouping={false} count={lesson.items.length} materials={materials}
+      locked={busy || uploadingPhotos.length > 0 || savingPlays.length > 0} hint={session.pageEdgeHint} onHintSeen={session.pageEdgeHintSeen}
       workError={comparison ? "" : workError}
-      help={(current, questions) => <LessonHelp current={current} questions={questions} items={lesson.items}
-        readOnly={frozen} disabled={busy || pending || uploadingPhotos.length > 0 || savingPlays.length > 0}
-        tutor={tutor} onReveal={session.reveal} workError={workError} formatText={formatText} />}
+      help={current => {
+        const item = lesson.items[current - 1];
+        const unavailable = !item ? "Chọn một câu trong bài để hỏi Bột." :
+          item.flag === "item_void" ? "Câu này đã được bỏ khỏi bài." :
+          frozen ? "Bài đang ở chế độ xem." :
+          item.helpLocked ? "Câu này cần tự làm trước khi xem gợi ý hoặc đáp án." :
+          pending || busy ? "Đợi xác nhận thao tác đang thực hiện." : "";
+        return <LessonHelp current={current} item={item} unavailable={unavailable} tutor={tutor}
+          onReveal={session.reveal} formatText={formatText} />;
+      }}
       page={(index, jump, active, activate) => {
         if (index === 0) return <>
           <h1 tabIndex={-1} data-lesson-heading className="font-print text-4xl leading-tight">{lesson.title}</h1>
@@ -202,7 +221,7 @@ export function LessonReader({
           {lesson.template === "reading" || fromJourney || lesson.assignment ? <LessonNotes lesson={lesson} formatText={formatText} /> : materials}
         </>;
         if (index === summaryIndex) return <>
-          <LessonSummary unsubmittedIds={unsubmitted.map(item => item.id)} offlinePending={session.offline && pending} workError={comparison ? "" : workError} items={lesson.items} answers={answers} history={history} lessonId={id} subjectId={lesson.subjectId} ownerId={ownerId} drafts={drafts.values} learner={learner} waiting={session.waitingForGrade} pending={pending} readOnly={readonly} go={go} journeyRoute={returnTo?.view==="journey" ? returnTo : undefined}
+          <LessonSummary unsubmittedIds={unsubmitted.map(item => item.id)} uncertain={pending && !session.mayRetrySubmission && !busy} offlinePending={session.offline && pending} workError={comparison ? "" : workError} items={lesson.items} answers={answers} savedAnswers={session.savedAnswers} history={history} lessonId={id} subjectId={lesson.subjectId} ownerId={ownerId} drafts={drafts.values} learner={learner} waiting={session.waitingForGrade} pending={pending} readOnly={readonly} go={go} journeyRoute={returnTo?.view==="journey" ? returnTo : undefined}
             notebookOrigin={returnTo?.view==="book" && returnTo.id===lesson.subjectId ? returnTo : undefined}
             onQuestion={itemId => {
               const itemIndex = lesson.items.findIndex(item => item.id === itemId);
@@ -210,18 +229,18 @@ export function LessonReader({
             }}
             progressKey={history.map(entry => entry.id + ":" + entry.job_status + ":" + entry.attempts.map(a => a.assessment_state + ":" + a.result + ":" + a.feedback).join("~")).join(",") + "|" + lesson.items.filter(item => item.revealed.solutionSeen).map(item => item.id).join(",")}
             completed={!!lesson.completedAt} justCompleted={session.justCompleted}
-            submission={!frozen && emptyReview && blankCount > 0 ? <button type="button" className={buttonClass("primary")}
-              onClick={() => jump(1)}>Làm câu 1</button> :
-              showSubmit && !session.conflict?.canResolve && session.conflict?.reason !== "lesson_completed" && <button type="button" className={buttonClass(confirmFinish || !!lesson.completedAt ? "secondary" : "primary")} disabled={busy || (session.waitingForGrade && !pending) || savingPlays.length > 0}
+            submission={!frozen && emptyReview && blankCount > 0 ? <button type="button" className={buttonClass("primary", "reader-primary")}
+              onClick={() => jump(lesson.items.indexOf(eligible[0]) + 1)}>Làm bài</button> :
+              showSubmit && !session.conflict?.canResolve && session.conflict?.reason !== "lesson_completed" && <button type="button" className={buttonClass(confirmFinish || !!lesson.completedAt ? "secondary" : "primary", "reader-primary")} disabled={busy || session.revealing || (session.waitingForGrade && !pending) || savingPlays.length > 0}
                 onClick={() => {
                   if (showRepair && !pending) { setRepairing(repairAttempt); jump(repairIndex + 1); }
-                  else { setWorking(false); void session.submit(!!session.conflict); }
+                  else { setWorking(false); void session.submit(pending && !session.mayRetrySubmission); }
                 }}>
-                {pending ? busy ? "Đang kiểm tra lượt nộp…" : session.conflict ? "Kiểm tra lượt nộp" : "Thử nộp lại" :
-                  showRepair ? "Sửa bài" : blankCount ? `Nộp bài · còn ${blankCount} câu trống` : "Nộp bài"} <span aria-hidden="true">→</span>
+                {pending ? busy ? "Đang kiểm tra lượt nộp…" : session.mayRetrySubmission ? "Thử nộp lại" : "Kiểm tra lượt nộp" :
+                  showRepair ? "Sửa câu chưa đúng" : blankCount ? `Nộp bài · còn ${blankCount} câu trống` : "Nộp bài"} <span aria-hidden="true">→</span>
             </button>}
-            finish={primary => canFinish && (!pending || !!lesson.completedAt) && <button type="button" className={buttonClass(lesson.completedAt ? "ghost" : primary && !confirmFinish ? "primary" : "secondary")}
-                disabled={busy || !!session.verification} onClick={() => {
+            finish={primary => canFinish && (!pending || !!lesson.completedAt) && <button type="button" className={buttonClass(lesson.completedAt ? "ghost" : primary && !confirmFinish ? "primary" : "secondary", "reader-primary")}
+                disabled={busy || session.revealing || !!session.verification} onClick={() => {
                   if (!session.unanswered) setWorking(false);
                   void session.complete().then(done => { if (done === false) jump(0); });
                 }}>
@@ -265,7 +284,11 @@ export function LessonReader({
           {index === 1 && !lesson.assignment && !fromJourney && lesson.template !== "reading" &&
             !!lesson.objective && <p className="mb-3 text-sm text-muted-paper">{lesson.objective}</p>}
           {step && <p className={pencil}>{step.label}</p>}
+          {!frozen && !latest && !pending && <p className="text-sm text-muted-paper">Chấm sau khi nộp</p>}
           <LessonItem active={active} listening={listening} item={item} number={index} value={value} formatText={formatText}
+          ownerId={ownerId} savedPhotoIds={session.savedAnswers[item.id]?.attachmentIds}
+          canRevise={!frozen && item.flag !== "item_void" && !pending && !session.waitingForGrade && !unsubmitted.includes(item) &&
+            (latest?.result === "incorrect" || latest?.result === "partial")}
           germanInput={/\b(?:deutsch|german)\b|tiếng đức/iu.test(subject)}
           disabled={playSaving || busy || pending} readOnly={frozen}
           onChange={answer => { activate(); session.change(item.id, answer); }}

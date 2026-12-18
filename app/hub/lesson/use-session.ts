@@ -122,7 +122,11 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     [busy, setBusy] = useState(false),
     [history,setHistory]=useState<SubmissionView[]>([]),
     [feedbackError,setFeedbackError]=useState(""),
-    [pending, setPending] = useState(false);
+    [pending, setPending] = useState(false),
+    [mayRetrySubmission, setMayRetrySubmission] = useState(false),
+    [savedAnswers, setSavedAnswers] = useState<DraftAnswers>({});
+  const [revealing, setRevealing] = useState(false);
+  const revealInFlight = useRef(new Set<string>());
   const revision = useRef(0),
     latest = useRef<DraftAnswers>({}),
     saved = useRef("{}"),
@@ -226,6 +230,8 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     submissionBlock.current = assessmentConflictCode(pendingRecord?.blocked);
     retryAt.current = pendingRecord?.retryAt ?? 0;
     setPending(!!pendingSubmission.current);
+    setMayRetrySubmission(false);
+    setRevealing(false);
     const recovery = local?.answers ?? queued?.answers;
     if (readonly) clearReconnectScope();
     const invalidate = (message: string) => {
@@ -324,6 +330,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
         }
         latest.current = recovery ?? remote;
         saved.current = JSON.stringify(remote);
+        setSavedAnswers(remote);
         setAnswers(latest.current);
         setHistory(submissions);
         setLesson(result);
@@ -487,6 +494,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       } else if (!pendingSubmission.current && !rejectedInput.current) {
         revision.current = remote.draftRevision;
         saved.current = JSON.stringify(remote.draft);
+        setSavedAnswers(remote.draft);
         latest.current = remote.draft;
         if (!learner) clearDraft(draftIdentity.current);
         setAnswers(remote.draft);
@@ -530,6 +538,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     const acknowledge = (remoteRevision: number, draft: DraftAnswers) => {
       revision.current = remoteRevision;
       saved.current = JSON.stringify(draft);
+      setSavedAnswers(draft);
       if (rejected && rejectedInput.current === rejected) retireRejected();
       if (latest.current === snapshot) {
         clearDraft(sentIdentity);
@@ -625,24 +634,44 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     }
   }
   async function reveal(itemId: string, level: "hint1" | "hint2" | "solution") {
-    if (readonly || completed || verification || verifiedKey.current !== cacheKey || pendingSubmission.current) return;
+    if (readonly || completed || verification || verifiedKey.current !== cacheKey ||
+      pendingSubmission.current || revealInFlight.current.has(itemId)) return false;
     const version = generation.current;
-    setBusy(true);
-    setError("");
-    try {
-      const { support, submissions, ...revealed } = await json<Omit<Lesson["items"][number]["revealed"], "solutionSeen"> & { support: string; submissions?: SubmissionView[] }>(url + `/items/${itemId}/reveal`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ level }),
-      });
-      if (generation.current !== version) return;
+    revealInFlight.current.add(itemId);
+    setRevealing(true);
+    type Receipt = Lesson["items"][number]["revealed"];
+    function receive(revealed: Receipt, submissions?: SubmissionView[]) {
+      if (generation.current !== version) return false;
       setLesson(current => current && { ...current, items: current.items.map(item => item.id === itemId
-        ? { ...item, revealed: { ...revealed, solutionSeen: support === "solution" } } : item) });
-      if (submissions) setHistory(submissions);
+        ? { ...item, revealed: {
+          ...item.revealed, ...revealed,
+          hints: item.revealed.hints.length > revealed.hints.length ? item.revealed.hints : revealed.hints,
+          solutionSeen: item.revealed.solutionSeen || revealed.solutionSeen,
+        } } : item) });
+      if (submissions) void refreshFeedback();
+      return true;
+    }
+    try {
+      const { support, submissions, ...revealed } = await json<Omit<Receipt, "solutionSeen"> & { support: string; submissions?: SubmissionView[] }>(
+        url + `/items/${itemId}/reveal`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-LH-Profile": ownerId },
+          body: JSON.stringify({ level }),
+        });
+      return receive({ ...revealed, solutionSeen: support === "solution" }, submissions);
     } catch (e) {
-      if (generation.current === version) setError((e as Error).message);
+      // The write may already have reached the server. Verify the same question without
+      // sending a second write or touching drafts, revisions or the active page.
+      if (generation.current !== version || !(e instanceof RequestError) || (e.status !== 0 && e.status < 500)) return false;
+      const remote = await readCompletion().catch(() => undefined);
+      const receipt = remote?.items.find(item => item.id === itemId)?.revealed;
+      if (!receipt || !(level === "solution" ? receipt.solutionSeen && receipt.solution : receipt.hints.length >= (level === "hint1" ? 1 : 2))) return false;
+      const displayed = receive(receipt);
+      if (displayed && level === "solution") void refreshFeedback();
+      return displayed;
     } finally {
-      if (generation.current === version) setBusy(false);
+      revealInFlight.current.delete(itemId);
+      if (generation.current === version) setRevealing(revealInFlight.current.size > 0);
     }
   }
   function updatePendingRecord(input: PendingSubmission, state: { blocked?: string; retryAt?: number; rejected?: boolean }) {
@@ -661,10 +690,11 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     pendingSubmission.current = null;
     retryAt.current = 0;
     setPending(false);
+    setMayRetrySubmission(false);
   }
 
   async function submit(checkOnly = false) {
-    if (!lesson || readonly || verification || verifiedKey.current !== cacheKey || submissionInFlight.current ||
+    if (!lesson || readonly || verification || verifiedKey.current !== cacheKey || submissionInFlight.current || revealInFlight.current.size ||
       (!pendingSubmission.current && (checkOnly || busy || completed))) return;
     if (Date.now() < retryAt.current) {
       setError("Bạn vừa nộp nhiều lần. Hãy đợi trước khi thử lại.");
@@ -683,6 +713,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       setHistory(current => [submission, ...current.filter(entry => entry.id !== submission.id)]);
       setLesson(current => current && { ...current, completedAt: response.completedAt });
       saved.current = JSON.stringify(draft);
+      setSavedAnswers(draft);
       const submittedAnswers = input.answers;
       const newerLocal = submittedAnswers ? !sameAnswers(latest.current, submittedAnswers) :
         !!draftIdentity.current && !sameAnswers(latest.current, draft);
@@ -745,6 +776,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
 
     submissionInFlight.current = true;
     setBusy(true);
+    setMayRetrySubmission(false);
     setError("");
     try {
       if (!pendingSubmission.current) {
@@ -798,7 +830,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       const identity = input.answers && local && sameAnswers(local.answers, input.answers) ? draftIdentity.current : null;
       const remote = await reconcile(input, identity);
       if (!remote || generation.current !== version) return;
-      if (checkOnly) return;
+      if (checkOnly) { setMayRetrySubmission(true); return; }
       let response: LessonState & { submission: Submitted };
       try {
         response = await json(url + "/submissions", {
@@ -847,7 +879,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
         retryAt.current = Date.now() + e.retryAfter * 1000;
         updatePendingRecord(pendingSubmission.current, { blocked: submissionBlock.current, retryAt: retryAt.current });
       }
-      setError((e as Error).message + (pendingSubmission.current ? " Sẽ kiểm tra lại khi có mạng; bạn cũng có thể bấm Thử nộp lại." : ""));
+      setError((e as Error).message + (pendingSubmission.current ? " Chưa xác nhận được lượt nộp." : ""));
     } finally {
       if (generation.current === version) {
         const resume = reconnectRequested.current && !!pendingSubmission.current;
@@ -882,6 +914,7 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     }
     revision.current = remote.draftRevision;
     saved.current = JSON.stringify(remote.draft);
+    setSavedAnswers(remote.draft);
     ready.current = true;
     releasePending();
     retireRejected();
@@ -1046,8 +1079,8 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
   const unanswered = lesson?.items.filter(i => !i.revealed.solutionSeen && !history.some(s => s.attempts.some(a => a.item_id === i.id))).length ?? 0;
 
   return {
-    lesson, pageEdgeHint, pageEdgeHintSeen, answers, history, readonly, busy, pending, offline, error, feedbackError, state, verification, hadPrefetch, checking,
-    waitingForGrade, unanswered, confirmFinish, completionNotice,
+    lesson, pageEdgeHint, pageEdgeHintSeen, answers, savedAnswers, history, readonly, busy, pending, mayRetrySubmission, offline, error, feedbackError, state, verification, hadPrefetch, checking,
+    waitingForGrade, unanswered, confirmFinish, completionNotice, revealing,
     justCompleted, setJustCompleted, setConfirmFinish, change, reveal, submit, complete, refreshFeedback,
     conflict, resolveConflict, retryReader, workChoices, chooseWork,
   };

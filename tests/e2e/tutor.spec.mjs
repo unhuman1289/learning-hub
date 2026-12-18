@@ -78,9 +78,8 @@ test('Quản trị tắt gia sư, trẻ em hỏi qua SSE và người giám hộ
   await expect(active).toBeVisible();
   const start = active.getByRole('button',{name:'Bắt đầu bài'});
   if (await start.isVisible()) await start.tap();
-  await active.getByRole('button',{name:'Trợ giúp',exact:true}).tap();
+  await page.getByRole('button',{name:'Bột',exact:true}).tap();
   const help = page.getByRole('dialog');
-  await help.getByRole('button',{name:'Hỏi Bột',exact:true}).tap();
   await expect(help.getByText('Hỏi Bột hiện chưa khả dụng cho hồ sơ này.')).toBeVisible();
   await expect(help.getByRole('textbox')).toHaveCount(0);
   expect((await profile({ action: 'select', id: 'demo-admin' })).status()).toBe(200);

@@ -147,13 +147,13 @@ test('rà bài trống, giữ nháp và sửa sau khi nộp thiếu bằng đún
   await page.getByRole('button', { name: 'Bắt đầu bài', exact: true }).press('Enter');
   const review = page.getByRole('region', { name: 'Tổng kết bài' });
   await activePage(page).getByRole('button', { name: 'Xem tổng kết', exact: true }).press('Enter');
-  await expect(review.getByText('Đã làm 0/' + total + ' câu.')).toBeVisible();
+  await expect(review.getByText('Đã trả lời 0/' + total + ' câu.')).toBeVisible();
   await expect(review.getByRole('button', { name: /^Nộp bài/ })).toHaveCount(0);
-  await review.getByRole('button', { name: 'Làm câu 1' }).press('Enter');
+  await review.getByRole('button', { name: 'Làm bài' }).press('Enter');
   await expect(activePage(page).locator('[data-question-number="1"]')).toBeFocused();
   expect(requests).toEqual([]);
 
-  await activePage(page).getByRole('button', { name: 'Trang sau: Câu 2', exact: true }).press('Enter');
+  await activePage(page).getByRole('button', { name: 'Câu tiếp', exact: true }).press('Enter');
   await expect(activePage(page).locator('[data-question-number="2"]')).toBeFocused();
   await expect(activePage(page).locator('[data-question-number]')).toHaveCount(1);
   const field = activePage(page).locator('#answer-i2');
@@ -168,11 +168,12 @@ test('rà bài trống, giữ nháp và sửa sau khi nộp thiếu bằng đún
 
   await page.reload();
   await expect(field).toHaveValue('Lena kochen.');
-  await activePage(page).getByRole('button', { name: 'Xem tổng kết', exact: true }).tap();
+  await page.getByRole('navigation', { name: 'Điều hướng bài học' }).getByRole('button', { name: 'Tổng kết', exact: true }).tap();
   expect(requests).toEqual([]);
   const partial = review.getByRole('button', { name: 'Nộp bài · còn ' + (total - 1) + ' câu trống', exact: true });
-  await expect(review.getByText('Đã làm 1/' + total + ' câu.')).toBeVisible();
+  await expect(review.getByText('Đã trả lời 1/' + total + ' câu.')).toBeVisible();
   await partial.tap();
+  await review.getByRole('button', { name: 'Kiểm tra lượt nộp', exact: true }).tap();
   await review.getByRole('button', { name: 'Thử nộp lại', exact: true }).tap();
   await expect(review.getByText('Đã có kết quả bài làm.')).toBeVisible();
   expect(requests).toHaveLength(2);
@@ -181,11 +182,11 @@ test('rà bài trống, giữ nháp và sửa sau khi nộp thiếu bằng đún
   expect(first).toHaveLength(1);
   expect(first[0].attempts).toEqual([expect.objectContaining({ item_id: 'i2', answer: 'Lena kochen.', result: 'incorrect' })]);
 
-  await review.getByRole('button', { name: /^Sửa bài/ }).tap();
+  await review.getByRole('button', { name: /^Sửa câu chưa đúng/ }).tap();
   await expect(field).toHaveValue('Lena kochen.');
   await field.fill('Lena kann heute Suppe kochen.');
   await expect(activePage(page).getByText('Lời phê lần nộp trước')).toBeVisible();
-  await activePage(page).getByRole('button', { name: 'Xem tổng kết', exact: true }).tap();
+  await page.getByRole('navigation', { name: 'Điều hướng bài học' }).getByRole('button', { name: 'Tổng kết', exact: true }).tap();
   await expect(review.getByText('Có bản sửa chưa nộp', { exact: true })).toBeVisible();
   await partial.tap();
   await expect(review.getByText('ĐÚNG', { exact: true })).toBeVisible();

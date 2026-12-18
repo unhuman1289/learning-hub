@@ -24,6 +24,9 @@ export function LessonItem({
   feedbackSupported,
   feedbackFromEarlier,
   onUploadState,
+  ownerId,
+  savedPhotoIds,
+  canRevise,
   value,
   disabled,
   readOnly,
@@ -42,6 +45,9 @@ export function LessonItem({
   feedbackSupported?: boolean;
   feedbackFromEarlier?: boolean;
   onUploadState: (uploading: boolean) => void;
+  ownerId: string;
+  savedPhotoIds?: string[];
+  canRevise: boolean;
   value: DraftAnswers[string];
   disabled: boolean;
   readOnly: boolean;
@@ -73,12 +79,13 @@ export function LessonItem({
     if (Array.isArray(x)) selected = x;
   } catch {}
   const fieldId = "answer-" + item.id;
+  const correctionControl = useRef<HTMLElement>(null);
   const locked = readOnly || disabled || uploading;
   const [decision, evidence] = item.witness ? readWitnessAnswer(value.answer) ?? ["", value.answer] : ["", ""];
   const changeWitness = (conclusion: string, basis: string) =>
     onChange({...value, answer: conclusion || basis ? JSON.stringify([conclusion, basis]) : ""});
   return (
-    <article className="lesson-item grid gap-3">
+    <article className="lesson-item grid gap-3" ref={correctionControl}>
       <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
         <h2 data-question-number={number} id={"question-" + item.id} tabIndex={-1}
           className="min-w-0 flex-[1_1_7em] scroll-mt-24 whitespace-pre-wrap break-words font-print text-[1.65rem] leading-tight">
@@ -113,14 +120,15 @@ export function LessonItem({
             // Marked the way one does in a notebook: a pen tick in a circle, the chosen line underlined.
             <label key={choice.id} className="flex min-h-11 cursor-pointer items-start gap-3 border-b border-rule py-2">
               <input
-                type="checkbox"
+                type={item.singleChoice && selected.length <= 1 ? "radio" : "checkbox"}
+                name={fieldId}
                 className="peer sr-only"
                 disabled={locked}
                 checked={selected.includes(choice.id)}
                 onChange={(e) =>
                   onChange({
                     ...value,
-                    answer: JSON.stringify(e.target.checked ? [...selected, choice.id] : selected.filter((x) => x !== choice.id)),
+                    answer: JSON.stringify(e.target.type === "radio" ? [choice.id] : e.target.checked ? [...selected, choice.id] : selected.filter((x) => x !== choice.id)),
                   })
                 }
               />
@@ -163,10 +171,10 @@ export function LessonItem({
         <div className="flex flex-wrap items-start gap-3 text-sm">
           <label className="relative inline-flex h-24 w-24 cursor-pointer flex-col items-center justify-center gap-1 rounded border border-dashed border-accent-paper bg-[#fffdf7] px-2 text-center font-hand text-base leading-none text-accent-paper focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent-paper has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50">
             <Camera size={24} aria-hidden />
-            <span>Nộp ảnh<br />bài làm</span>
+            <span>Đính kèm<br />ảnh bài làm</span>
           <input
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-            aria-label="Nộp ảnh bài làm"
+            aria-label="Đính kèm ảnh bài làm"
             id={"photo-" + item.id}
             type="file"
             accept="image/jpeg,image/png,image/webp"
@@ -179,7 +187,7 @@ export function LessonItem({
               onUploadState(true);
               setPhotoError("");
               try {
-                const photo = await uploadPhoto(file);
+                const photo = await uploadPhoto(file, ownerId);
                 onChange({ ...value, attachmentIds: [...(value.attachmentIds ?? []), photo.id] });
               } catch (error) {
                 setPhotoError((error as Error).message);
@@ -191,26 +199,27 @@ export function LessonItem({
             }}
           />
           </label>
-          {uploading && <p role="status" className="grid h-24 w-24 place-items-center rounded border border-rule bg-[#f3efe6]">Đang gửi…</p>}
-          {photoError && <p role="alert">{photoError}</p>}
-          {value.attachmentIds?.map((photo) => (
+          {uploading && <p role="status" className="grid h-24 w-24 place-items-center rounded border border-rule bg-[#f3efe6]">Đang tải ảnh…</p>}
+          {photoError && <p role="alert">{photoError} Phần chữ vẫn ở ô bài làm.</p>}
+          {value.attachmentIds?.map((photo, index) => (
             <figure key={photo} className="w-24">
               {/* Private, authenticated image; it must not pass through a public image optimizer. */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={"/api/uploads/" + photo} alt="Ảnh bài làm đã gửi" className="h-24 w-24 -rotate-2 rounded border border-rule object-cover shadow-page" />
               <figcaption className="flex items-center justify-between gap-2">
-                <a href={"/api/uploads/" + photo} target="_blank" rel="noreferrer" className={pencilLink} aria-label="Xem ảnh đã đính kèm">Xem</a>
-                {!readOnly && <button type="button" className={pencilLink} disabled={disabled || uploading} onClick={() => {
+                <a href={"/api/uploads/" + photo} target="_blank" rel="noreferrer" className={pencilLink + " inline-grid min-h-11 min-w-11 place-items-center"} aria-label={`Xem ảnh ${index + 1}`}>Xem</a>
+                {!readOnly && <button type="button" className={pencilLink + " min-h-11 min-w-11"} aria-label={`Gỡ ảnh ${index + 1}`} disabled={disabled || uploading} onClick={() => {
                   const remaining = value.attachmentIds?.filter(id => id !== photo);
                   onChange({ ...value, attachmentIds: remaining?.length ? remaining : undefined });
                 }}>Gỡ</button>}
               </figcaption>
+              <p>{savedPhotoIds?.includes(photo) ? "Đã lưu ảnh" : "Ảnh chờ lưu vào nháp"}</p>
             </figure>
           ))}
         </div>
       )}
       {(item.input === "short" || item.input === "long") && value.answer && formatText(value.answer)!==value.answer && <p className={pencil}>Công thức: {formatText(value.answer)}</p>}
-      {(feedback || item.revealed.solution) && <div className="min-w-0 border-y border-rule py-2">
+      {feedback && <div className="min-w-0 border-y border-rule py-2">
         {feedbackFromEarlier && <p className={pencil}>Lời phê lần nộp trước</p>}
         <div ref={result} role="status" className="scroll-mt-24 flex flex-wrap items-baseline gap-x-2 font-hand text-lg">
           {feedbackResult && <ResultStamp result={feedbackResult} className={feedbackSupported ? "opacity-60" : undefined} />}
@@ -218,7 +227,11 @@ export function LessonItem({
             ? "Đã xem lời giải, không tính điểm."
             : renderEmphasis(feedbackPreview ?? "")}</span>
         </div>
-        <RevealedSolution item={item} formatText={formatText} />
+        {!!feedbackResult && <RevealedSolution item={item} formatText={formatText} />}
+        {canRevise && <button type="button" className={pencilLink + " min-h-11"} disabled={locked}
+          onClick={() => correctionControl.current?.querySelector<HTMLElement>("textarea, input:not([type=file]), select")?.focus()}>
+          Sửa câu chưa đúng
+        </button>}
         {feedback && <details open={showFeedback} onToggle={event => setShowFeedback(event.currentTarget.open)}>
           <summary className={pencilLink + " min-h-11 content-center cursor-pointer"}>Chi tiết lời phê</summary>
           {showFeedback && feedback(item.input === "code" ? jumpToLine : undefined)}

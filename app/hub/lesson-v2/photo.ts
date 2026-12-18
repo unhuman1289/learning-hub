@@ -37,9 +37,9 @@ export async function preparePhoto(file: Blob): Promise<Blob> {
 export type UploadedPhoto = { id: string; width: number; height: number; expiresAt: string };
 
 /** Prepares and uploads one photo; nothing is shown as attached before the server answers. */
-export async function uploadPhoto(file: Blob): Promise<UploadedPhoto> {
+export async function uploadPhoto(file: Blob, ownerId?: string): Promise<UploadedPhoto> {
   const body = await preparePhoto(file);
-  const response = await fetch("/api/uploads", { method: "POST", headers: { "Content-Type": "image/jpeg" }, body });
+  const response = await fetch("/api/uploads", { method: "POST", headers: { "Content-Type": "image/jpeg", ...(ownerId && { "X-LH-Profile": ownerId }) }, body });
   const result = await response.json().catch(() => null) as { attachment?: UploadedPhoto; error?: string } | null;
   if (!response.ok || !result?.attachment) throw Error(result?.error || "Chưa tải được ảnh lên.");
   return result.attachment;

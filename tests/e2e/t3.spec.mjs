@@ -6,7 +6,7 @@ test('Bột giữ trạng thái mất mạng, bận và giảm chuyển động'
  await page.route('**/api/lessons/*/tutor',route=>route.fulfill({json:{turns:[],enabled:true,remaining:60}}));
  await page.addInitScript(()=>{const original=window.fetch.bind(window);window.__mode='offline';window.fetch=async(url,options)=>{if(url!=='/api/tutor')return original(url,options);if(window.__mode==='offline')throw new TypeError('offline');return new Response('event: queued\ndata: {"status":"queued"}\n\n',{headers:{'Content-Type':'text/event-stream'}});};});
  await page.goto('/');await page.getByRole('button',{name:/Ếch thử/}).tap();await openReader(page);
- const trigger=page.getByRole('button',{name:'Trợ giúp',exact:true});
+ const trigger=page.getByRole('button',{name:'Bột',exact:true});
  await enterQuestion(page,trigger);
  const panel=await openTutor(page,trigger);const input=panel.getByRole('textbox',{name:'Câu hỏi cho Bột'});
  await expect(panel.getByText(/Con chào ạ!/)).toBeVisible();await expect(panel.locator('.tutor-pet-strip')).toHaveCSS('animation-name','none');await input.fill('Hỏi');await panel.getByRole('button',{name:'Gửi'}).tap();await expect(panel.getByText(/Mất kết nối/)).toBeVisible();
@@ -25,7 +25,6 @@ async function enterQuestion(page,trigger) {
 async function openTutor(page,trigger) {
  await trigger.tap();
  const panel=page.getByRole('dialog');
- await panel.getByRole('button',{name:'Hỏi Bột',exact:true}).tap();
  return panel;
 }
 
@@ -44,7 +43,7 @@ test('lượt 21 trong bài hỏi được, lượt 81 trong ngày bị từ ch�
    expect(await response.text()).toContain('event: done');
  }
  await page.goto('/?bai2=' + lessonId);
- const trigger = page.getByRole('button', {name:'Trợ giúp',exact:true});
+ const trigger = page.getByRole('button', {name:'Bột',exact:true});
  await enterQuestion(page,trigger);
  const panel = await openTutor(page,trigger);
  const input = panel.getByRole('textbox', {name:'Câu hỏi cho Bột'});
@@ -68,6 +67,6 @@ test('lượt 21 trong bài hỏi được, lượt 81 trong ngày bị từ ch�
  expect((await refused).status()).toBe(409);
  await expect(panel.getByText(/đã đủ 80 lượt hỏi/)).toBeVisible();
  await expect(panel.getByText('Còn 1 lượt hỏi hôm nay')).toHaveCount(0);
- await expect(input).toHaveCount(0);
+ await expect(input).toBeDisabled();
  expect((await (await page.request.get(tutorUrl)).json()).remaining).toBe(0);
 });

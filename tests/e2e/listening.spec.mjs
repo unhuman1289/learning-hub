@@ -170,7 +170,7 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   await expect(media).toHaveAttribute('src', voiceSrc.m);
   expect(await savedPlays()).toBe(2);
 
-  await page.getByRole('button', { name: 'Trang sau: Câu 2', exact: true }).tap();
+  await page.getByRole('button', { name: 'Câu tiếp', exact: true }).tap();
   await expect(article.getByRole('heading')).toHaveAttribute('data-question-number', '2');
   const before = page.waitForResponse(response => response.url().endsWith(lessonUrl + '/items/i2/reveal') && response.ok());
   await reveal.tap();
@@ -371,4 +371,30 @@ for (const { id, mode, level } of ASSISTED_LESSONS) {
     expect(lesson.listen_log).toEqual({ i1: 1 });
   });
 }
+});
+
+test('Bột keeps listening controls reachable and blocks reader shortcuts behind its sheet', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: /Người học thử/ }).click();
+  await deskReady(page);
+  await page.goto('/?bai2=' + LISTENING_LESSON);
+  await page.getByRole('button', { name: 'Bắt đầu bài' }).click();
+  const question = page.locator('.lesson-flow-window-page[data-active]');
+  const slow = question.getByRole('button', { name: 'Nghe chậm', exact: true });
+  await expect(slow).toHaveAccessibleDescription('Nghe chậm tính là dùng gợi ý.');
+  const bot = page.getByRole('button', { name: 'Bột', exact: true });
+  const calls = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && /\/(?:plays|reveal)$/.test(new URL(request.url()).pathname)) calls.push(request.url());
+  });
+  await bot.click();
+  await expect(page.getByRole('dialog').getByRole('heading', { name: 'Bột · Câu 1' })).toBeFocused();
+  await page.keyboard.press('r');
+  await page.keyboard.press('Space');
+  expect(calls).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(bot).toBeFocused();
+  await expect(question.getByRole('button', { name: 'Giọng nữ' })).toBeEnabled();
+  await expect(question.getByRole('button', { name: 'Giọng nam' })).toBeEnabled();
+  await expect(slow).toBeEnabled();
 });

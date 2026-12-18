@@ -13,3 +13,14 @@ export function hasLessonAnswer(input: LessonItemAny['input'], answer: string, s
     ? Object.values(value) : Array.isArray(value) ? value : [];
   return entries.some(entry => typeof entry === 'string' && !!entry.trim());
 }
+
+/** The reader and its review count the same eligible work, independent of feedback or help. */
+export function hasReaderAnswer(
+  item: { input: LessonItemAny["input"]; attachment: LessonItemAny["attachment"]; starter?: string; flag?: string | null },
+  value?: { answer: string; attachmentIds?: string[] },
+  confirmedPhotoIds = value?.attachmentIds ?? [],
+) {
+  return item.flag !== "item_void" && !!value &&
+    ((item.attachment !== "none" && !!value.attachmentIds?.some(id => confirmedPhotoIds.includes(id))) ||
+      hasLessonAnswer(item.input, value.answer, item.starter));
+}

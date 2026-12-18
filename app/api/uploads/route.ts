@@ -1,3 +1,4 @@
+import { requireExpectedViewer } from '../../../lib/access';
 import { env } from 'cloudflare:workers';
 import { getHubUser } from '../../../lib/auth/session';
 import { storage } from '../../../db/storage';
@@ -11,6 +12,8 @@ const headers = { 'Cache-Control': 'private, no-store' };
 export async function POST(req: Request) {
   const user = await getHubUser();
   if (!user) return Response.json({ error: 'Sign in required' }, { status: 401, headers });
+  const viewerChanged = requireExpectedViewer(req, user);
+  if (viewerChanged) return viewerChanged;
   if (req.headers.get('origin') !== new URL(req.url).origin) return Response.json({ error: 'Origin rejected' }, { status: 403, headers });
   const bucket = (env as unknown as Cloudflare.Env).UPLOADS;
   if (!bucket) return Response.json({ error: 'Kho ảnh chưa được cấu hình.' }, { status: 503, headers });

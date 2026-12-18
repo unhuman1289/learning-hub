@@ -86,6 +86,25 @@ test('reveal records support before returning content and never lowers it', asyn
   db.sqlite.close();
 });
 
+test('a late reveal cannot write help after the lesson closes or to a void question', async t => {
+  const { db, id } = await seeded();
+  t.after(() => db.sqlite.close());
+  db.sqlite.prepare("UPDATE lesson_items SET flag='item_void' WHERE lesson_id=? AND item_id='i2'").run(id);
+  assert.equal(await status(reveal(db, 'ech', id, 'i2', 'solution')), 404);
+  const racingDb = {
+    prepare(query) {
+      const statement = db.prepare(query);
+      if (!query.startsWith('UPDATE learning_lessons SET support=')) return statement;
+      return { bind: (...args) => ({ async run() {
+        db.sqlite.prepare("UPDATE learning_lessons SET completed_at='2026-10-12T10:00:00Z' WHERE id=?").run(id);
+        return statement.bind(...args).run();
+      } }) };
+    },
+  };
+  await assert.rejects(reveal(racingDb, 'ech', id, 'i3', 'solution'), error => error.status === 409 && error.code === 'lesson_completed');
+  assert.deepEqual(JSON.parse(db.sqlite.prepare('SELECT support FROM learning_lessons WHERE id=?').get(id).support), {});
+});
+
 test('snooze hides a lesson until the next Berlin day', async () => {
   const { db, id } = await seeded();
   assert.deepEqual(await snooze(db, 'ech', id, new Date('2026-10-12T22:30:00Z')), { snoozedUntil: '2026-10-14' }, '00:30 Berlin on the 13th → the 14th');
