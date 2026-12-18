@@ -1,5 +1,6 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { AssessContext, AssessResult } from '../contracts/ai-common.ts';
+import { sealedListeningEvidenceSql } from '../evidence/engine-revision-2.ts';
 import {
   computeSkillState,
   computeListening,
@@ -43,7 +44,9 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
       if (!a?.skills.includes(id)) continue;
       const row = await db
         .prepare(`SELECT a.created_at,a.submission_id,a.context,a.answer,a.stimulus,a.tutor_evidence,${retentionEligibleSql},${transferFamilySql}
-          FROM attempts a ${retentionOutcomeJoin} WHERE a.id=? AND a.learner_id=? AND ${transferEvidenceSql}`)
+          FROM attempts a ${retentionOutcomeJoin}
+          JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id
+          WHERE a.id=? AND a.learner_id=? AND ${transferEvidenceSql} AND ${sealedListeningEvidenceSql()}`)
         .bind(a.attemptId, job.learner_id)
         .first<{ created_at: string; submission_id: string; context: Evidence['context']; answer: string;
           stimulus: Evidence['stimulus']; retention_eligible: number|null; tutor_evidence: string; transfer_family: string|null }>();
@@ -69,7 +72,7 @@ export async function prepareJobStates(db: EvidenceDb, job: Job, context: Assess
           .map((e) => ({ label: e.label, category: e.category })),
       });
     }
-    if (transferPilot && !hasGradedEvidence) continue;
+    if ((transferPilot || context.listeningRevision === 1) && !hasGradedEvidence) continue;
     guards.push({ skillId: id, revision: old?.revision ?? -1 });
     for (const d of result.diagnosis) {
       const a = byId.get(d.attemptId);

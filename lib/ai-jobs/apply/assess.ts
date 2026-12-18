@@ -37,7 +37,8 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
   if (transferPilot) result = {...result,diagnosis:[],masteryProposals:[],reviewProposals:[],errorPatternUpdates:[]};
   const appended = JSON.parse(original!.payload), checkIds = new Set<string>();
   const managed = appended.engineRevision === 2;
-  if (managed !== (context.engineRevision === 2) ||
+  const listening = appended.listeningRevision === 1;
+  if (managed !== (context.engineRevision === 2) || appended.listeningRevision !== context.listeningRevision ||
       (managed && (context.issuedStimulus === undefined || result.usage.model !== engineRevision2Model))) {
     issue('/grades','schema','Lượt chấm cần đúng phiên bản đã giao.');
   }
@@ -142,7 +143,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     gradeWrites.push(
       db
         .prepare(
-          `INSERT INTO grades(id,attempt_id,grader,job_id,result,score,rubric_scores,feedback,correction,errors,created_at${managed ? ',engine_revision' : ''}) SELECT ?,?,'ai',?,?,?,?,?,?,?,?${managed ? ',2' : ''} WHERE ${gate} AND EXISTS(SELECT 1 FROM attempts a WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL
+          `INSERT INTO grades(id,attempt_id,grader,job_id,result,score,rubric_scores,feedback,correction,errors,created_at${managed ? ',engine_revision' : ''}${listening ? ',listening_revision' : ''}) SELECT ?,?,'ai',?,?,?,?,?,?,?,?${managed ? ',2' : ''}${listening ? ',1' : ''} WHERE ${gate} AND EXISTS(SELECT 1 FROM attempts a WHERE id=? AND learner_id=? AND status='pending' AND current_grade_id IS NULL
           ${latestOnly ? 'AND (' + latestPendingAttemptSql('a') + ')' : ''})`,
         )
         .bind(

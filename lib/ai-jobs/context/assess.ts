@@ -1,5 +1,5 @@
-import { managedEngineAdultSql } from '../managed-engine.ts';
-import { issuedStimulus } from '../../evidence/engine-revision-2.ts';
+import { managedWrittenDisclosureSql } from '../managed-engine.ts';
+import { issuedStimulus, sealedListeningEvidenceSql } from '../../evidence/engine-revision-2.ts';
 import { audioSpec } from '../../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
 import { addDays } from '../../learner-model/rules.ts';
@@ -58,7 +58,6 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   const lessonRow = await db.prepare('SELECT payload FROM learning_lessons WHERE id=? AND user_id=?')
     .bind(sub.lesson_id, job.learner_id).first<{ payload: string }>();
   if (!lessonRow) throw new Error('Assessment lesson not found.');
-  const learner = await learnerContext(db, job.learner_id, environment);
   const subject = await db
     .prepare('SELECT * FROM subjects WHERE id=? AND learner_id=?')
     .bind(sub.subject_id, job.learner_id)
@@ -67,8 +66,9 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   const sensitivity = subject.sensitivity as 'normal' | 'clinical' | 'child_dev';
   const lesson = JSON.parse(lessonRow.payload);
   if (managed && (lesson.engineRevision !== 2 || dispute || sensitivity !== 'normal' ||
-      !await db.prepare(`SELECT 1 WHERE ${managedEngineAdultSql}`).bind(job.learner_id).first()))
+      !await db.prepare(`SELECT 1 WHERE ${managedWrittenDisclosureSql}`).bind(job.learner_id).first()))
     throw new Error('Unsupported managed assessment.');
+  const learner = await learnerContext(db, job.learner_id, environment);
 
   const assigned = managed ? await db.prepare(`SELECT seal.goal_metadata_hash,g.metadata FROM lesson_engine_seals seal
     LEFT JOIN goal_assignments g ON g.lesson_id=seal.lesson_id AND g.learner_id=? AND g.subject_id=?
@@ -79,7 +79,7 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     : assigned.goal_metadata_hash !== '')))
     throw new Error('Missing issued assessment seal or Goal stimulus.');
   const scenario = assigned?.metadata ? JSON.parse(assigned.metadata) : null;
-  const issuedItems = new Map<string, {rubric?: AssessContext['attempts'][number]['rubric']}>(
+  const issuedItems = new Map<string, {rubric?: AssessContext['attempts'][number]['rubric']; audio?: {lines:unknown}}>(
     managed ? lesson.items.map((item: {id:string}) => [item.id,item]) : []);
 
   const { results: attempts = [] } = await db
@@ -117,8 +117,13 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
       )
       .bind(job.learner_id, a.lesson_id, a.item_id, a.attempt_no)
       .all<{ answer: string; result: string | null; feedback: string | null }>();
-    const transcript = item.audio && (item.input === 'long' || lesson.gradingMode === 'whole-lesson')
-      ? audioSpec.shape.lines.safeParse(item.audio.lines) : undefined;
+    const issued = issuedItems.get(String(a.item_id));
+    const transcript = lesson.listeningRevision === 1
+      ? issued?.audio && audioSpec.shape.lines.safeParse(issued.audio.lines)
+      : item.audio && (item.input === 'long' || lesson.gradingMode === 'whole-lesson')
+        ? audioSpec.shape.lines.safeParse(item.audio.lines) : undefined;
+    if (lesson.listeningRevision === 1 && issued?.audio && (!transcript?.success || a.listening_plays == null))
+      throw new Error('Missing sealed listening evidence.');
     const rubric = managed ? issuedItems.get(String(a.item_id))?.rubric : item.rubric;
     if (managed && !rubric?.length) throw new Error('Missing issued rubric.');
     rawRubrics.push(rubric ?? null);
@@ -158,8 +163,9 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
     .prepare(
       `SELECT a.id,a.day,a.activity,a.support,a.skill_ids,g.result FROM attempts a JOIN grades g ON g.id=a.current_grade_id
        JOIN learning_lessons l ON l.id=a.lesson_id AND l.user_id=a.learner_id
+       LEFT JOIN lesson_items i ON i.lesson_id=a.lesson_id AND i.item_id=a.item_id
        LEFT JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=a.learner_id AND j.subject_id=a.subject_id AND json_valid(j.outcome)
-       WHERE a.learner_id=? AND a.subject_id=? AND a.day>=? AND a.status='graded'
+       WHERE a.learner_id=? AND a.subject_id=? AND a.day>=? AND a.status='graded' AND ${sealedListeningEvidenceSql()}
          AND json_extract(j.outcome,'$.errorRevisit.evidencePolicy') IS NOT 'transfer_item'
        ORDER BY a.created_at DESC LIMIT 40`,
     )
@@ -174,6 +180,7 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
   const context: Record<string, unknown> = {
     contract: 'assess-context/1',
     ...(managed ? {engineRevision:2, issuedStimulus:safeText(issuedStimulus(lesson, scenario), sensitivity)} : {}),
+    ...(managed && lesson.listeningRevision === 1 ? {listeningRevision:1} : {}),
     jobId: job.id,
     purpose: job.purpose,
     contextHash: 'sha256:' + '0'.repeat(64),

@@ -28,14 +28,21 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     const input = parseSubmission(body);
     const now = new Date();
     // Reserve ten statements for middleware and auth outside this timed route.
-    const afterSave = postCommitBudget(db, 16, () => 40 - timing.statementCount());
-    const { draft, completedAt, ...submission } = await submitLesson(db, learner, id, input, now, afterSave);
-    if (input.stage === null && input.itemIds === null && berlinDay(new Date(submission.created_at)) === berlinDay(now))
-      await queuePreparedDaily(afterSave, {
+    const remaining = () => 40 - timing.statementCount();
+    const afterSave = postCommitBudget(db, 16, remaining);
+    const prepareNextDay = async (createdAt: string) => {
+      if (berlinDay(new Date(createdAt)) !== berlinDay(now)) return;
+      // Use at most ten statements for preparation and leave eight for skill recovery.
+      // The normal daily scheduler covers requests with less room after saving.
+      if (remaining() < 18) return;
+      await queuePreparedDaily(postCommitBudget(db, 10, remaining), {
         ADAPTIVE_PILOT_SUBJECT_ID: env.ADAPTIVE_PILOT_SUBJECT_ID,
         AI_JOBS_DAILY_CAP: env.AI_JOBS_DAILY_CAP,
         GOAL_ASSIGNMENT_WRITER: env.GOAL_ASSIGNMENT_WRITER,
       }, learner, id, now).catch(() => console.error('Next daily plan not queued.'));
+    };
+    const { draft, completedAt, ...submission } = await submitLesson(db, learner, id, input, now, afterSave,
+      input.stage === null && input.itemIds === null ? prepareNextDay : undefined);
     const { draftRevision, aiPending, assessmentState, eta } = submission;
     return Response.json({ submission, draft, completedAt, draftRevision, aiPending, assessmentState, eta }, { headers: { ...privateHeaders, "Server-Timing": timing.header() } });
   } catch (e) {

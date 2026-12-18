@@ -69,7 +69,7 @@ function isSha256(value: unknown): value is string {
   return typeof value === 'string' && value.length === 64 && AUDIO_HASH.test(value);
 }
 
-function parseManifest(raw: string | undefined): Manifest | null {
+export function parseGoalListenManifest(raw: string | undefined): Manifest | null {
   if (typeof raw !== 'string' || raw.length > maxManifestLength) return null;
   let parsed: unknown;
   try {
@@ -185,7 +185,7 @@ async function verifyPair(
 
 /** Pure config check, without storage reads: is any reviewed bank entry for the locale configured? */
 export function goalListenManifestCovers(bindings: GoalListenAssetBindings, locale: string): boolean {
-  const manifest = parseManifest(bindings.GOAL_LISTEN_AUDIO_MANIFEST);
+  const manifest = parseGoalListenManifest(bindings.GOAL_LISTEN_AUDIO_MANIFEST);
   return !!manifest && goalListenBank.some(item => item.audio.lang === locale && manifest.entries.has(item.id));
 }
 
@@ -195,7 +195,7 @@ export function goalListenManifestCovers(bindings: GoalListenAssetBindings, loca
 export async function selectGoalListenAssets(
   db: GoalListenAssetDb, bindings: GoalListenAssetBindings, locale: GoalListenLocale,
 ): Promise<VerifiedGoalListenAssets | null> {
-  const manifest = parseManifest(bindings.GOAL_LISTEN_AUDIO_MANIFEST);
+  const manifest = parseGoalListenManifest(bindings.GOAL_LISTEN_AUDIO_MANIFEST);
   const bucket = bindings.UPLOADS;
   if (!manifest || !bucket) return null;
   const entry = goalListenBank.find(item => item.audio.lang === locale && manifest.entries.has(item.id));
@@ -212,7 +212,7 @@ export async function resolveGoalListenAssets(
   db: GoalListenAssetDb, bindings: GoalListenAssetBindings,
   target: { locale: GoalListenLocale; pin: GoalListenAssetPin; audio: unknown },
 ): Promise<VerifiedGoalListenAssets | null> {
-  const manifest = parseManifest(bindings.GOAL_LISTEN_AUDIO_MANIFEST);
+  const manifest = parseGoalListenManifest(bindings.GOAL_LISTEN_AUDIO_MANIFEST);
   const bucket = bindings.UPLOADS;
   if (!manifest || !bucket) return null;
   const entry = goalListenBank.find(item => item.id === target.pin.id && item.audio.lang === target.locale);

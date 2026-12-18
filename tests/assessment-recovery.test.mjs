@@ -366,7 +366,7 @@ test('backup and schema transition preserve legacy records and pause can drain r
   for(const name of readdirSync(migrations).filter(name=>name.endsWith('.sql') && name.slice(0,4)>'0044').sort())
     db.sqlite.exec(readFileSync(new URL(name,migrations),'utf8'));
   const migratedAttempt = {...original,tutor_evidence:'none'};
-  assert.deepEqual({...db.sqlite.prepare("SELECT * FROM attempts WHERE id='att_legacy'").get()}, migratedAttempt);
+  assert.deepEqual({...db.sqlite.prepare("SELECT * FROM attempts WHERE id='att_legacy'").get()}, {...migratedAttempt,listening_plays:null});
   assert.equal(n(db, 'assessment_work'), 0);
   const restoredBefore = memoryDb();
   t.after(() => restoredBefore.sqlite.close());

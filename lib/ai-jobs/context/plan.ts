@@ -1,4 +1,6 @@
-import { managedEngineAdultSql } from '../managed-engine.ts';
+import { managedWrittenDisclosureSql, managedWrittenFormats, managedExtraGuard } from '../managed-engine.ts';
+import { sealedListeningEvidenceSql } from '../../evidence/engine-revision-2.ts';
+import { managedListeningGrant, selfRequestedListening } from '../managed-listening.ts';
 import { verifiedDailyListeningPin, type DailyListeningBindings } from '../daily-listen-authority.ts';
 import { fixedGoalListenFocuses, fixedListeningSkillDigest, verifiedFixedListeningSkill, type FixedGoalListenBindings } from '../fixed-goal-listen.ts';
 import { isLegacyDailyGroup, LegacyDailySourceSplit } from '../legacy-daily-sources.ts';
@@ -19,7 +21,7 @@ import { practiceTopic } from '../../speaking/contracts.ts';
 import { dueErrorRevisit, scheduledRevisit } from '../error-revisit.ts';
 import { readTransferConsent, transferPilotPin, type TransferPilotBindings } from '../transfer-consent.ts';
 import { dueGoalRecall, dueLanguageRecall } from '../language-recall.ts';
-import { itemPolicy, listeningLanguage, managedItemFormats } from "../../subjects/item-kinds.ts";
+import { itemPolicy, listeningLanguage } from "../../subjects/item-kinds.ts";
 import {frameworkFor,frameworks,inferFramework} from '../../roadmap/frameworks.ts';
 import { contextExcerpt, ownedExcerpt, readExcerptSources } from '../../knowledge/service.ts';
 import { DAILY_LESSON_MINUTES, EXTRA_LESSON_MINUTES, decideAdaptivePlan } from '../adaptive.ts';
@@ -37,6 +39,8 @@ const providerLocales = {de:'de-DE',en:'en-US',zh:'zh-CN',vi:'vi-VN'} as const;
 
 export type GoalListenBindings = SpeakingBindings & FixedGoalListenBindings & DailyListeningBindings & TransferPilotBindings & {
   LEARN_ENGINE_REV2_ENABLED?: string;
+  LEARN_ENGINE_REV2_EXTRA_ENABLED?: string;
+  LEARN_ENGINE_REV2_LISTEN_ENABLED?: string;
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
   OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
@@ -100,6 +104,10 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       .bind(job.ref_id,job.learner_id,job.subject_id)
       .first<{id:string;kind:'explore'|'extra_practice';subject_id:string|null;text:string;urgency:string;metadata:string|null}>()
     : null;
+  if (job.purpose === 'request' && (tts || goalListenGrant) && !await selfRequestedListening(db,job)) {
+    tts = undefined;
+    goalListenGrant = undefined;
+  }
   const requested = JSON.parse(request?.metadata ?? '{}');
   const scopeFor = (subject:typeof subjects[number]) =>
     (request?.subject_id === subject.id ? requested.sourceScope : undefined) ?? subject.source_scope ?? 'supplemental';
@@ -272,6 +280,7 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
         `SELECT i.lesson_id,i.item_id,i.activity,i.skill_ids,json_extract(i.payload,'$.prompt') AS prompt,i.flag,a.id AS attempt_id,a.attempt_no,a.support,g.result,g.errors
     FROM lesson_items i JOIN learning_lessons l ON l.id=i.lesson_id
     LEFT JOIN attempts a ON a.id=(SELECT id FROM attempts WHERE lesson_id=i.lesson_id AND item_id=i.item_id ORDER BY attempt_no DESC LIMIT 1)
+      AND ${sealedListeningEvidenceSql()}
     LEFT JOIN grades g ON g.id=a.current_grade_id WHERE l.user_id=? AND l.subject_id=? AND l.assigned_date>=? ORDER BY i.lesson_id,i.item_id`,
       )
       .bind(job.learner_id, id, from)
@@ -505,6 +514,9 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
       const withListen = { ...safe, goalAssignment: { ...goal, listen, listeningLanguages: [listen.locale] } };
       if (bytesOf(withListen) <= hardCap) {
         const parsed = planContext.parse(withListen);
+        const managedListening = await managedListeningGrant(db, job, parsed, speaking.LEARN_ENGINE_REV2_LISTEN_ENABLED, requested.mode);
+        if (managedListening && bytesOf({...parsed, managedEngineListening:managedListening}) <= hardCap)
+          parsed.managedEngineListening = managedListening;
         parsed.contextHash = await contextHash({ ...parsed, contextHash: undefined });
         return parsed;
       }
@@ -515,12 +527,25 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
   if (speaking.LEARN_ENGINE_REV2_ENABLED === 'true' && job.purpose === 'daily' && !safe.errorRevisitTarget &&
       (languagePlan?.protocol === 1 || (!languagePlan && !goal?.speaking && !goal?.dueRecall && !adaptive?.listening?.max &&
         (!safe.tts || adaptive?.listening?.max === 0) && adaptive?.mode !== 'challenge')) &&
-      await db.prepare(`SELECT 1 WHERE ${managedEngineAdultSql}`).bind(job.learner_id).first()) {
+      await db.prepare(`SELECT 1 WHERE ${managedWrittenDisclosureSql}`).bind(job.learner_id).first()) {
     const eligible = (safeSubjects as PlanContext['subjects'])
-      .filter(subject => subject.sensitivity === 'normal' && managedItemFormats(subject.limits.itemKinds, subject.framework?.key))
+      .filter(managedWrittenFormats)
       .map(subject => subject.subjectId);
     if (eligible.length) safe.managedEngineSubjectIds = eligible;
   }
+  if (speaking.LEARN_ENGINE_REV2_EXTRA_ENABLED === 'true' && job.purpose === 'request' &&
+      request?.kind === 'extra_practice' && subject && request.subject_id === subject.subjectId &&
+      (requested.mode == null || ['learn', 'practice', 'personal'].includes(requested.mode))) {
+    const grant = { version: 1, jobId: job.id, requestId: request.id, subjectId: subject.subjectId,
+      subjectRevision: subject.revision, kind: request.kind, mode: requested.mode ?? null } as const;
+    const guard = managedExtraGuard(job, safe as PlanContext, speaking.LEARN_ENGINE_REV2_EXTRA_ENABLED, grant);
+    if (await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND ${guard.sql}`).bind(job.id, ...guard.bindings).first())
+      safe.managedEngineExtra = grant;
+  }
+  if (safe.managedEngineExtra && bytesOf(safe) > hardCap) delete safe.managedEngineExtra;
+  const managedListening = await managedListeningGrant(db, job, safe as PlanContext, speaking.LEARN_ENGINE_REV2_LISTEN_ENABLED, requested.mode);
+  if (managedListening && bytesOf({...safe, managedEngineListening:managedListening}) <= hardCap)
+    safe.managedEngineListening = managedListening;
   safe.contextHash = await contextHash({ ...safe, contextHash: undefined });
   return planContext.parse(safe);
 }

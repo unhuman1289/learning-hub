@@ -27,6 +27,8 @@ declare namespace Cloudflare {
     GOAL_LISTEN_RENDER_GRANT?: string;
     GOAL_LISTEN_PUBLISH_GRANT?: string;
     LEARN_ENGINE_REV2_ENABLED?: string;
+    LEARN_ENGINE_REV2_EXTRA_ENABLED?: string;
+    LEARN_ENGINE_REV2_LISTEN_ENABLED?: string;
     OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
     OPENAI_GOAL_LISTEN_DAILY_PINS?: string;
     GOAL_MANDARIN_CAFE_SKILL_PIN?: string;
@@ -49,6 +51,7 @@ declare namespace Cloudflare {
     SPEAKING_OWNER_PER_DAY?: string;
     /** Automatic short-clip feedback for eligible calls with profile consent. Set to true to enable. */
     SPEAKING_AUDIO_FEEDBACK?: string;
+    SPEAKING_RUBRIC_V2_ENABLED?: string;
     OPENAI_SPEECH_MAX_PER_JOB?: string;
     OPENAI_REALTIME_TTS_SUBJECT_IDS?: string;
     HOUSEHOLD_LIMITER?: RateLimit;

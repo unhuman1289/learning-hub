@@ -1,3 +1,5 @@
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,8 +9,8 @@ import {readLanguageLanes} from '../lib/ai-jobs/language-eligibility.ts';
 import {readOpenSpeakingAssignments,readSpeakingAssignment} from '../lib/lesson-v2/language-assignments.ts';
 import {readAssignmentSummaries} from '../lib/lesson-v2/assignment-summary.ts';
 import {admitSpeakingCall as admit,findPendingSpeakingCall,finishSpeakingControl,latestSpeakingCall,readCall,recordSpeakingTransportTrace,updateClosedEvidence} from '../lib/speaking/store.ts';
-import {practiceTopic,startSpeakingInput} from '../lib/speaking/contracts.ts';
-import {captionFragments,classifySpeakingEvidence,emptySpeakingEvidence,markSpeakingEvidence,readCaption} from '../lib/speaking/evidence.ts';
+import {discussionTopic,issueSpeakingScenario,practiceTopic,startSpeakingInput} from '../lib/speaking/contracts.ts';
+import {captionFragments,classifyDiscussionEvidence,classifySpeakingEvidence,emptySpeakingEvidence,markSpeakingEvidence,readCaption} from '../lib/speaking/evidence.ts';
 import { LiveCreateError, liveProvider } from '../lib/speaking/live.ts';
 import {completeFromSpeakingResult,readKeptEvidence,readSpeakingResult,saveSpeakingResult} from '../lib/speaking/results.ts';
 import {SpeakingCallRoom} from '../build/speaking-call.ts';
@@ -35,10 +37,10 @@ function verifiedProfile(db,id) {
     (lineage_digest,context_digest,profile_id,expires_at,selected_until) VALUES(?,?,?,?,?)`)
     .run(id,session(id),id,startAt+86_400_000,startAt+86_400_000);
 }
-async function admitSpeakingCall(db,env,id,input,now) {
+async function admitSpeakingCall(db,env,id,input,now,admitCall=admit) {
   const account=db.sqlite.prepare('SELECT email FROM user WHERE id=?').get(id);
   const identity=account && {account:id,recipient:account.email,kind:'access',session:session(id),generation:1,verifiedAt:1,until:startAt+86_400_000};
-  return admit(db,env,id,input,now,{identity,expectedRevision:1});
+  return admitCall(db,env,id,input,now,{identity,expectedRevision:1});
 }
 
 function setup(t,locale='de-DE') {
@@ -445,6 +447,46 @@ test('one verified explicit result completes only its assigned Speak row and all
   await assert.rejects(admitSpeakingCall(db,fakeEnv,learner,startInput({assignmentId:id}),startAt+6000),{status:404});
 });
 
+test('switching issuance off preserves assigned, in-flight and saved rubric 2 while new free calls use v1',async t=>{
+  const db=setup(t);
+  const at=new Date(startAt);
+  const day=at.toISOString().slice(0,10);
+  const assignmentId='la_10000000000000000009';
+  const v2Env={...fakeEnv,SPEAKING_RUBRIC_V2_ENABLED:'true',SPEAKING_OWNER_PER_DAY:'3'};
+  const off={...v2Env,SPEAKING_RUBRIC_V2_ENABLED:undefined};
+  db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
+    VALUES('job-rubric','plan','daily','scheduled',?,?,?,40,'succeeded','job-rubric','t','t','2099')`).run(learner,subject,day);
+  db.sqlite.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+    VALUES(?,?,?,?,'speak','job-rubric',?,5,'t')`)
+    .run(assignmentId,learner,subject,day,JSON.stringify(issueSpeakingScenario(practiceTopic('de-DE'),'true')));
+  const input=startInput({assignmentId});
+  const missing=await admitSpeakingCall(db,off,learner,input,startAt);
+  assert.equal(JSON.parse(missing.call.scenario).rubricVersion,2);
+  const oldProof={observed:true,playback:true,heard:true,requestedChange:true,replied:true,assisted:false};
+  await assert.rejects(saveSpeakingResult(db,missing.call,{...oldProof,rubricVersion:2},'thu-5-1030',true,at),{status:409});
+  await finishSpeakingControl(db,learner,missing.call.id,'closed',JSON.stringify({proof:oldProof}));
+  const insufficient=await saveSpeakingResult(db,missing.call,oldProof,'thu-5-1030',true,at);
+  assert.equal(insufficient.level,'insufficient');
+  await assert.rejects(completeFromSpeakingResult(db,learner,missing.call.id,at),{status:409});
+  assert.equal(db.sqlite.prepare('SELECT completed_at FROM language_assignments WHERE id=?').get(assignmentId).completed_at,null);
+
+  const free=startInput();
+  const {call}=await admitSpeakingCall(db,v2Env,learner,free,startAt+1000);
+  assert.equal(JSON.parse(call.scenario).rubricVersion,2);
+  assert.deepEqual(await admitSpeakingCall(db,off,learner,free,startAt+2000),{call,created:false});
+  const proof={...oldProof,rubricVersion:2,assisted:true};
+  await finishSpeakingControl(db,learner,call.id,'closed',JSON.stringify({proof}));
+  const saved=await saveSpeakingResult(db,call,proof,'thu-5-1030',false,at);
+  assert.equal(saved.level,'assisted');
+  assert.deepEqual(await readSpeakingResult(db,learner,call.id),saved);
+  assert.deepEqual(await saveSpeakingResult(db,call,oldProof,null,true,at),saved);
+  assert.equal((await readCall(db,learner,call.id)).evidence,null);
+  const next=await admitSpeakingCall(db,off,learner,startInput(),startAt+3000);
+  assert.deepEqual(JSON.parse(next.call.scenario),practiceTopic('de-DE'));
+  await finishSpeakingControl(db,learner,next.call.id,'closed',JSON.stringify({proof:oldProof}));
+  assert.equal((await saveSpeakingResult(db,next.call,oldProof,'thu-5-1030',false,at)).level,'independent');
+});
+
 test('the personal pilot, retention and daily cap are required for admission',async t=>{
   const db=setup(t);
   for (const binding of ['SPEAKING_OWNER_PILOT','SPEAKING_OWNER_RETENTION','SPEAKING_OWNER_PER_DAY']) {
@@ -721,6 +763,58 @@ test('a provider-closed event without usage releases only the matching active We
   assert.equal((await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt+1000)).created,true);
 });
 
+for (const reconnect of [false,true]) test(`rubric 2 seals retired exchanges with issuance off, reconnect=${reconnect}`,async t=>{
+  const db=setup(t);
+  const assignmentId='la_10000000000000000017';
+  const day=new Date(startAt).toISOString().slice(0,10);
+  db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
+    VALUES('job-discussion','plan','daily','scheduled',?,?,?,40,'succeeded','job-discussion','t','t','2099')`).run(learner,subject,day);
+  db.sqlite.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+    VALUES(?,?,?,?,'speak','job-discussion',?,5,'t')`)
+    .run(assignmentId,learner,subject,day,JSON.stringify(issueSpeakingScenario(discussionTopic('de-DE'),'true')));
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput({assignmentId}),startAt);
+  const storage=roomStorage(), sockets=[];
+  let now=startAt+45_000;
+  const fake={
+    async create(){return {id:'live_discussion_'+(sockets.length+1),answer:offer};},
+    async attach(){const socket=new FixtureSocket();sockets.push(socket);return socket;},
+    async hangup(){return true;},
+  };
+  const room=new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>fake,()=>now);
+  const send=(action,body={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action,...body})}));
+  const caption=(socket,who,id,from,to,delta)=>socket.message({
+    type:`session.${who}_transcript.delta`,event_id:id,start_ms:from,end_ms:to,delta,
+  });
+  assert.equal((await send('connect',{generation:0,offer})).status,200);
+  const first=sockets[0];
+  if (reconnect) assert.equal((await send('hint',{generation:1})).status,200);
+  const voice=async(socket,generation,at,question)=>{
+    socket.message({type:'session.output_audio.delta',start_ms:at,end_ms:at+250,delta:'discarded'});
+    caption(socket,'output','q'+at,at,at+250,question);
+    caption(socket,'input','r'+at,at+400,at+700,'Ich war mit Freunden im Park.');
+    assert.equal((await send('playback',{generation,fromMs:at,toMs:at+250})).status,200);
+  };
+  for (const [i,question] of ['Was hast du gemacht?','Warum?','Und morgen?'].entries()) await voice(first,1,300+i*1500,question);
+  caption(first,'output','thanks',4800,5050,'Danke.');
+  for (let i=0;i<105;i++) caption(first,'input','tail'+i,5500+180*i,5660+180*i,'Wort ');
+  await send('status');
+  assert.equal((await storage.storage.get('call')).proof.exchanges,3);
+  if (reconnect) {
+    now+=1000;
+    assert.equal((await send('reconnect',{generation:1,offer})).status,200);
+    assert.equal((await send('playback',{generation:1,fromMs:300,toMs:550})).status,409);
+    caption(first,'output','old',300,550,'Warum?');
+    await voice(sockets[1],2,300,'Was hast du gemacht?');
+  }
+  assert.equal((await send('end')).status,200);
+  const kept=readKeptEvidence((await readCall(db,learner,call.id)).evidence);
+  assert.equal(kept.proof.exchanges,reconnect ? 1 : 3);
+  assert.equal(kept.proof.assisted,reconnect);
+  assert.equal(classifyDiscussionEvidence(kept.proof),reconnect ? 'insufficient' : 'independent');
+  assert.doesNotMatch(JSON.stringify(kept),/Wort|Park|transcript/);
+});
+
 test('usage collection expiry keeps unconfirmed transport identities through cleanup exhaustion',async t=>{
   const db=setup(t);
   const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput(),startAt);
@@ -968,3 +1062,22 @@ test('an insufficient result cannot complete the exercise, and earlier results k
   db.sqlite.prepare('UPDATE speaking_history SET delivery=NULL').run();
   assert.deepEqual(await readSpeakingResult(db,learner,call.id),saved);
 });
+
+
+const previousLearnTree = process.env.LEARN_CUTOVER_OLD_TREE;
+test('a speaking call admitted by the exact prior version settles once on the compatible standby',
+  {skip:!previousLearnTree}, async t=>{
+    const old=await import(pathToFileURL(resolve(previousLearnTree,'lib/speaking/store.ts')).href);
+    const db=setup(t);
+    const input=startInput();
+    const {call}=await admitSpeakingCall(db,fakeEnv,learner,input,startAt,old.admitSpeakingCall);
+    assert.equal(JSON.parse(call.scenario).rubricVersion,undefined);
+    const resumed=await admitSpeakingCall(db,fakeEnv,learner,input,startAt+1000);
+    assert.equal(resumed.call.id,call.id);
+    assert.equal(resumed.created,false);
+    const proof={observed:true,playback:true,heard:true,requestedChange:true,replied:true,assisted:false};
+    await finishSpeakingControl(db,learner,call.id,'closed',JSON.stringify({proof}));
+    const saved=await saveSpeakingResult(db,call,proof,'thu-5-1030',false,new Date(startAt+2000));
+    assert.equal(saved.level,'independent');
+    assert.deepEqual(await saveSpeakingResult(db,call,emptySpeakingEvidence(),null,false,new Date(startAt+3000)),saved);
+  });

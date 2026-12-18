@@ -66,47 +66,74 @@ export const audioSpec = z.object({
 
 export type AudioSpec = z.infer<typeof audioSpec>;
 
-const basicItemV3 = lessonItem.extend({
-  audio: audioSpec.optional(),
-  estMinutes: z.number().int().min(1).max(90).optional(),
+const storedAudioSpec = audioSpec.safeExtend({
+  hashF: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  hashM: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  durationMs: z.number().int().positive().optional(),
 });
-const base = basicItemV3.omit({ input: true, choices: true, key: true, rubric: true });
-const itemV3 = z.union([
-  basicItemV3,
-  base.extend({ input: z.literal("cloze"), fragments: z.array(z.string().max(500)).min(2).max(7), key: clozeKey }),
-  base.extend({ input: z.literal("match"), left: z.array(step).min(2).max(8), right: z.array(step).min(2).max(8), key: matchKey }),
-  base.extend({ input: z.literal("order"), steps: z.array(step).min(2).max(8), key: orderKey }),
-  base.extend({ input: z.literal("label"), image: figureName, description: text(400), marks: z.array(mark).min(1).max(8), key: labelKey }),
-  base.extend({ input: z.literal("table"), headers: z.array(text(120)).min(1).max(6), rowLabels: z.array(text(120)).min(1).max(6), key: tableKey }),
-  base.extend({ input: z.literal("code"), language, starter: z.string().max(5000), lines: z.number().int().min(6).max(16),
-    rubric: z.array(rubricCriterion).min(2).max(5) }),
-]);
+
+function itemShape<T extends z.ZodType<AudioSpec>>(audio: T) {
+  const basic = lessonItem.extend({
+    audio: audio.optional(),
+    estMinutes: z.number().int().min(1).max(90).optional(),
+  });
+  const base = basic.omit({ input: true, choices: true, key: true, rubric: true });
+  return z.union([
+    basic,
+    base.extend({ input: z.literal("cloze"), fragments: z.array(z.string().max(500)).min(2).max(7), key: clozeKey }),
+    base.extend({ input: z.literal("match"), left: z.array(step).min(2).max(8), right: z.array(step).min(2).max(8), key: matchKey }),
+    base.extend({ input: z.literal("order"), steps: z.array(step).min(2).max(8), key: orderKey }),
+    base.extend({ input: z.literal("label"), image: figureName, description: text(400), marks: z.array(mark).min(1).max(8), key: labelKey }),
+    base.extend({ input: z.literal("table"), headers: z.array(text(120)).min(1).max(6), rowLabels: z.array(text(120)).min(1).max(6), key: tableKey }),
+    base.extend({ input: z.literal("code"), language, starter: z.string().max(5000), lines: z.number().int().min(6).max(16),
+      rubric: z.array(rubricCriterion).min(2).max(5) }),
+  ]);
+}
 
 function permutation(actual: string[], expected: string[]) {
   return actual.length === expected.length && new Set(actual).size === actual.length
     && new Set(expected).size === expected.length && actual.every(value => expected.includes(value));
 }
 
-export const lessonPackageV3 = lessonPackageV2.extend({
+export const maxLessonPackageBytes = 96 * 1024;
+
+const packageShape = lessonPackageV2.extend({
   contract: z.literal("lesson-package/3"),
-  items: z.array(itemV3).min(1).max(25),
+  items: z.array(itemShape(audioSpec)).min(1).max(25),
   knowledge: z.array(knowledgeBlock).max(12),
   gradingMode: z.literal("whole-lesson").optional(),
   engineRevision: z.literal(2).optional(),
-}).superRefine((lesson, ctx) => {
+});
+
+const storedShape = packageShape.extend({
+  items:z.array(itemShape(storedAudioSpec)).min(1).max(25),
+  listeningRevision:z.literal(1).optional(),
+});
+
+function checkPackage(lesson: z.infer<typeof storedShape>, ctx: z.RefinementCtx) {
   const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
+  if (lesson.listeningRevision && (lesson.engineRevision !== 2 || !lesson.items.some(item => item.audio)))
+    issue(["listeningRevision"], "Bài nghe phiên bản này cần có ngữ liệu âm thanh.");
+  for (const [index,item] of lesson.items.entries()) {
+    if (!item.audio) continue;
+    const { hashF, hashM, durationMs } = item.audio;
+    if (lesson.listeningRevision ? !hashF || !hashM || hashF === hashM || !durationMs : hashF || hashM || durationMs)
+      issue(["items", index, "audio"], "Mã bản thu phải thuộc đúng phiên bản Nghe đã giao.");
+  }
   if (lesson.engineRevision === 2) {
     if (lesson.gradingMode !== "whole-lesson")
       issue(["gradingMode"], "Bài cần chấm cuối lượt.");
     if (lesson.diagram || lesson.knowledge.some(block => block.kind === "figure") ||
-      lesson.items.some(item => item.audio || item.attachment !== "none"))
+      lesson.items.some(item => (item.audio && !lesson.listeningRevision) || item.attachment !== "none"))
       issue(["items"], "Bài chỉ dùng ngữ liệu văn bản và bảng lưu cùng bài.");
     const exact = lesson.items.filter(item => 'key' in item && item.key);
-    if (!exact.length || exact.length === lesson.items.length)
+    if (!lesson.listeningRevision && (!exact.length || exact.length === lesson.items.length))
       issue(["items"], "Bài cần cả câu có đáp án xác định và câu chấm theo tiêu chí.");
     lesson.items.forEach((item, index) => {
       const key = 'key' in item ? item.key : undefined;
       const rubric = 'rubric' in item ? item.rubric : undefined;
+      if (item.audio && (item.activity === "recall" || (key && key.type !== "choice")))
+        issue(["items", index], "Câu nghe dùng trắc nghiệm hoặc câu mở có tiêu chí.");
       if (key?.type === "numeric") {
         const magnitude = readExactNumericAnswer(key.value);
         if (!magnitude || 'clarification' in magnitude || magnitude.unit ||
@@ -160,7 +187,10 @@ export const lessonPackageV3 = lessonPackageV2.extend({
       if (nodes.size !== block.figure.steps.length || block.figure.edges.some(edge => edge.some(node => !nodes.has(node)))) issue(["knowledge", i, "figure"], "Mũi tên phải nối các bước có trong sơ đồ.");
     }
   }
-});
+}
+
+export const authoredLessonPackageV3 = packageShape.superRefine(checkPackage);
+export const lessonPackageV3 = storedShape.superRefine(checkPackage);
 
 export type LessonPackageV3 = z.infer<typeof lessonPackageV3>;
 export const lessonPackage = z.union([lessonPackageV2, lessonPackageV3]);

@@ -25,6 +25,10 @@
       "type": "string",
       "maxLength": 48000
     },
+    "listeningRevision": {
+      "type": "number",
+      "const": 1
+    },
     "contextHash": {
       "type": "string",
       "pattern": "^sha256:[a-f0-9]{64}$"

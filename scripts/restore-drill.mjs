@@ -1,3 +1,4 @@
+import { restoreListeningInputs } from './restore-listening-inputs.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -16,7 +17,7 @@ try {
   for (const migration of readdirSync('drizzle').filter((name) => name.endsWith('.sql')).sort()) {
     sqlite.exec(readFileSync(resolve('drizzle', migration), 'utf8'));
   }
-  sqlite.exec(buildRestoreSql(snapshot, { legacyOwnerId }));
+  sqlite.exec(buildRestoreSql(snapshot, { legacyOwnerId, ...restoreListeningInputs(args) }));
 
   const tables = [];
   for (const [sourceTable, expected] of Object.entries(snapshot.tables)) {

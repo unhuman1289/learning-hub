@@ -20,8 +20,9 @@ const bad = (message: string) => new ApiError(400, message);
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 async function lessonRow(db: Db, learnerId: string, lessonId: string) {
-  const row = await db.prepare(`SELECT id, draft, draft_revision, support, listen_log, completed_at FROM learning_lessons WHERE id = ? AND user_id = ? AND package_version IN ('2','3')`)
-    .bind(lessonId, learnerId).first<{ id: string; draft: string; draft_revision: number; support: string; listen_log: string; completed_at: string | null }>();
+  const row = await db.prepare(`SELECT id, draft, draft_revision, support, listen_log, completed_at,
+    json_extract(payload,'$.listeningRevision') AS listening_revision FROM learning_lessons WHERE id = ? AND user_id = ? AND package_version IN ('2','3')`)
+    .bind(lessonId, learnerId).first<{ id: string; draft: string; draft_revision: number; support: string; listen_log: string; completed_at: string | null; listening_revision: 1 | null }>();
   if (!row) throw new ApiError(404, 'Không tìm thấy bài.');
   return row;
 }
@@ -126,6 +127,18 @@ export async function revealListening(db: Db, learnerId: string, lessonId: strin
   const { audio } = await readItem(db, learnerId, lessonId, itemId);
   if (!audio) throw bad('Câu này không có âm thanh.');
   if (level !== 'transcript') return { support: await writeSupport(db, learnerId, lessonId, itemId, 'hint1') };
+  const lesson = await lessonRow(db, learnerId, lessonId);
+  if (lesson.listening_revision === 1) {
+    const access = await db.prepare(`SELECT
+      EXISTS(SELECT 1 FROM learner_settings WHERE user_id=?1 AND json_type(preferences,'$.replaceAudioWithText')='true') AS text_preference,
+      EXISTS(SELECT 1 FROM attempts WHERE lesson_id=?2 AND item_id=?3 AND learner_id=?1) AS answered`)
+      .bind(learnerId, lessonId, itemId).first<{text_preference:number; answered:number}>();
+    if (!access?.text_preference && (audio.transcript === 'never' || !access?.answered))
+      throw new ApiError(403, 'Lời thoại có thể mở sau khi đã nộp câu trả lời.');
+    // Preserve the first attempt and record transcript exposure for subsequent answers.
+    const support = await writeSupport(db, learnerId, lessonId, itemId, 'hint2');
+    return { transcript: audio.lines.map(line => line.text).join('\n'), support };
+  }
   if (audio.transcript === 'never') {
     const row = await db.prepare("SELECT 1 FROM learner_settings WHERE user_id=? AND json_type(preferences,'$.replaceAudioWithText')='true'")
       .bind(learnerId).first();

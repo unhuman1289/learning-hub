@@ -13,7 +13,7 @@ const testEngine = process.env.E2E_LESSON_ENGINE === '1';
 const engineBook = testEngine ? (await import('../tests/fixtures/lesson-engine.mjs')).engineBook : null;
 const acceptance = testEngine ? await import('../tests/fixtures/lesson-engine-acceptance.mjs') : null;
 const engineBooks = testEngine
-  ? [engineBook,...acceptance.acceptanceFamilies.map(entry=>entry.book),acceptance.rollbackProbe.book,acceptance.legacyControl.book]
+  ? [engineBook,...acceptance.acceptanceFamilies.map(entry=>entry.book),acceptance.rollbackProbe.book,acceptance.legacyControl.book,acceptance.extraBook.book]
   : [];
 if (testEngine && (!testGoal || !process.env.LEARNING_HUB_DEMO_STATE?.startsWith('.wrangler/e2e-')))
   throw new Error('Engine fixtures require isolated Goal state.');
@@ -168,6 +168,10 @@ class FixtureSocket extends EventTarget {
         emitText(output,'prompt-'+i,at,at+250,question);
         emitText(input,'reply-'+i,at+400,at+900,reply);
       });
+      if (this.scenario.rubricVersion===2) {
+        emitText(output,'discussion-end',3600,3850,'Danke.');
+        for (let i=0;i<100;i++) emitText(input,'discussion-tail-'+i,4200+i*200,4380+i*200,'Wort ');
+      }
       return;
     }
     emitText(input,'request',0,85,mandarin ? '我想改一下预约时间。' : 'Ich möchte meinen Termin verschieben.');
@@ -249,12 +253,21 @@ export default {...app, async fetch(request, env, ctx) {
   ${testEngine ? `
   if (env.ENVIRONMENT === 'local' && ['localhost','127.0.0.1'].includes(new URL(request.url).hostname)) {
     const off = request.headers.get('x-e2e-engine-issuance') === 'off';
+    const extraOff = request.headers.get('x-e2e-engine-extra-issuance') === 'off';
     const local = {...env, OPENAI_ENABLED:'false', OPENAI_API_KEY:undefined, AI_QUEUE:undefined,
-      LEARN_ENGINE_REV2_ENABLED:off ? '' : env.LEARN_ENGINE_REV2_ENABLED};
+      LEARN_ENGINE_REV2_ENABLED:off ? '' : env.LEARN_ENGINE_REV2_ENABLED,
+      LEARN_ENGINE_REV2_EXTRA_ENABLED:extraOff ? '' : env.LEARN_ENGINE_REV2_EXTRA_ENABLED};
     if (${JSON.stringify(engineBooks.map(book=>'/api/subjects/'+book+'/daily-plan'))}.includes(path))
       local.OPENAI_ENABLED = 'true';
     if (path === ${JSON.stringify('/api/subjects/'+acceptance.acceptanceFamilies.find(entry=>entry.ordinary).book+'/daily-plan')})
       local.GOAL_ASSIGNMENT_WRITER = '';
+    if (path === '/api/__e2e/engine-prepared' && request.method === 'GET') {
+      const lesson=new URL(request.url).searchParams.get('lesson') ?? '';
+      if (!/^les_[a-f0-9]{20}$/.test(lesson)) return new Response(null,{status:400});
+      const job=await env.DB.prepare("SELECT ref_id,learning_day,status FROM ai_jobs WHERE purpose='daily' AND learner_id='demo-ech' AND ref_id=?")
+        .bind(lesson).first();
+      return Response.json({job});
+    }
     if (path === '/api/__e2e/engine-assessment' && request.method === 'POST') {
       // Advance the local admission probe between fixtures without waiting 15 minutes.
       await env.DB.prepare("UPDATE assessment_admission SET next_probe=0 WHERE id=1 AND NOT EXISTS (" +
@@ -289,7 +302,7 @@ const args = [
   '--var', 'AUTOMATION_CLIENTS:' + JSON.stringify([client]),
 ];
 if (testEngine) {
-  args.push('--var','LEARN_ENGINE_REV2_ENABLED:true','--var','OPENAI_ENABLED:false');
+  args.push('--var','LEARN_ENGINE_REV2_ENABLED:true','--var','LEARN_ENGINE_REV2_EXTRA_ENABLED:true','--var','OPENAI_ENABLED:false');
 }
 if (testAiDesignation) {
   if (!state.startsWith('.wrangler/e2e-') || JSON.parse(readFileSync(workerConfig,'utf8')).vars?.ENVIRONMENT !== 'local')
@@ -344,6 +357,7 @@ if (testSpeaking && process.env.E2E_SPEAKING_OWNER === '1') args.push(
   '--var','RESEND_API_KEY:synthetic-mail-fixture','--var','EMAIL_FROM:Learning Hub <no-reply@example.test>',
   // Trial pronunciation feedback (docs/ops/SPEAKING-AUDIO-FEEDBACK.md): only its own spec switches it on.
   ...(process.env.E2E_SPEAKING_AUDIO_FEEDBACK === '1' ? ['--var','SPEAKING_AUDIO_FEEDBACK:true'] : []),
+  ...(process.env.E2E_SPEAKING_RUBRIC === '1' ? ['--var','SPEAKING_RUBRIC_V2_ENABLED:true'] : []),
 );
 else if (testSpeaking) args.push(
   '--var','OPENAI_ENABLED:true','--var','OPENAI_API_KEY:synthetic-speaking-fixture',

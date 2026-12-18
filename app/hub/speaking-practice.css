@@ -45,6 +45,7 @@
   width: min(100%, 28rem);
   height: min(100%, 41rem, calc(100vw + 16rem));
   min-height: 0;
+  min-width: 0;
   padding: 7px;
   border: 1px solid #695345;
   border-radius: 24px;
@@ -93,7 +94,9 @@
 }
 .speaking-time { inset: .75rem .75rem auto auto; font-variant-numeric: tabular-nums; }
 .speaking-overlay { inset: auto .7rem .65rem; display: flex; align-items: end; justify-content: space-between; gap: .4rem; }
-.speaking-overlay button { min-height: 44px; flex-shrink: 0; color: var(--call-honey); }
+.speaking-overlay button { position: relative; min-height: 44px; flex-shrink: 0; color: var(--call-honey); }
+.speaking-overlay button::after { content: ""; position: absolute; inset: 0; }
+.speaking-state { min-width: 0; overflow-wrap: anywhere; }
 .speaking-state::before { content: ""; flex: none; width: .43rem; height: .43rem; border-radius: 50%; background: #f0c181; }
 .speaking-state[data-connected]::before { background: #c1e39e; }
 .speaking-controls {
@@ -146,7 +149,7 @@
 .speaking-reading header { display: flex; flex: none; align-items: center; justify-content: space-between; min-height: 44px; padding-left: .75rem; }
 .speaking-reading h3 { font-weight: 700; color: var(--call-honey); font-size: .875rem; }
 .speaking-reading button { min-width: 44px; min-height: 44px; border-radius: 7px; }
-.speaking-dismiss { display: grid; place-items: center; }
+.speaking-dismiss { display: grid; place-items: center; flex: none; align-self: start; }
 .speaking-hint-body, .speaking-captions ol { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-color: #977e68 transparent; overflow-wrap: anywhere; }
 .speaking-hint-body { overscroll-behavior: auto; padding: 0 .75rem .35rem; }
 .speaking-goal { margin-bottom: .45rem; color: #e4d4c6; font-size: .8rem; }
@@ -160,10 +163,18 @@
 .speaking-captions { flex: 0 0 auto; max-height: 7rem; }
 .speaking-hints { flex: 1 0 auto; min-height: min(7rem, 120px); max-height: 13.5rem; }
 .speaking-reading:has(.speaking-hints) { height: 13.5rem; }
-.speaking-reading:has(.speaking-captions):has(.speaking-hints) { height: 18.5rem; }
-.speaking-reading:has(.speaking-captions):has(.speaking-hints) .speaking-hints { flex-basis: 0; }
+.speaking-reading:has(.speaking-captions + .speaking-hints) {
+  display: grid;
+  grid-template-rows: minmax(46px, 3fr) minmax(46px, 5fr);
+  height: 18.5rem;
+}
+.speaking-reading:has(.speaking-captions + .speaking-hints) :is(.speaking-hints, .speaking-captions) {
+  min-height: 0;
+  max-height: none;
+}
 /* Keep live text readable when the reading area has to scroll to the hints. */
 .speaking-captions ol:not(:empty) { min-height: calc(1lh + 1px); }
+.speaking-reading:has(.speaking-captions + .speaking-hints) .speaking-captions ol { min-height: 0; }
 .speaking-captions ol { max-height: 4.4em; padding-inline: .75rem; margin-bottom: .4rem; }
 .speaking-captions strong { margin-right: .35rem; color: var(--call-honey); }
 .speaking-captions p { padding: 0 .75rem .5rem; }
@@ -180,7 +191,11 @@
   .speaking-captions ol { max-height: min(4.4em, 12vh); }
 }
 @media (min-width: 30rem) and (orientation: landscape) {
-  .speaking-frame { width: min(100%, 29rem); height: min(100%, 34rem); }
+  .speaking-frame {
+    /* Fit the same 28rem control row before and after the reading column opens. */
+    width: min(100%, calc(28rem + 2 * var(--call-frame-padding) + 2px));
+    height: min(100%, 34rem);
+  }
   .speaking-frame[data-reading] {
     width: min(100%, 49rem);
     display: grid;
@@ -290,9 +305,10 @@
 .speaking-screen::backdrop { background: #e6dfd4; }
 .speaking-screen :focus-visible { outline-color: #884862; }
 .speaking-frame {
+  --call-frame-padding: .65rem;
   background: linear-gradient(#f6efe3, #e7d8c6);
   border-color: #dbcfbc;
-  padding: .65rem;
+  padding: var(--call-frame-padding);
   height: min(100%, 43rem);
 }
 .speaking-call-header {
@@ -325,7 +341,9 @@
   box-shadow: 0 4px 12px #4e322820;
   border-radius: 999px;
 }
-.speaking-controls button { border-radius: 999px; }
+.speaking-controls button { position: relative; border-radius: 999px; }
+/* Keep the pill finish while letting each button receive taps across its own grid cell. */
+.speaking-controls button::after { content: ""; position: absolute; inset: 0; }
 .speaking-controls button > span { border: 0; background: transparent; }
 .speaking-controls button[aria-pressed=true] { background: #e8d9dd; color: #633648; }
 .speaking-controls button[aria-pressed=true] > span { background: transparent; color: inherit; }
@@ -350,6 +368,45 @@
   .speaking-screen { padding: max(8px,var(--call-safe-top)) max(8px,var(--call-safe-right)) max(8px,var(--call-safe-bottom)) max(8px,var(--call-safe-left)); }
   .speaking-frame { padding: .55rem; border: 1px solid #dbcfbc; border-radius: 16px; }
   .speaking-stage { margin-inline: 0; }
+}
+@media (max-height: 30rem) and (orientation: landscape) {
+  /* The dialog already applies the safe-area padding. */
+  .speaking-frame[data-reading] { padding-top: .55rem; }
+  .speaking-frame[data-reading] .speaking-reading { margin-bottom: 0; }
+  .speaking-screen-heading { display: flex; align-items: baseline; gap: .45rem; }
+  .speaking-screen-heading p { display: block; white-space: nowrap; text-overflow: ellipsis; }
+  .speaking-frame:has(.speaking-captions + .speaking-hints) { grid-template-columns: minmax(0, .8fr) minmax(0, 2fr); }
+  .speaking-frame:has(.speaking-captions + .speaking-hints) .speaking-overlay {
+    inset-inline: .2rem;
+    flex-wrap: wrap;
+    gap: .1rem;
+  }
+  .speaking-reading:has(.speaking-captions + .speaking-hints) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+@media (max-height: 38rem), (max-width: 46rem) and (orientation: portrait) {
+  .speaking-frame:has(.speaking-captions + .speaking-hints) .speaking-state {
+    gap: .2rem;
+    padding: .2rem .3rem;
+    line-height: 1.15;
+  }
+}
+@media (max-height: 38rem) {
+  .speaking-reading:has(.speaking-captions + .speaking-hints) header { padding-inline-start: .4rem; }
+  .speaking-reading:has(.speaking-captions + .speaking-hints) h3 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 46rem) and (orientation: portrait) {
+  .speaking-frame:has(.speaking-captions + .speaking-hints) .speaking-overlay { inset-block-end: .25rem; }
+}
+@media (max-height: 38rem) and (orientation: portrait) {
+  .speaking-screen-heading p { display: block; white-space: nowrap; text-overflow: ellipsis; }
+  .speaking-reading:has(.speaking-captions + .speaking-hints) { grid-template-rows: repeat(2, minmax(46px, 1fr)); }
 }
 @media (prefers-reduced-transparency: reduce) {
   .speaking-controls { background: #fcf6eb; }

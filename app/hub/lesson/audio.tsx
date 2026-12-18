@@ -62,6 +62,7 @@ export function LessonAudio({ audio, active = true, ...controls }: { audio: List
     {src ? <Player key={src} audio={audio} src={src} {...controls} active={active} /> :
       <p className="text-sm text-muted-paper">Âm thanh chưa sẵn sàng</p>}
     {audio.transcript === "after_answer" && !controls.item.readOnly &&
+      (!audio.afterSubmission || controls.answered) &&
       <AudioTranscript audio={audio} item={controls.item} answered={controls.answered} active={active} />}
   </>;
 }

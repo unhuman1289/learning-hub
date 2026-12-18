@@ -5,7 +5,7 @@ import { z } from 'zod/v4';
 import { lessonItem } from './lesson-items.ts';
 import { notebookIntent } from '../subjects/intent.ts';
 import { itemKindsInput } from '../subjects/item-kinds.ts';
-import { lessonPackageV3 } from './lesson-package-v3.ts';
+import { authoredLessonPackageV3 } from './lesson-package-v3.ts';
 import { languagePlanContext, languagePlanResult } from './language-plan.ts';
 z.config({ jitless: true });
 export const text = (max: number) => z.string().max(max);
@@ -124,9 +124,9 @@ export const planResult = z
             action: z.enum(['assign', 'no_action', 'issue']),
             reason: text(1000),
             skillChanges: z.array(skillChanges).max(40),
-            primaryLesson: lessonPackageV3.nullable(),
+            primaryLesson: authoredLessonPackageV3.nullable(),
             primarySourceIds: citationSourceIds,
-            reviewSet: lessonPackageV3.nullable(),
+            reviewSet: authoredLessonPackageV3.nullable(),
             reviewSourceIds: citationSourceIds,
             masteryProposals: z.array(proposal).max(40),
             progressSummary: text(3000),
@@ -154,7 +154,7 @@ export const planResult = z
             requestId: z.string(),
             action: z.enum(['assign', 'decline']),
             subjectId: z.string().nullable(),
-            lesson: lessonPackageV3.nullable(),
+            lesson: authoredLessonPackageV3.nullable(),
             sourceIds: citationSourceIds,
             reason: text(1000),
           })
@@ -328,6 +328,24 @@ export const planContext = z
     knowledge,
     managedEngineSubjectId: z.string().optional(), // Previously leased Goal snapshots.
     managedEngineSubjectIds: z.array(z.string()).min(1).max(30).optional(),
+    managedEngineListening: z.object({
+      version: z.literal(1),
+      jobId: z.string(),
+      subjectId: z.string(),
+      subjectRevision: z.number().int(),
+      requestId: z.string().nullable(),
+      scope: z.enum(['primary', 'extra', 'language', 'goal_primary', 'goal_extra']),
+      requestMode: z.enum(['learn', 'practice', 'personal']).nullable().optional(),
+    }).strict().optional(),
+    managedEngineExtra: z.object({
+      version: z.literal(1),
+      jobId: z.string(),
+      requestId: z.string(),
+      subjectId: z.string(),
+      subjectRevision: z.number().int(),
+      kind: z.literal('extra_practice'),
+      mode: z.enum(['learn', 'practice', 'personal']).nullable(),
+    }).strict().optional(),
     ownedSourceIds: z.array(z.string()).min(1).max(6).optional(),
     learner: learner
       .extend({
@@ -414,6 +432,7 @@ export const assessContext = z
     purpose: z.enum(['submission', 'recheck']),
     engineRevision: z.literal(2).optional(),
     issuedStimulus: text(48000).optional(),
+    listeningRevision: z.literal(1).optional(),
     contextHash: hash,
     knowledge,
     learner: z.union([learner, learner.pick({ role: true, explainLanguage: true })]),

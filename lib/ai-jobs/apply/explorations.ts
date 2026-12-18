@@ -1,5 +1,7 @@
+import type { AudioReadBucket } from '../../audio/content-receipt.ts';
+import { sealListeningPackage } from '../managed-listening.ts';
 import { bindPlanLessonSources } from './source-citation.ts';
-import { audioColumns, resolveLessonAudio } from '../../audio/lesson.ts';
+import { audioColumns, resolveLessonAudio, verifyVersionedLessonAudio } from '../../audio/lesson.ts';
 import { openAiLeaseClientId } from '../assessment-recovery.ts';
 import {checkRoadmapLesson,guardRoadmapIntroduction,openRoadmapStep} from '../../roadmap/lesson.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
@@ -14,6 +16,7 @@ import { DEFAULT_LIMITS, exploreSubjectId } from '../../subjects/sql.ts';
 import type { Job } from '../context/common.ts';
 import { goalAssignmentWrites, goalLessonInput } from './goal-assignment.ts';
 import { goalListenLessonAudio, type GoalListenReference } from '../goal-listen.ts';
+import { managedEngineSeal, managedExtraSubject } from '../managed-engine.ts';
 
 type Issue = (path: string, code: string, message: string) => void;
 type Statement = ReturnType<EvidenceDb['prepare']>;
@@ -33,7 +36,7 @@ export async function prepareExplorations(
   token: string,
   now: Date,
   issue: Issue,
-  audioBucket?: Pick<R2Bucket, 'head'>,
+  audioBucket?: AudioReadBucket,
   goalListen?: GoalListenReference,
 ) {
   const statements: Statement[] = [],
@@ -47,6 +50,7 @@ export async function prepareExplorations(
   for (const request of context.explorations)
     if (!answered.has(request.requestId)) issue('/explorations', 'missing_answer', 'Cần giao bài hoặc từ chối mỗi yêu cầu trong ngữ cảnh.');
   const assigned = result.explorations.filter((e) => e.action === 'assign');
+  const managedSubject = managedExtraSubject(context);
   if (!context.adaptive && assigned.length > context.policy.extraLessonsLeftToday)
     issue('/explorations', 'over_budget', 'Hết lượt bài thêm hôm nay; để yêu cầu chờ đến mai.');
 
@@ -88,11 +92,23 @@ export async function prepareExplorations(
       issue(path,'goal_scope','Bài thêm phải thuộc đúng sổ và yêu cầu của lượt soạn.');
       continue;
     }
+    const listeningGrant = context.managedEngineListening;
+    if (listeningGrant?.requestId && (e.requestId !== listeningGrant.requestId ||
+        e.subjectId !== listeningGrant.subjectId || targetId !== listeningGrant.subjectId)) {
+      issue(path, 'listening_scope', 'Bài nghe phải thuộc đúng sổ và yêu cầu của lượt soạn.');
+      continue;
+    }
     const lessonPath = path + '/lesson';
+    const managedText = !!managedSubject && known === managedSubject && e.requestId === context.managedEngineExtra?.requestId;
+    if (managedText && (e.subjectId !== managedSubject.subjectId || e.lesson.engineRevision !== 2)) {
+      issue(lessonPath, 'engine_revision', 'Bài thêm cần đúng sổ và phiên bản 2 của lượt soạn.');
+      continue;
+    }
     const lessonListen = goalListen?.lessonPath === lessonPath ? goalListen : undefined;
     const preparedInput = context.goalAssignment && scenario ? await goalLessonInput(db,context,job,e.lesson,scenario,token,issue,lessonPath,guards,lessonListen) : await bindPlanLessonSources(db,job,context,targetId,e.lesson,lessonPath,issue,e.sourceIds);
     if (!preparedInput) continue;
-    const listening = context.goalAssignment ? { min: 0, max: lessonListen ? 1 : 0 } : context.adaptive?.listening;
+    const listening = managedText ? {min:0,max:0} :
+      context.goalAssignment ? { min: 0, max: lessonListen ? 1 : 0 } : context.adaptive?.listening;
     const draftIssues = listeningIssues(e.lesson.items, listening, known?.framework?.key, lessonListen?.locale);
     for (const problem of draftIssues) issue(path + '/lesson' + problem.path, problem.code, problem.message);
     if (draftIssues.length) continue;
@@ -106,12 +122,21 @@ export async function prepareExplorations(
       subjectTitle:known?.title,
       frameworkKey: known?.framework?.key,
       itemKinds: known?.limits.itemKinds ?? itemPolicy().kinds,
+      managedEngine:managedText,
       aiSizes: true,
       adaptive: !!context.adaptive,
     });
     for (const problem of checked.issues) issue(path + '/lesson' + problem.path, problem.code, problem.message);
     if (!checked.lesson) continue;
-    const lesson = checked.lesson;
+    const revisedListening = (!context.goalAssignment || lessonListen) && e.requestId === context.managedEngineListening?.requestId ?
+      sealListeningPackage(checked.lesson, audio.assets, e.lesson.items.filter(item => item.audio).length,
+        context, targetId, context.goalAssignment ? 'goal_extra' : 'extra') : undefined;
+    if (revisedListening && !context.goalAssignment && !await verifyVersionedLessonAudio(db,audioBucket,audio.assets)) {
+      issue(lessonPath+'/items','listening_audio_unverified','Chưa xác nhận đủ hai bản âm thanh.');
+      continue;
+    }
+    const managedEngine = managedText || !!revisedListening;
+    const lesson = revisedListening ?? checked.lesson;
     if(context.roadmapProtocol===2&&lesson.template==='reading'&&context.knowledge?.missingForStepIds?.includes(context.adaptive?.step?.id??''))
       issue(path+'/lesson/template','roadmap','Bước chưa có nguồn. Hãy soạn bài kỹ năng.');
     const kinds = context.adaptive
@@ -258,7 +283,8 @@ export async function prepareExplorations(
             item.difficulty,
             item.key ? 1 : 0,
             hashes[i],
-            JSON.stringify('audio' in item && item.audio ? { ...item, audio: { ...item.audio, ...audio.assets.get(item.id) } } : item),
+            JSON.stringify(managedEngine ? {...item, rubric:undefined} :
+              'audio' in item && item.audio ? { ...item, audio: { ...item.audio, ...audio.assets.get(item.id) } } : item),
             stamp,
             ...audioColumns(audio.assets.get(item.id)),
             id,
@@ -267,13 +293,20 @@ export async function prepareExplorations(
       );
     if (context.goalAssignment && scenario)
       statements.push(...await goalAssignmentWrites(db,job,id,resolved,scenario,resolve,token,issue,path+'/goalAssignment',context));
+    if (managedEngine)
+      statements.push(...managedEngineSeal(db,{lessonId:id,jobId:job.id,token,learnerId:job.learner_id,subjectId:targetId,goal:!!context.goalAssignment}));
     statements.push(
       db
         .prepare(
-          `UPDATE learner_requests SET status='done',result_lesson_id=?,response_note=?,processed_at=? WHERE id=? AND learner_id=? AND status IN ('queued','in_job') AND EXISTS(SELECT 1 FROM learning_lessons WHERE id=?) AND ${gate}`,
+          `UPDATE learner_requests SET status='done',result_lesson_id=?,response_note=?,processed_at=? WHERE id=? AND learner_id=? AND status IN ('queued','in_job') AND EXISTS(SELECT 1 FROM learning_lessons WHERE id=?)
+          ${managedEngine ? 'AND job_id=? AND subject_id=? AND kind=\'extra_practice\' AND result_lesson_id IS NULL AND EXISTS(SELECT 1 FROM lesson_engine_seals WHERE lesson_id=?)' : ''} AND ${gate}`,
         )
-        .bind(id, context.adaptive?.reason ?? e.reason, stamp, e.requestId, job.learner_id, id, ...args),
+        .bind(id, context.adaptive?.reason ?? e.reason, stamp, e.requestId, job.learner_id, id,
+          ...(managedEngine ? [job.id,targetId,id] : []), ...args),
     );
+    if (managedEngine) statements.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid)
+      SELECT ?,EXISTS(SELECT 1 FROM learner_requests WHERE id=? AND status='done' AND result_lesson_id=?)
+      WHERE ${gate}`).bind(token+':engine-receipt:'+id,e.requestId,id,...args));
   }
   return { statements, guards, savedIds };
 }

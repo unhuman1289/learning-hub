@@ -90,7 +90,7 @@ async function claim({ db, input }, internal, env = bindings) {
 
 test('explicit verified grants persist one scoped, hashed entry for daily DE and request ZH', async t => {
   for (const [purpose, locale] of [['daily', 'de-DE'], ['request', 'zh-CN']]) {
-    const data = await seed(t, { purpose, locale });
+    const data = await seed(t, { purpose, locale, requestKind:'extra_practice' });
     const { context } = await claim(data, { goalListenGrant: data.grant });
     assert.deepEqual(context.goalAssignment.listen, data.grant.listen);
     assert.deepEqual(context.goalAssignment.listeningLanguages, [locale]);
@@ -111,6 +111,14 @@ test('explicit verified grants persist one scoped, hashed entry for daily DE and
     altered.goalAssignment.listeningLanguages = [locale, 'vi-VN'];
     assert.equal(planContext.safeParse(altered).success, false);
   }
+});
+
+test('an exploration with a copied Goal audio grant receives a text authoring context', async t => {
+  const data = await seed(t,{purpose:'request',locale:'zh-CN',requestKind:'explore'});
+  const {context} = await claim(data,{goalListenGrant:data.grant});
+  assert.equal(context.explorations[0].kind,'explore');
+  assert.equal(context.goalAssignment.listen,undefined);
+  assert.deepEqual(context.goalAssignment.listeningLanguages,[]);
 });
 
 test('public-capability-like input has the identical text snapshot even with TTS and a copied grant', async t => {
@@ -253,7 +261,7 @@ const missing = { status: 422, body: { errors: [{ code: 'goal_audio_missing', pa
 
 test('writer schema and prompt pin one AudioSpec and never call speech or upload', async t => {
   for (const [purpose, locale] of [['daily', 'de-DE'], ['request', 'zh-CN']]) {
-    const data = await seed(t, { purpose, locale });
+    const data = await seed(t, { purpose, locale, requestKind:'extra_practice' });
     const run = await runWriter(data);
     assert.equal(run.outcome.status, 'succeeded');
     const [{ schema, system, user }] = run.engine;

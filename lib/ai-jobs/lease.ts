@@ -1,3 +1,4 @@
+import { managedListeningCapability, managedListeningGuard } from './managed-listening.ts';
 import { adaptFromWeeklyPractice } from './weekly-profile.ts';
 import { guidedPlanSnapshot } from './learn-profile-author.ts';
 import type { BriefBindings } from '../subjects/learn-profile-scope.ts';
@@ -18,6 +19,7 @@ import { ApiError } from '../api-error.ts';
 import { sha256Hex, type AutomationClient } from '../auth/automation.ts';
 import { buildPlanContext, type GoalListenBindings } from './context/plan.ts';
 import { AssessmentContextTooLarge, buildAssessContext } from './context/assess.ts';
+import { managedWrittenGuard } from './managed-engine.ts';
 import type { Job } from './context/common.ts';
 import { classifiedOpeningSql, isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../subjects/intent.ts';
 import { pendingPrimaryAssessmentSql } from './daily-context.ts';
@@ -98,6 +100,11 @@ export async function leaseJobs(
         WHEN 'recheck' THEN (SELECT a.lesson_id FROM disputes d JOIN attempts a ON a.id=d.attempt_id WHERE d.id=ai_jobs.ref_id AND a.learner_id=ai_jobs.learner_id)
       END
     ))`;
+  const listeningGraderFilter = input.capabilities?.includes(managedListeningCapability) ? '' : `AND NOT (
+    kind='assess' AND purpose='submission' AND EXISTS(SELECT 1 FROM submissions sub
+      JOIN learning_lessons l ON l.id=sub.lesson_id AND l.user_id=sub.learner_id
+      WHERE sub.id=ai_jobs.ref_id AND sub.learner_id=ai_jobs.learner_id
+        AND json_extract(l.payload,'$.listeningRevision')=1))`;
   // A fixed-bank request needs the built-in queue's trusted audio grant; do not
   // lease it to other authors, even those advertising ordinary Goal capability.
   const fixedListenFilter = client.id === openAiLeaseClientId && !input.textOnly ? '' : `AND NOT (
@@ -118,7 +125,7 @@ export async function leaseJobs(
               CASE WHEN journey_version=1 THEN json_object('languageJourneyProtocol',1) ELSE '{}' END) ELSE ? END,updated_at=? WHERE id=(SELECT id FROM ai_jobs WHERE status='queued' AND kind IN (${placeholders(kinds)}) AND purpose IN (${placeholders(purposes)}) AND trigger IN (${placeholders(triggers)}) AND expires_at>? AND needs_vision<=? AND (adaptive=0 OR (kind='plan' AND ?=1) OR (kind='assess' AND purpose='submission' AND ?=1) OR (kind='assess' AND purpose='recheck' AND ?=1)) AND NOT (purpose='request' AND trigger='deferred' AND learning_day>=? AND created_at=updated_at AND EXISTS (SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id AND r.kind='extra_practice')) ${client.learnerIds ? 'AND learner_id IN (SELECT value FROM json_each(?))' : ''} ${input.subjectIds ? 'AND subject_id IN (' + placeholders(input.subjectIds) + ')' : ''} ${input.textOnly ? `AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.learner_id=ai_jobs.learner_id AND a.attachment_ids<>'[]' AND (a.submission_id=ai_jobs.ref_id OR a.id=(SELECT attempt_id FROM disputes WHERE id=ai_jobs.ref_id AND learner_id=ai_jobs.learner_id)))` : ''} ${input.jobId ? 'AND id=?' : ''} ${input.excludeSubjectIds?.length ? 'AND (subject_id IS NULL OR subject_id NOT IN (SELECT value FROM json_each(?)))' : ''} ${packageFilter}
           ${kinds.includes('plan') ? 'AND '+groupedCapacityAvailableSql('?') : ''}
           ${supportsSourceScope || !kinds.includes('plan') ? '' : `AND NOT ${notebookSourceJobSql('ai_jobs')}`}
-          ${fixedListenFilter}
+          ${fixedListenFilter} ${listeningGraderFilter}
           AND (language_plan=0 OR ?=1) AND (journey_version=0 OR ?=1)
           AND (assignment_protocol=0 OR (?=1 AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
             WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND u.status='active'
@@ -187,9 +194,11 @@ export async function leaseJobs(
         await failLeasedJob(db, job, false, now, 'Sổ không còn đủ điều kiện giao bài theo kỹ năng.');
         continue;
       }
+      const written = managedWrittenGuard(job, context, bindings.LEARN_ENGINE_REV2_ENABLED);
+      const listening = 'subjects' in context ? managedListeningGuard(job,context,bindings.LEARN_ENGINE_REV2_LISTEN_ENABLED) : {sql:'1',bindings:[]};
       const changed = await db
-        .prepare("UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=? AND status='leased' AND lease_token_sha256=?")
-        .bind(JSON.stringify(context), context.contextHash, job.id, hash)
+        .prepare(`UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND (${written.sql}) AND (${listening.sql})`)
+        .bind(JSON.stringify(context), context.contextHash, job.id, hash, ...written.bindings, ...listening.bindings)
         .run();
       if (!changed.meta.changes) throw new ApiError(409, 'Lease đã thay đổi khi dựng ngữ cảnh.');
       jobs.push({
