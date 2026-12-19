@@ -7,7 +7,13 @@ type Mode = NonNullable<SpeakingScenario['mode']>;
  * question got an answer" (replied) and counts heard-and-answered partner turns in `exchanges`.
  */
 type LanguageForm = 'reason' | 'pastTime' | 'gehenAuxiliary';
-export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean; spoke?:boolean; exchanges?:number; givenAnswer?:boolean; languageForm?:LanguageForm; rubricVersion?:SpeakingScenario['rubricVersion'] };
+export type SpeakingInteraction = {
+  version:1;
+  taskRelevance:'relevant'|'not-demonstrated'|'unobserved';
+  heardReply:'replied'|'heard'|'unverified';
+  clarification:'resolved'|'asked'|'unobserved';
+};
+export type SpeakingEvidence = { heard:boolean; requestedChange:boolean; replied:boolean; assisted:boolean; observed:boolean; playback:boolean; spoke?:boolean; exchanges?:number; givenAnswer?:boolean; languageForm?:LanguageForm; rubricVersion?:SpeakingScenario['rubricVersion']; interaction?:SpeakingInteraction };
 export const emptySpeakingEvidence = ():SpeakingEvidence =>
   ({heard:false,requestedChange:false,replied:false,assisted:false,observed:false,playback:false});
 
@@ -131,10 +137,21 @@ function substantiveClauses(text:string,locale:SpeakingLocale) {
 const confirmsSchedule=(text:string,locale:SpeakingLocale)=>
   !/[?？]/u.test(text) && !rejection[locale].test(text) && confirms[locale].test(text.trim());
 
-type PromptWindow = AudioWindow & {confirmed:boolean; languageForm?:LanguageForm; replyEnd?:number};
+const clarifiesOffer:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:(?:meinen sie|habe ich richtig verstanden[:,]?|war das) (?:am )?donnerstag(?: (?:oder freitag|um (?:halb elf|10[:.]30|11[:.]30)))?|(?:meinen sie|heißt halb elf) (?:10[:.]30|11[:.]30|zehn uhr dreißig)(?: oder (?:10[:.]30|11[:.]30))?)[?\s]+$/iu,
+  'zh-CN':/^(?:(?:您|你)(?:是说|指的是)(?:星期四|周四|上午十点半|十点半)(?:上午十点半)?(?:吗|对吗)|(?:星期四|周四)(?:上午)?(?:十点半|十点三十分)，?对吗)[？?\s]*$/u,
+};
+const addressesOffer:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:(?:ja|nein|leider)[, ]+)?(?:am )?(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)(?: um (?:halb \p{L}+|\p{L}+ uhr(?: dreißig)?|\d{1,2}[:.]\d{2}))? (?:passt(?: mir)?|geht(?: bei mir)?)(?: gut| nicht)?[.!\s]*$/iu,
+  'zh-CN':/^(?:(?:好的|不行)[，, ]*)?(?:星期[一二三四五六日]|周[一二三四五六日])(?:上午|下午)?(?:[一二三四五六七八九十]+点(?:半|三十分)?|\d{1,2}[:：]\d{2})?[，, ]*(?:我)?(?:可以|有空|没问题|没空|没有空|不方便|来不了)[。！!\s]*$/u,
+};
+
+type InteractionWindow = {replied:boolean; clarification:boolean; repair?:AudioWindow};
+type PromptWindow = AudioWindow & {confirmed:boolean; languageForm?:LanguageForm; replyEnd?:number; interaction?:InteractionWindow};
 type HelpWindow=AudioWindow & {model:boolean};
 type SettledDiscussion={exchanges:number; languageForm?:LanguageForm};
 type SpeakingCheckpoint={offers:PromptWindow[]; assisted:boolean; observed:boolean; mode?:'discussion'; exchangesBefore?:number;
+  taskRelevance?:SpeakingInteraction['taskRelevance'];
   help?:HelpWindow[]; givenBefore?:boolean; rubricVersion?:SpeakingScenario['rubricVersion']; settled?:SettledDiscussion};
 
 /** A reply long enough to count as an answer, not a one-word acknowledgement. */
@@ -289,6 +306,42 @@ export class DiscussionHistory {
   }
 }
 
+/** Score the reply to a recognizable offer from a finalized turn pair. Preserve only labels and timing. */
+function reschedulingInteraction(turns:ReturnType<typeof captionLines>,locale:SpeakingLocale,providerAudio:readonly AudioWindow[]) {
+  const isOffer=(turn:typeof turns[number]|undefined)=>{
+    if (turn?.who!=='bot' || turn.end-turn.at<120) return false;
+    const offer=substantiveClauses(turn.text,locale).filter(clause=>!asksToConfirm[locale].test(clause) && !courtesy[locale].test(clause));
+    return offer.length===1 && availableOffer[locale].test(offer[0]);
+  };
+  const follows=(reply:typeof turns[number]|undefined,prompt:typeof turns[number])=>
+    reply?.who==='learner' && reply.at>=prompt.end && reply.end-reply.at>=120 ? reply : undefined;
+  const voiced=({fromMs,toMs}:AudioWindow)=>covers({at:fromMs,end:toMs},providerAudio,20);
+  const offers:PromptWindow[]=[];
+  let taskRelevance:SpeakingInteraction['taskRelevance']='unobserved';
+  for (const [index,prompt] of turns.entries()) {
+    if (!isOffer(prompt)) continue;
+    const reply=follows(turns[index+1],prompt);
+    const clauses=reply ? substantiveClauses(reply.text,locale).filter(clause=>!courtesy[locale].test(clause)) : [];
+    const clarification=clauses.some(clause=>clarifiesOffer[locale].test(clause));
+    const relevant=clarification || clauses.some(clause=>confirmsSchedule(clause,locale) || addressesOffer[locale].test(clause));
+    const replied=relevant || clauses.some(clause=>answers[locale](clause) &&
+      !repeatRequest[locale].test(clause) && !asksForHelp[locale].test(clause) &&
+      !echoedOffer[locale].test(clause) && wordsOnly(clause)!==wordsOnly(prompt.text));
+    if (relevant) taskRelevance='relevant';
+    else if (replied && taskRelevance==='unobserved') taskRelevance='not-demonstrated';
+    const range={fromMs:prompt.at,toMs:prompt.end};
+    if (!voiced(range)) continue;
+    const repair=turns[index+2];
+    const confirmation=repair && follows(turns[index+3],repair);
+    const repairRange=repair && {fromMs:repair.at,toMs:repair.end};
+    const repairConfirmed=clarification && reply && repair && repair.at>=reply.end && isOffer(repair) &&
+      repairRange && voiced(repairRange) && confirmation &&
+      confirmsSchedule(substantiveClauses(confirmation.text,locale).at(-1) ?? '',locale);
+    offers.push({...range,confirmed:false,interaction:{replied,clarification,...(repairConfirmed && {repair:repairRange})}});
+  }
+  return {offers,taskRelevance};
+}
+
 export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly Fragment[],locale:SpeakingLocale,
   providerAudio:readonly AudioWindow[],mode:Mode='roleplay',final=false,
   rubricVersion?:SpeakingScenario['rubricVersion']):SpeakingCheckpoint {
@@ -350,8 +403,11 @@ export function speakingCheckpoint(previous:SpeakingEvidence,fragments:readonly 
     }
   }
   const offers=candidates.slice(-8).map(turn=>({fromMs:turn.at,toMs:turn.end,confirmed:confirmed && !!reply && reply.at>=turn.end}));
+  const interaction=rubricVersion===2 && final ? reschedulingInteraction(turns,locale,providerAudio) : undefined;
   const repeatedPrompt=repetitions>1;
-  return {offers,assisted:previous.assisted || repeatedPrompt || askedForHelp,observed:previous.observed,
+  // The room seals playback for offer windows. Interaction windows travel with them and are excluded from the legacy grade.
+  return {offers:interaction ? [...offers,...interaction.offers] : offers,
+    taskRelevance:interaction?.taskRelevance,assisted:previous.assisted || repeatedPrompt || askedForHelp,observed:previous.observed,
     ...(rubricVersion===2 && {rubricVersion}),
     help:helpWindows(turns,locale,providerAudio,final),givenBefore:previous.givenAnswer};
 }
@@ -361,7 +417,8 @@ export function evidenceAtCheckpoint(checkpoint:SpeakingCheckpoint,playback:read
   const help=checkpoint.help?.filter(window=>covers({at:window.fromMs,end:window.toMs},playback,60)) ?? [];
   const givenAnswer=checkpoint.givenBefore || help.some(window=>window.model);
   const assisted=checkpoint.assisted || givenAnswer || help.length>0;
-  const played=offers.filter(offer=>covers({at:offer.fromMs,end:offer.toMs},playback,rubricVersion===2 ? 20 : 60));
+  const legacyOffers=offers.filter(offer=>!offer.interaction);
+  const played=legacyOffers.filter(offer=>covers({at:offer.fromMs,end:offer.toMs},playback,rubricVersion===2 ? 20 : 60));
   const version=rubricVersion===2 ? {rubricVersion} : {};
   if (checkpoint.mode==='discussion') {
     const answered=played.filter(offer=>offer.confirmed);
@@ -372,8 +429,22 @@ export function evidenceAtCheckpoint(checkpoint:SpeakingCheckpoint,playback:read
       heard:retired>0 || !!played.length,requestedChange:retired>0 || !!offers.length,replied:exchanges>0,
       playback:retired>0 || !!played.length,spoke:retired>0 || offers.some(offer=>offer.confirmed),exchanges};
   }
-  return {...version,assisted,observed,givenAnswer,heard:!!played.length,requestedChange:!!offers.length,
-    replied:played.some(offer=>offer.confirmed),playback:!!played.length,spoke:offers.some(offer=>offer.confirmed)};
+  const interaction:SpeakingInteraction|undefined=checkpoint.taskRelevance===undefined ? undefined : {
+    version:1,taskRelevance:observed ? checkpoint.taskRelevance : 'unobserved',heardReply:'unverified',clarification:'unobserved',
+  };
+  if (interaction && observed) {
+    for (const offer of offers) {
+      if (!offer.interaction || !covers({at:offer.fromMs,end:offer.toMs},playback,20)) continue;
+      if (offer.interaction.replied) interaction.heardReply='replied';
+      else if (interaction.heardReply==='unverified') interaction.heardReply='heard';
+      const {clarification,repair}=offer.interaction;
+      if (repair && covers({at:repair.fromMs,end:repair.toMs},playback,20)) interaction.clarification='resolved';
+      else if (clarification && interaction.clarification==='unobserved') interaction.clarification='asked';
+    }
+  }
+  return {...version,assisted,observed,givenAnswer,heard:!!played.length,requestedChange:!!legacyOffers.length,
+    replied:played.some(offer=>offer.confirmed),playback:!!played.length,spoke:legacyOffers.some(offer=>offer.confirmed),
+    ...(interaction && {interaction})};
 }
 
 /** Deltas have no completed-turn event. Require the next opposite turn and re-evaluate on corrections. */

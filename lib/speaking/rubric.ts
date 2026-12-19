@@ -1,6 +1,6 @@
 import type { speakingAssessment, SpeakingFeedbackLevel, SpeakingScenario } from './contracts.ts';
 import type { DeliverySummary } from './delivery.ts';
-import { classifyDiscussionEvidence, classifySpeakingEvidence, discussionExchangesNeeded, emptySpeakingEvidence, type SpeakingEvidence } from './evidence.ts';
+import { classifyDiscussionEvidence, classifySpeakingEvidence, discussionExchangesNeeded, emptySpeakingEvidence, type SpeakingEvidence, type SpeakingInteraction } from './evidence.ts';
 
 type PracticeTask = ReturnType<typeof speakingAssessment> | 'monologue';
 
@@ -38,6 +38,13 @@ const languageRemarks={
   pastTime:'Bản chép có cụm từ cho biết sự việc xảy ra lúc nào trong quá khứ.',
 };
 
+function interactionQualityRemark({taskRelevance,heardReply,clarification}:SpeakingInteraction) {
+  const relevance=taskRelevance==='relevant' ? 'Lời đáp sát nhiệm vụ' : taskRelevance==='not-demonstrated' ? 'Chưa rõ lời đáp sát nhiệm vụ' : 'Chưa có lời đáp để xét';
+  const exchange=heardReply==='replied' ? 'đã phát và có lời đáp' : heardReply==='heard' ? 'đã phát, chưa có lời đáp' : 'chưa xác nhận đã phát';
+  const repair=clarification==='resolved' ? 'đã hỏi rõ và xác nhận' : clarification==='asked' ? 'đã hỏi rõ' : 'chưa ghi nhận hỏi rõ';
+  return `Chất lượng tương tác · ${relevance}, ${exchange}, ${repair}.`;
+}
+
 function nextStep(task:PracticeTask,level:SpeakingFeedbackLevel,form:SpeakingEvidence['languageForm'],delivery:DeliverySummary|null) {
   if (level==='assisted') return 'Thử lại cùng tình huống bằng lời của bạn trước khi xem gợi ý.';
   if (form==='gehenAuxiliary') return 'Kể lại bạn đã đi đâu với mẫu “Ich bin … gegangen”.';
@@ -71,12 +78,14 @@ export function assessSpeakingPractice(task:PracticeTask,evidence:SpeakingEviden
     : taskRemark(task,level,answer,heard,confirmed);
   const language=confirmed ? 'Bản chép có mẫu đề nghị đổi lịch và cách xác nhận giờ hẹn.'
     : form ? languageRemarks[form] : 'Chưa đủ bằng chứng để nhận xét cách dùng từ và đặt câu.';
+  const interaction=rubricVersion===2 && task==='rescheduling' && evidence.interaction?.version===1 ? evidence.interaction : undefined;
   const feedback=[
     `Mục tiêu luyện tập · ${target ? 'CEFR '+target+(task==='discussion' ? ' · Trao đổi và kể thêm chi tiết.' : ' · Đề nghị và xác nhận lịch hẹn.') : 'Chưa xác định bậc của bài.'}`,
     `Nhiệm vụ · ${fulfillment}${support && ' '+support}`,
     `Dùng ngôn ngữ · ${language}`,
     `Tương tác · ${interactionRemark(task,evidence)}`,
+    ...(interaction ? [interactionQualityRemark(interaction)] : []),
     `Lần tới · ${nextStep(task,level,form,delivery)}`,
   ].join('\n');
-  return {level,feedback};
+  return {level,feedback,...(interaction && {interaction})};
 }

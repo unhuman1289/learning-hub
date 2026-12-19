@@ -116,6 +116,38 @@ test('rubric 2 rescheduling feedback distinguishes an unheard offer, wrong choic
   assert.equal(score([],'thu-5-1030').level,'independent');
 });
 
+test('interaction distinguishes incorrect on-topic replies, echoed offers and generic requests for help',()=>{
+  const opening=['Guten Tag!','Ich möchte meinen Termin verschieben.','Ich kann Donnerstag um halb elf anbieten.'];
+  const check=(reply,taskRelevance,heardReply)=>{
+    const proof=dialogue([...opening,reply,'Einverstanden.'],'de-DE','roleplay',[],true,2);
+    const grade=assessSpeakingPractice('rescheduling',proof,'thu-5-1030',null,2);
+    assert.deepEqual(grade.interaction,{version:1,taskRelevance,heardReply,clarification:'unobserved'});
+    assert.equal(grade.level,'insufficient');
+    assert.doesNotMatch(grade.feedback,/phát âm|ngữ điệu/);
+  };
+  check('Freitag um halb zwölf passt mir.','relevant','replied');
+  check('Donnerstag um halb elf.','unobserved','heard');
+  check('Können Sie das bitte wiederholen?','unobserved','heard');
+  check('Wie sagt man das?','unobserved','heard');
+});
+
+test('interaction needs provider audio and browser playback to score an exchange in the Chinese variant',()=>{
+  const turns=['您好！','我想把预约改到下周。','我们可以安排星期四上午十点半。',
+    '您是说星期四上午十点半吗？','我们可以安排星期四上午十点半。','周四十点半可以。','好的。']
+    .map((text,index)=>({text,id:String(index),who:index%2 ? 'learner' : 'bot',at:index*1600,end:index*1600+700}));
+  const offered=turns.filter(turn=>turn.who==='bot').map(turn=>({fromMs:turn.at,toMs:turn.end}));
+  const grade=(provider,playback,observed=true)=>{
+    const checkpoint=speakingCheckpoint({...emptySpeakingEvidence(),observed},turns,'zh-CN',provider,'roleplay',true,2);
+    const proof=evidenceAtCheckpoint(checkpoint,playback);
+    return assessSpeakingPractice('rescheduling',proof,'thu-5-1030',null,2).interaction;
+  };
+  assert.deepEqual(grade(offered,offered),{version:1,taskRelevance:'relevant',heardReply:'replied',clarification:'resolved'});
+  assert.deepEqual(grade([],offered),{version:1,taskRelevance:'relevant',heardReply:'unverified',clarification:'unobserved'});
+  assert.deepEqual(grade(offered,offered.with(2,{...offered[2],toMs:offered[2].toMs-80})),
+    {version:1,taskRelevance:'relevant',heardReply:'replied',clarification:'asked'});
+  assert.deepEqual(grade(offered,offered,false),{version:1,taskRelevance:'unobserved',heardReply:'unverified',clarification:'unobserved'});
+});
+
 test('a practice target describes the task; a reason marker supports one language observation, with no learner quote',()=>{
   const evidence=dialogue(questions);
   const {level,feedback}=assessSpeakingPractice('discussion',evidence,null,null);

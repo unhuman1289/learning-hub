@@ -17,6 +17,7 @@ import {SpeakingCallRoom} from '../build/speaking-call.ts';
 import {profileNoticeHash} from '../lib/speaking/profile-notice.ts';
 import {createBackup} from '../lib/backup-store.ts';
 import {buildRestoreSql} from '../lib/backup-contract.mjs';
+import {speakingInteractionItem} from './fixtures/speaking-interaction.mjs';
 
 const startAt=Date.parse('2026-03-29T08:00:00Z');
 const learner='synthetic';
@@ -43,8 +44,8 @@ async function admitSpeakingCall(db,env,id,input,now,admitCall=admit) {
   return admitCall(db,env,id,input,now,{identity,expectedRevision:1});
 }
 
-function setup(t,locale='de-DE') {
-  const db=memoryDb({through:'0051'});
+function setup(t,locale='de-DE',through='0051') {
+  const db=memoryDb({through});
   t.after(()=>db.sqlite.close());
   db.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo learner','demo@example.test','learner','active',1)").run(learner);
   db.sqlite.prepare("INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,ai_budget) VALUES(?,45,'t','adult','{}')").run(learner);
@@ -485,6 +486,75 @@ test('switching issuance off preserves assigned, in-flight and saved rubric 2 wh
   assert.deepEqual(JSON.parse(next.call.scenario),practiceTopic('de-DE'));
   await finishSpeakingControl(db,learner,next.call.id,'closed',JSON.stringify({proof:oldProof}));
   assert.equal((await saveSpeakingResult(db,next.call,oldProof,'thu-5-1030',false,at)).level,'independent');
+});
+
+const interactionProbes=[
+  ...Object.entries(speakingInteractionItem.anchors),
+  ['missing playback',{...speakingInteractionItem.anchors.relevant,played:false,
+    expected:{taskRelevance:'relevant',heardReply:'unverified',clarification:'unobserved'},level:'insufficient'}],
+  ['repair not played',{...speakingInteractionItem.anchors.clarification,missRepair:true,
+    expected:{taskRelevance:'relevant',heardReply:'replied',clarification:'asked'}}],
+  ['hint',{...speakingInteractionItem.anchors.relevant,hint:true,level:'assisted'}],
+];
+
+for (const [label,probe] of interactionProbes) test('mock rescheduling call scores interaction independently: '+label,async t=>{
+  const item=speakingInteractionItem;
+  const db=setup(t,item.scenario.locale,'0102');
+  const day=new Date(startAt).toISOString().slice(0,10);
+  const assignmentId='la_10000000000000000019';
+  const jobId='job-'+item.variantId;
+  db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
+    VALUES(?,'plan','daily','scheduled',?,?,?,40,'succeeded',?,'t','t','2099')`).run(jobId,learner,subject,day,jobId);
+  db.sqlite.prepare(`INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+    VALUES(?,?,?,?,'speak',?,?,5,'t')`).run(assignmentId,learner,subject,day,jobId,JSON.stringify(item.scenario));
+  const {call}=await admitSpeakingCall(db,fakeEnv,learner,startInput({assignmentId}),startAt);
+  const storage=roomStorage(), socket=new FixtureSocket();
+  let now=startAt, creates=0, closes=0;
+  const fake={
+    async create(scenario){
+      assert.deepEqual(scenario,item.scenario);
+      creates++;
+      return {id:'live_synthetic_reschedule',answer:offer};
+    },
+    async attach(){return socket;},
+    async hangup(){closes++;return true;},
+  };
+  const room=new SpeakingCallRoom(storage,{...fakeEnv,DB:db},()=>fake,()=>now);
+  const send=(action,body={})=>room.fetch(new Request('https://speaking-room.internal/control',{method:'POST',
+    body:JSON.stringify({id:call.id,learner,ownerPermit:call.owner_permit_hash,action,...body})}));
+  assert.equal((await send('connect',{generation:0,offer})).status,200);
+  if (probe.hint) assert.equal((await send('hint',{generation:1})).status,200);
+  const playback=[];
+  for (const [index,delta] of probe.lines.entries()) {
+    const fromMs=300+index*1600, toMs=fromMs+500;
+    const partner=index%2===0;
+    if (partner) {
+      socket.message({type:'session.output_audio.delta',start_ms:fromMs,end_ms:toMs,delta:'discarded-fake-audio'});
+      if (probe.played!==false && !(probe.missRepair && index===4)) playback.push({generation:1,fromMs,toMs});
+    }
+    socket.message({type:`session.${partner ? 'output' : 'input'}_transcript.delta`,
+      event_id:'fixture'+index,start_ms:fromMs,end_ms:toMs,delta});
+  }
+  now+=15_000;
+  assert.equal((await send('end',{playback})).status,200);
+  assert.equal(creates,1);
+  assert.equal(closes,1);
+  const closed=await readCall(db,learner,call.id);
+  assert.equal(closed.status,'closed');
+  const kept=readKeptEvidence(closed.evidence);
+  assert.deepEqual(kept.proof.interaction,{version:item.interactionVersion,...probe.expected});
+  assert.equal(kept.proof.assisted,Boolean(probe.hint));
+  assert.equal(kept.delivery,null);
+  assert.doesNotMatch(closed.evidence,/Töpferkurs|Ausstellung|halb elf|fake-audio|live_synthetic_reschedule|transcript/);
+  const saved=await saveSpeakingResult(db,closed,kept.proof,item.answer,false,new Date(now),kept.delivery);
+  assert.equal(saved.level,probe.level);
+  assert.equal(saved.completedAssignment,0);
+  assert.equal(saved.delivery,null);
+  assert.doesNotMatch(saved.feedback,/phát âm|ngữ điệu|Töpferkurs|Ausstellung|halb elf/);
+  assert.match(saved.feedback,/Chất lượng tương tác · /);
+  assert.deepEqual(await saveSpeakingResult(db,closed,emptySpeakingEvidence(),null,true,new Date(now+1000)),saved);
+  assert.deepEqual(await readSpeakingResult(db,learner,call.id),saved);
+  assert.equal((await readCall(db,learner,call.id)).evidence,null);
 });
 
 test('the personal pilot, retention and daily cap are required for admission',async t=>{
