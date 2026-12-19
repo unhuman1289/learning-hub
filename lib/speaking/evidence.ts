@@ -138,12 +138,16 @@ const confirmsSchedule=(text:string,locale:SpeakingLocale)=>
   !/[?？]/u.test(text) && !rejection[locale].test(text) && confirms[locale].test(text.trim());
 
 const clarifiesOffer:Record<SpeakingLocale,RegExp>={
-  'de-DE':/^(?:(?:meinen sie|habe ich richtig verstanden[:,]?|war das) (?:am )?donnerstag(?: (?:oder freitag|um (?:halb elf|10[:.]30|11[:.]30)))?|(?:meinen sie|heißt halb elf) (?:10[:.]30|11[:.]30|zehn uhr dreißig)(?: oder (?:10[:.]30|11[:.]30))?)[?\s]+$/iu,
+  'de-DE':/^(?:(?:meinen sie|habe ich richtig verstanden[:,]?|war das) (?:am )?donnerstag(?: (?:oder freitag|um (?:halb elf|10[:.]30|11[:.]30)))?|(?:meinen sie(?: damit)?|heißt halb elf) (?:10[:.]30|11[:.]30|zehn uhr dreißig)(?: oder (?:10[:.]30|11[:.]30))?)[?\s]+$/iu,
   'zh-CN':/^(?:(?:您|你)(?:是说|指的是)(?:星期四|周四|上午十点半|十点半)(?:上午十点半)?(?:吗|对吗)|(?:星期四|周四)(?:上午)?(?:十点半|十点三十分)，?对吗)[？?\s]*$/u,
 };
 const addressesOffer:Record<SpeakingLocale,RegExp>={
   'de-DE':/^(?:(?:ja|nein|leider)[, ]+)?(?:am )?(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)(?: um (?:halb \p{L}+|\p{L}+ uhr(?: dreißig)?|\d{1,2}[:.]\d{2}))? (?:passt(?: mir)?|geht(?: bei mir)?)(?: gut| nicht)?[.!\s]*$/iu,
   'zh-CN':/^(?:(?:好的|不行)[，, ]*)?(?:星期[一二三四五六日]|周[一二三四五六日])(?:上午|下午)?(?:[一二三四五六七八九十]+点(?:半|三十分)?|\d{1,2}[:：]\d{2})?[，, ]*(?:我)?(?:可以|有空|没问题|没空|没有空|不方便|来不了)[。！!\s]*$/u,
+};
+const reopensSchedule:Record<SpeakingLocale,RegExp>={
+  'de-DE':/^(?:nein|leider nicht|doch nicht)\b|\b(?:(?:geht|passt|klappt) (?:leider |doch )?nicht|nicht möglich|schon vergeben)\b|\b(?:termin|uhr(?:zeit)?|halb (?:elf|zwölf)|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|absagen|storniert)\b|\b\d{1,2}[:.]\d{2}\b/iu,
+  'zh-CN':/^(?:不行|不对|不是|不可以|不能|没空|抱歉)|(?:预约|时间|改期|取消|星期[一二三四五六日]|周[一二三四五六日]|[一二三四五六七八九十]+点|\d{1,2}[:：]\d{2})/u,
 };
 
 type InteractionWindow = {replied:boolean; clarification:boolean; repair?:AudioWindow};
@@ -306,6 +310,25 @@ export class DiscussionHistory {
   }
 }
 
+/** A repair holds only through an agreed final exchange. Ignore later talk outside the scheduling task. */
+function confirmsRepair(turns:ReturnType<typeof captionLines>,from:number,locale:SpeakingLocale) {
+  let confirmedAt:number|undefined;
+  let acknowledged=false;
+  for (const turn of turns.slice(from)) {
+    for (const clause of substantiveClauses(turn.text,locale)) {
+      if (turn.who==='learner' && confirmsSchedule(clause,locale)) {
+        confirmedAt=turn.end;
+        acknowledged=false;
+      } else if (turn.who==='bot' && acceptsUpdate[locale].test(clause)) {
+        if (confirmedAt!==undefined && turn.at>=confirmedAt) acknowledged=true;
+      } else if (withdrawnRequest[locale].test(clause) || reopensSchedule[locale].test(clause)) {
+        return false;
+      }
+    }
+  }
+  return acknowledged;
+}
+
 /** Score the reply to a recognizable offer from a finalized turn pair. Preserve only labels and timing. */
 function reschedulingInteraction(turns:ReturnType<typeof captionLines>,locale:SpeakingLocale,providerAudio:readonly AudioWindow[]) {
   const isOffer=(turn:typeof turns[number]|undefined)=>{
@@ -336,7 +359,8 @@ function reschedulingInteraction(turns:ReturnType<typeof captionLines>,locale:Sp
     const repairRange=repair && {fromMs:repair.at,toMs:repair.end};
     const repairConfirmed=clarification && reply && repair && repair.at>=reply.end && isOffer(repair) &&
       repairRange && voiced(repairRange) && confirmation &&
-      confirmsSchedule(substantiveClauses(confirmation.text,locale).at(-1) ?? '',locale);
+      substantiveClauses(confirmation.text,locale).some(clause=>confirmsSchedule(clause,locale)) &&
+      confirmsRepair(turns,index+3,locale);
     offers.push({...range,confirmed:false,interaction:{replied,clarification,...(repairConfirmed && {repair:repairRange})}});
   }
   return {offers,taskRelevance};

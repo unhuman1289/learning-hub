@@ -488,6 +488,8 @@ test('switching issuance off preserves assigned, in-flight and saved rubric 2 wh
   assert.equal((await saveSpeakingResult(db,next.call,oldProof,'thu-5-1030',false,at)).level,'independent');
 });
 
+const clarificationAnchor=speakingInteractionItem.anchors.clarification;
+const askedOnly={...clarificationAnchor.expected,clarification:'asked'};
 const interactionProbes=[
   ...Object.entries(speakingInteractionItem.anchors),
   ['missing playback',{...speakingInteractionItem.anchors.relevant,played:false,
@@ -495,6 +497,27 @@ const interactionProbes=[
   ['repair not played',{...speakingInteractionItem.anchors.clarification,missRepair:true,
     expected:{taskRelevance:'relevant',heardReply:'replied',clarification:'asked'}}],
   ['hint',{...speakingInteractionItem.anchors.relevant,hint:true,level:'assisted'}],
+  ['natural clarification',{...clarificationAnchor,
+    lines:clarificationAnchor.lines.with(3,'Meinen Sie damit zehn Uhr dreißig?')}],
+  ['unrelated closing conversation',{...clarificationAnchor,
+    lines:[...clarificationAnchor.lines,'Die Ausstellung war übrigens sehr schön.','Das freut mich.']}],
+  ['irrelevant question after offer',{...clarificationAnchor,
+    lines:clarificationAnchor.lines.with(3,'Meinen Sie damit den Preis für den Ton?'),
+    expected:{...clarificationAnchor.expected,clarification:'unobserved'}}],
+  ['time question outside the offer context',{...clarificationAnchor,
+    lines:clarificationAnchor.lines.with(2,'Der Kurs findet im Erdgeschoss statt.').with(3,'Meinen Sie damit zehn Uhr dreißig?'),
+    expected:{...clarificationAnchor.expected,clarification:'unobserved'}}],
+  ['no acknowledgment',{...clarificationAnchor,lines:clarificationAnchor.lines.slice(0,-1),expected:askedOnly}],
+  ['partner rejects the confirmation',{...clarificationAnchor,
+    lines:clarificationAnchor.lines.with(-1,'Nein, der Termin ist leider schon vergeben.'),expected:askedOnly}],
+  ['partner rejects after acknowledgment without naming the slot',{...clarificationAnchor,
+    lines:[...clarificationAnchor.lines,'Danke.','Das geht doch nicht.'],expected:askedOnly}],
+  ['learner withdraws after acknowledgment',{...clarificationAnchor,
+    lines:[...clarificationAnchor.lines,'Nein, ich bleibe doch beim alten Termin.','Okay.'],expected:askedOnly}],
+  ['learner confirms a different time after acknowledgment',{...clarificationAnchor,
+    lines:[...clarificationAnchor.lines,'Donnerstag um halb zwölf passt mir.','Einverstanden.'],expected:askedOnly}],
+  ['contradiction within the confirmation turn',{...clarificationAnchor,
+    lines:clarificationAnchor.lines.with(5,'Donnerstag um halb elf passt mir. Nein, doch nicht.'),expected:askedOnly}],
 ];
 
 for (const [label,probe] of interactionProbes) test('mock rescheduling call scores interaction independently: '+label,async t=>{
@@ -535,7 +558,7 @@ for (const [label,probe] of interactionProbes) test('mock rescheduling call scor
     socket.message({type:`session.${partner ? 'output' : 'input'}_transcript.delta`,
       event_id:'fixture'+index,start_ms:fromMs,end_ms:toMs,delta});
   }
-  now+=15_000;
+  now+=20_000;
   assert.equal((await send('end',{playback})).status,200);
   assert.equal(creates,1);
   assert.equal(closes,1);
@@ -551,7 +574,9 @@ for (const [label,probe] of interactionProbes) test('mock rescheduling call scor
   assert.equal(saved.completedAssignment,0);
   assert.equal(saved.delivery,null);
   assert.doesNotMatch(saved.feedback,/phát âm|ngữ điệu|Töpferkurs|Ausstellung|halb elf/);
-  assert.match(saved.feedback,/Chất lượng tương tác · /);
+  const quality=saved.feedback.split('\n').find(line=>line.startsWith('Chất lượng tương tác · '));
+  const clarificationRemark={resolved:'đã hỏi rõ và xác nhận.',asked:'đã hỏi rõ.',unobserved:'chưa ghi nhận hỏi rõ.'};
+  assert.ok(quality?.endsWith(clarificationRemark[probe.expected.clarification]));
   assert.deepEqual(await saveSpeakingResult(db,closed,emptySpeakingEvidence(),null,true,new Date(now+1000)),saved);
   assert.deepEqual(await readSpeakingResult(db,learner,call.id),saved);
   assert.equal((await readCall(db,learner,call.id)).evidence,null);
