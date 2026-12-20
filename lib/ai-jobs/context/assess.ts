@@ -1,6 +1,6 @@
 import { managedWrittenDisclosureSql } from '../managed-engine.ts';
 import { issuedStimulus, sealedListeningEvidenceSql } from '../../evidence/engine-revision-2.ts';
-import { audioSpec } from '../../contracts/lesson-package-v3.ts';
+import { retainedListeningLines } from '../../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../../evidence/submit.ts';
 import { addDays } from '../../learner-model/rules.ts';
 import { assessContext, type AssessContext } from '../../contracts/ai-common.ts';
@@ -119,9 +119,9 @@ export async function buildAssessContext(db: EvidenceDb, job: Job, environment: 
       .all<{ answer: string; result: string | null; feedback: string | null }>();
     const issued = issuedItems.get(String(a.item_id));
     const transcript = lesson.listeningRevision === 1
-      ? issued?.audio && audioSpec.shape.lines.safeParse(issued.audio.lines)
+      ? issued?.audio && retainedListeningLines.safeParse(issued.audio.lines)
       : item.audio && (item.input === 'long' || lesson.gradingMode === 'whole-lesson')
-        ? audioSpec.shape.lines.safeParse(item.audio.lines) : undefined;
+        ? retainedListeningLines.safeParse(item.audio.lines) : undefined;
     if (lesson.listeningRevision === 1 && issued?.audio && (!transcript?.success || a.listening_plays == null))
       throw new Error('Missing sealed listening evidence.');
     const rubric = managed ? issuedItems.get(String(a.item_id))?.rubric : item.rubric;

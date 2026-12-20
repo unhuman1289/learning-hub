@@ -1,3 +1,4 @@
+import { holdsListeningLease, listeningAuthoringHeldMessage } from '../../../../../lib/audio/listening-authoring';
 import { assertManagedListeningCurrent, managedListeningCapability } from '../../../../../lib/ai-jobs/managed-listening';
 import { assertTransferRevisitCurrent } from '../../../../../lib/ai-jobs/error-revisit';
 import { assertManagedExtraCurrent, assertManagedWrittenCurrent } from '../../../../../lib/ai-jobs/managed-engine';
@@ -143,7 +144,7 @@ async function route(req: Request, context: { params: Promise<{ path: string[] }
           outcome: job.outcome ? JSON.parse(job.outcome) : null,
           resultHash: job.prepared_result_hash ?? job.result_hash,
           finishedAt: (job as unknown as { finished_at: string | null }).finished_at,
-          error: (job as unknown as { error: string | null }).error,
+          error: holdsListeningLease(job) ? listeningAuthoringHeldMessage : (job as unknown as { error: string | null }).error,
         },
         { headers },
       );

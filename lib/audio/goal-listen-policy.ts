@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { DailyListeningBasis, DailyListeningPin } from '../ai-jobs/daily-listen-authority.ts';
 import type { GoalAssignmentMetadata } from '../contracts/goal-assignment.ts';
-import { audioSpec, type AudioSpec } from '../contracts/lesson-package-v3.ts';
+import { legacyAudioSpec, type AudioSpec } from '../contracts/lesson-package-v3.ts';
 import { sha256Hex } from '../hash.ts';
 import { goalListenBank, type GoalListenBankEntry, type GoalListenLocale } from './goal-listen-bank.ts';
 import { OPENAI_REALTIME_SPEECH_MODEL } from './openai-voices.ts';
@@ -190,7 +190,7 @@ export async function matchGoalListenAudio(
   if (capability?.capability !== goalListenCapability || capability.protocol !== 1 ||
       capability.model !== OPENAI_REALTIME_SPEECH_MODEL ||
       capability.voices.f !== voices.f || capability.voices.m !== voices.m) return null;
-  const parsed = audioSpec.safeParse(audio);
+  const parsed = legacyAudioSpec.safeParse(audio);
   if (!parsed.success || parsed.data.lang !== capability.locale) return null;
 
   // Strict parsing above checks the wire shape. Read the original text to preserve every byte.

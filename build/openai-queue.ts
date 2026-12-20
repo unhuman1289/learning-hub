@@ -1,3 +1,4 @@
+import { heldListeningAuthoringSql, holdsListeningLease, measuredListeningAuthoring } from '../lib/audio/listening-authoring.ts';
 import { assertManagedListeningCurrent, managedListeningAssessmentGuard, managedListeningCapability, managedListeningGuard } from '../lib/ai-jobs/managed-listening.ts';
 import { assertWeeklyPracticeCurrent,retireLegacyWeeklyPracticeLease,WeeklyPracticeChanged,weeklyPracticeStatement } from '../lib/ai-jobs/weekly-profile.ts';
 import { learnProfileAuthorGuard, type GuidedPlanSnapshot } from '../lib/ai-jobs/learn-profile-author.ts';
@@ -88,6 +89,7 @@ export function assessIssue(entry: {event:string; errors?:unknown[]}) {
 // expired leases with exhausted model budgets before attempting redispatch.
 export async function failExpiredOpenAiJobs(db: NonNullable<Cloudflare.Env['DB']>, now = new Date()) {
   const stamp = now.toISOString();
+  const available = measuredListeningAuthoring ? '1' : `NOT (${heldListeningAuthoringSql})`;
   await db.batch([
     db.prepare(`UPDATE disputes SET status='needs_human' WHERE status='rechecking' AND EXISTS (
       SELECT 1 FROM ai_jobs j WHERE j.ref_id=disputes.id AND j.learner_id=disputes.learner_id
@@ -97,10 +99,10 @@ export async function failExpiredOpenAiJobs(db: NonNullable<Cloudflare.Env['DB']
     db.prepare(`UPDATE ai_jobs SET status='failed',error='Không hoàn tất được công việc sau khi gọi AI.',
       finished_at=?,updated_at=?,lease_token_sha256=NULL,lease_expires_at=NULL
       WHERE status='leased' AND lease_client_id=? AND lease_expires_at<=?
-        AND openai_calls>=${openAiCallLimitSql('ai_jobs')} AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`)
+        AND ${available} AND openai_calls>=${openAiCallLimitSql('ai_jobs')} AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`)
       .bind(stamp, stamp, client.id, stamp),
     db.prepare(`UPDATE ai_jobs SET status='expired',finished_at=?,updated_at=?
-      WHERE status='queued' AND expires_at<=? AND ${groupedCapacityPendingSql}`)
+      WHERE status='queued' AND expires_at<=? AND ${available} AND ${groupedCapacityPendingSql}`)
       .bind(stamp,stamp,stamp),
   ]);
 }
@@ -135,6 +137,11 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       continue;
     }
     const job = await readJob(db, id);
+    if (job && holdsListeningLease(job)) {
+      console.info(JSON.stringify({component:'openai-queue',jobId:id,event:'listening_authoring_held'}));
+      message.ack();
+      continue;
+    }
     if (job && isLegacyDailyGroup(job) && job.status==='queued') {
       const now = new Date();
       try {
@@ -429,6 +436,7 @@ export async function redispatchOpenAi(env: Cloudflare.Env, now: Date) {
         AND ${groupedCapacityAvailableSql('?')}
         AND NOT EXISTS(SELECT 1 FROM assessment_work w WHERE w.job_id=ai_jobs.id AND w.phase='linked')
         AND expires_at>? AND updated_at<=?
+        ${measuredListeningAuthoring ? '' : `AND NOT (${heldListeningAuthoringSql})`}
         AND (status='queued' OR (status='leased' AND lease_client_id=? AND lease_expires_at<=? AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)))
         AND (trigger<>'deferred' OR purpose IN ('initial','submission','recheck'))
         ORDER BY priority DESC, created_at, id LIMIT 10`,

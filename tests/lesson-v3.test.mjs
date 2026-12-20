@@ -1,3 +1,4 @@
+import { authoredLessonPackageV3 } from '../lib/contracts/lesson-package-v3.ts';
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -154,7 +155,7 @@ test('v3 accepts the same audio spec on every input and rejects runner audio ref
     { input: 'code', language: 'rust', starter: '', lines: 6,
       rubric: [{ criterion: 'Đúng', points: 1 }, { criterion: 'Rõ', points: 1 }] },
   ];
-  for (const item of inputs) assert.deepEqual(lessonPackageV3.parse(lesson({ ...item, audio })).items[0].audio, audio);
+  for (const item of inputs) assert.deepEqual(authoredLessonPackageV3.parse(lesson({ ...item, audio })).items[0].audio, audio);
   for (const invalid of [
     { lines: [] },
     { lines: Array(13).fill(audio.lines[0]) },
@@ -162,8 +163,8 @@ test('v3 accepts the same audio spec on every input and rejects runner audio ref
     { lines: [{ speaker: 'c', text: 'Hallo' }] },
     { lang: 'de' }, { rate: 0.85 }, { maxPlays: 4 }, { transcript: 'always' },
     { audioRef: { hash: 'runner-hash' } },
-  ]) assert.equal(lessonPackageV3.safeParse(lesson({ ...basic, audio: { ...audio, ...invalid } })).success, false);
-  assert.equal(lessonPackageV3.safeParse(lesson({ ...basic, audio, audioRef: {} })).success, false);
+  ]) assert.equal(authoredLessonPackageV3.safeParse(lesson({ ...basic, audio: { ...audio, ...invalid } })).success, false);
+  assert.equal(authoredLessonPackageV3.safeParse(lesson({ ...basic, audio, audioRef: {} })).success, false);
 });
 
 test('dictation is a short answer and Chinese audio requires numbered pinyin', () => {

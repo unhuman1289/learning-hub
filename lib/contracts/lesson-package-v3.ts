@@ -1,3 +1,5 @@
+import { measuredListeningAuthoring } from '../audio/listening-authoring.ts';
+import { listeningUtf8Bytes, MAX_AUDIO_SPEC_BYTES } from '../audio/listening-budget.ts';
 import { managedExactItemKeys, managedOpenItemKinds } from '../subjects/item-kinds.ts';
 import { readExactNumericAnswer } from '../lesson-v2/numeric.ts';
 import { z } from "zod/v4";
@@ -53,20 +55,38 @@ export const ttsVoices = z.partialRecord(audioLanguage, z.object({
 }).strict().refine(pair => pair.f !== pair.m));
 export type TtsVoices = z.infer<typeof ttsVoices>;
 
-export const audioSpec = z.object({
+const audioShape = z.object({
   lang: audioLanguage,
   lines: z.array(z.object({ speaker: z.enum(["a", "b"]), text: text(600) }).strict()).min(1).max(12),
   rate: z.literal([0.8, 0.9, 1]),
   maxPlays: z.literal([1, 2, 3]),
   transcript: z.enum(["after_answer", "never"]),
-}).strict().refine(audio => audio.lines.reduce((total, line) => total + line.text.length, 0) <= 600, {
+}).strict();
+
+export const legacyListeningLimit = 600;
+export const exceedsLegacyListeningLimit = (audio: {lines: readonly {text:string}[]}) =>
+  audio.lines.reduce((total, line) => total + line.text.length, 0) > legacyListeningLimit;
+
+export const legacyAudioSpec = audioShape.refine(audio => !exceedsLegacyListeningLimit(audio), {
   path: ["lines"],
   message: "Lời thoại có tối đa 600 ký tự.",
 });
 
+export const retainedListeningLines = z.array(z.object({
+  speaker: z.enum(["a", "b"]),
+  text: z.string().min(1).max(600).refine(value => !!value.trim(), 'Lượt thoại cần có nội dung.'),
+}).strict()).min(1).max(12);
+
+export const retainedAudioSpec = audioShape.extend({lines:retainedListeningLines}).refine(
+  ({lang,lines,rate,maxPlays,transcript}) =>
+    listeningUtf8Bytes(JSON.stringify({audio:{lang,lines,rate,maxPlays,transcript},variant:'f'})) <= MAX_AUDIO_SPEC_BYTES,
+  {path:["lines"],message:"Thông tin lời thoại vượt giới hạn byte của lượt tải âm thanh."},
+);
+
+export const audioSpec = measuredListeningAuthoring ? retainedAudioSpec : legacyAudioSpec;
 export type AudioSpec = z.infer<typeof audioSpec>;
 
-const storedAudioSpec = audioSpec.safeExtend({
+const storedAudioSpec = retainedAudioSpec.safeExtend({
   hashF: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   hashM: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   durationMs: z.number().int().positive().optional(),

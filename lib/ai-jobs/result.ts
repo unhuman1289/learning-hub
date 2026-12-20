@@ -1,3 +1,4 @@
+import { assertListeningLeaseAvailable, heldListeningAuthoringSql, holdsListeningLease, measuredListeningAuthoring } from '../audio/listening-authoring.ts';
 import type { AudioReadBucket } from '../audio/content-receipt.ts';
 import { managedListeningAssessmentGuard, managedListeningGuard } from './managed-listening.ts';
 import { assertWeeklyPracticeCurrent,weeklyPracticeStatement } from './weekly-profile.ts';
@@ -52,6 +53,7 @@ export async function applyResult(
   const { internalPreparedJob } = options;
   const job = internalPreparedJob ?? await leasedJob(db, client, id, leaseToken, now, true),
     hash = await sha256Hex(canonical(input));
+  assertListeningLeaseAvailable(job);
   const goalAssignment = job.assignment_protocol === 1;
   if (!internalPreparedJob && job.prepared_result_hash) {
     if (job.prepared_result_hash !== hash) throw new ApiError(409, 'Job đã được soạn với kết quả khác.');
@@ -534,15 +536,20 @@ export async function applyResult(
 export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: AudioReadBucket, ttsSubjectIds: readonly string[] = [], speaking: RevisitBindings = {}, options: { goalListen?: GoalListenBindings; managedEngineIssuance?: string; managedListeningIssuance?: string } = {}) {
   const day = berlinDay(now), stamp = now.toISOString();
   let failed=0;
+  const available = measuredListeningAuthoring ? '1' : `NOT (${heldListeningAuthoringSql})`;
   await db.batch([
     db.prepare(`UPDATE ai_jobs SET status='expired',error='Bản soạn quá hạn',finished_at=?,updated_at=?,
       outcome=CASE WHEN assignment_protocol=1 THEN json_object('reason','prepared_expired','goalAssignment',json_object('protocol',1)) ELSE outcome END
-      WHERE id IN (SELECT p.job_id FROM prepared_daily_plans p JOIN ai_jobs j ON j.id=p.job_id WHERE j.learning_day<? OR j.expires_at<=?)
+      WHERE id IN (SELECT p.job_id FROM prepared_daily_plans p JOIN ai_jobs j ON j.id=p.job_id WHERE (j.learning_day<? OR j.expires_at<=?) AND ${available})
         AND status='leased' AND apply_token IS NULL`).bind(stamp,stamp,day,stamp),
     db.prepare("DELETE FROM prepared_daily_plans WHERE job_id IN (SELECT id FROM ai_jobs WHERE status='expired')"),
   ]);
   const {results=[]} = await db.prepare("SELECT j.*,p.result,p.result_hash AS prepared_hash FROM ai_jobs j JOIN prepared_daily_plans p ON p.job_id=j.id WHERE j.learning_day=? AND j.status='leased' ORDER BY j.id").bind(day).all<Job & {result:string;prepared_hash:string}>();
   for (const job of results) {
+    if (holdsListeningLease(job)) {
+      console.info(JSON.stringify({component:'prepared-daily',jobId:job.id,event:'listening_authoring_held'}));
+      continue;
+    }
     try {
       // Internal execution still uses the same validator, eligibility checks and atomic writer.
       const payload = JSON.parse(job.result) as {subjects?: {primaryLesson?: unknown}[]};

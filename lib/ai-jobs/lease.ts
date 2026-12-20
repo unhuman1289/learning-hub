@@ -1,3 +1,4 @@
+import { assertListeningLeaseAvailable, heldListeningAuthoringSql, listeningAuthoringRevision, measuredListeningAuthoring } from '../audio/listening-authoring.ts';
 import { managedListeningCapability, managedListeningGuard } from './managed-listening.ts';
 import { adaptFromWeeklyPractice } from './weekly-profile.ts';
 import { guidedPlanSnapshot } from './learn-profile-author.ts';
@@ -37,6 +38,7 @@ export function permits(client: AutomationClient, job: Pick<Job, 'kind' | 'purpo
 }
 export async function maintainJobs(db: EvidenceDb, now = new Date()) {
   const stamp = now.toISOString();
+  const available = measuredListeningAuthoring ? '1' : `NOT (${heldListeningAuthoringSql})`;
   await db.batch([
     db.prepare(`UPDATE ai_jobs SET status='cancelled',error='Sổ hoặc hồ sơ đã được lưu trữ.',finished_at=?,updated_at=?
       WHERE status='queued' AND (${classifiedOpeningSql('ai_jobs', "s.status='archived' OR NOT EXISTS(SELECT 1 FROM user u WHERE u.id=s.learner_id AND u.status='active')")})`).bind(stamp, stamp),
@@ -47,13 +49,13 @@ export async function maintainJobs(db: EvidenceDb, now = new Date()) {
     db.prepare(`UPDATE ai_jobs SET status='failed',error='Không hoàn tất được công việc sau khi gọi AI.',
       finished_at=?,updated_at=?,lease_token_sha256=NULL,lease_expires_at=NULL
       WHERE status='leased' AND lease_client_id='openai-staging' AND lease_expires_at<=?
-      AND openai_calls>=${openAiCallLimitSql('ai_jobs')} AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`).bind(stamp, stamp, stamp),
+      AND ${available} AND openai_calls>=${openAiCallLimitSql('ai_jobs')} AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`).bind(stamp, stamp, stamp),
     db
-      .prepare("UPDATE ai_jobs SET status='expired',finished_at=?,updated_at=? WHERE status IN ('queued','leased') AND expires_at<=? AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)")
+      .prepare(`UPDATE ai_jobs SET status='expired',finished_at=?,updated_at=? WHERE status IN ('queued','leased') AND expires_at<=? AND ${available} AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`)
       .bind(stamp, stamp, stamp),
     db
       .prepare(
-        "UPDATE ai_jobs SET status=CASE WHEN lease_count>=3 THEN 'failed' ELSE 'queued' END,error='Lease hết hạn',finished_at=CASE WHEN lease_count>=3 THEN ? ELSE NULL END,lease_token_sha256=NULL,lease_expires_at=NULL,apply_token=NULL,updated_at=? WHERE status='leased' AND lease_expires_at<=? AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)",
+        `UPDATE ai_jobs SET status=CASE WHEN lease_count>=3 THEN 'failed' ELSE 'queued' END,error='Lease hết hạn',finished_at=CASE WHEN lease_count>=3 THEN ? ELSE NULL END,lease_token_sha256=NULL,lease_expires_at=NULL,apply_token=NULL,updated_at=? WHERE status='leased' AND lease_expires_at<=? AND ${available} AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`,
       )
       .bind(stamp, stamp, stamp),
     db
@@ -119,13 +121,15 @@ export async function leaseJobs(
     const job = await db
       .prepare(
         `UPDATE ai_jobs SET status='leased',learning_day=CASE WHEN kind='plan' AND purpose<>'daily' THEN ? ELSE learning_day END,lease_client_id=?,lease_token_sha256=?,lease_expires_at=strftime('%Y-%m-%dT%H:%M:%fZ',?,CASE WHEN kind='plan' THEN '+60 minutes' ELSE '+10 minutes' END),lease_count=lease_count+1,context_snapshot=NULL,context_hash=NULL,
-          runner=CASE WHEN assignment_protocol=1 THEN json_set(?,'$.goalAssignmentProtocol',1)
+          runner=json_patch(CASE WHEN assignment_protocol=1 THEN json_set(?,'$.goalAssignmentProtocol',1)
             WHEN ${classifiedOpeningSql('ai_jobs')} THEN json_set(?,'$.notebookIntentProtocol',2)
             WHEN language_plan=1 THEN json_patch(json_set(?,'$.languagePlanProtocol',1),
-              CASE WHEN journey_version=1 THEN json_object('languageJourneyProtocol',1) ELSE '{}' END) ELSE ? END,updated_at=? WHERE id=(SELECT id FROM ai_jobs WHERE status='queued' AND kind IN (${placeholders(kinds)}) AND purpose IN (${placeholders(purposes)}) AND trigger IN (${placeholders(triggers)}) AND expires_at>? AND needs_vision<=? AND (adaptive=0 OR (kind='plan' AND ?=1) OR (kind='assess' AND purpose='submission' AND ?=1) OR (kind='assess' AND purpose='recheck' AND ?=1)) AND NOT (purpose='request' AND trigger='deferred' AND learning_day>=? AND created_at=updated_at AND EXISTS (SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id AND r.kind='extra_practice')) ${client.learnerIds ? 'AND learner_id IN (SELECT value FROM json_each(?))' : ''} ${input.subjectIds ? 'AND subject_id IN (' + placeholders(input.subjectIds) + ')' : ''} ${input.textOnly ? `AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.learner_id=ai_jobs.learner_id AND a.attachment_ids<>'[]' AND (a.submission_id=ai_jobs.ref_id OR a.id=(SELECT attempt_id FROM disputes WHERE id=ai_jobs.ref_id AND learner_id=ai_jobs.learner_id)))` : ''} ${input.jobId ? 'AND id=?' : ''} ${input.excludeSubjectIds?.length ? 'AND (subject_id IS NULL OR subject_id NOT IN (SELECT value FROM json_each(?)))' : ''} ${packageFilter}
+              CASE WHEN journey_version=1 THEN json_object('languageJourneyProtocol',1) ELSE '{}' END) ELSE ? END, CASE WHEN ?=1 AND (${heldListeningAuthoringSql})
+              THEN json_object('listeningAuthoringRevision',${listeningAuthoringRevision}) ELSE '{}' END),updated_at=? WHERE id=(SELECT id FROM ai_jobs WHERE status='queued' AND kind IN (${placeholders(kinds)}) AND purpose IN (${placeholders(purposes)}) AND trigger IN (${placeholders(triggers)}) AND expires_at>? AND needs_vision<=? AND (adaptive=0 OR (kind='plan' AND ?=1) OR (kind='assess' AND purpose='submission' AND ?=1) OR (kind='assess' AND purpose='recheck' AND ?=1)) AND NOT (purpose='request' AND trigger='deferred' AND learning_day>=? AND created_at=updated_at AND EXISTS (SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id AND r.kind='extra_practice')) ${client.learnerIds ? 'AND learner_id IN (SELECT value FROM json_each(?))' : ''} ${input.subjectIds ? 'AND subject_id IN (' + placeholders(input.subjectIds) + ')' : ''} ${input.textOnly ? `AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.learner_id=ai_jobs.learner_id AND a.attachment_ids<>'[]' AND (a.submission_id=ai_jobs.ref_id OR a.id=(SELECT attempt_id FROM disputes WHERE id=ai_jobs.ref_id AND learner_id=ai_jobs.learner_id)))` : ''} ${input.jobId ? 'AND id=?' : ''} ${input.excludeSubjectIds?.length ? 'AND (subject_id IS NULL OR subject_id NOT IN (SELECT value FROM json_each(?)))' : ''} ${packageFilter}
           ${kinds.includes('plan') ? 'AND '+groupedCapacityAvailableSql('?') : ''}
           ${supportsSourceScope || !kinds.includes('plan') ? '' : `AND NOT ${notebookSourceJobSql('ai_jobs')}`}
           ${fixedListenFilter} ${listeningGraderFilter}
+          ${measuredListeningAuthoring ? '' : `AND NOT (${heldListeningAuthoringSql})`}
           AND (language_plan=0 OR ?=1) AND (journey_version=0 OR ?=1)
           AND (assignment_protocol=0 OR (?=1 AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
             WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND u.status='active'
@@ -143,6 +147,7 @@ export async function leaseJobs(
         JSON.stringify(input.runner),
         JSON.stringify(input.runner),
         JSON.stringify(input.runner),
+        Number(measuredListeningAuthoring),
         stamp,
         ...kinds,
         ...purposes,
@@ -197,8 +202,12 @@ export async function leaseJobs(
       const written = managedWrittenGuard(job, context, bindings.LEARN_ENGINE_REV2_ENABLED);
       const listening = 'subjects' in context ? managedListeningGuard(job,context,bindings.LEARN_ENGINE_REV2_LISTEN_ENABLED) : {sql:'1',bindings:[]};
       const changed = await db
-        .prepare(`UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND (${written.sql}) AND (${listening.sql})`)
-        .bind(JSON.stringify(context), context.contextHash, job.id, hash, ...written.bindings, ...listening.bindings)
+        .prepare(`UPDATE ai_jobs SET context_snapshot=?,context_hash=?,
+          runner=CASE WHEN ?=1 THEN json_set(runner,'$.listeningAuthoringRevision',${listeningAuthoringRevision}) ELSE runner END
+          WHERE id=? AND status='leased' AND lease_token_sha256=? AND (${written.sql}) AND (${listening.sql})`)
+        .bind(JSON.stringify(context), context.contextHash,
+          Number(measuredListeningAuthoring && 'subjects' in context && !!context.tts && job.assignment_protocol !== 1),
+          job.id, hash, ...written.bindings, ...listening.bindings)
         .run();
       if (!changed.meta.changes) throw new ApiError(409, 'Lease đã thay đổi khi dựng ngữ cảnh.');
       jobs.push({
@@ -245,7 +254,9 @@ export async function leasedJob(db: EvidenceDb, client: AutomationClient, id: st
   const job = await readJob(db, id);
   if (!job || job.lease_client_id !== client.id || !permits(client, job)) throw new ApiError(404, 'Không tìm thấy công việc.');
   if (!token || (await sha256Hex(token)) !== job.lease_token_sha256) throw new ApiError(401, 'Lease token không hợp lệ.');
-  if (allowFinished && (job.result_hash && job.outcome && ['succeeded','failed','cancelled'].includes(job.status) || job.prepared_result_hash)) return job;
+  if (allowFinished && job.result_hash && job.outcome && ['succeeded','failed','cancelled'].includes(job.status)) return job;
+  assertListeningLeaseAvailable(job);
+  if (allowFinished && job.prepared_result_hash) return job;
   if (job.status !== 'leased' || !job.lease_expires_at || job.lease_expires_at <= now.toISOString() || job.expires_at <= now.toISOString())
     throw new ApiError(410, 'Lease đã hết hạn. Đọc lại trạng thái công việc.');
   return job;
