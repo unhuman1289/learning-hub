@@ -105,6 +105,7 @@ export async function GET(req: Request, context: Context) {
         assigned: counts[0]?.weekAssigned ?? 0, completed: counts[0]?.weekCompleted ?? 0,
       } : null, speakingNotebook: user.id===learnerId && !!speakingNotebook, speakingAvailable: !!speakingLocale || setupAvailable }, languagePlan: assignmentPlan && !("skills" in assignmentPlan) ? null : languagePlan, requests, today,
         ...(goalWriter ? {assignmentPlan,goalWriter} : {}),
+        dailyRetryEnabled: active && user.id===learnerId && !goalWriter && !language && env.OPENAI_ENABLED==='true',
         canRequestDaily: scope?.eligible===1, dailyRequestBlocked: scope?.eligible===0,
         archiveRevision, learningDay: day, nextCutoff: nextBerlinCutoff(day) },
         { headers: { ...headers, "Server-Timing": timing.header(), "X-LH-Profile": user.id } });

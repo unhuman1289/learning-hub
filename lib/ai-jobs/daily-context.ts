@@ -5,6 +5,7 @@ import type { Job } from './context/common.ts';
 import { primaryBlocksDailySql, primarySnapshotSql } from './daily-eligibility.ts';
 import { journeyApplyEligibleSql, languageSnapshotMatchesSql } from './language-eligibility.ts';
 import { assessmentActiveSql, assessmentJoins } from './assessment-status.ts';
+import { isTimeoutReplacement, timeoutLineageSql } from './daily-timeout.ts';
 import { openAiCallLimitSql } from '../subjects/intent.ts';
 import { goalPreparedEvidenceSql, goalPrimaryAvailableSql } from './goal-policy.ts';
 
@@ -124,6 +125,13 @@ export function dailyContextGuard(job: Job) {
           AND (${goalPrimaryAvailableSql('s.learner_id','s.id','cfg.day','cfg.cutoff',submission)})
             IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].slot.eligibleForPrimary'))`,bindings:[...evidence.bindings,job.learning_day,cutoff]};
   }
+  if (isTimeoutReplacement(job)) return {
+    sql:`${dailyContextMatchesSql} AND ${timeoutLineageSql}
+      AND strftime('%Y-%m-%dT%H:%M:%fZ','now')>=?
+      AND ai_jobs.lease_expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      AND ai_jobs.expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
+    bindings:[job.learning_day,cutoff,cutoff],
+  };
   return job.journey_version===1
     ? {sql:journeyContextMatchesSql,bindings:[cutoff]}
     : {sql:dailyContextMatchesSql,bindings:[job.learning_day,cutoff]};
@@ -145,7 +153,8 @@ const canReplanLanguageSql = `ai_jobs.language_plan=1 AND ai_jobs.lease_count<3
 /** Rebuild the same job from a new snapshot while the lease and call budget allow it. */
 export async function finishStaleDailyLease(db: EvidenceDb, job: Job, now = new Date()) {
   const stamp = now.toISOString();
-  const canRetry = `(ai_jobs.language_plan=0 AND openai_calls=0) OR (${canReplanLanguageSql})`;
+  const canRetry = isTimeoutReplacement(job) ? `(openai_calls=0 AND ${timeoutLineageSql})`
+    : `(ai_jobs.language_plan=0 AND openai_calls=0) OR (${canReplanLanguageSql})`;
   const saved = await db.prepare(`UPDATE ai_jobs SET
     status=CASE WHEN ${canRetry} THEN 'queued' ELSE 'failed' END,
     finished_at=CASE WHEN ${canRetry} THEN NULL ELSE ? END, error=?, updated_at=?,

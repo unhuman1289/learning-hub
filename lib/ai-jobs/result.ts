@@ -1,3 +1,4 @@
+import { isTimeoutReplacement } from './daily-timeout.ts';
 import { assertListeningLeaseAvailable, heldListeningAuthoringSql, holdsListeningLease, measuredListeningAuthoring } from '../audio/listening-authoring.ts';
 import type { AudioReadBucket } from '../audio/content-receipt.ts';
 import { managedListeningAssessmentGuard, managedListeningGuard } from './managed-listening.ts';
@@ -105,7 +106,7 @@ export async function applyResult(
         .bind(id, ...profileGuard.bindings).first()))
     throw new ApiError(409, 'Quyền dùng đề xuất cách luyện hoặc bước học vừa thay đổi.');
   const checkDailyContext = job.kind === 'plan' && job.purpose === 'daily' &&
-    (preparingDaily || internalPreparedJob || options.checkDailyContext || job.language_plan === 1 || goalAssignment);
+    (preparingDaily || internalPreparedJob || options.checkDailyContext || isTimeoutReplacement(job) || job.language_plan === 1 || goalAssignment);
   if (checkDailyContext) {
     try { await assertDailyContext(db, job); }
     catch (error) {

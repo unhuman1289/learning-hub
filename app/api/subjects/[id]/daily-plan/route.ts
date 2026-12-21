@@ -18,12 +18,18 @@ async function respond(req: Request, context: Context, write: boolean) {
     if (!/^sub_[0-9a-f]{20}$/.test(id)) throw new ApiError(404, 'Không tìm thấy sổ.');
     const now = new Date();
     const learningDay = berlinDay(now);
+    const query = new URL(req.url).searchParams;
+    const retryId = write ? query.get('retryOf') : null;
+    const retryDay = write ? query.get('learningDay') : null;
+    if ((retryId !== null || retryDay !== null) && (!retryId || !/^job_[0-9a-f]{20}$/.test(retryId) || retryDay !== learningDay))
+      throw new ApiError(409, 'Yêu cầu thử lại đã đổi. Hãy mở lại sổ.');
     if (await usesGoalDailyRequest(db,env,user.id,id,learningDay)) {
+      if (retryId) throw new ApiError(409, 'Yêu cầu thử lại đã đổi. Hãy mở lại sổ.');
       const plan = await requestGoalDailyPlan(db,env,user.id,id,now,write);
       return Response.json({plan:plan?.status==='prepared' ? {...plan,status:'leased'} : plan,learningDay,nextCutoff:nextBerlinCutoff(learningDay)}, { headers: privateHeaders });
     }
     if (!write && !await dailyNotebookRequestScope(db, user.id, id)) throw new ApiError(404, 'Không tìm thấy sổ.');
-    const plan = write ? await requestDailyNotebookPlan(db, env, user.id, id, now)
+    const plan = write ? await requestDailyNotebookPlan(db, env, user.id, id, now, retryId ? {id:retryId,day:learningDay} : undefined)
       : await readDailyNotebookPlan(db, user.id, id, learningDay);
     return Response.json({plan,learningDay,nextCutoff:nextBerlinCutoff(learningDay)}, { headers: privateHeaders });
   } catch (error) {

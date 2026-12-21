@@ -116,7 +116,7 @@ function SubjectBook({ id, ownerId, drafts, page = "hom-nay", shelf, canUseMemor
   const sharedRequest = language || !!data?.canRequestDaily || dailyBlocked;
   const combine = canRequest && book.adaptive && sharedRequest && !plan && !dailyBlocked && !book.sourceHold;
   const dailyButton = <NotebookPlanRequest subjectId={id} plan={plan} language={language} slow={slow}
-    blocked={dailyBlocked || !!book.sourceHold} primary={!!selection?.requestPrimary} onSaved={acceptPlan} />;
+    blocked={dailyBlocked || !!book.sourceHold} retryEnabled={!!data?.dailyRetryEnabled} primary={!!selection?.requestPrimary} onSaved={acceptPlan} />;
   const daily = canRequest && sharedRequest && (!book.sourceHold || plan)
     ? <div className="lh-folio-daily" aria-label="Bài chính">
         {combine ? <div className="lh-folio-requests">

@@ -32,7 +32,7 @@ export type BookData = {
   languagePlan: Awaited<ReturnType<typeof readLanguageDayPlan>>;
   assignmentPlan?: Plan | null;
   goalWriter?: boolean;
-  canRequestDaily: boolean; dailyRequestBlocked: boolean; archiveRevision: string; learningDay: string; nextCutoff: string;
+  canRequestDaily: boolean; dailyRetryEnabled?: boolean; dailyRequestBlocked: boolean; archiveRevision: string; learningDay: string; nextCutoff: string;
 };
 
 export type Plan = NonNullable<BookLessons["nightly"] | BookData["languagePlan"]>;
@@ -104,7 +104,9 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
       // Receipts fetched with the notebook supersede a prior POST or poll, including
       // any nightly storage failure recorded after a lesson initially appeared ready.
       setSubmitted(previous => previous?.learningDay === next.learningDay &&
-        !next.assignmentPlan && !next.languagePlan && !next.book.nightly ? previous : null);
+        ((!next.assignmentPlan && !next.languagePlan && !next.book.nightly) ||
+          (previous.plan && 'replaces' in previous.plan && previous.plan.replaces === next.book.nightly?.id))
+        ? previous : null);
       setError(false);
       return next;
     } catch {

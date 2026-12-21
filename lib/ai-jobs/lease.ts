@@ -4,6 +4,7 @@ import { adaptFromWeeklyPractice } from './weekly-profile.ts';
 import { guidedPlanSnapshot } from './learn-profile-author.ts';
 import type { BriefBindings } from '../subjects/learn-profile-scope.ts';
 import { fixedGoalListenFocuses } from './fixed-goal-listen.ts';
+import { timeoutReplacementSql } from './daily-timeout.ts';
 import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { LegacyDailySourceSplit, groupedCapacityAvailableSql, splitLegacyDaily } from './legacy-daily-sources.ts';
 import { dailyJobCap, type QueueBindings } from './queue.ts';
@@ -112,6 +113,9 @@ export async function leaseJobs(
   const fixedListenFilter = client.id === openAiLeaseClientId && !input.textOnly ? '' : `AND NOT (
     kind='plan' AND purpose='request' AND EXISTS(SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id
       AND r.learner_id=ai_jobs.learner_id AND json_extract(r.metadata,'$.focus') IN (${fixedGoalListenFocuses.map(focus => "'"+focus+"'").join(',')})))`;
+  const timeoutFilter = client.id === openAiLeaseClientId
+    ? `AND (NOT ${timeoutReplacementSql('ai_jobs')} OR openai_calls=0)`
+    : `AND NOT ${timeoutReplacementSql('ai_jobs')}`;
   const jobs = [];
   const placeholders = (x: unknown[]) => x.map(() => '?').join(',');
   for (let n = 0; n < input.max; n++) {
@@ -128,7 +132,7 @@ export async function leaseJobs(
               THEN json_object('listeningAuthoringRevision',${listeningAuthoringRevision}) ELSE '{}' END),updated_at=? WHERE id=(SELECT id FROM ai_jobs WHERE status='queued' AND kind IN (${placeholders(kinds)}) AND purpose IN (${placeholders(purposes)}) AND trigger IN (${placeholders(triggers)}) AND expires_at>? AND needs_vision<=? AND (adaptive=0 OR (kind='plan' AND ?=1) OR (kind='assess' AND purpose='submission' AND ?=1) OR (kind='assess' AND purpose='recheck' AND ?=1)) AND NOT (purpose='request' AND trigger='deferred' AND learning_day>=? AND created_at=updated_at AND EXISTS (SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id AND r.kind='extra_practice')) ${client.learnerIds ? 'AND learner_id IN (SELECT value FROM json_each(?))' : ''} ${input.subjectIds ? 'AND subject_id IN (' + placeholders(input.subjectIds) + ')' : ''} ${input.textOnly ? `AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.learner_id=ai_jobs.learner_id AND a.attachment_ids<>'[]' AND (a.submission_id=ai_jobs.ref_id OR a.id=(SELECT attempt_id FROM disputes WHERE id=ai_jobs.ref_id AND learner_id=ai_jobs.learner_id)))` : ''} ${input.jobId ? 'AND id=?' : ''} ${input.excludeSubjectIds?.length ? 'AND (subject_id IS NULL OR subject_id NOT IN (SELECT value FROM json_each(?)))' : ''} ${packageFilter}
           ${kinds.includes('plan') ? 'AND '+groupedCapacityAvailableSql('?') : ''}
           ${supportsSourceScope || !kinds.includes('plan') ? '' : `AND NOT ${notebookSourceJobSql('ai_jobs')}`}
-          ${fixedListenFilter} ${listeningGraderFilter}
+          ${fixedListenFilter} ${listeningGraderFilter} ${timeoutFilter}
           ${measuredListeningAuthoring ? '' : `AND NOT (${heldListeningAuthoringSql})`}
           AND (language_plan=0 OR ?=1) AND (journey_version=0 OR ?=1)
           AND (assignment_protocol=0 OR (?=1 AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id

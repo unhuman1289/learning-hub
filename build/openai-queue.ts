@@ -26,6 +26,7 @@ import { languageJourneyCapability, languageScenarioCapability, languagePlanCapa
 import { goalAssignmentCapability } from '../lib/contracts/goal-assignment.ts';
 import { goalListenCapability } from '../lib/audio/goal-listen-policy.ts';
 import { issueGoalListen, seedDefaultGoalListening, seedFixedGermanListening } from '../lib/ai-jobs/goal-listen.ts';
+import { isTimeoutReplacement, openAiPlanTimeout, ordinaryTimeoutBookSql } from '../lib/ai-jobs/daily-timeout.ts';
 import { isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
 import { aiSubjectEnabled, aiSubjects, queuePlanSubject } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
@@ -224,6 +225,12 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         component: 'openai-queue-tts', jobId: id, leaseCount: active.lease_count, event, ...details,
       }));
       const snapshot = JSON.parse(active.context_snapshot!);
+      const timeoutRetry = isTimeoutReplacement(active);
+      const ordinaryDaily = active.kind==='plan' && active.purpose==='daily' && active.trigger==='scheduled' &&
+        active.adaptive===1 && active.language_plan===0 && active.assignment_protocol===0 &&
+        !!active.dedupe_key && !active.dedupe_key.includes(':manual:') && snapshot.subjects?.length===1 && !!snapshot.adaptive &&
+        !snapshot.explorations?.length && !!await db.prepare(`SELECT 1 FROM subjects s WHERE s.id=? AND s.learner_id=?
+          AND ${ordinaryTimeoutBookSql}`).bind(active.subject_id,active.learner_id).first();
       const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, priceTable: env.AI_PRICE_TABLE, beforeFetch: async lane => {
         const profileGuard = learnProfileAuthorGuard(active, env);
         const transfer = await assertTransferRevisitCurrent(db,active,env,snapshot.errorRevisitTarget);
@@ -327,10 +334,11 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
           if (checkPlan && reason === dailyContextChangedMessage) return finishStaleDailyLease(db, active);
           const count = await db.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').bind(id).first<{openai_calls:number}>();
           return failLeasedJob(db, await leasedJob(db, client, id, token), retryable && (count?.openai_calls ?? 0) === 0,
-            new Date(), isFixedGoalListenError(reason) ? reason : undefined);
+            new Date(), ordinaryDaily && reason === 'openai: ' + openAiPlanTimeout + '.' ? openAiPlanTimeout
+              : isFixedGoalListenError(reason) ? reason : undefined);
         },
       }, lease, engine, {
-        getPrompt, guidedProfile,
+        getPrompt, guidedProfile, ordinaryDaily, ...(timeoutRetry ? {maxRounds:1} : {}),
         ...(tts && bucket && !guidedProfile ? { prepareAudio: async (context: Parameters<typeof uploadOpenAiPlanAudio>[0],
           result: Parameters<typeof uploadOpenAiPlanAudio>[1], uploaded: Set<string>) => {
           try {

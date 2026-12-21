@@ -3073,3 +3073,307 @@ test('language planning uses persisted intent and canonical German keeps the leg
       {learning_purpose:purpose,target_language:language});
   }
 });
+
+test('ordinary knowledge daily native timeout envelope', async t => {
+  const { consumeOpenAi } = await import('../build/openai-queue.ts');
+  const { requestDailyNotebookPlan } = await import('../lib/ai-jobs/request-daily-plan.ts');
+  const { systemPrompt } = await import('../lib/ai/job.mjs');
+  const { db, lesson, before, midnight } = await w7bDailyFixture(t);
+  db.sqlite.prepare("UPDATE subjects SET learning_purpose='knowledge' WHERE id=?").run(subject);
+  const outbox = [];
+  const env = { DB:db, OPENAI_ENABLED:'true', OPENAI_API_KEY:'synthetic',
+    AI_QUEUE:{send:async ({jobId}) => outbox.push(jobId)} };
+  const measure = [];
+  t.mock.timers.enable({apis:['Date'],now:before});
+  for (let day = 0; day < 4; day++) {
+    const at = new Date(+(day === 0 ? before : midnight) + day * 86400000);
+    t.mock.timers.setTime(+at);
+    db.setSqlClock(at);
+    const job = day === 0 ? await queuePreparedDaily(db,env,learner,lesson,at)
+      : (await queueDaily(db,env,at), await requestDailyNotebookPlan(db,env,learner,subject,at));
+    let calls = 0, acknowledgements = 0;
+    await consumeOpenAi({messages:[{body:{jobId:job.id},ack:()=>acknowledgements++,
+      retry:()=>assert.fail('Spent timeout delivery should settle')}]},env,systemPrompt,async (url, init) => {
+      assert.equal(url,'https://api.openai.com/v1/responses');
+      const body = JSON.parse(init.body);
+      const schema = body.input.split('\n')[1];
+      const context = body.input.split('\n<context>\n')[1].split('\n</context>')[0];
+      measure.push({requestBytes:Buffer.byteLength(init.body), instructionsBytes:Buffer.byteLength(body.instructions),
+        schemaBytes:Buffer.byteLength(schema), contextBytes:Buffer.byteLength(context),
+        effort:body.reasoning.effort, outputCap:body.max_output_tokens});
+      calls++;
+      t.mock.timers.setTime(+at + 98000);
+      throw new DOMException('Synthetic timeout','TimeoutError');
+    });
+    const row = await readJob(db,job.id);
+    assert.equal(calls,1);
+    assert.equal(acknowledgements,1);
+    assert.equal(row.status,'failed');
+    assert.equal(row.error,'OpenAI request timed out');
+    assert.equal(row.validation_failures,0);
+    assert.equal(row.result_hash,null);
+    assert.equal(row.outcome,null);
+    assert.equal(db.sqlite.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').get(job.id).openai_calls,1);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM prepared_daily_plans WHERE job_id=?').get(job.id).n,0);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(job.id).n,0);
+    assert.equal(Date.parse(row.finished_at) - +at,98000);
+  }
+  assert.equal(outbox.length,4);
+  console.info(JSON.stringify({scenario:'synthetic ordinary daily request envelope',simulatedMs:98000,measure}));
+});
+
+async function dailyTimeoutFixture(t, { prewarm = false } = {}) {
+  const { db, lesson, before, midnight } = await w7bDailyFixture(t);
+  const { consumeOpenAi } = await import('../build/openai-queue.ts');
+  const { readDailyNotebookPlan, requestDailyNotebookPlan } = await import('../lib/ai-jobs/request-daily-plan.ts');
+  db.sqlite.prepare("UPDATE subjects SET learning_purpose='knowledge' WHERE id=?").run(subject);
+  const outbox = [];
+  const env = { DB:db, OPENAI_ENABLED:'true', OPENAI_API_KEY:'synthetic',
+    AI_QUEUE:{send:async ({jobId}) => outbox.push(jobId)} };
+  const time = at => {
+    t.mock.timers.setTime(+at);
+    db.setSqlClock(at);
+  };
+  t.mock.timers.enable({apis:['Date'],now:prewarm ? before : midnight});
+  time(prewarm ? before : midnight);
+  const day = '2026-11-20';
+  const original = prewarm ? await queuePreparedDaily(db,env,learner,lesson,before)
+    : (await queueDaily(db,env,midnight), await readDailyNotebookPlan(db,learner,subject,day));
+  const consume = (id, fetcher) => consumeOpenAi({messages:[{body:{jobId:id},ack:()=>{},
+    retry:()=>assert.fail('Unexpected retry')} ]},env,()=>'Prompt thử',fetcher);
+  const timeout = async () => { throw new DOMException('Synthetic timeout','TimeoutError'); };
+  await consume(original.id,timeout);
+  const parent = db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(original.id);
+  const intent = {id:parent.id,day};
+  const retry = (bindings = env, at = midnight) => requestDailyNotebookPlan(db,bindings,learner,subject,at,intent);
+  return { db, lesson, midnight, before, day, env, outbox, time, parent, consume, timeout, retry, intent,
+    read:() => readDailyNotebookPlan(db,learner,subject,day), requestDailyNotebookPlan };
+}
+
+test('ordinary timeout prewarm is hidden until cutoff and owner and midnight share one dispatch and receipt', async t => {
+  const f = await dailyTimeoutFixture(t,{prewarm:true});
+  assert.equal(await f.requestDailyNotebookPlan(f.db,f.env,learner,subject,f.before,f.intent).catch(e=>e.status),409);
+  assert.equal((await f.read()).retryableTimeout,undefined);
+  assert.equal((await queuePreparedDaily(f.db,f.env,learner,f.lesson,new Date(+f.before+1000))).id,f.parent.id);
+  f.time(f.midnight);
+  assert.equal((await f.read()).retryableTimeout,true);
+  assert.equal((await f.requestDailyNotebookPlan(f.db,f.env,learner,subject,f.midnight)).id,f.parent.id);
+  const [a,b] = await Promise.all([f.retry(),f.retry(),queueDaily(f.db,f.env,f.midnight),queueDaily(f.db,f.env,f.midnight)]);
+  assert.equal(a.id,b.id);
+  assert.equal(a.replaces,f.parent.id);
+  const row = () => f.db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(a.id);
+  assert.equal(row().dedupe_key,f.parent.dedupe_key+':r1');
+  assert.equal(row().openai_calls,0);
+  assert.equal(row().validation_failures,0);
+  assert.deepEqual(f.outbox,[f.parent.id,a.id]);
+  assert.deepEqual(f.db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(f.parent.id),f.parent);
+  // A later original timestamp must not hide a replacement receipt.
+  f.db.sqlite.prepare('UPDATE ai_jobs SET created_at=? WHERE id=?').run(new Date(+f.midnight+1000).toISOString(), f.parent.id);
+  assert.equal((await f.read()).id,a.id);
+  let replacementCalls=0;
+  await f.consume(a.id,async () => {
+    replacementCalls++;
+    return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:'{}'}]}]});
+  });
+  await f.consume(a.id,async () => assert.fail('Paid replacement must not call again'));
+  assert.equal(replacementCalls,1);
+  assert.equal(row().openai_calls+f.parent.openai_calls,2);
+  assert.equal(row().status,'failed');
+  assert.deepEqual(await queueDaily(f.db,f.env,f.midnight),{subjects:0,failed:0});
+  assert.equal((await f.retry()).id,a.id);
+  const tomorrow = new Date(+f.midnight+86400000);
+  f.time(tomorrow);
+  await assert.rejects(f.retry(f.env,tomorrow),e=>e.status===409);
+  assert.equal(f.outbox.length,2);
+  await queueDaily(f.db,f.env,tomorrow);
+  assert.equal(f.outbox.length,3);
+  assert.notEqual(f.outbox[2],a.id);
+});
+
+test('ordinary timeout recovery observes day and cap, and denies stale or non-owner requests', async t => {
+  const f = await dailyTimeoutFixture(t);
+  assert.equal((await f.read()).retryableTimeout,true);
+  await assert.rejects(f.retry({...f.env,OPENAI_ENABLED:'false'}),e=>e.status===503);
+  await assert.rejects(f.retry({...f.env,AI_JOBS_DAILY_CAP:'1'}),e=>e.status===429);
+  await assert.rejects(f.requestDailyNotebookPlan(f.db,f.env,'synthetic-other-owner',subject,f.midnight,f.intent),e=>e.status===404);
+  await assert.rejects(f.requestDailyNotebookPlan(f.db,f.env,learner,subject,f.midnight,{...f.intent,id:'job_00000000000000000000'}),e=>e.status===409);
+  f.db.sqlite.prepare("UPDATE subjects SET status='paused' WHERE id=?").run(subject);
+  await assert.rejects(f.retry(),e=>e.status===409);
+  assert.equal(f.outbox.length,1);
+  assert.equal(f.db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE dedupe_key LIKE '%:r1'").get().n,0);
+});
+
+for (const [label, change] of [
+  ['another error', "UPDATE ai_jobs SET error='OpenAI HTTP 500' WHERE id=?"],
+  ['two paid calls', 'UPDATE ai_jobs SET openai_calls=2 WHERE id=?'],
+  ['validation strike', 'UPDATE ai_jobs SET validation_failures=1 WHERE id=?'],
+  ['outcome', "UPDATE ai_jobs SET outcome='{}' WHERE id=?"],
+  ['result hash', "UPDATE ai_jobs SET result_hash='synthetic' WHERE id=?"],
+  ['apply claim', "UPDATE ai_jobs SET apply_token='synthetic' WHERE id=?"],
+  ['prepared draft', "INSERT INTO prepared_daily_plans(job_id,result,result_hash,created_at) VALUES(?,'{}','synthetic','t')"],
+  ['non-native lease', "UPDATE ai_jobs SET lease_client_id='synthetic-runner' WHERE id=?"],
+  ['manual run', "UPDATE ai_jobs SET dedupe_key=dedupe_key||':manual:synthetic' WHERE id=?"],
+  ['replacement', "UPDATE ai_jobs SET dedupe_key=dedupe_key||':r1' WHERE id=?"],
+  ['Goal writer history', `INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,assignment_protocol)
+    SELECT 'job_00000000000000000000',kind,'initial',trigger,learner_id,subject_id,learning_day,priority,'failed',
+      'synthetic-goal-history',created_at,updated_at,expires_at,1 FROM ai_jobs WHERE id=?`],
+  ['split plan', "UPDATE ai_jobs SET language_plan=1 WHERE id=?"],
+  ['source review pending', 'UPDATE subjects SET source_scope_review_pending=1 WHERE id=(SELECT subject_id FROM ai_jobs WHERE id=?)'],
+  ['legacy notebook', "UPDATE subjects SET legacy_track='Deutsch' WHERE id=(SELECT subject_id FROM ai_jobs WHERE id=?)"],
+  ['late submission', "UPDATE submissions SET created_at='2026-11-19T23:00:00.000Z' WHERE lesson_id=(SELECT ref_id FROM ai_jobs WHERE id=?)"],
+  ['saved primary', "UPDATE learning_lessons SET assigned_date='2026-11-20' WHERE subject_id=(SELECT subject_id FROM ai_jobs WHERE id=?)"],
+  ['saved origin lesson', "UPDATE learning_lessons SET origin_job_id=?"],
+  ['competing slot job', `INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at)
+    SELECT 'job_00000000000000000000',kind,purpose,trigger,learner_id,subject_id,learning_day,priority,'queued',
+      'synthetic-competing-job',created_at,updated_at,expires_at FROM ai_jobs WHERE id=?`],
+]) test('ordinary timeout rejects ' + label,async t => {
+  const f = await dailyTimeoutFixture(t,{prewarm:label==='late submission'});
+  f.time(f.midnight);
+  f.db.sqlite.prepare(change).run(f.parent.id);
+  const jobs = () => f.db.sqlite.prepare('SELECT * FROM ai_jobs ORDER BY id').all();
+  const prior = jobs();
+  const status = label==='legacy notebook' ? 404 : 409;
+  await assert.rejects(f.retry(),e=>e.status===status);
+  assert.deepEqual(jobs(),prior);
+  assert.equal(f.outbox.length,1);
+});
+
+for (const action of ['delete','key','status','outcome','clock','lost response']) test('ordinary timeout INSERT rechecks parent after ' + action, async t => {
+  const f = await dailyTimeoutFixture(t);
+  const prepare = f.db.prepare;
+  f.db.prepare = sql => {
+    const insertion = sql.includes('INSERT OR IGNORE INTO ai_jobs');
+    if (insertion && action==='clock') f.time(new Date(+f.midnight+86400000));
+    const statement = prepare(sql);
+    if (!insertion) return statement;
+    const run = statement.run;
+    statement.run = async () => {
+      if (action==='delete') f.db.sqlite.prepare('DELETE FROM ai_jobs WHERE id=?').run(f.parent.id);
+      if (action==='key') f.db.sqlite.prepare("UPDATE ai_jobs SET dedupe_key=dedupe_key||':changed' WHERE id=?").run(f.parent.id);
+      if (action==='status') f.db.sqlite.prepare("UPDATE ai_jobs SET status='leased' WHERE id=?").run(f.parent.id);
+      if (action==='outcome') f.db.sqlite.prepare("UPDATE ai_jobs SET outcome='{}' WHERE id=?").run(f.parent.id);
+      const saved = await run();
+      if (action==='lost response') throw new Error('Synthetic loss of committed response');
+      return saved;
+    };
+    return statement;
+  };
+  if (action==='lost response') {
+    const saved = await f.retry();
+    assert.equal((await f.retry()).id,saved.id);
+    assert.deepEqual(f.outbox,[f.parent.id]);
+  } else {
+    await assert.rejects(f.retry(),e=>e.status===409);
+    assert.equal(f.db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE dedupe_key LIKE '%:r1'").get().n,0);
+  }
+  assert.equal(f.outbox.length,1);
+});
+
+for (const staleDuringCall of [false,true]) test(staleDuringCall
+  ? 'ordinary timeout replacement rejects a changed parent after a valid response'
+  : 'ordinary timeout replacement saves one verified primary and leaves the other track unchanged', async t => {
+  const f = await dailyTimeoutFixture(t);
+  const second = 'sub_00000000000000000000';
+  f.db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,created_by,created_at,updated_at,legacy_track)
+    VALUES(?,?,'Sổ đối chứng','skill','active','Sổ tổng hợp',?,'t','t','AI')`).run(second,learner,learner);
+  f.db.sqlite.prepare(`INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,slot,est_minutes)
+    VALUES('les_00000000000000000000',?,?,?,'2026-11-18','t','3','primary',45)`).run(learner,second,JSON.stringify(fixture));
+  const historical = () => f.db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=? OR subject_id=? ORDER BY id').all(f.lesson,second);
+  const prior = historical();
+  await beginDailyCron(f.db,f.env,f.midnight);
+  const queued = await f.retry();
+  let providerCalls=0, lostCommitResponse=false;
+  const batch = f.db.batch;
+  f.db.batch = async statements => {
+    const saved = await batch(statements);
+    if (!lostCommitResponse && statements.some(statement=>statement.sql.includes('SET status=CASE WHEN') &&
+      statement.sql.includes('cost_usd='))) {
+      lostCommitResponse=true;
+      throw new Error('Synthetic loss of committed lesson response');
+    }
+    return saved;
+  };
+  await f.consume(queued.id,async (_url, init) => {
+    providerCalls++;
+    const request = JSON.parse(init.body);
+    const schema = JSON.parse(request.input.split('\n')[1]);
+    assert.deepEqual(schema.properties.subjects.items.properties.reviewSet,{type:'null'});
+    assert.deepEqual(schema.properties.explorations,{type:'array',maxItems:0});
+    assert.equal(request.reasoning.effort,'medium');
+    assert.equal(request.max_output_tokens,16000);
+    const current = await readJob(f.db,queued.id);
+    const context = JSON.parse(current.context_snapshot);
+    const next = {...structuredClone(fixture), gradingMode:'whole-lesson', estMinutes:45};
+    const short = fixture.items.find(item => item.input==='short' && item.rubric);
+    const long = fixture.items.find(item => item.input==='long');
+    next.kind = context.adaptive.mode==='learn' ? 'new' : context.adaptive.mode==='review' ? 'review' : 'remediation';
+    next.items = Array.from({length:18},(_,index) => {
+      const sample = index<3 ? long : short;
+      return {...sample,id:'i'+(index+1),prompt:sample.prompt+' Tình huống mới số '+(index+1),estMinutes:index<3 ? 5 : 2};
+    });
+    next.stages = [{stage:'independent',itemIds:next.items.map(item => item.id)}];
+    const result = plan(context,next);
+    const entry = result.subjects[0];
+    entry.skillChanges=[];
+    if (context.adaptive.roadmapTask==='replan') entry.openingSteps = Array.from({length:5}, (_,i) => ({
+      title:'Bước tổng hợp '+(i+1), objective:'Mục tiêu tổng hợp '+(i+1), situation:'Tình huống thử',
+      skills:[context.subjects[0].skills[0].skillId], requires:[], band:2, kind:'mixed',
+    }));
+    if (staleDuringCall) f.db.sqlite.prepare("UPDATE ai_jobs SET outcome='{}' WHERE id=?").run(f.parent.id);
+    return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
+  });
+  const job = await readJob(f.db,queued.id);
+  if (staleDuringCall) {
+    assert.equal(providerCalls,1);
+    assert.equal(job.status,'failed');
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(queued.id).n,0);
+    assert.deepEqual(historical(),prior);
+    return;
+  }
+  assert.equal(job.status,'succeeded',JSON.stringify({error:job.error,outcome:job.outcome}));
+  const receipt = await f.read();
+  const saved = f.db.sqlite.prepare("SELECT id FROM learning_lessons WHERE subject_id=? AND slot='primary' AND assigned_date=? AND origin_job_id=?")
+    .all(subject,f.day,queued.id).map(row=>row.id);
+  assert.equal(saved.length,1);
+  assert.deepEqual(receipt.lessonIds,saved);
+  assert.deepEqual(JSON.parse(job.outcome).subjects[0].lessonIds,saved);
+  assert.deepEqual(historical(),prior);
+  assert.equal(providerCalls,1);
+  assert.equal(lostCommitResponse,true);
+  assert.equal(job.openai_calls,1);
+  assert.deepEqual(f.db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(f.parent.id),f.parent);
+  await f.consume(queued.id,async () => assert.fail('Completed receipt must not call again'));
+  await finishDailyCron(f.db,f.midnight,false);
+  await reconcileDailyCron(f.db,f.midnight);
+  const journal = JSON.parse(f.db.sqlite.prepare('SELECT outcome FROM daily_cron_runs WHERE learning_day=?').get(f.day).outcome);
+  assert.equal(journal.subjects.find(row=>row.subjectId===second).status,'unchanged');
+  assert.equal(journal.subjects.find(row=>row.subjectId===subject).lessonId,saved[0]);
+});
+
+
+test('ordinary midnight timeout has no automatic later sweep and a spent replacement lease cannot fetch again', async t => {
+  const f = await dailyTimeoutFixture(t);
+  await beginDailyCron(f.db,f.env,f.midnight);
+  const later = new Date(+f.midnight+300000);
+  f.time(later);
+  await recoverFailedPreparedDaily(f.db,f.env,later);
+  await recoverDailyFromSnapshot(f.db,f.env,later);
+  assert.equal(f.outbox.length,1);
+  const retry = await f.retry(f.env,later);
+  // A crash after reservation left a paid lease without a committed result.
+  f.db.sqlite.prepare(`UPDATE ai_jobs SET status='leased',lease_client_id='openai-staging',lease_expires_at=?,openai_calls=1
+    WHERE id=?`).run(new Date(+later-1000).toISOString(),retry.id);
+  await f.consume(retry.id,async () => assert.fail('Expired paid lease must not call again'));
+  assert.equal((await readJob(f.db,retry.id)).status,'failed');
+  assert.equal((await readJob(f.db,retry.id)).openai_calls,1);
+});
+
+test('ordinary timeout replacement fences a stale parent before call',async t => {
+  const f = await dailyTimeoutFixture(t);
+  const retry = await f.retry();
+  f.db.sqlite.prepare("UPDATE ai_jobs SET outcome='{}' WHERE id=?").run(f.parent.id);
+  await f.consume(retry.id,async () => assert.fail('Changed parent must not spend a call'));
+  const current = await readJob(f.db,retry.id);
+  assert.equal(current.status,'failed');
+  assert.equal(current.openai_calls,0);
+});
