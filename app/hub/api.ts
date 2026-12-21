@@ -15,7 +15,7 @@ export async function apiJson<T>(url: string, init?: RequestInit & { json?: unkn
   }
   const body = (await response.json().catch(() => null)) as (T & { error?: string; code?: string }) | null;
   if (!response.ok || !body)
-    throw Object.assign(new Error(body?.error || "Chưa xác nhận được với máy chủ."), { code: typeof body?.code === "string" ? body.code : undefined, uncertain:response.status>=500 || response.ok });
+    throw Object.assign(new Error(body?.error || "Chưa xác nhận được với máy chủ."), { code: typeof body?.code === "string" ? body.code : undefined, uncertain:response.status===408 || response.status>=500 || response.ok });
   return body;
 }
 

@@ -3458,3 +3458,46 @@ for (const parentSpend of [0,1,2]) test('ordinary generic midnight and redeliver
   assert.equal(child.openai_calls+parentSpend,2);
   assert.equal((await queueDaily(f.db,f.env,f.midnight)).subjects,0);
 });
+
+test('ordinary generic nightly replacement leases and saves through the non-OpenAI runner with native AI off', async t => {
+  const f=await dailyTimeoutFixture(t,{prewarm:true});
+  f.time(f.midnight);
+  const historical=()=>f.db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(f.lesson);
+  const prior=historical();
+  f.db.sqlite.prepare("UPDATE ai_jobs SET error='Synthetic runner failed',lease_client_id=?,openai_calls=0 WHERE id=?")
+    .run(client.id,f.parent.id);
+  const parent=await readJob(f.db,f.parent.id);
+  const off={...f.env,OPENAI_ENABLED:'false'};
+  assert.deepEqual(await queueDaily(f.db,off,f.midnight),{subjects:1,failed:0});
+  const replacement=await f.read();
+  const leaseInput={...input,jobId:replacement.id,capabilities:['lesson-v3','adaptive-plan']};
+  assert.equal(replacement.replaces,parent.id);
+  assert.deepEqual(await leaseJobs(f.db,client,leaseInput,'test',f.midnight,f.env),[]);
+  const [lease]=await leaseJobs(f.db,client,leaseInput,'test',f.midnight,off);
+  assert.equal(lease?.jobId,replacement.id);
+  assert.deepEqual(await leaseJobs(f.db,client,leaseInput,'test',f.midnight,off),[]);
+  const context=JSON.parse((await readJob(f.db,replacement.id)).context_snapshot);
+  const next=structuredClone(fixture);
+  next.estMinutes=45;
+  next.kind=context.adaptive.mode==='learn'?'new':context.adaptive.mode==='review'?'review':'remediation';
+  next.items.forEach((item,index)=>{item.prompt+=' Ví dụ thử mới '+index;});
+  const result=plan(context,next);
+  result.subjects[0].skillChanges=[];
+  const saved=await applyResult(f.db,client,replacement.id,lease.leaseToken,result,false,f.midnight);
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  const receipt=await f.read();
+  assert.equal(receipt.status,'succeeded');
+  assert.equal(receipt.lessonIds.length,1);
+  assert.deepEqual(receipt.lessonIds,saved.outcome.subjects[0].lessonIds);
+  assert.deepEqual(historical(),prior);
+  assert.deepEqual(await readJob(f.db,parent.id),parent);
+  assert.equal((await readJob(f.db,replacement.id)).openai_calls,0);
+});
+
+test('ordinary explicit native timeout replacement stays unavailable to another runner when native AI is off', async t => {
+  const f=await dailyTimeoutFixture(t);
+  const replacement=await f.retry();
+  const leaseInput={...input,jobId:replacement.id,capabilities:['lesson-v3','adaptive-plan']};
+  assert.deepEqual(await leaseJobs(f.db,client,leaseInput,'test',f.midnight,{...f.env,OPENAI_ENABLED:'false'}),[]);
+  assert.equal((await readJob(f.db,replacement.id)).status,'queued');
+});

@@ -4,7 +4,7 @@ import { adaptFromWeeklyPractice } from './weekly-profile.ts';
 import { guidedPlanSnapshot } from './learn-profile-author.ts';
 import type { BriefBindings } from '../subjects/learn-profile-scope.ts';
 import { fixedGoalListenFocuses } from './fixed-goal-listen.ts';
-import { ordinaryReplacementSql } from './daily-timeout.ts';
+import { ordinaryReplacementSql, timeoutReplacementSql } from './daily-timeout.ts';
 import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { LegacyDailySourceSplit, groupedCapacityAvailableSql, splitLegacyDaily } from './legacy-daily-sources.ts';
 import { dailyJobCap, type QueueBindings } from './queue.ts';
@@ -113,7 +113,10 @@ export async function leaseJobs(
   const fixedListenFilter = client.id === openAiLeaseClientId && !input.textOnly ? '' : `AND NOT (
     kind='plan' AND purpose='request' AND EXISTS(SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id
       AND r.learner_id=ai_jobs.learner_id AND json_extract(r.metadata,'$.focus') IN (${fixedGoalListenFocuses.map(focus => "'"+focus+"'").join(',')})))`;
-  const timeoutFilter = client.id === openAiLeaseClientId ? '' : `AND NOT ${ordinaryReplacementSql('ai_jobs')}`;
+  // During native-off operation, keep generic nightly replacements on the existing runner.
+  // An explicit native timeout receipt always belongs to the OpenAI consumer.
+  const runnerReplacementFilter = bindings.OPENAI_ENABLED === 'true' ? ordinaryReplacementSql : timeoutReplacementSql;
+  const timeoutFilter = client.id === openAiLeaseClientId ? '' : `AND NOT ${runnerReplacementFilter('ai_jobs')}`;
   const jobs = [];
   const placeholders = (x: unknown[]) => x.map(() => '?').join(',');
   for (let n = 0; n < input.max; n++) {

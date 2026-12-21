@@ -4,14 +4,28 @@ import { useState } from "react";
 import { apiJson } from "../api";
 import { buttonClass } from "../ui";
 import type { Plan, PlanStatus } from "./use-book";
+import { nextBerlinCutoff } from "../../../lib/daily-policy";
 import { speakingUnavailable } from "../../../lib/speaking/contracts";
+
+type RetryParent = {id:string;learningDay:string};
+
+function confirmsReplacement(receipt: PlanStatus, expected: RetryParent) {
+  const child = receipt.plan;
+  if (receipt.learningDay !== expected.learningDay || receipt.nextCutoff !== nextBerlinCutoff(expected.learningDay) ||
+      !child || typeof child !== "object" || !('replaces' in child) || child.replaces !== expected.id ||
+      typeof child.id !== "string" || !/^job_[0-9a-f]{20}$/.test(child.id) || child.id === expected.id ||
+      child.learningDay !== expected.learningDay || !('lessonIds' in child) || !Array.isArray(child.lessonIds)) return false;
+  if (child.status === "succeeded") return child.lessonIds.length === 1 &&
+    typeof child.lessonIds[0] === "string" && /^les_[0-9a-f]{20}$/.test(child.lessonIds[0]);
+  return ["queued", "leased", "failed", "expired", "cancelled"].includes(child.status) && child.lessonIds.length === 0;
+}
 
 export function NotebookPlanRequest({ subjectId, plan, language, slow, blocked, retryEnabled, primary, onSaved }: {
   subjectId: string; plan: Plan | null; language: boolean; slow: boolean; blocked: boolean; retryEnabled: boolean; primary: boolean; onSaved: (status: PlanStatus) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [unconfirmed, setUnconfirmed] = useState<{id:string;learningDay:string} | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<RetryParent | null>(null);
   const pending = plan?.status === "queued" || plan?.status === "leased";
   const suspended = plan?.status === "succeeded" && "skills" in plan && !plan.skills.length &&
     plan.blocked.some(lane => lane.skill === "speak" && lane.reason === "call_unavailable");
@@ -19,13 +33,10 @@ export function NotebookPlanRequest({ subjectId, plan, language, slow, blocked, 
   const checkingReceipt = unconfirmed && plan?.id === unconfirmed.id ? unconfirmed : null;
   const endpoint = `/api/subjects/${subjectId}/${language ? "skill-plan" : "daily-plan"}`;
 
-  async function readBack(expected: {id:string;learningDay:string}) {
+  async function readBack(expected: RetryParent) {
     try {
       const current = await apiJson<PlanStatus>(endpoint);
-      const dayChanged = /^\d{4}-\d{2}-\d{2}$/.test(current.learningDay) && current.learningDay !== expected.learningDay;
-      const replacementConfirmed = current.learningDay === expected.learningDay && current.plan &&
-        typeof current.plan === "object" && 'replaces' in current.plan && current.plan.replaces === expected.id;
-      if (dayChanged || replacementConfirmed) {
+      if (confirmsReplacement(current, expected)) {
         setUnconfirmed(null);
         onSaved(current);
         return;
@@ -46,8 +57,7 @@ export function NotebookPlanRequest({ subjectId, plan, language, slow, blocked, 
       }
       const suffix = retry ? '?' + new URLSearchParams({retryOf:retry.id,learningDay:retry.learningDay}) : '';
       const saved = await apiJson<PlanStatus>(endpoint + suffix, {method:"POST"});
-      if (!retry || (saved.plan && typeof saved.plan === "object" && 'replaces' in saved.plan && saved.plan.replaces === retry.id &&
-          saved.learningDay === retry.learningDay)) {
+      if (!retry || confirmsReplacement(saved, retry)) {
         onSaved(saved);
         return;
       }
