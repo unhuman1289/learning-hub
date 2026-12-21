@@ -9,6 +9,7 @@ import { readGoalDailyPlan } from './goal-receipt.ts';
 import { readLanguageDayPlan } from './language-receipt.ts';
 import { readySpeakingLocale, type SpeakingBindings } from '../speaking/store.ts';
 import { openAiPlanTimeout, ordinaryTimeoutRecoverableSql, timeoutReplacementSql } from './daily-timeout.ts';
+import { goalTimeoutAdmission } from './goal-timeout.ts';
 
 export const ordinaryDailyRequestSql = `s.legacy_track IS NULL AND s.system_kind IS NOT 'explore'
   AND s.learning_purpose IS NOT 'language'`;
@@ -98,21 +99,37 @@ export async function usesGoalDailyRequest(db: EvidenceDb, env: QueueBindings, l
     .bind(subject,learner).first();
 }
 
-export async function readAssignmentDayPlan(db: EvidenceDb, env: SpeakingBindings, learner: string, subject: string, day: string, historicalLanguage: boolean) {
-  const goal = await readGoalDailyPlan(db,learner,subject,day);
+export async function readAssignmentDayPlan(db: EvidenceDb, env: SpeakingBindings & QueueBindings, learner: string,
+  subject: string, day: string, historicalLanguage: boolean, owner = false) {
+  const goal = await readGoalDailyPlan(db,learner,subject,day,owner ? env : undefined);
   if (goal) return goal;
   return historicalLanguage
     ? readLanguageDayPlan(db,learner,subject,day,await readySpeakingLocale(db,env,learner,subject))
     : readDailyNotebookPlan(db,learner,subject,day);
 }
 
-export async function requestGoalDailyPlan(db: EvidenceDb, env: QueueBindings & SpeakingBindings, learner: string, subject: string, now = new Date(), write=true) {
+export async function requestGoalDailyPlan(db: EvidenceDb, env: QueueBindings & SpeakingBindings, learner: string, subject: string,
+  now = new Date(), write=true, retry?: DailyTimeoutRetry) {
   const owned = await db.prepare(`SELECT s.status,s.learning_purpose FROM subjects s JOIN user u ON u.id=s.learner_id
     WHERE s.id=? AND s.learner_id=? AND u.status='active' AND s.system_kind IS NOT 'explore'`)
     .bind(subject,learner).first<{status:string;learning_purpose:string|null}>();
   if (!owned) throw new ApiError(404,'Không tìm thấy sổ.');
   const day = berlinDay(now);
-  const read = () => readAssignmentDayPlan(db,env,learner,subject,day,owned.learning_purpose==='language');
+  if (retry && retry.day!==day) throw new ApiError(409,'Yêu cầu thử lại đã đổi. Hãy mở lại sổ.');
+  if (retry && write) {
+    const readGoal = () => readGoalDailyPlan(db,learner,subject,day);
+    const existing = await readGoal();
+    if (existing?.replaces===retry.id) return existing;
+    if (existing?.id!==retry.id) throw new ApiError(409,'Bài hôm nay chưa thể soạn lại. Hãy mở lại sổ.');
+    const admission = goalTimeoutAdmission(env,day,learner,subject,retry.id);
+    const parent = await db.prepare(admission.sql).bind(...admission.bindings).first<{id:string;dedupe_key:string}>();
+    if (parent) await enqueue(db,env,{kind:'plan',purpose:'daily',learnerId:learner,subjectId:subject,
+      scheduledDaily:{id:parent.id,dedupeKey:parent.dedupe_key,goalTimeout:true}},now);
+    const current = await readGoal();
+    if (current?.replaces!==retry.id) throw new ApiError(409,'Bài hôm nay chưa thể soạn lại. Hãy mở lại sổ.');
+    return current;
+  }
+  const read = () => readAssignmentDayPlan(db,env,learner,subject,day,owned.learning_purpose==='language',true);
   const existing = await read();
   if (existing || !write) return existing;
   if (owned.status!=='active') throw new ApiError(409,'Sổ chưa sẵn sàng để xin bài.');

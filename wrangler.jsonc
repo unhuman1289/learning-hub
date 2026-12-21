@@ -42,9 +42,7 @@
       "placement": { "region": "azure:westeurope" },
       "name": "learning-hub-staging",
       "workers_dev": true,
-      "durable_objects": {
-        "bindings": [{ "name": "SPEAKING_ROOM", "class_name": "SpeakingCallRoom" }]
-      },
+      "migrations": [],
       "vars": {
         "ENVIRONMENT": "staging",
         "SPEAKING_ENABLED": "false",

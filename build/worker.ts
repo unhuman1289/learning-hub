@@ -14,7 +14,6 @@ import { berlinBackupDay, isBerlinBackupTime } from "../lib/backup-schedule.mjs"
 import { expireAttachments, recoverSkillsTick, refreshSkills } from "../lib/learner-model/nightly";
 import { assessmentMaintenanceCron } from "../lib/learner-model/skill-schedule.mjs";
 import { queueDaily, recoverInitialPlans, recoverFailedPreparedDaily, recoverDailyFromSnapshot } from "../lib/ai-jobs/queue";
-import { recoverAssessmentHandoff } from "../lib/ai-jobs/assessment-recovery";
 import { seedOwnerFirstSpeak } from "../lib/speaking/first-speak";
 import { enqueueCalibration } from '../lib/calibration/jobs';
 import { isBerlinCalibrationTime } from '../lib/calibration-schedule.mjs';
@@ -118,7 +117,6 @@ export default {
       ctx.waitUntil(redispatchOpenAi(env, scheduledAt));
       const db = env.DB;
       if (db) {
-        ctx.waitUntil(recoverAssessmentHandoff(db, env).catch(() => console.error('Assessment admission tick failed.')));
         ctx.waitUntil(recoverInitialPlans(db, env, scheduledAt));
         // A temporary D1 or storage failure at midnight must not strand a prepared plan until tomorrow.
         if(!isBerlinPlanTime(scheduledAt))

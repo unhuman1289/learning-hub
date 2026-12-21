@@ -247,3 +247,9 @@ export async function dispatchLinkedAssessment(db: EvidenceDb, env: Bindings) {
     .bind(...workKeys(w), Number(queueReady(env)), openAiLeaseClientId).first<{ job_id: string; action: string }>();
   if (choice?.action === 'send') await env.AI_QUEUE!.send({ jobId: choice.job_id });
 }
+
+/** Give newly admitted work a dispatch opportunity in the same scheduled tick. */
+export async function runAssessmentHandoffTick(db: EvidenceDb, env: Bindings) {
+  await recoverAssessmentHandoff(db, env).catch(() => console.error('Assessment admission tick failed.'));
+  await dispatchLinkedAssessment(db, env).catch(() => console.error('Linked assessment dispatch tick failed.'));
+}

@@ -8,6 +8,9 @@ import { assessmentActiveSql, assessmentJoins } from './assessment-status.ts';
 import { isDailyReplacement, ordinaryReplacementSql, ordinaryReplacementLineageSql } from './daily-timeout.ts';
 import { openAiCallLimitSql } from '../subjects/intent.ts';
 import { goalPreparedEvidenceSql, goalPrimaryAvailableSql } from './goal-policy.ts';
+import { goalTimeoutDaySql, goalTimeoutParentMatchSql, goalTimeoutParentSql, isGoalTimeoutChild,
+  noOtherGoalDailySql, unmarkedGoalTimeoutChildSql } from './goal-timeout.ts';
+import { openAiLeaseClientId } from './assessment-recovery.ts';
 
 export const dailyContextChangedMessage = 'Sổ hoặc bài đang học đã thay đổi; cần soạn lại với ngữ cảnh mới.';
 
@@ -104,16 +107,33 @@ function preparedEvidenceGuard(job: Job) {
 }
 
 /** Compile the version-specific guard so the legacy predicates do not increase D1 expression depth. */
-export function dailyContextGuard(job: Job) {
+export function dailyContextGuard(job: Job, applying = false) {
   const cutoff = cutoffFor(job.learning_day);
   if (job.assignment_protocol === 1) {
     const submission = "json_extract(ai_jobs.context_snapshot,'$.goalAssignment.cutoffPolicy')='submission'";
     const snapshot = (usesSubmission: boolean) => primarySnapshotSql(usesSubmission,'s.learner_id','s.id');
     const evidence = preparedEvidenceGuard(job);
+    const recovering = isGoalTimeoutChild(job);
+    const recovery = recovering ? {
+      sql: `AND (${goalTimeoutDaySql('?','?')}
+        AND ai_jobs.lease_client_id IS '${openAiLeaseClientId}'
+        AND ai_jobs.lease_expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        AND ai_jobs.expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        AND ai_jobs.assignment_call_serial=ai_jobs.openai_calls AND ai_jobs.openai_calls${applying ? '=1' : '<=1'}
+        AND json_extract(ai_jobs.context_snapshot,'$.subjects[0].slot.eligibleForPrimary') IS 1
+        AND EXISTS(WITH parent AS MATERIALIZED (
+          SELECT j.id FROM ai_jobs j JOIN subjects s ON s.id=j.subject_id AND s.learner_id=j.learner_id
+          JOIN user u ON u.id=s.learner_id WHERE (${goalTimeoutParentMatchSql('ai_jobs')})
+          AND (${goalTimeoutParentSql}) AND ${noOtherGoalDailySql(',ai_jobs.id')}
+        ) SELECT 1 FROM parent))`,
+      bindings:[cutoff,nextBerlinCutoff(job.learning_day)],
+    } : {sql:isDailyReplacement(job) && !applying ? 'AND NOT '+unmarkedGoalTimeoutChildSql('ai_jobs') : '',bindings:[]};
     return {sql:`json_extract(ai_jobs.context_snapshot,'$.goalAssignment.protocol')=1
       AND json_extract(ai_jobs.context_snapshot,'$.subjects[0].subjectId')=ai_jobs.subject_id
       ${evidence.sql}
+      ${recovery.sql}
       AND NOT (${pendingPrimaryAssessmentSql}) AND EXISTS(
+        ${recovering ? 'WITH eligible_book AS MATERIALIZED (' : ''}
         SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
         CROSS JOIN (SELECT ? AS day,? AS cutoff) cfg
         WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.status='active' AND u.status='active'
@@ -123,7 +143,9 @@ export function dailyContextGuard(job: Job) {
           AND (CASE WHEN ${submission} THEN (${snapshot(true)}) ELSE (${snapshot(false)}) END)
             IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].slot.openPrimaryLessonId')
           AND (${goalPrimaryAvailableSql('s.learner_id','s.id','cfg.day','cfg.cutoff',submission)})
-            IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].slot.eligibleForPrimary'))`,bindings:[...evidence.bindings,job.learning_day,cutoff]};
+            IS json_extract(ai_jobs.context_snapshot,'$.subjects[0].slot.eligibleForPrimary')
+        ${recovering ? ') SELECT 1 FROM eligible_book' : ''})`,
+      bindings:[...evidence.bindings,...recovery.bindings,job.learning_day,cutoff]};
   }
   if (isDailyReplacement(job) && job.language_plan===0) return {
     sql:`${dailyContextMatchesSql} AND (NOT ${ordinaryReplacementSql('ai_jobs')} OR (
@@ -156,7 +178,8 @@ const canReplanLanguageSql = `ai_jobs.language_plan=1 AND ai_jobs.lease_count<3
 /** Rebuild the same job from a new snapshot while the lease and call budget allow it. */
 export async function finishStaleDailyLease(db: EvidenceDb, job: Job, now = new Date()) {
   const stamp = now.toISOString();
-  const canRetry = `(ai_jobs.language_plan=0 AND openai_calls=0 AND NOT ${ordinaryReplacementSql('ai_jobs')})
+  const canRetry = isGoalTimeoutChild(job) ? '0' :
+    `(ai_jobs.language_plan=0 AND openai_calls=0 AND NOT ${ordinaryReplacementSql('ai_jobs')})
     OR (${canReplanLanguageSql})`;
   const saved = await db.prepare(`UPDATE ai_jobs SET
     status=CASE WHEN ${canRetry} THEN 'queued' ELSE 'failed' END,
@@ -164,7 +187,7 @@ export async function finishStaleDailyLease(db: EvidenceDb, job: Job, now = new 
     lease_token_sha256=NULL, lease_expires_at=NULL
     WHERE id=? AND status='leased' AND lease_token_sha256=? AND apply_token IS NULL AND expires_at>?
       AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)
-    RETURNING status`).bind(stamp, dailyContextChangedMessage, stamp, job.id, job.lease_token_sha256, stamp).first<{ status: string }>();
+    RETURNING status`).bind(stamp,dailyContextChangedMessage,stamp,job.id,job.lease_token_sha256,stamp).first<{status:string}>();
   if (!saved) throw new ApiError(409, 'Lease vừa thay đổi.');
   return saved;
 }

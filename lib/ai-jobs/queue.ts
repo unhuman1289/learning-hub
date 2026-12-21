@@ -9,6 +9,7 @@ import { usesAdaptivePlan } from '../subjects/sql.ts';
 import { goalDailyEligibilitySql, goalDailyRolloutActive, goalDailyWriterPredicate, goalWriterForBook, type GoalWriterBindings } from './goal-policy.ts';
 
 import { genericOrdinaryParentSql, nativeDailyTimeoutSql, ordinaryReplacementRef, ordinaryTimeoutBookSql, ordinaryTimeoutRecoverableSql, replaceableDailySql } from './daily-timeout.ts';
+import { goalTimeoutAdmission, goalTimeoutSuffix, heldGoalDailyParentSql } from './goal-timeout.ts';
 
 const initialSubjectEligibleSql = `s.status='setup' AND s.legacy_track IS NULL AND s.system_kind IS NULL AND u.status='active'
   AND NOT EXISTS(SELECT 1 FROM learning_lessons l WHERE l.subject_id=s.id AND l.user_id=s.learner_id AND l.slot='primary')`;
@@ -20,10 +21,10 @@ export const ordinaryParentSql = `EXISTS(
 const ordinaryNativeTimeoutSql = `(${nativeDailyTimeoutSql}) AND (${ordinaryParentSql})`;
 const genericOrdinaryCandidateSql = `EXISTS(SELECT 1 FROM subjects s WHERE s.id=j.subject_id
   AND s.learner_id=j.learner_id AND ${genericOrdinaryParentSql})`;
-
 // Callers join the current scheduled job as j and the notebook as s.
 export const scheduledDailyCandidateSql = (goalWriter: string, allowTimeout = false) => `(j.id IS NULL OR
   ((s.learning_purpose IS NOT 'language' OR (${goalWriter})) AND ${replaceableDailySql}
+    AND NOT (${heldGoalDailyParentSql})
     AND NOT EXISTS(SELECT 1 FROM ai_jobs other WHERE other.learner_id=j.learner_id
       AND other.subject_id=j.subject_id AND other.learning_day=j.learning_day
       AND other.kind='plan' AND other.purpose='daily' AND other.trigger='scheduled' AND other.id<>j.id)
@@ -61,7 +62,7 @@ export async function enqueue(
     /** Stable scheduler invocation identity; retries reuse it, later checks can create another daily job. */
     dailyRunId?: string;
     /** Null means there is no earlier job for the notebook and day. */
-    scheduledDaily?: { id: string; dedupeKey: string; timeout?: true; ordinary?: true } | null;
+    scheduledDaily?: { id: string; dedupeKey: string; timeout?: true; ordinary?: true; goalTimeout?: true } | null;
     openingNotebook?: true;
     manualRunId?: string;
     skillSplitPrimary?:string;
@@ -91,13 +92,16 @@ export async function enqueue(
     ? !!input.subjectId && input.subjectId === bindings.ADAPTIVE_PILOT_SUBJECT_ID
     : !!subject && (input.purpose === 'daily' || input.adaptiveRequest === true) && usesAdaptivePlan(subject.id, subject.legacy_track, bindings.ADAPTIVE_PILOT_SUBJECT_ID);
   const timeoutRetry = input.scheduledDaily?.timeout === true;
+  const goalTimeoutRetry = input.scheduledDaily?.goalTimeout === true;
+  if (goalTimeoutRetry && (!goalDaily || !input.subjectId || day!==berlinDay(now) || bindings.OPENAI_ENABLED!=='true'))
+    return { id:null,status:'unchanged',trigger:'scheduled',created:false };
   if (timeoutRetry && (goalDaily || !subject || day !== berlinDay(now) || bindings.OPENAI_ENABLED !== 'true'))
     return { id:null,status:'unchanged',trigger:'scheduled',created:false };
   const ordinaryRetry = input.scheduledDaily?.ordinary === true;
   if (ordinaryRetry && goalDaily) return { id:null,status:'unchanged',trigger:'scheduled',created:false };
   const languagePlan = !goalDaily && input.purpose === 'daily' && subject?.learning_purpose === 'language';
   const dailyKey = goalDaily ? day : languagePlan ? day+(input.skillSplitPrimary ? skillSplitKeySuffix : '') : input.manualRunId ? 'manual:' + input.manualRunId : input.subjectId && adaptive ? day : input.dailyRunId ?? stamp,
-    dedupe = input.scheduledDaily && !languagePlan ? input.scheduledDaily.dedupeKey + ':r1' :
+    dedupe = input.scheduledDaily && !languagePlan ? input.scheduledDaily.dedupeKey + (goalTimeoutRetry ? goalTimeoutSuffix : ':r1') :
       input.kind +
       ':' +
       input.purpose +
@@ -111,15 +115,20 @@ export async function enqueue(
     `SELECT 1 FROM ai_jobs j WHERE ${sameDaily} AND j.assignment_protocol=1 LIMIT 1`).bind(...sameDailyBindings).first();
   const useDailyIdentity = languagePlan || goalDaily || existingGoalSlot;
   const excludeReplacement = goalDaily && input.scheduledDaily?.id;
-  const findJob = () => db
-    .prepare(`SELECT id,status,trigger,kind,purpose,priority FROM ai_jobs j WHERE j.dedupe_key=?
+  type QueuedJob = {id:string;status:string;trigger:string;kind:string;purpose:string;priority:number;assignment_protocol:number};
+  const jobFields = 'id,status,trigger,kind,purpose,priority,assignment_protocol';
+  const findJob = () => goalTimeoutRetry
+    ? db.prepare(`SELECT ${jobFields} FROM ai_jobs j WHERE j.dedupe_key=? AND ${sameDaily}
+      AND j.assignment_protocol=1`).bind(dedupe,...sameDailyBindings).first<QueuedJob>()
+    : db.prepare(`SELECT ${jobFields} FROM ai_jobs j WHERE j.dedupe_key=?
       ${goalOpening ? "OR (j.learner_id=? AND j.subject_id=? AND j.kind='plan' AND j.purpose='initial' AND j.assignment_protocol=1) LIMIT 1" : ''}
       ${useDailyIdentity ? 'OR ('+sameDaily+(excludeReplacement ? ' AND j.id<>?' : '')+') ORDER BY '+
         (goalDaily || existingGoalSlot ? "(j.dedupe_key LIKE '%:r1') DESC," : '')+'j.dedupe_key=? DESC,j.created_at DESC,j.id DESC LIMIT 1' : ''}`)
     .bind(dedupe,...(goalOpening ? [input.learnerId,input.subjectId] : []),...(useDailyIdentity ? [...sameDailyBindings,...(excludeReplacement ? [excludeReplacement] : []),dedupe] : []))
-    .first<{id:string;status:string;trigger:string;kind:string;purpose:string;priority:number}>();
+    .first<QueuedJob>();
   const existing = await findJob();
-  if (existing) return { ...existing, created: false };
+  if (existing) return {id:existing.id,status:existing.status,trigger:existing.trigger,kind:existing.kind,
+    purpose:existing.purpose,priority:existing.priority,created:false};
   // A Goal daily job changes its daily writer identity only. It must not
   // pause independent extras; opening or earlier Goal extras still fence their
   // own protocol on rollback.
@@ -215,11 +224,15 @@ export async function enqueue(
     input.submittedPrimaryId,input.learnerId,input.subjectId,cutoffFor(day),...(languagePlan ? [] : [day,cutoffFor(day)]),
   ] : [];
   const explicitBindings = !goalDaily && input.explicitLanguageRequest ? [input.subjectId,input.learnerId] : [];
-  const goalGuard = goalDaily ? `AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
+  const goalRetry = goalTimeoutRetry
+    ? goalTimeoutAdmission(bindings,day,input.learnerId,input.subjectId!,input.scheduledDaily!.id)
+    : null;
+  const goalGuard = goalRetry ? `AND EXISTS(SELECT 1 FROM timeout_parent WHERE dedupe_key=?)` : goalDaily ? `AND EXISTS(SELECT 1 FROM subjects s JOIN user u ON u.id=s.learner_id
     CROSS JOIN (SELECT ? AS day,? AS cutoff,? AS pilot) cfg
     WHERE s.learner_id=? AND s.id=? AND ${goalDailyEligibilitySql('cfg.day','cfg.cutoff','cfg.pilot')})
-    AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE ${sameDaily} AND (j.id IS NOT ? OR NOT (${replaceableDailySql})))` : '';
-  const goalBindings = goalDaily ? [day,cutoffFor(day),bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '',input.learnerId,input.subjectId,
+    AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE ${sameDaily}
+      AND (j.id IS NOT ? OR NOT (${replaceableDailySql}) OR (${heldGoalDailyParentSql})))` : '';
+  const goalBindings = goalRetry ? [input.scheduledDaily!.dedupeKey] : goalDaily ? [day,cutoffFor(day),bindings.ADAPTIVE_PILOT_SUBJECT_ID ?? '',input.learnerId,input.subjectId,
     ...sameDailyBindings,input.scheduledDaily?.id ?? null] : [];
   // Bound both system and per-learner budgets in SQL to prevent concurrent requests exceeding caps.
   const admission = input.extraAdmission;
@@ -229,12 +242,13 @@ export async function enqueue(
     AND (SELECT count(*) FROM learner_requests WHERE learner_id=? AND created_at>?)<?` : '';
   const insertJob = db
     .prepare(
-      `INSERT OR IGNORE INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,needs_vision,adaptive,language_plan,journey_version,assignment_protocol)
- SELECT ?,?,?,CASE WHEN ?='on_demand' AND (SELECT count(*) FROM ai_jobs WHERE learner_id=? AND learning_day=? AND purpose=? AND trigger='on_demand')>=? THEN 'deferred' ELSE ? END,?,?,?,?,?, 'queued',?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM ai_jobs WHERE learning_day=?)<? ${preparedGuard}${scheduledGuard}
+      `${goalRetry ? goalRetry.ctes+' ' : ''}INSERT OR IGNORE INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,needs_vision,adaptive,language_plan,journey_version,assignment_protocol)
+ SELECT ?,?,?,CASE WHEN ?='on_demand' AND (SELECT count(*) FROM ai_jobs WHERE learner_id=? AND learning_day=? AND purpose=? AND trigger='on_demand')>=? THEN 'deferred' ELSE ? END,?,?,${goalRetry ? '(SELECT prior_lesson_id FROM timeout_parent)' : '?'},?,?, 'queued',?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM ai_jobs WHERE learning_day=?)<? ${preparedGuard}${scheduledGuard}
        ${languagePlan ? 'AND NOT EXISTS(SELECT 1 FROM ai_jobs j WHERE '+sameDaily+')' : ''}
        ${openingEligible ? ' AND EXISTS(' + openingEligible + ')' : ''}${explicitGuard}${laneGuard}${goalGuard}${admissionGuard}`,
     )
     .bind(
+      ...(goalRetry?.bindings ?? []),
       id,
       input.kind,
       input.purpose,
@@ -246,8 +260,8 @@ export async function enqueue(
       trigger,
       input.learnerId,
       input.subjectId ?? null,
-      input.scheduledDaily?.timeout ? input.scheduledDaily.id : input.scheduledDaily?.ordinary
-        ? ordinaryReplacementRef+input.scheduledDaily.id : input.skillSplitPrimary ?? input.refId ?? null,
+      ...(goalRetry ? [] : [input.scheduledDaily?.timeout ? input.scheduledDaily.id : input.scheduledDaily?.ordinary
+        ? ordinaryReplacementRef+input.scheduledDaily.id : input.skillSplitPrimary ?? input.refId ?? null]),
       day,
       priority,
       dedupe,
@@ -284,28 +298,32 @@ export async function enqueue(
         AND r.subject_id=j.subject_id AND r.status='in_job')) THEN json('missing extra receipt') ELSE 1 END`).bind(id),
   ]) as {meta:{changes:number}}[])[0] : await insertJob.run().catch(async error => {
     // When the INSERT response is lost, a new attempt may only read this same dedupe key.
-    if (!timeoutRetry && !ordinaryRetry) throw error;
+    if (!timeoutRetry && !ordinaryRetry && !goalTimeoutRetry) throw error;
     const committed = await findJob();
     if (!committed) throw error;
     return {meta:{changes:0}};
   });
-  const saved = await findJob();
-  if (!saved && input.submittedPrimaryId) return { id: null, status: 'unchanged', trigger, created: false };
-  if (!saved && input.openingNotebook &&
+  const match = await findJob();
+  if (!match && input.submittedPrimaryId) return { id: null, status: 'unchanged', trigger, created: false };
+  if (!match && input.openingNotebook &&
       !await db.prepare(openingEligible).bind(...openingBindings).first())
     return { id: null, status: 'unchanged', trigger, created: false };
-  if (!saved && (goalDaily || input.scheduledDaily !== undefined)) {
+  if (!match && (goalDaily || input.scheduledDaily !== undefined)) {
     const usage = await db.prepare('SELECT count(*) AS n FROM ai_jobs WHERE learning_day=?').bind(day).first<{ n: number }>();
     if ((usage?.n ?? 0) < cap) return { id: null, status: 'unchanged', trigger, created: false };
   }
-  if (!saved && input.explicitLanguageRequest && !await db.prepare(
+  if (!match && input.explicitLanguageRequest && !await db.prepare(
     `SELECT 1 WHERE 1=1${explicitGuard}`).bind(...explicitBindings).first())
     throw new ApiError(409,'Sổ không còn đủ điều kiện soạn bài theo kỹ năng.');
-  if (!saved && languagePlan && !await db.prepare(`SELECT 1 WHERE 1=1${laneGuard}`).bind(...laneBindings).first())
+  if (!match && languagePlan && !await db.prepare(`SELECT 1 WHERE 1=1${laneGuard}`).bind(...laneBindings).first())
     throw new ApiError(409,'Sổ đang có bài cần học tiếp. Chưa cần xin bài mới.');
-  if (!saved) throw new ApiError(429, 'Hết ngân sách công việc trong ngày; không thay bài đang học.');
-  const created = !!result.meta.changes;
-  if ((admission || timeoutRetry || ordinaryRetry) && !created) return { ...saved, created };
+  if (!match) throw new ApiError(429, 'Hết ngân sách công việc trong ngày; không thay bài đang học.');
+  const {assignment_protocol, ...saved} = match;
+  const goalDailySend = goalDaily || (assignment_protocol===1 && saved.kind==='plan' && saved.purpose==='daily');
+  // A losing readback can point to the replacement, even if this invocation
+  // started before the original job existed. Only dispatch the row we inserted.
+  const created = !!result.meta.changes && (!goalDailySend || saved.id===id);
+  if ((admission || timeoutRetry || ordinaryRetry || goalDailySend) && !created) return { ...saved, created };
   // The consumer checks the saved request-to-job association before seeding or saving.
   if (input.purpose === 'request' && input.adaptiveRequest && input.refId) {
     await db.prepare(`UPDATE learner_requests SET status='in_job',job_id=?

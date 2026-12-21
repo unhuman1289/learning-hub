@@ -24,8 +24,9 @@ async function respond(req: Request, context: Context, write: boolean) {
     if ((retryId !== null || retryDay !== null) && (!retryId || !/^job_[0-9a-f]{20}$/.test(retryId) || retryDay !== learningDay))
       throw new ApiError(409, 'Yêu cầu thử lại đã đổi. Hãy mở lại sổ.');
     if (await usesGoalDailyRequest(db,env,user.id,id,learningDay)) {
-      if (retryId) throw new ApiError(409, 'Yêu cầu thử lại đã đổi. Hãy mở lại sổ.');
-      const plan = await requestGoalDailyPlan(db,env,user.id,id,now,write);
+      if (write && (query.getAll('retryOf').length>1 || query.getAll('learningDay').length>1))
+        throw new ApiError(409, 'Yêu cầu thử lại đã đổi. Hãy mở lại sổ.');
+      const plan = await requestGoalDailyPlan(db,env,user.id,id,now,write,retryId ? {id:retryId,day:learningDay} : undefined);
       return Response.json({plan:plan?.status==='prepared' ? {...plan,status:'leased'} : plan,learningDay,nextCutoff:nextBerlinCutoff(learningDay)}, { headers: privateHeaders });
     }
     if (!write && !await dailyNotebookRequestScope(db, user.id, id)) throw new ApiError(404, 'Không tìm thấy sổ.');

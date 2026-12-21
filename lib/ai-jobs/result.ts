@@ -1,4 +1,5 @@
 import { isDailyReplacement, isMarkedDailyReplacement, ordinaryReplacementSql } from './daily-timeout.ts';
+import { isGoalTimeoutChild } from './goal-timeout.ts';
 import { assertListeningLeaseAvailable, heldListeningAuthoringSql, holdsListeningLease, measuredListeningAuthoring } from '../audio/listening-authoring.ts';
 import type { AudioReadBucket } from '../audio/content-receipt.ts';
 import { managedListeningAssessmentGuard, managedListeningGuard } from './managed-listening.ts';
@@ -49,7 +50,7 @@ export async function applyResult(
   priceTable?: string,
   audioBucket?: AudioReadBucket,
   ttsSubjectIds: readonly string[] = [],
-  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: RevisitBindings; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings; managedEngineIssuance?: string; managedExtraIssuance?: string; managedListeningIssuance?: string } = {},
+  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: RevisitBindings; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings; managedEngineIssuance?: string; managedExtraIssuance?: string; managedListeningIssuance?: string; goalTimeoutAuthorized?: () => boolean } = {},
 ) {
   const { internalPreparedJob } = options;
   const job = internalPreparedJob ?? await leasedJob(db, client, id, leaseToken, now, true),
@@ -64,6 +65,8 @@ export async function applyResult(
     if (job.result_hash !== hash) throw new ApiError(409, 'Job đã hoàn tất với kết quả khác.');
     return { status: 200, outcome: JSON.parse(job.outcome!), replayed: true };
   }
+  const recoveringGoalTimeout = isGoalTimeoutChild(job);
+  if (recoveringGoalTimeout && (internalPreparedJob || !options.goalTimeoutAuthorized?.())) throw new DailyContextChanged();
   const context = JSON.parse(job.context_snapshot!) as PlanContext | AssessContext;
   const planContext = 'subjects' in context ? context : null;
   const assessSnapshot = 'subjects' in context ? null : context;
@@ -99,7 +102,8 @@ export async function applyResult(
     return { status: 200, outcome: JSON.parse(current.outcome), replayed: true };
   }
   const written = managedWrittenGuard(job,context,options.managedEngineIssuance);
-  const preparingDaily = !internalPreparedJob && job.kind === 'plan' && job.purpose === 'daily' && (job.ref_id || job.journey_version===1) && job.learning_day > berlinDay(now);
+  const preparingDaily = !internalPreparedJob && !recoveringGoalTimeout && job.kind === 'plan' && job.purpose === 'daily' &&
+    (job.ref_id || job.journey_version===1) && job.learning_day > berlinDay(now);
   const profileGuard = learnProfileAuthorGuard(job, options.profileAuthor);
   if (profileGuard.sql !== '1' && (internalPreparedJob || preparingDaily ||
       !await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND ${profileGuard.sql}`)
@@ -266,7 +270,7 @@ export async function applyResult(
     const lost = await lostGoalAudio();
     return lost ? await rereadGoalAudioCommit() ?? lost : { status: 200, outcome: { dryRun: true, validated: true }, replayed: false };
   }
-  const dailyGuard = job.kind==='plan' && job.purpose==='daily' ? dailyContextGuard(job) : {sql:'1=1',bindings:[]};
+  const dailyGuard = job.kind==='plan' && job.purpose==='daily' ? dailyContextGuard(job,true) : {sql:'1=1',bindings:[]};
   if (preparingDaily) {
     if ('outcomes' in prepared && prepared.outcomes.some(o => o.status === 'stale')) {
       const current=await readJob(db,id);
@@ -352,14 +356,22 @@ export async function applyResult(
   const validNoop = !!dailyContext && 'outcomes' in prepared && prepared.outcomes.length > 0 && prepared.outcomes.every(o =>
     o.status === 'no_action' && (goalAssignment || dailyContext.adaptive?.mode === 'none' || dailyContext.subjects.some(s => s.subjectId === o.subjectId && !s.slot.eligibleForPrimary)));
   const guardDailyClaim = checkDailyContext || validNoop;
+  const recoveryClaim = recoveringGoalTimeout
+    ? `WITH recovery_context AS MATERIALIZED (SELECT id FROM ai_jobs WHERE id=? AND (${dailyGuard.sql})),
+      recovery_sources AS MATERIALIZED (SELECT id FROM ai_jobs WHERE id=? AND (${planSourcesAllowedSql})) `
+    : '';
   const claim = internalPreparedJob
     ? db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND expires_at>? AND apply_token IS NULL
         AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?) AND ${planSourcesAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql} AND (${written.sql}) AND (${managedAudio.sql})`)
       .bind(token, id, now.toISOString(), hash, ...dailyGuard.bindings, ...listenGuard.bindings, ...written.bindings, ...managedAudio.bindings)
-    : db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>? AND apply_token IS NULL
-        AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id) AND ${job.kind==='plan' ? planSourcesAllowedSql : jobKnowledgeAllowedSql}
-        ${guardDailyClaim ? 'AND ' + dailyGuard.sql : ''} AND ${listenGuard.sql} AND ${profileGuard.sql} AND (${written.sql}) AND (${managedAudio.sql})`)
-      .bind(token, id, job.lease_token_sha256, now.toISOString(), now.toISOString(), ...(guardDailyClaim ? dailyGuard.bindings : []), ...listenGuard.bindings, ...profileGuard.bindings, ...written.bindings, ...managedAudio.bindings);
+    : db.prepare(`${recoveryClaim}UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>? AND apply_token IS NULL
+        AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)
+        AND ${recoveryClaim ? 'id IN (SELECT id FROM recovery_sources)' : job.kind==='plan' ? planSourcesAllowedSql : jobKnowledgeAllowedSql}
+        ${recoveryClaim ? 'AND ?=1 AND id IN (SELECT id FROM recovery_context)' : guardDailyClaim ? 'AND ' + dailyGuard.sql : ''}
+        AND ${listenGuard.sql} AND ${profileGuard.sql} AND (${written.sql}) AND (${managedAudio.sql})`)
+      .bind(...(recoveryClaim ? [id,...dailyGuard.bindings,id] : []),token,id,job.lease_token_sha256,now.toISOString(),now.toISOString(),
+        ...(recoveryClaim ? [Number(options.goalTimeoutAuthorized?.()===true)] : guardDailyClaim ? dailyGuard.bindings : []),
+        ...listenGuard.bindings,...profileGuard.bindings,...written.bindings,...managedAudio.bindings);
   let outcomeSql: string, outcomeParams: unknown[];
   const languageOutcome = 'languageOutcome' in prepared ? prepared.languageOutcome : null;
   const hasLanguageAssignments = languageOutcome?.lanes.some(lane=>lane.status==='saved') ?? false;
