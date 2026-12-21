@@ -3501,3 +3501,427 @@ test('ordinary explicit native timeout replacement stays unavailable to another 
   assert.deepEqual(await leaseJobs(f.db,client,leaseInput,'test',f.midnight,{...f.env,OPENAI_ENABLED:'false'}),[]);
   assert.equal((await readJob(f.db,replacement.id)).status,'queued');
 });
+
+function goalWireContext(init) {
+  const {input}=JSON.parse(init.body);
+  return JSON.parse(input.split('<context>\n')[1].split('\n</context>')[0]);
+}
+
+function malformedGoalResponse() {
+  return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:'{}'}]}]});
+}
+
+const paidGoalFailures = {
+  generic: {error:'Runner báo thất bại',calls:1,respond:()=>Response.json({
+    ...solReceipt,usage:{...solReceipt.usage,output_tokens:0},
+  })},
+  incomplete: {error:'OpenAI response status: incomplete (max_output_tokens)',calls:1,respond:()=>Response.json({
+    ...solReceipt,status:'incomplete',incomplete_details:{reason:'max_output_tokens'},
+  })},
+  exhaustion: {error:'Đã dùng hết 2 lần gọi OpenAI; lượt xử lý không hoàn thành.',calls:2,respond:malformedGoalResponse},
+  transport: {error:'OpenAI request transport failed',calls:1,respond:async()=>{throw new TypeError('Synthetic lost response');}},
+};
+
+async function goalTimeoutFixture(t, { prewarm = false, firstInvalid = false, staleInitial = false, paidFailure } = {}) {
+  const prior = await w7bDailyFixture(t);
+  const { db, lesson, before, midnight } = prior;
+  const { consumeOpenAi } = await import('../build/openai-queue.ts');
+  const { requestGoalDailyPlan } = await import('../lib/ai-jobs/request-daily-plan.ts');
+  db.sqlite.function('goal_test_now', () => new Date().toISOString());
+  const guards = readFileSync(new URL('../drizzle/0107_goal_daily_timeout.sql', import.meta.url), 'utf8');
+  db.sqlite.exec(guards.replaceAll("'now'", 'goal_test_now()'));
+  db.sqlite.prepare("UPDATE subjects SET learning_purpose='knowledge' WHERE id=?").run(subject);
+  db.sqlite.prepare("UPDATE learning_lessons SET assigned_date='2026-11-18' WHERE id=?").run(lesson);
+  const graded = db.sqlite.prepare(`SELECT a.id AS attempt,g.id AS grade,s.id AS skill FROM attempts a
+    JOIN grades g ON g.id=a.current_grade_id JOIN skills s ON s.subject_id=a.subject_id
+    WHERE a.lesson_id=? LIMIT 1`).get(lesson);
+  assert.ok(graded,'fixture needs a previously graded answer');
+  db.sqlite.prepare("UPDATE grades SET errors=? WHERE id=?")
+    .run(JSON.stringify([{label:'Sai tổng đối chiếu',category:'application'}]),graded.grade);
+  db.sqlite.prepare(`INSERT INTO error_patterns(id,learner_id,subject_id,skill_id,label,label_norm,category,confidence,status,
+    occurrences,days_seen,example_attempt_ids,first_seen_at,last_seen_at) VALUES('err_synthetic',?,?,?,'Sai tổng đối chiếu',
+    'sai tổng đối chiếu','application','confirmed','open',2,2,?,'2026-11-18','2026-11-19')`)
+    .run(learner,subject,graded.skill,JSON.stringify([graded.attempt]));
+  const outbox = [];
+  const env = {
+    DB: db, OPENAI_ENABLED: 'true', OPENAI_API_KEY: 'synthetic', GOAL_ASSIGNMENT_DAILY_FROM_DAY: '2026-11-20',
+    AI_QUEUE: {send: async ({jobId}) => outbox.push(jobId)},
+  };
+  t.mock.timers.enable({apis: ['Date'], now: prewarm ? before : midnight});
+  const time = at => {
+    t.mock.timers.setTime(+at);
+    db.setSqlClock(at);
+  };
+  time(prewarm ? before : midnight);
+  const day = '2026-11-20';
+  let finishStaleCron;
+  if (staleInitial) {
+    const prepare=db.prepare;
+    let entered, release;
+    const atInsert=new Promise(resolve=>{entered=resolve;});
+    const waiting=new Promise(resolve=>{release=resolve;});
+    t.after(release);
+    db.prepare=sql=>{
+      const statement=prepare(sql);
+      if (sql.includes('INSERT OR IGNORE INTO ai_jobs')) {
+        db.prepare=prepare;
+        const run=statement.run;
+        statement.run=async()=>{entered();await waiting;return run();};
+      }
+      return statement;
+    };
+    const stale=queueDaily(db,env,midnight);
+    await atInsert;
+    assert.equal(outbox.length,0);
+    assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE learning_day=? AND subject_id=?").get(day,subject).n,0);
+    finishStaleCron=async()=>{release();return stale;};
+  }
+  if (prewarm) await queuePreparedDaily(db, env, learner, lesson, before);
+  else await queueDaily(db, env, midnight);
+  const [id] = outbox;
+  const consume = (jobId, fetcher) => consumeOpenAi({messages:[{body:{jobId},ack:()=>{},
+    retry:()=>assert.fail('Unexpected retry')}]}, env, ()=>'Prompt thử', fetcher);
+  let parentCalls = 0;
+  let originalWire;
+  await consume(id, async (_url,init) => {
+    parentCalls++;
+    originalWire=goalWireContext(init);
+    if (paidFailure) return paidFailure.respond();
+    if (firstInvalid && parentCalls===1) return malformedGoalResponse();
+    throw new DOMException('Synthetic timeout', 'TimeoutError');
+  });
+  assert.equal(parentCalls, paidFailure?.calls ?? (firstInvalid ? 2 : 1));
+  const parent = db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(id);
+  assert.deepEqual([parent.assignment_protocol, parent.status, parent.error, parent.openai_calls, parent.outcome],
+    [1, 'failed', paidFailure?.error ?? 'Goal daily: OpenAI request timed out', parentCalls, null]);
+  const intent = {id, day};
+  const read = () => requestGoalDailyPlan(db, env, learner, subject, new Date(), false);
+  const retry = (receipt = intent) => requestGoalDailyPlan(db, env, learner, subject, new Date(), true, receipt);
+  return {...prior, day, env, outbox, time, parent, parentCalls, originalWire, consume, intent, read, retry, finishStaleCron};
+}
+
+test('native Goal timeout offers its owner a same-Berlin-day explicit retry', async t => {
+  const f = await goalTimeoutFixture(t);
+  assert.equal((await f.read()).retryableTimeout, true);
+});
+
+test('Goal backup restores the existing held unmarked retry with 0107 retained', async t=>{
+  const f=await goalTimeoutFixture(t);
+  const {createBackup}=await import('../lib/backup-store.ts');
+  const {buildRestoreSql}=await import('../lib/backup-contract.mjs');
+  const heldId='job_held_unmarked_synthetic';
+  const insert=f.db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,ref_id,
+    learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,adaptive,assignment_protocol)
+    SELECT ?1,kind,purpose,trigger,learner_id,subject_id,ref_id,learning_day,priority,?2,dedupe_key||':r1',
+      created_at,updated_at,expires_at,adaptive,assignment_protocol FROM ai_jobs WHERE id=?3`);
+  assert.equal(insert.run(heldId,'queued',f.parent.id).changes,0);
+  assert.equal(insert.run(heldId,'cancelled',f.parent.id).changes,1);
+  f.db.sqlite.prepare("UPDATE ai_jobs SET status='queued' WHERE id=?").run(heldId);
+  const original=await readJob(f.db,heldId);
+  const snapshot=await createBackup(f.db,learner,f.midnight);
+  const restored=memoryDb({through:'0107'});
+  t.after(()=>restored.sqlite.close());
+  for(const user of f.db.sqlite.prepare('SELECT * FROM user').all()){
+    const keys=Object.keys(user);
+    restored.sqlite.prepare(`INSERT INTO user(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...Object.values(user));
+  }
+  restored.sqlite.exec(buildRestoreSql(snapshot));
+  assert.deepEqual(await readJob(restored,heldId),original);
+  assert.deepEqual(await readJob(restored,f.parent.id),await readJob(f.db,f.parent.id));
+  assert.equal(restored.sqlite.prepare(`UPDATE ai_jobs SET status='leased',lease_client_id='openai-staging'
+    WHERE id=?`).run(heldId).changes,0);
+  assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM ai_apply_guards WHERE token LIKE ?').get('restore:held-goal:%').n,0);
+});
+
+for (const prewarm of [false,true]) test('Goal owner recovery saves a verified one-step primary and survives duplicate deliveries ('+(prewarm?'prewarm':'stale empty-slot Cron')+')',async t=>{
+  const {goalTimeoutReply} = await import('./fixtures/goal-timeout.mjs');
+  const f = await goalTimeoutFixture(t,{prewarm,staleInitial:!prewarm});
+  if (prewarm) {
+    assert.equal(f.parent.ref_id,f.lesson);
+    assert.equal((await f.read())?.retryableTimeout,undefined);
+    assert.equal(await f.retry().catch(e=>e.status),409);
+    assert.equal((await queuePreparedDaily(f.db,f.env,learner,f.lesson,f.before)).id,f.parent.id);
+    f.time(f.midnight);
+    // A later whole-lesson record must not displace the qualifying earliest submission.
+    f.db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at,graded_at)
+      VALUES('subm_synthetic_later',?,?,'whole-lesson','synthetic-later','synthetic-later','graded',?,?)`)
+      .run(learner,f.lesson,f.midnight.toISOString(),f.midnight.toISOString());
+  }
+  const sibling='sub_00000000000000000001';
+  f.db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,status,template,goal,created_by,created_at,updated_at,legacy_track)
+    VALUES(?,?,'Sổ đối chứng','active','skill','Đối chứng',?,'t','t','AI')`).run(sibling,learner,learner);
+  f.db.sqlite.prepare(`INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,updated,package_version,slot,draft,draft_revision)
+    VALUES('les_00000000000000000001',?,?,?,'2026-11-19','t','3','primary','{"i1":{"answer":"Nháp tổng hợp"}}',1)`)
+    .run(learner,sibling,JSON.stringify(fixture));
+  const state = () => Object.fromEntries(['learning_lessons','submissions','attempts','grades','error_patterns'].map(table=>
+    [table,f.db.sqlite.prepare("SELECT * FROM "+table+(table==='learning_lessons'?" WHERE assigned_date<'2026-11-20'":"")).all()]));
+  const before = state();
+  await beginDailyCron(f.db,f.env,f.midnight);
+  const [a,b] = await Promise.all([f.retry(),f.retry(),queueDaily(f.db,f.env,f.midnight),
+    recoverFailedPreparedDaily(f.db,f.env,f.midnight)]);
+  assert.deepEqual(a,b);
+  assert.equal(a.replaces,f.parent.id);
+  assert.deepEqual(f.outbox,[f.parent.id,a.id]);
+  if (f.finishStaleCron) {
+    assert.equal((await readJob(f.db,a.id)).status,'queued');
+    assert.deepEqual(await f.finishStaleCron(),{subjects:1,failed:0});
+    assert.equal((await readJob(f.db,a.id)).status,'queued');
+    assert.deepEqual(f.outbox,[f.parent.id,a.id]);
+  }
+  assert.equal(f.db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE subject_id=? AND learning_day=? AND purpose='daily'")
+    .get(subject,f.day).n,2);
+  assert.deepEqual(await leaseJobs(f.db,{...client,id:'openai-staging'},{
+    ...input,jobId:a.id,capabilities:['adaptive-plan','lesson-v3','goal-assignment-v1'],
+  },'test',f.midnight),[]);
+  let calls=0;
+  await f.consume(f.parent.id,async()=>assert.fail('Terminal parent may not reach transport'));
+  await f.consume(a.id,async(_url,init)=>{
+    calls++;
+    const active = await readJob(f.db,a.id);
+    const context = JSON.parse(active.context_snapshot);
+    assert.equal(context.goalAssignment.protocol,1);
+    assert.ok(context.subjects[0].errorPatterns.some(error=>error.label==='Sai tổng đối chiếu'));
+    assert.ok(context.subjects[0].recentLessons.some(lesson=>lesson.items.some(item=>item.result &&
+      item.errorLabels.includes('Sai tổng đối chiếu'))));
+    const wire=goalWireContext(init);
+    assert.deepEqual(wire.subjects[0].recentLessons,f.originalWire.subjects[0].recentLessons);
+    assert.deepEqual(wire.subjects[0].errorPatterns,f.originalWire.subjects[0].errorPatterns);
+    assert.ok(context.goalAssignment.priorEvidence);
+    if (prewarm) assert.equal(JSON.parse(context.goalAssignment.priorEvidence)[2],'subm_synthetic_later');
+    return goalTimeoutReply(context);
+  });
+  await f.consume(a.id,async()=>assert.fail('Finished recovery may not reach transport again'));
+  const child=await readJob(f.db,a.id);
+  assert.equal(child.status,'succeeded',JSON.stringify({error:child.error,outcome:child.outcome}));
+  assert.deepEqual([calls,child.openai_calls,child.assignment_call_serial],[1,1,1]);
+  assert.equal(f.parentCalls+calls,2);
+  assert.equal(f.db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE subject_id=? AND assigned_date=? AND slot='primary'")
+    .get(subject,f.day).n,1);
+  assert.equal(child.expires_at,f.parent.expires_at);
+  const receipt=await f.read();
+  const outcome=JSON.parse(child.outcome);
+  const id=outcome.goalAssignment.delivery.lessonId;
+  assert.deepEqual(receipt.lessonIds,[id]);
+  assert.deepEqual(outcome.subjects[0].lessonIds,[id]);
+  const goal = f.db.sqlite.prepare('SELECT * FROM goal_assignments WHERE job_id=? AND lesson_id=?').get(a.id,id);
+  assert.ok(goal);
+  assert.equal(JSON.parse(goal.metadata).steps.length,1);
+  assert.equal(goal.metadata_hash,outcome.goalAssignment.delivery.metadataHash);
+  const result=f.db.sqlite.prepare("SELECT payload FROM learning_lessons WHERE id=? AND user_id=? AND subject_id=? AND assigned_date=? AND slot='primary' AND origin_job_id=?")
+    .get(id,learner,subject,f.day,a.id);
+  const payload=JSON.parse(result.payload);
+  assert.equal(payload.sheet.rules.length,1);
+  assert.equal(payload.sheet.mistakes.length,1);
+  assert.deepEqual(state(),before);
+  assert.deepEqual(f.db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(f.parent.id),f.parent);
+  await finishDailyCron(f.db,f.midnight,false);
+  await reconcileDailyCron(f.db,f.midnight);
+  assert.equal(JSON.parse(f.db.sqlite.prepare("SELECT outcome FROM daily_cron_runs WHERE learning_day=?").get(f.day).outcome)
+    .subjects.find(row=>row.subjectId===subject).lessonId,id);
+  assert.equal(JSON.parse(f.db.sqlite.prepare("SELECT outcome FROM daily_cron_runs WHERE learning_day=?").get(f.day).outcome)
+    .subjects.find(row=>row.subjectId===sibling).status,'unchanged');
+});
+
+
+for (const [mode, paidFailure] of Object.entries(paidGoalFailures).filter(([mode])=>mode==='incomplete'||mode==='exhaustion')) test('Goal daily retains scheduled replacement for paid '+mode,async t=>{
+  const f=await goalTimeoutFixture(t,{paidFailure});
+  assert.equal((await f.read()).retryableTimeout,undefined);
+  assert.deepEqual(await queueDaily(f.db,f.env,f.midnight),{subjects:1,failed:0});
+  assert.equal(f.outbox.length,2);
+  let replacementCalls=0;
+  await f.consume(f.outbox[1],async()=>{replacementCalls++;return malformedGoalResponse();});
+  const replacement=await readJob(f.db,f.outbox[1]);
+  assert.deepEqual([replacement.assignment_protocol,replacement.ref_id,replacement.status,
+    replacement.openai_calls,replacement.assignment_call_serial,replacementCalls],[1,null,'failed',2,2,2]);
+  assert.equal(replacement.dedupe_key,f.parent.dedupe_key+':r1');
+  assert.deepEqual(await queueDaily(f.db,f.env,f.midnight),{subjects:0,failed:0});
+  assert.equal(f.outbox.length,2);
+  console.info('Synthetic paid Goal control',mode,f.parent.openai_calls,replacementCalls,f.parent.error);
+});
+
+for (const mode of ['generic','transport']) test('Goal daily holds ambiguous paid '+mode,async t=>{
+  const f=await goalTimeoutFixture(t,{paidFailure:paidGoalFailures[mode]});
+  assert.equal((await f.read()).retryableTimeout,undefined);
+  assert.equal(await f.retry().catch(error=>error.status),409);
+  assert.deepEqual(await queueDaily(f.db,f.env,f.midnight),{subjects:0,failed:0});
+  assert.deepEqual(f.outbox,[f.parent.id]);
+});
+
+test('Goal timeout survives stale scheduler selection and a lost committed INSERT response',async t=>{
+  const f=await goalTimeoutFixture(t);
+  const {id,dedupe_key:dedupeKey}=f.parent;
+  assert.equal((await enqueue(f.db,f.env,{learnerId:learner,subjectId:subject,kind:'plan',purpose:'daily',
+    scheduledDaily:{id,dedupeKey}},f.midnight)).id,null);
+  assert.equal((await queueDaily(f.db,f.env,f.midnight)).subjects,0);
+  const prepare=f.db.prepare;
+  let lost=0;
+  f.db.prepare=sql=>{
+    const statement=prepare(sql);
+    if (sql.includes('INSERT OR IGNORE INTO ai_jobs') && sql.includes('timeout_parent')) {
+      const run=statement.run;
+      statement.run=async()=>{
+        await run();
+        lost++;
+        throw new Error('Synthetic loss of committed D1 response');
+      };
+    }
+    return statement;
+  };
+  const child=await f.retry();
+  assert.equal(child.replaces,id);
+  assert.equal(lost,1);
+  assert.deepEqual(await f.read(),child);
+  assert.deepEqual(await f.retry(),child);
+  assert.deepEqual(f.outbox,[id]);
+});
+
+for (const mode of ['invalid','timeout','lost reservation','lost apply','uncertain unsaved result','stale parent','late day',
+  'writer off','writer off at apply','AI off','submission moves at reservation','source hold at claim'])
+  test('Goal recovery remains bounded with '+mode,async t=>{
+    const f=await goalTimeoutFixture(t);
+    const {goalTimeoutReply}=await import('./fixtures/goal-timeout.mjs');
+    const child=await f.retry();
+    const prepare=f.db.prepare;
+    const batch=f.db.batch;
+    let saves=0;
+    if (mode==='stale parent') f.db.sqlite.prepare("UPDATE ai_jobs SET outcome='{}' WHERE id=?").run(f.parent.id);
+    if (mode==='writer off') delete f.env.GOAL_ASSIGNMENT_DAILY_FROM_DAY;
+    if (mode==='late day') f.time(new Date(+f.midnight+86_400_000));
+    if (mode==='lost reservation' || mode==='submission moves at reservation') f.db.prepare=sql=>{
+      const statement=prepare(sql);
+      if (sql.includes('UPDATE ai_jobs SET openai_calls=openai_calls+1')) {
+        const run=statement.run;
+        statement.run=async()=>{
+          if (mode==='submission moves at reservation') {
+            f.db.sqlite.prepare('UPDATE submissions SET created_at=? WHERE lesson_id=?').run(f.midnight.toISOString(),f.lesson);
+            return run();
+          }
+          await run();
+          throw new Error('Synthetic lost reservation response');
+        };
+      }
+      return statement;
+    };
+    if (['lost apply','uncertain unsaved result','source hold at claim'].includes(mode)) f.db.batch=async statements=>{
+      const save=statements.some(statement=>statement.sql.includes('cost_usd='));
+      if (save) saves++;
+      if (save && mode==='uncertain unsaved result') throw new Error('Synthetic loss before applying result');
+      if (save && mode==='source hold at claim')
+        f.db.sqlite.prepare('UPDATE subjects SET source_scope_review_pending=1 WHERE id=?').run(subject);
+      const committed=await batch(statements);
+      if (save && mode==='lost apply') throw new Error('Synthetic lost result after commit');
+      return committed;
+    };
+    let calls=0;
+    await f.consume(child.id,async()=>{
+      calls++;
+      if (mode==='invalid') return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:'{}'}]}]});
+      if (mode==='timeout') throw new DOMException('Synthetic timeout','TimeoutError');
+      if (mode==='AI off') f.env.OPENAI_ENABLED='false';
+      if (mode==='writer off at apply') delete f.env.GOAL_ASSIGNMENT_DAILY_FROM_DAY;
+      return goalTimeoutReply(JSON.parse((await readJob(f.db,child.id)).context_snapshot));
+    });
+    await f.consume(child.id,async()=>assert.fail('Spent or ineligible child attempted another call'));
+    const terminal=await readJob(f.db,child.id);
+    const expected=['stale parent','late day','writer off','lost reservation','submission moves at reservation'].includes(mode) ? 0 : 1;
+    assert.equal(calls,expected);
+    assert.equal(terminal.openai_calls,mode==='lost reservation' ? 1 : expected);
+    assert.equal(terminal.assignment_call_serial,terminal.openai_calls);
+    if (mode==='lost apply' || mode==='uncertain unsaved result') assert.equal(saves,1);
+    assert.equal(terminal.status,mode==='lost apply' ? 'succeeded' : mode==='late day' ? 'expired' : 'failed');
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(child.id).n,
+      mode==='lost apply' ? 1 : 0);
+    assert.deepEqual(f.outbox,[f.parent.id,child.id]);
+  });
+
+test('Goal retry retains a committed receipt if dispatch acknowledgement is lost',async t=>{
+  const f=await goalTimeoutFixture(t);
+  const send=f.env.AI_QUEUE.send;
+  f.env.AI_QUEUE.send=async message=>{await send(message);throw new Error('Synthetic lost send acknowledgement');};
+  const child=await f.retry();
+  assert.deepEqual(await f.read(),child);
+  assert.deepEqual(await f.retry(),child);
+  assert.deepEqual(f.outbox,[f.parent.id,child.id]);
+});
+
+test('Goal timeout with two reservations offers no retry and stale day cannot create fresh work',async t=>{
+  const f=await goalTimeoutFixture(t,{firstInvalid:true});
+  assert.equal((await f.read()).retryableTimeout,undefined);
+  assert.equal(await f.retry().catch(error=>error.status),409);
+  assert.equal((await queueDaily(f.db,f.env,f.midnight)).subjects,0);
+  f.time(new Date(+f.midnight+86_400_000));
+  assert.equal(await f.retry().catch(error=>error.status),409);
+  assert.equal(f.db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE purpose='daily' AND learning_day>=?").get(f.day).n,1);
+  assert.deepEqual(f.outbox,[f.parent.id]);
+});
+
+test('Goal timeout marks the failure before a concurrent Cron can see it',async t=>{
+  const f=await goalTimeoutFixture(t);
+  const next=new Date(+f.midnight+86_400_000);
+  f.time(next);
+  let atFailure=0;
+  const prepare=f.db.prepare;
+  f.db.prepare=sql=>{
+    const statement=prepare(sql);
+    if (sql.includes('UPDATE ai_jobs SET status=?,error=?')) {
+      const run=statement.run;
+      statement.run=async()=>{
+        const result=await run();
+        atFailure++;
+        const failed=f.db.sqlite.prepare("SELECT error FROM ai_jobs WHERE learning_day='2026-11-21'").get();
+        assert.equal(failed.error,'Goal daily: OpenAI request timed out');
+        assert.equal((await queueDaily(f.db,f.env,next)).subjects,0);
+        return result;
+      };
+    }
+    return statement;
+  };
+  await queueDaily(f.db,f.env,next);
+  await f.consume(f.outbox.at(-1),async()=>{throw new DOMException('Synthetic timeout','TimeoutError');});
+  assert.equal(atFailure,1);
+  assert.equal(f.outbox.length,2);
+});
+
+for (const diagnostic of ['Runner báo thất bại','OpenAI request transport failed','OpenAI request timed out',
+  'Goal daily: OpenAI request timed out']) {
+  test('D1 refuses an old unmarked Goal insert after '+diagnostic,async t=>{
+    const f=await goalTimeoutFixture(t);
+    const generic='job_00000000000000000002';
+    f.db.sqlite.prepare('UPDATE ai_jobs SET error=? WHERE id=?').run(diagnostic,f.parent.id);
+    const inserted=f.db.sqlite.prepare(`INSERT OR IGNORE INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,
+      learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,adaptive,assignment_protocol)
+      VALUES(?,'plan','daily','scheduled',?,?,?,40,'queued',?,?,?,?,1,1)`)
+      .run(generic,learner,subject,f.day,f.parent.dedupe_key+':r1',f.parent.updated_at,f.parent.updated_at,f.parent.expires_at);
+    assert.equal(inserted.changes,0);
+    assert.equal(await readJob(f.db,generic),null);
+    if (diagnostic!=='Goal daily: OpenAI request timed out') {
+      assert.equal((await f.read()).retryableTimeout,undefined);
+      assert.equal(await f.retry().catch(error=>error.status),409);
+    }
+    assert.deepEqual(await queueDaily(f.db,f.env,f.midnight),{subjects:0,failed:0});
+    assert.deepEqual(f.outbox,[f.parent.id]);
+  });
+}
+
+for (const mode of ['non-timeout','foreign engine','preparation','delivery draft','source hold','changed revision',
+  'pending assessment','unrelated parent receipt'])
+  test('Goal owner admission rejects '+mode,async t=>{
+    const f=await goalTimeoutFixture(t);
+    if (mode==='non-timeout') f.db.sqlite.prepare("UPDATE ai_jobs SET error='OpenAI HTTP 500' WHERE id=?").run(f.parent.id);
+    if (mode==='foreign engine') f.db.sqlite.prepare("UPDATE ai_jobs SET lease_client_id='synthetic-runner' WHERE id=?").run(f.parent.id);
+    if (mode==='preparation') f.db.sqlite.prepare(`INSERT INTO prepared_daily_plans(job_id,result,result_hash,created_at)
+      VALUES(?,'{"goalAssignment":{"protocol":1}}',?,?)`).run(f.parent.id,'0'.repeat(64),f.midnight.toISOString());
+    if (mode==='delivery draft') f.db.sqlite.prepare(`INSERT INTO learning_lessons(id,user_id,subject_id,payload,assigned_date,
+      updated,package_version,slot,draft,draft_revision,origin_job_id) VALUES('les_00000000000000000002',?,?,? ,?,'t','3',
+      'primary','{"i1":{"answer":"Nháp tổng hợp"}}',1,?)`).run(learner,subject,JSON.stringify(fixture),f.day,f.parent.id);
+    if (mode==='source hold') f.db.sqlite.prepare("UPDATE subjects SET source_scope_review_pending=1 WHERE id=?").run(subject);
+    if (mode==='changed revision') f.db.sqlite.prepare("UPDATE subjects SET revision=revision+1 WHERE id=?").run(subject);
+    if (mode==='pending assessment') {
+      f.db.sqlite.prepare("UPDATE assessment_work SET phase='handoff',reason=NULL,due_at=unixepoch(?),handoff_deadline=unixepoch(?) WHERE lesson_id=?")
+        .run(f.midnight.toISOString(),new Date(+f.midnight+300_000).toISOString(),f.lesson);
+    }
+    if (mode!=='unrelated parent receipt') assert.equal((await f.read()).retryableTimeout,undefined);
+    const receipt=mode==='unrelated parent receipt' ? {...f.intent,id:'job_00000000000000000003'} : f.intent;
+    assert.equal(await f.retry(receipt).catch(error=>error.status),409);
+    assert.deepEqual(f.outbox,[f.parent.id]);
+  });

@@ -223,6 +223,18 @@ export async function prepareExplorations(
         rubric: i.rubric?.map((r) => ({ ...r, ...(r.skill ? { skill: resolve(r.skill) } : {}) })),
       })),
     };
+    const adaptiveExtra = request.kind === 'extra_practice' && job.purpose === 'request' ? context.adaptive : undefined;
+    if (adaptiveExtra?.reasonCode === 'confirmed_error') {
+      const targets = new Set(adaptiveExtra.targetSkills);
+      const lessonTargets = new Set(resolved.targetSkills);
+      const itemSkills = new Set(resolved.items.flatMap(item => item.skills));
+      if (lessonTargets.size !== targets.size || itemSkills.size !== targets.size ||
+          [...targets].some(skill => !lessonTargets.has(skill) || !itemSkills.has(skill)) ||
+          resolved.items.some(item => !item.skills.length)) {
+        issue(lessonPath, 'mistake_target', 'Bài luyện cần bám đúng các kỹ năng có lỗi được chọn.');
+        continue;
+      }
+    }
     const stepRole=context.adaptive?.stepRole??(lesson.kind==='new'&&context.adaptive?.step?.id.includes(':s')?'intro':null);
     const stepId=stepRole||lesson.kind==='new'?context.adaptive?.step?.id??null:null;
     const reasonRefs=context.adaptive?.reasonCode?[...new Set([...resolved.reasonRefs,context.adaptive.reasonCode])]:resolved.reasonRefs;
@@ -230,7 +242,7 @@ export async function prepareExplorations(
     // The older request flow accepts setup notebooks; the adaptive request API requires active.
     if(known)guards.push(
       db.prepare(`INSERT INTO ai_apply_guards(token,valid) SELECT ?,
-        EXISTS(SELECT 1 FROM subjects WHERE id=? AND learner_id=? AND revision=? AND ${context.goalAssignment ? "status='active' AND EXISTS(SELECT 1 FROM user WHERE id=subjects.learner_id AND status='active')" : "status IN ('active','setup')"})
+        EXISTS(SELECT 1 FROM subjects WHERE id=? AND learner_id=? AND revision=? AND ${context.goalAssignment ? "status='active' AND EXISTS(SELECT 1 FROM user WHERE id=subjects.learner_id AND status='active')" : adaptiveExtra ? "status='active'" : "status IN ('active','setup')"})
         AND EXISTS(SELECT 1 FROM learner_requests WHERE id=? AND learner_id=? AND job_id=? AND status IN ('queued','in_job'))
         WHERE EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)`)
         .bind(token+':request:'+e.requestId,targetId,job.learner_id,known.revision,e.requestId,job.learner_id,job.id,...args));
@@ -299,14 +311,16 @@ export async function prepareExplorations(
       db
         .prepare(
           `UPDATE learner_requests SET status='done',result_lesson_id=?,response_note=?,processed_at=? WHERE id=? AND learner_id=? AND status IN ('queued','in_job') AND EXISTS(SELECT 1 FROM learning_lessons WHERE id=?)
-          ${managedEngine ? 'AND job_id=? AND subject_id=? AND kind=\'extra_practice\' AND result_lesson_id IS NULL AND EXISTS(SELECT 1 FROM lesson_engine_seals WHERE lesson_id=?)' : ''} AND ${gate}`,
+          ${managedEngine || adaptiveExtra ? "AND job_id=? AND subject_id=? AND kind='extra_practice' AND result_lesson_id IS NULL" : ''}
+          ${managedEngine ? 'AND EXISTS(SELECT 1 FROM lesson_engine_seals WHERE lesson_id=?)' : ''} AND ${gate}`,
         )
         .bind(id, context.adaptive?.reason ?? e.reason, stamp, e.requestId, job.learner_id, id,
-          ...(managedEngine ? [job.id,targetId,id] : []), ...args),
+          ...(managedEngine || adaptiveExtra ? [job.id,targetId] : []), ...(managedEngine ? [id] : []), ...args),
     );
-    if (managedEngine) statements.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid)
-      SELECT ?,EXISTS(SELECT 1 FROM learner_requests WHERE id=? AND status='done' AND result_lesson_id=?)
-      WHERE ${gate}`).bind(token+':engine-receipt:'+id,e.requestId,id,...args));
+    if (managedEngine || adaptiveExtra) statements.push(db.prepare(`INSERT INTO ai_apply_guards(token,valid)
+      SELECT ?,EXISTS(SELECT 1 FROM learner_requests
+        WHERE id=? AND learner_id=? AND subject_id=? AND job_id=? AND status='done' AND result_lesson_id=?)
+      WHERE ${gate}`).bind(token+':extra-receipt:'+id,e.requestId,job.learner_id,targetId,job.id,id,...args));
   }
   return { statements, guards, savedIds };
 }
