@@ -11,11 +11,11 @@ export async function apiJson<T>(url: string, init?: RequestInit & { json?: unkn
       body: init?.json === undefined ? init?.body : JSON.stringify(init.json),
     });
   } catch {
-    throw new Error("Mất kết nối. Chưa lưu gì; thử lại khi có mạng.");
+    throw Object.assign(new Error("Mất kết nối. Chưa lưu gì; thử lại khi có mạng."), {uncertain:true});
   }
   const body = (await response.json().catch(() => null)) as (T & { error?: string; code?: string }) | null;
   if (!response.ok || !body)
-    throw Object.assign(new Error(body?.error || "Chưa xác nhận được với máy chủ."), { code: typeof body?.code === "string" ? body.code : undefined });
+    throw Object.assign(new Error(body?.error || "Chưa xác nhận được với máy chủ."), { code: typeof body?.code === "string" ? body.code : undefined, uncertain:response.status>=500 || response.ok });
   return body;
 }
 

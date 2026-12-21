@@ -3269,9 +3269,9 @@ for (const action of ['delete','key','status','outcome','clock','lost response']
   assert.equal(f.outbox.length,1);
 });
 
-for (const staleDuringCall of [false,true]) test(staleDuringCall
-  ? 'ordinary timeout replacement rejects a changed parent after a valid response'
-  : 'ordinary timeout replacement saves one verified primary and leaves the other track unchanged', async t => {
+for (const change of ['none','parent','cutoff during call','cutoff at apply claim','flag during call']) test(change==='none'
+  ? 'ordinary timeout replacement saves one verified primary and leaves the other track unchanged'
+  : 'ordinary timeout replacement rejects '+change+' after a valid response', async t => {
   const f = await dailyTimeoutFixture(t);
   const second = 'sub_00000000000000000000';
   f.db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,created_by,created_at,updated_at,legacy_track)
@@ -3283,8 +3283,11 @@ for (const staleDuringCall of [false,true]) test(staleDuringCall
   await beginDailyCron(f.db,f.env,f.midnight);
   const queued = await f.retry();
   let providerCalls=0, lostCommitResponse=false;
+  const delaySubmission = () => f.db.sqlite.prepare('UPDATE submissions SET created_at=? WHERE lesson_id=?')
+    .run(f.midnight.toISOString(),f.lesson);
   const batch = f.db.batch;
   f.db.batch = async statements => {
+    if (change==='cutoff at apply claim' && statements.some(statement=>statement.sql.includes('cost_usd='))) delaySubmission();
     const saved = await batch(statements);
     if (!lostCommitResponse && statements.some(statement=>statement.sql.includes('SET status=CASE WHEN') &&
       statement.sql.includes('cost_usd='))) {
@@ -3319,11 +3322,13 @@ for (const staleDuringCall of [false,true]) test(staleDuringCall
       title:'Bước tổng hợp '+(i+1), objective:'Mục tiêu tổng hợp '+(i+1), situation:'Tình huống thử',
       skills:[context.subjects[0].skills[0].skillId], requires:[], band:2, kind:'mixed',
     }));
-    if (staleDuringCall) f.db.sqlite.prepare("UPDATE ai_jobs SET outcome='{}' WHERE id=?").run(f.parent.id);
+    if (change==='parent') f.db.sqlite.prepare("UPDATE ai_jobs SET outcome='{}' WHERE id=?").run(f.parent.id);
+    if (change==='cutoff during call') delaySubmission();
+    if (change==='flag during call') f.env.OPENAI_ENABLED='false';
     return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(result)}]}]});
   });
   const job = await readJob(f.db,queued.id);
-  if (staleDuringCall) {
+  if (change!=='none') {
     assert.equal(providerCalls,1);
     assert.equal(job.status,'failed');
     assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(queued.id).n,0);
@@ -3376,4 +3381,80 @@ test('ordinary timeout replacement fences a stale parent before call',async t =>
   const current = await readJob(f.db,retry.id);
   assert.equal(current.status,'failed');
   assert.equal(current.openai_calls,0);
+});
+
+
+for (const generic of [false,true]) test('ordinary daily replacement fences cutoff in reserve statement '+(generic?'(generic)':'(explicit)'), async t => {
+  const f = await dailyTimeoutFixture(t);
+  let replacement;
+  if (generic) {
+    f.db.sqlite.prepare("UPDATE ai_jobs SET error='OpenAI HTTP 500' WHERE id=?").run(f.parent.id);
+    await queueDaily(f.db,f.env,f.midnight);
+    replacement=await f.read();
+  } else replacement=await f.retry();
+  assert.equal(replacement.replaces,f.parent.id);
+  const prepare=f.db.prepare;
+  f.db.prepare=sql=>{
+    const statement=prepare(sql);
+    if (sql.includes('UPDATE ai_jobs SET openai_calls=openai_calls+1')) {
+      const run=statement.run;
+      statement.run=async()=>{
+        f.db.sqlite.prepare('UPDATE submissions SET created_at=? WHERE lesson_id=?').run(f.midnight.toISOString(),f.lesson);
+        return run();
+      };
+    }
+    return statement;
+  };
+  await f.consume(replacement.id,async()=>assert.fail('Reservation must recheck the current cutoff'));
+  const current=await readJob(f.db,replacement.id);
+  assert.equal(current.openai_calls,0);
+  assert.equal(current.status,'failed');
+  assert.equal(current.outcome,null);
+});
+
+test('ordinary daily malformed prewarm then repair timeout exhausts the pair before midnight', async t => {
+  const { db,before,midnight,lesson }=await w7bDailyFixture(t);
+  const { consumeOpenAi }=await import('../build/openai-queue.ts');
+  db.sqlite.prepare("UPDATE subjects SET learning_purpose='knowledge' WHERE id=?").run(subject);
+  const outbox=[];
+  const env={DB:db,OPENAI_ENABLED:'true',OPENAI_API_KEY:'synthetic',AI_QUEUE:{send:async x=>outbox.push(x.jobId)}};
+  t.mock.timers.enable({apis:['Date'],now:before});
+  const parent=await queuePreparedDaily(db,env,learner,lesson,before);
+  let calls=0;
+  await consumeOpenAi({messages:[{body:{jobId:parent.id},ack(){},retry:()=>assert.fail('paid parent retry')}]},env,()=>'Synthetic',async()=>{
+    if (++calls===2) throw new DOMException('Synthetic timeout','TimeoutError');
+    return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:'{}'}]}]});
+  });
+  assert.equal(calls,2);
+  assert.equal((await readJob(db,parent.id)).openai_calls,2);
+  t.mock.timers.setTime(+midnight);db.setSqlClock(midnight);
+  assert.equal((await queueDaily(db,env,midnight)).subjects,0);
+  assert.deepEqual(outbox,[parent.id]);
+});
+
+for (const parentSpend of [0,1,2]) test('ordinary generic midnight and redelivery respect pair cap with parent spend '+parentSpend, async t => {
+  const f=await dailyTimeoutFixture(t,{prewarm:true});
+  f.time(f.midnight);
+  f.db.sqlite.prepare("UPDATE ai_jobs SET error='Synthetic other terminal reason',openai_calls=? WHERE id=?").run(parentSpend,f.parent.id);
+  if (parentSpend===2) {
+    // A generic row already queued by the predecessor before the correction.
+    f.db.sqlite.prepare(`INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,
+      status,dedupe_key,created_at,updated_at,expires_at,adaptive)
+      SELECT 'job_00000000000000000000',kind,purpose,trigger,learner_id,subject_id,learning_day,priority,
+        'queued',dedupe_key||':r1',created_at,updated_at,expires_at,adaptive FROM ai_jobs WHERE id=?`).run(f.parent.id);
+  } else {
+    await Promise.all([queueDaily(f.db,f.env,f.midnight),queueDaily(f.db,f.env,f.midnight)]);
+    assert.equal(f.outbox.length,2);
+  }
+  const replacement=await f.read();
+  assert.equal(replacement.replaces,f.parent.id);
+  let paid=0;
+  const malformed=async()=>{paid++;return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:'{}'}]}]});};
+  await f.consume(replacement.id,malformed);
+  await f.consume(replacement.id,malformed);
+  const child=await readJob(f.db,replacement.id);
+  assert.equal(child.status,'failed');
+  assert.equal(paid,2-parentSpend);
+  assert.equal(child.openai_calls+parentSpend,2);
+  assert.equal((await queueDaily(f.db,f.env,f.midnight)).subjects,0);
 });

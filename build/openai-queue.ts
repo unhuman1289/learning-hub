@@ -26,7 +26,7 @@ import { languageJourneyCapability, languageScenarioCapability, languagePlanCapa
 import { goalAssignmentCapability } from '../lib/contracts/goal-assignment.ts';
 import { goalListenCapability } from '../lib/audio/goal-listen-policy.ts';
 import { issueGoalListen, seedDefaultGoalListening, seedFixedGermanListening } from '../lib/ai-jobs/goal-listen.ts';
-import { isTimeoutReplacement, openAiPlanTimeout, ordinaryTimeoutBookSql } from '../lib/ai-jobs/daily-timeout.ts';
+import { isDailyReplacement, isMarkedDailyReplacement, isTimeoutReplacement, openAiPlanTimeout, ordinaryTimeoutBookSql } from '../lib/ai-jobs/daily-timeout.ts';
 import { isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
 import { aiSubjectEnabled, aiSubjects, queuePlanSubject } from '../lib/ai-controls.ts';
 import type { AutomationClient } from '../lib/auth/automation';
@@ -323,6 +323,8 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         heartbeat: async () => heartbeat(db, client, id, token),
         result: async (_lease: unknown, body: unknown, dry: boolean) => {
           stage = dry ? 'validate_result' : 'save_result';
+          if ((isMarkedDailyReplacement(active) || ordinaryDaily && isDailyReplacement(active)) &&
+              env.OPENAI_ENABLED !== 'true') throw new DailyContextChanged();
           const response = await applyResult(db, client, id, token, body, dry, new Date(), env.AI_PRICE_TABLE, bucket, ttsSubjectIds, { checkDailyContext: true, speaking: env, goalListen: env, profileAuthor: env, managedEngineIssuance: env.LEARN_ENGINE_REV2_ENABLED, managedListeningIssuance: env.LEARN_ENGINE_REV2_LISTEN_ENABLED, managedExtraIssuance: env.LEARN_ENGINE_REV2_EXTRA_ENABLED });
           return { status: response.status, body: response };
         },

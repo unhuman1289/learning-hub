@@ -2,7 +2,8 @@ import { berlinDay } from '../daily-policy.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import type { Job } from './context/common.ts';
 import { goalDailyWriterPredicate } from './goal-policy.ts';
-import { dailyJobCap, scheduledDailyCandidateSql, scheduledPlanSql, scheduledSubjectPredicate, type QueueBindings } from './queue.ts';
+import { ordinaryReplacementRef } from './daily-timeout.ts';
+import { dailyJobCap, ordinaryParentSql, scheduledDailyCandidateSql, scheduledPlanSql, scheduledSubjectPredicate, type QueueBindings } from './queue.ts';
 
 export class LegacyDailySourceSplit extends Error {}
 
@@ -42,9 +43,9 @@ export async function splitLegacyDaily(db: EvidenceDb, bindings: QueueBindings, 
       AND json_extract(target.value,'$.learnerId')=s.learner_id AND json_extract(target.value,'$.subjectId')=s.id
       AND json_extract(target.value,'$.eligible')=1))
   ), awaiting AS (
-    SELECT s.*,j.dedupe_key AS prior_key,(s.goal=0 AND s.learning_purpose IS 'language') AS language_plan FROM targets s
+    SELECT s.*,j.dedupe_key AS prior_key,CASE WHEN ${ordinaryParentSql} THEN j.id END AS ordinary_parent,(s.goal=0 AND s.learning_purpose IS 'language') AS language_plan FROM targets s
     LEFT JOIN ai_jobs j ON j.learner_id=s.learner_id AND j.subject_id=s.id AND j.learning_day=s.day AND ${scheduledPlanSql}
-    WHERE ${scheduledDailyCandidateSql('s.goal=1')}
+    WHERE ${scheduledDailyCandidateSql('s.goal=1')} AND NOT (s.goal=1 AND ${ordinaryParentSql})
   ), capacity AS (
     SELECT max(0,cap-(SELECT count(*) FROM ai_jobs WHERE learning_day=cfg.day)) AS remaining FROM cfg
   )`;
@@ -52,11 +53,11 @@ export async function splitLegacyDaily(db: EvidenceDb, bindings: QueueBindings, 
     leaseHash,cap,berlinDay(now),...writer.bindings,...eligible.bindings];
   const [insert, record] = await db.batch([
     db.prepare(`${ctes} INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,
-      dedupe_key,created_at,updated_at,expires_at,adaptive,language_plan,assignment_protocol)
+      dedupe_key,ref_id,created_at,updated_at,expires_at,adaptive,language_plan,assignment_protocol)
       SELECT 'job_'||lower(hex(randomblob(10))),'plan','daily','scheduled',learner_id,id,day,40,'queued',
         coalesce(prior_key||':r1','plan:daily:'||learner_id||':'||id||':'||
           CASE WHEN adaptive OR goal OR language_plan THEN day ELSE created_at END),
-        stamp,stamp,expires_at,adaptive,language_plan,goal
+        '${ordinaryReplacementRef}'||ordinary_parent,stamp,stamp,expires_at,adaptive,language_plan,goal
       FROM awaiting ORDER BY weight DESC,id LIMIT (SELECT remaining FROM capacity)
       RETURNING id`).bind(...values),
     db.prepare(`${ctes} UPDATE ai_jobs SET status=CASE WHEN NOT EXISTS(SELECT 1 FROM awaiting) THEN 'cancelled' ELSE 'queued' END,

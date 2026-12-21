@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { timeoutReplacementSql } from '../ai-jobs/daily-timeout.ts';
+import { ordinaryReplacementSql, ordinaryReplacementCallLimitSql } from '../ai-jobs/daily-timeout.ts';
 export { legacyGermanWithoutIntent } from './language.ts';
 
 export const notebookIntentCapability = 'notebook-intent-v2';
@@ -13,7 +13,8 @@ export function isClassifiedOpening(job: {kind: string; purpose: string; runner?
   return job.kind === 'plan' && job.purpose === 'initial' && JSON.parse(job.runner || '{}').notebookIntentProtocol === 2;
 }
 
-export const openAiCallLimitSql = (job: string) => `CASE WHEN ${timeoutReplacementSql(job)} OR (${job}.kind='plan' AND ${job}.purpose='initial'
+export const openAiCallLimitSql = (job: string) => `CASE WHEN ${ordinaryReplacementSql(job)} THEN ${ordinaryReplacementCallLimitSql(job)}
+  WHEN (${job}.kind='plan' AND ${job}.purpose='initial'
   AND (${job}.assignment_protocol=1 OR json_extract(${job}.context_snapshot,'$.subjects[0].opening.protocol')=2)) THEN 1 ELSE 2 END`;
 
 // Migration 0007's canonical Deutsch track is the only legacy language track.

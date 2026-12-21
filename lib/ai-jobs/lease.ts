@@ -4,7 +4,7 @@ import { adaptFromWeeklyPractice } from './weekly-profile.ts';
 import { guidedPlanSnapshot } from './learn-profile-author.ts';
 import type { BriefBindings } from '../subjects/learn-profile-scope.ts';
 import { fixedGoalListenFocuses } from './fixed-goal-listen.ts';
-import { timeoutReplacementSql } from './daily-timeout.ts';
+import { ordinaryReplacementSql } from './daily-timeout.ts';
 import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { LegacyDailySourceSplit, groupedCapacityAvailableSql, splitLegacyDaily } from './legacy-daily-sources.ts';
 import { dailyJobCap, type QueueBindings } from './queue.ts';
@@ -113,9 +113,7 @@ export async function leaseJobs(
   const fixedListenFilter = client.id === openAiLeaseClientId && !input.textOnly ? '' : `AND NOT (
     kind='plan' AND purpose='request' AND EXISTS(SELECT 1 FROM learner_requests r WHERE r.id=ai_jobs.ref_id
       AND r.learner_id=ai_jobs.learner_id AND json_extract(r.metadata,'$.focus') IN (${fixedGoalListenFocuses.map(focus => "'"+focus+"'").join(',')})))`;
-  const timeoutFilter = client.id === openAiLeaseClientId
-    ? `AND (NOT ${timeoutReplacementSql('ai_jobs')} OR openai_calls=0)`
-    : `AND NOT ${timeoutReplacementSql('ai_jobs')}`;
+  const timeoutFilter = client.id === openAiLeaseClientId ? '' : `AND NOT ${ordinaryReplacementSql('ai_jobs')}`;
   const jobs = [];
   const placeholders = (x: unknown[]) => x.map(() => '?').join(',');
   for (let n = 0; n < input.max; n++) {
