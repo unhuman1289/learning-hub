@@ -9,6 +9,13 @@ import { primarySnapshotSql } from './daily-eligibility.ts';
 export const goalTimeoutSuffix = ':goal-timeout:r1';
 export const goalTimeoutDiagnostic = 'Goal daily: OpenAI request timed out';
 export const goalTimeoutBookSql = `s.legacy_track IS NULL AND s.system_kind IS NULL AND s.learning_purpose='knowledge'`;
+export const goalKnowledgeDailySql = (job: string) => `(${job}.kind='plan' AND ${job}.purpose='daily'
+  AND ${job}.trigger='scheduled' AND ${job}.assignment_protocol=1 AND ${job}.adaptive=1
+  AND ${job}.language_plan=0 AND ${job}.journey_version=0 AND ${job}.lease_client_id IS '${openAiLeaseClientId}'
+  AND EXISTS(SELECT 1 FROM subjects s WHERE s.id=${job}.subject_id AND s.learner_id=${job}.learner_id
+    AND ${goalTimeoutBookSql}))`;
+export const goalDailyParentKeySql = (job: string) =>
+  `${job}.dedupe_key='plan:daily:'||${job}.learner_id||':'||${job}.subject_id||':'||${job}.learning_day`;
 export const nativeGoalTimeoutSql = `j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
   AND j.assignment_protocol=1 AND j.language_plan=0 AND j.lease_client_id IS '${openAiLeaseClientId}'
   AND j.error IS '${goalTimeoutDiagnostic}'`;

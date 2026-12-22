@@ -3518,11 +3518,11 @@ const paidGoalFailures = {
   incomplete: {error:'OpenAI response status: incomplete (max_output_tokens)',calls:1,respond:()=>Response.json({
     ...solReceipt,status:'incomplete',incomplete_details:{reason:'max_output_tokens'},
   })},
-  exhaustion: {error:'Đã dùng hết 2 lần gọi OpenAI; lượt xử lý không hoàn thành.',calls:2,respond:malformedGoalResponse},
+  invalid: {error:'Runner báo thất bại',calls:1,respond:malformedGoalResponse},
   transport: {error:'OpenAI request transport failed',calls:1,respond:async()=>{throw new TypeError('Synthetic lost response');}},
 };
 
-async function goalTimeoutFixture(t, { prewarm = false, firstInvalid = false, staleInitial = false, paidFailure } = {}) {
+async function goalTimeoutFixture(t, { prewarm = false, staleInitial = false, paidFailure, queuedOnly = false } = {}) {
   const prior = await w7bDailyFixture(t);
   const { db, lesson, before, midnight } = prior;
   const { consumeOpenAi } = await import('../build/openai-queue.ts');
@@ -3579,30 +3579,158 @@ async function goalTimeoutFixture(t, { prewarm = false, firstInvalid = false, st
   if (prewarm) await queuePreparedDaily(db, env, learner, lesson, before);
   else await queueDaily(db, env, midnight);
   const [id] = outbox;
-  const consume = (jobId, fetcher) => consumeOpenAi({messages:[{body:{jobId},ack:()=>{},
-    retry:()=>assert.fail('Unexpected retry')}]}, env, ()=>'Prompt thử', fetcher);
+  const consume = (jobId, fetcher, retry=()=>assert.fail('Unexpected retry')) =>
+    consumeOpenAi({messages:[{body:{jobId},ack:()=>{},retry}]}, env, ()=>'Prompt thử', fetcher);
+  const intent = {id, day};
+  const read = () => requestGoalDailyPlan(db, env, learner, subject, new Date(), false);
+  const retry = (receipt = intent) => requestGoalDailyPlan(db, env, learner, subject, new Date(), true, receipt);
+  const setup = {...prior, id, day, env, outbox, time, consume, intent, read, retry, finishStaleCron};
+  if (queuedOnly) return setup;
   let parentCalls = 0;
   let originalWire;
   await consume(id, async (_url,init) => {
     parentCalls++;
     originalWire=goalWireContext(init);
     if (paidFailure) return paidFailure.respond();
-    if (firstInvalid && parentCalls===1) return malformedGoalResponse();
     throw new DOMException('Synthetic timeout', 'TimeoutError');
   });
-  assert.equal(parentCalls, paidFailure?.calls ?? (firstInvalid ? 2 : 1));
+  assert.equal(parentCalls, paidFailure?.calls ?? 1);
   const parent = db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(id);
   assert.deepEqual([parent.assignment_protocol, parent.status, parent.error, parent.openai_calls, parent.outcome],
     [1, 'failed', paidFailure?.error ?? 'Goal daily: OpenAI request timed out', parentCalls, null]);
-  const intent = {id, day};
-  const read = () => requestGoalDailyPlan(db, env, learner, subject, new Date(), false);
-  const retry = (receipt = intent) => requestGoalDailyPlan(db, env, learner, subject, new Date(), true, receipt);
-  return {...prior, day, env, outbox, time, parent, parentCalls, originalWire, consume, intent, read, retry, finishStaleCron};
+  return {...setup, parent, parentCalls, originalWire};
 }
 
 test('native Goal timeout offers its owner a same-Berlin-day explicit retry', async t => {
   const f = await goalTimeoutFixture(t);
   assert.equal((await f.read()).retryableTimeout, true);
+});
+
+for (const [elapsed, window] of [[120_000, 300_000], [299_000, 299_500]]) {
+  test(`native Goal saves after ${elapsed} ms with a ${window} ms provider budget`, async t => {
+    const f = await goalTimeoutFixture(t, {queuedOnly:true});
+    const {goalTimeoutReply} = await import('./fixtures/goal-timeout.mjs');
+    f.db.sqlite.prepare('UPDATE ai_jobs SET expires_at=? WHERE id=?')
+      .run(new Date(+f.midnight + window + 30_000).toISOString(), f.id);
+    const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
+    let duplicateRetries = 0;
+    await f.consume(f.id, async (_url, init) => {
+      const body = JSON.parse(init.body);
+      assert.deepEqual([body.model, body.reasoning.effort, body.max_output_tokens, body.text.format.type],
+        ['gpt-6.2-sol', 'medium', 16_000, 'json_object']);
+      await f.consume(f.id, () => assert.fail('Simultaneous delivery reached provider'), () => duplicateRetries++);
+      f.time(new Date(+f.midnight + elapsed));
+      return goalTimeoutReply(JSON.parse((await readJob(f.db,f.id)).context_snapshot));
+    });
+    assert.deepEqual(timeout.mock.calls.map(call=>call.arguments[0]), [window]);
+    assert.equal(duplicateRetries, 1);
+    const saved = await readJob(f.db,f.id);
+    assert.deepEqual([saved.status,saved.openai_calls,saved.assignment_call_serial], ['succeeded',1,1]);
+    assert.equal((await f.read()).lessonIds.length, 1);
+    await f.consume(f.id, () => assert.fail('Saved job redelivered to provider'));
+  });
+}
+
+test('owner Goal timeout child uses the remaining invocation window', async t => {
+  const f = await goalTimeoutFixture(t);
+  const child = await f.retry();
+  const prepare = f.db.prepare;
+  f.db.prepare = sql => {
+    if (sql.includes('SELECT j.*') && Date.now() === +f.midnight)
+      f.time(new Date(+f.midnight + 750_000));
+    return prepare(sql);
+  };
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
+  const {goalTimeoutReply} = await import('./fixtures/goal-timeout.mjs');
+  await f.consume(child.id, async () => {
+    const reply = goalTimeoutReply(JSON.parse((await readJob(f.db,child.id)).context_snapshot));
+    f.time(new Date(+f.midnight + 869_000));
+    return reply;
+  });
+  assert.deepEqual(timeout.mock.calls.map(call=>call.arguments[0]), [120_000]);
+  assert.equal((await readJob(f.db,child.id)).openai_calls,1);
+  assert.equal((await f.read()).lessonIds.length,1);
+});
+
+for (const phase of ['before reservation','in reservation','after reservation']) {
+  test(`native Goal refuses a sub-90s window ${phase}`, async t => {
+    const f = await goalTimeoutFixture(t, {queuedOnly:true});
+    const expires = phase === 'before reservation' ? 119_000 : 150_000;
+    f.db.sqlite.prepare('UPDATE ai_jobs SET expires_at=? WHERE id=?')
+      .run(new Date(+f.midnight + expires).toISOString(),f.id);
+    const prepare = f.db.prepare;
+    let tried = 0;
+    f.db.prepare = sql => {
+      const statement = prepare(sql);
+      if (sql.includes('UPDATE ai_jobs SET openai_calls=openai_calls+1')) {
+        const run = statement.run;
+        statement.run = async () => {
+          tried++;
+          if (phase === 'in reservation') {
+            f.time(new Date(+f.midnight + 31_000));
+            // D1 evaluates 'now' at execution. The adapter fixes it at prepare.
+            return prepare(sql).bind(...statement.params).run();
+          }
+          const result = await run();
+          if (phase === 'after reservation') f.time(new Date(+f.midnight + 31_000));
+          return result;
+        };
+      }
+      return statement;
+    };
+    await f.consume(f.id, () => assert.fail('Insufficient time reached provider'), () => {});
+    const after = await readJob(f.db,f.id);
+    assert.equal(tried, phase === 'before reservation' ? 0 : 1);
+    assert.equal(after.openai_calls, phase === 'after reservation' ? 1 : 0);
+    assert.equal((await f.read()).retryableTimeout, undefined);
+  });
+}
+
+for (const [name, error, diagnostic] of [
+  ['timeout','TimeoutError','OpenAI response body timed out'],
+  ['transport','TypeError','OpenAI response body transport failed'],
+]) {
+  test(`native Goal holds an uncertain response body ${name}`, async t => {
+    const f = await goalTimeoutFixture(t, {queuedOnly:true});
+    await f.consume(f.id, async () => ({ok:true, json:async () => {
+      throw new DOMException('Synthetic private body',error);
+    }}));
+    const after = await readJob(f.db,f.id);
+    assert.deepEqual([after.status,after.openai_calls,after.error], ['failed',1,diagnostic]);
+    assert.equal((await f.read()).retryableTimeout,undefined);
+    assert.equal((await queueDaily(f.db,f.env,f.midnight)).subjects,0);
+    await f.consume(f.id, () => assert.fail('Uncertain body redelivered to provider'));
+  });
+}
+
+test('native Goal redelivery settles an expired spent parent lease without another provider call', async t => {
+  const f = await goalTimeoutFixture(t, {queuedOnly:true});
+  const prepare = f.db.prepare;
+  f.db.prepare = sql => {
+    const statement = prepare(sql);
+    if (sql.includes('UPDATE ai_jobs SET openai_calls=openai_calls+1')) {
+      const run = statement.run;
+      statement.run = async () => {
+        await run();
+        // Simulate a terminated delivery after its atomic reservation.
+        f.db.sqlite.prepare('UPDATE ai_jobs SET lease_expires_at=? WHERE id=?')
+          .run(new Date(+f.midnight + 1000).toISOString(), f.id);
+        f.time(new Date(+f.midnight + 2000));
+        throw new Error('Synthetic interrupted reservation');
+      };
+    }
+    if (sql.includes('SELECT j.*') && Date.now() > +f.midnight) {
+      statement.first = async () => { throw new Error('Synthetic unavailable readback'); };
+    }
+    return statement;
+  };
+  await f.consume(f.id, () => assert.fail('Lost reservation reached provider'), () => {});
+  f.db.prepare = prepare;
+  assert.equal((await readJob(f.db,f.id)).status, 'leased');
+  await f.consume(f.id, () => assert.fail('Expired spent parent reached provider'));
+  const after = await readJob(f.db,f.id);
+  assert.deepEqual([after.status,after.openai_calls,after.assignment_call_serial], ['failed',1,1]);
+  assert.equal((await f.read()).retryableTimeout,undefined);
 });
 
 test('Goal backup restores the existing held unmarked retry with 0107 retained', async t=>{
@@ -3723,23 +3851,24 @@ for (const prewarm of [false,true]) test('Goal owner recovery saves a verified o
 });
 
 
-for (const [mode, paidFailure] of Object.entries(paidGoalFailures).filter(([mode])=>mode==='incomplete'||mode==='exhaustion')) test('Goal daily retains scheduled replacement for paid '+mode,async t=>{
-  const f=await goalTimeoutFixture(t,{paidFailure});
+test('Goal daily retains scheduled replacement for a definitive incomplete response',async t=>{
+  const f=await goalTimeoutFixture(t,{paidFailure:paidGoalFailures.incomplete});
   assert.equal((await f.read()).retryableTimeout,undefined);
   assert.deepEqual(await queueDaily(f.db,f.env,f.midnight),{subjects:1,failed:0});
   assert.equal(f.outbox.length,2);
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
   let replacementCalls=0;
   await f.consume(f.outbox[1],async()=>{replacementCalls++;return malformedGoalResponse();});
   const replacement=await readJob(f.db,f.outbox[1]);
   assert.deepEqual([replacement.assignment_protocol,replacement.ref_id,replacement.status,
     replacement.openai_calls,replacement.assignment_call_serial,replacementCalls],[1,null,'failed',2,2,2]);
   assert.equal(replacement.dedupe_key,f.parent.dedupe_key+':r1');
+  assert.deepEqual(timeout.mock.calls.map(call=>call.arguments[0]),[90_000,90_000]);
   assert.deepEqual(await queueDaily(f.db,f.env,f.midnight),{subjects:0,failed:0});
   assert.equal(f.outbox.length,2);
-  console.info('Synthetic paid Goal control',mode,f.parent.openai_calls,replacementCalls,f.parent.error);
 });
 
-for (const mode of ['generic','transport']) test('Goal daily holds ambiguous paid '+mode,async t=>{
+for (const mode of ['generic','transport','invalid']) test('Goal daily holds failed paid '+mode,async t=>{
   const f=await goalTimeoutFixture(t,{paidFailure:paidGoalFailures[mode]});
   assert.equal((await f.read()).retryableTimeout,undefined);
   assert.equal(await f.retry().catch(error=>error.status),409);
@@ -3845,7 +3974,11 @@ test('Goal retry retains a committed receipt if dispatch acknowledgement is lost
 });
 
 test('Goal timeout with two reservations offers no retry and stale day cannot create fresh work',async t=>{
-  const f=await goalTimeoutFixture(t,{firstInvalid:true});
+  const f=await goalTimeoutFixture(t);
+  // Historical parents could spend two calls before their final timeout.
+  f.db.sqlite.prepare("UPDATE ai_jobs SET status='leased' WHERE id=?").run(f.id);
+  assert.equal(f.db.sqlite.prepare('UPDATE ai_jobs SET openai_calls=2,assignment_call_serial=2 WHERE id=?').run(f.id).changes,1);
+  f.db.sqlite.prepare("UPDATE ai_jobs SET status='failed' WHERE id=?").run(f.id);
   assert.equal((await f.read()).retryableTimeout,undefined);
   assert.equal(await f.retry().catch(error=>error.status),409);
   assert.equal((await queueDaily(f.db,f.env,f.midnight)).subjects,0);
