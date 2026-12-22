@@ -30,7 +30,7 @@ jobs:
             const response = await get('/api/health')
             if (response.status !== 200) throw Error(host + ' health failed')
             const h = await response.json()
-            if (h.environment !== 'staging' || h.commit !== 'fdae880f222c27892dd4cb7d0da44734b2bdb008')
+            if (h.environment !== 'staging' || h.commit !== '37ff741bb3533541460ce5cb22e7f94361eb3cda')
               throw Error(host + ' staging identity changed')
             if (host === 'learning-hub-staging') {
               if (h.status !== 'ok' || h.d1 !== 'connected') throw Error('Staging DB unavailable')
