@@ -1,3 +1,4 @@
+import { createAudioObject } from '../audio/create.ts';
 import { Buffer } from 'node:buffer';
 import { householdMode, type HouseholdBindings } from '../household.ts';
 import { canPrepareInHousehold } from './de-listen.ts';
@@ -9,7 +10,6 @@ const POST = '/api/admin/qa/goal-bank-publish';
 const bundleKey = 'qa/goal-listen-render-v1/bundle.json';
 const reservation = 'qa/goal-listen-publish-v1/reserved';
 const sunset = Date.UTC(2026, 11, 17);
-const onlyIf = { etagDoesNotMatch: '*' };
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie', 'X-Content-Type-Options': 'nosniff' };
 const result = (status: number, state: string) => Response.json({state},{status,headers});
 const notFound = () => result(404,'not_found');
@@ -105,7 +105,7 @@ async function publish(bucket: Bucket, digest: string, inScope: InScope) {
 
   // R2 owns the cross-isolate fence, even if a first verified invocation has nothing to copy.
   // Never reset the reservation after an uncertain result or subsequent storage loss.
-  const opened = await bucket.put(reservation,digest,{onlyIf});
+  const opened = await createAudioObject(bucket, { kind: 'publishReservation', digest });
   if (!inScope()) return notFound();
   if (allReady) return result(200,'verified');
   if (!opened) return result(409,'reserved');
@@ -114,8 +114,7 @@ async function publish(bucket: Bucket, digest: string, inScope: InScope) {
     if (!inScope()) return notFound();
     if (states[index] === 'ready') continue;
     try {
-      await bucket.put(asset.r2Key,asset.wav,{onlyIf,sha256:asset.byteSha256,
-        httpMetadata:{contentType:asset.contentType}});
+      await createAudioObject(bucket, { kind: 'publishVoice', asset });
     } catch { /* A lost response is not proof of failure; never repeat that put. */ }
     if (await assetStatus(bucket,asset,inScope) !== 'ready')
       return inScope() ? result(409,'storage_conflict') : notFound();

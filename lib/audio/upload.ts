@@ -1,3 +1,4 @@
+import { createAudioObject } from './create.ts';
 import { z } from 'zod/v4';
 import { ApiError } from '../api-error.ts';
 import { audioSpec, exceedsLegacyListeningLimit } from '../contracts/lesson-package-v3.ts';
@@ -108,11 +109,7 @@ export async function uploadAudio(
   // R2's precondition also covers concurrent uploads from separate leases.
   let object;
   try {
-    object = await bucket.put(key, bytes, {
-      onlyIf: { etagDoesNotMatch: '*' },
-      httpMetadata: { contentType: mime },
-      customMetadata: { durationMs: String(durationMs) },
-    });
+    object = await createAudioObject(bucket, { kind: 'lesson', hash, mime, bytes, durationMs });
   } catch {
     throw new AudioStorageError('r2_put_failed');
   }

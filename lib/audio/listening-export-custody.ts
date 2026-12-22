@@ -1,3 +1,4 @@
+import { createAudioObject } from './create.ts';
 import { canonical } from '../ai-jobs/context/common.ts';
 import type { LearningBackup } from '../backup-store.ts';
 import { sha256Hex } from '../hash.ts';
@@ -119,7 +120,7 @@ export async function captureListeningExport(
     const bytes = await readVerifiedAudioBytes(uploads,voice.object_key,voice.bytes,voice.byte_sha256,voice.object_version);
     if (!bytes || pcmWavDurationMs(bytes) !== assets.get(voice.hash)?.duration_ms) throw unavailable();
     const archiveKey = listeningArchiveVoiceKey(root,voice);
-    const copy = await uploads.put(archiveKey,bytes,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'audio/wav'}});
+    const copy = await createAudioObject(uploads, { kind: 'archiveVoice', key: archiveKey, bytes });
     const object = await uploads.get(archiveKey);
     if (!object || object.key !== archiveKey || !object.version || object.size !== voice.bytes ||
         (copy && object.version !== copy.version)) throw unavailable();
@@ -129,7 +130,7 @@ export async function captureListeningExport(
   }
   const record: ListeningCustodyReceipt = {version:1,canonicalVersion:'sorted-json-utf8-v1',identity,voices};
   const body = canonical(record);
-  const put = await uploads.put(receiptKey,body,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
+  const put = await createAudioObject(uploads, { kind: 'archiveReceipt', key: receiptKey, record });
   const readback = await uploads.get(receiptKey);
   if (!readback || readback.key !== receiptKey || !readback.version ||
       readback.size !== new TextEncoder().encode(body).length || (put && put.version !== readback.version) ||

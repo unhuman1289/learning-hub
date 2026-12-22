@@ -1,3 +1,4 @@
+import { createAudioObject } from '../audio/create.ts';
 import { Buffer } from 'node:buffer';
 import { dialRealtimeTts, realtimeTts } from '../../build/realtime-tts.ts';
 import { canonical } from '../ai-jobs/context/common.ts';
@@ -13,7 +14,6 @@ const PAGE = '/qa/goal-bank-render';
 const POST = '/api/admin/qa/goal-bank-render';
 const VERSION = 'goal-listen-render-v1';
 const PREFIX = 'qa/' + VERSION + '/';
-const RESERVATION = PREFIX + 'reserved';
 const BUNDLE = PREFIX + 'bundle.json';
 const SUNSET = Date.UTC(2026, 11, 16);
 const MAX_SCOPE_MS = 30 * 60_000;
@@ -22,7 +22,6 @@ const MAX_TURN_PCM_BYTES = 10 * 48_000;
 const VARIANT_COUNT = 4;
 const TURN_COUNT = 16;
 const MAX_BUNDLE_BYTES = 11 * 1024 * 1024; // Four WAVs, base64 encoded, plus metadata.
-const onlyIf = { etagDoesNotMatch: '*' };
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie', 'X-Content-Type-Options': 'nosniff' };
 const status = (state: string, code: number) => Response.json({ ready: false, state }, { status: code, headers });
 const missing = () => status('not_found', 404);
@@ -127,7 +126,7 @@ async function render(env: RenderEnv, fetcher: typeof fetch, remainingMs: () => 
   if (!remainingMs()) return missing();
 
   // An ambiguous reservation never authorizes inference. Only the successful creator may dial.
-  const reservation = await bucket.put(RESERVATION, '1', { onlyIf });
+  const reservation = await createAudioObject(bucket, { kind: 'renderReservation' });
   if (!remainingMs()) return missing();
   if (!reservation) {
     const existing = await bucket.head(BUNDLE);
@@ -141,9 +140,8 @@ async function render(env: RenderEnv, fetcher: typeof fetch, remainingMs: () => 
   if (!remainingMs()) return missing();
   let putFailed = false;
   try {
-    await bucket.put(BUNDLE, bytes, {
-      onlyIf, sha256: digest, httpMetadata: { contentType: 'application/json' },
-      customMetadata: { version: VERSION, variants: String(VARIANT_COUNT), responses: String(TURN_COUNT) },
+    await createAudioObject(bucket, {
+      kind: 'renderBundle', bytes, digest, variants: VARIANT_COUNT, responses: TURN_COUNT,
     });
   } catch {
     // A write may have landed despite the error. Read back once and never write again.

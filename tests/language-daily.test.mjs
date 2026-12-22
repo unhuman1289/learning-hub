@@ -706,7 +706,7 @@ for (const [locale, failure, expectedSpeech, succeeds] of [
     head:async key=>objects.get(key)??null,
     put:async (key,bytes,options)=>{
       if (failure==='storage' && objects.size) throw new Error('synthetic R2 failure');
-      const object={size:bytes.byteLength,customMetadata:options.customMetadata};
+      const object={key,version:crypto.randomUUID(),size:bytes.byteLength,customMetadata:options.customMetadata};
       objects.set(key,object);
       return object;
     },
@@ -852,7 +852,7 @@ test('flagged Queue saves normal and slow multi-turn WAV variants above 1 MiB wi
       assert.equal(options.httpMetadata.contentType,'audio/wav');
       assert.ok(pcmWavDurationMs(bytes)>21_800);
       if(objects.has(key)) return null;
-      const object={size:bytes.byteLength,customMetadata:options.customMetadata};
+      const object={key,version:crypto.randomUUID(),size:bytes.byteLength,customMetadata:options.customMetadata};
       objects.set(key,object);
       return object;
     },
