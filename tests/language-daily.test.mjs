@@ -2058,6 +2058,12 @@ async function prepOrdinary(t, { long, managed }) {
       z.rubric = structuredClone(tail.rubric);
       z.solution ??= 'Um neun Uhr.';
     }
+    if (!c.tts) for (const [i,z] of [a,b].entries()) {
+      delete z.audio;
+      z.activity=tail.activity;
+      z.prompt='Viết câu tiếng Đức về giờ mở cửa '+(i+1)+' (9 Uhr).';
+      z.solution='Wir öffnen um neun Uhr.';
+    }
     lesson.items.forEach((z, i) => {
       z.id = 'i' + (i + 1);
       z.estMinutes = 3;
@@ -2223,3 +2229,32 @@ for (const long of measuredListeningAuthoring ? [false, true] : [false])
         assert.equal(primary(), 1);
         assert.equal(cnt(db, 'prepared_daily_plans'), 0);
       });
+
+if (measuredListeningAuthoring) for (const delayedEnable of [false,true])
+  test('ordinary German long preparation recovers without speech, delayed enable='+delayedEnable, async t=>{
+    const {db,w,id,run,args}=await prepOrdinary(t,{long:true,managed:false});
+    const turns=w.ctl.turns;
+    const [subjectId]=args[4];
+    args[4]=[];
+    await applyPreparedDaily(...args);
+    assert.equal((await readJob(db,id)).status,'prepared');
+    args[6].textRecoveryReady=true;
+    await applyPreparedDaily(...args);
+    assert.equal((await readJob(db,id)).status,'prepared');
+    db.sqlite.prepare("INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at) VALUES(?,1,0,'demo','t')").run(subjectId);
+    await applyPreparedDaily(...args);
+    assert.equal(JSON.parse((await readJob(db,id)).outcome).textOnly,1);
+    await recoverFailedPreparedDaily(db,w.env,now);
+    if(delayedEnable) db.sqlite.prepare('UPDATE ai_subject_controls SET tts_enabled=1 WHERE subject_id=?').run(subjectId);
+    const child=db.sqlite.prepare("SELECT id FROM ai_jobs WHERE dedupe_key LIKE '%:r1'").get();
+    await run(child.id);
+    await run(child.id);
+    await recoverFailedPreparedDaily(db,w.env,now);
+    const saved=await readJob(db,child.id);
+    assert.equal(saved.status,'succeeded',saved.error);
+    assert.equal(JSON.parse(saved.context_snapshot).tts,undefined);
+    assert.equal(w.ctl.turns,turns);
+    assert.equal(w.ctl.calls,2);
+    assert.equal(cnt(db,'ai_jobs'),2);
+    assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE assigned_date=? AND slot='primary'").get(day).n,1);
+  });

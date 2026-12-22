@@ -22,7 +22,7 @@ import { memoryDb } from './d1-adapter.mjs';
 import { seedListeningRequest } from './listening-authoring-fixture.mjs';
 import { previousProfileWeek } from '../lib/subjects/notebook-memory-evidence.ts';
 import { adaptFromWeeklyPractice } from '../lib/ai-jobs/weekly-profile.ts';
-import { createStoredBackup } from '../lib/backup-store.ts';
+import { createStoredBackup, nightlyCustodyStatus } from '../lib/backup-store.ts';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
 import { audioSpec, legacyAudioSpec } from '../lib/contracts/lesson-package-v3.ts';
 
@@ -488,13 +488,15 @@ for (const managed of [true,false]) test(`extended Listening issues two original
     new Request('https://fixture.invalid/api/audio/'+original[0].hash,{headers:{Range:'bytes=0-5'}}),original[0].hash),{status:404});
   for (const backup of new Set([createStoredBackup,rollback?.createStoredBackup].filter(Boolean))) {
     const archive=offlineBackupBucket();
-    for (let i=0;i<30;i++) archive.objects.set('learning-hub/offline/protected-profile-recovery/'+i+'.json',{});
+    for (let i=0;i<30;i++) archive.objects.set('learning-hub/offline/protected-profile-recovery/'+i+'.json',{key:'learning-hub/offline/protected-profile-recovery/'+i+'.json'});
     const events=()=>db.sqlite.prepare('SELECT count(*) n FROM backup_events').get().n;
     const before=events();
-    await assert.rejects(backup(db,archive,{environment:'offline',createdBy:learner,audioUploads:env.UPLOADS}),
+    await assert.rejects(backup(db,archive,{environment:'offline',createdBy:'system:scheduled',backupId:'daily-2026-03-29',audioUploads:env.UPLOADS}),
       /custody incomplete.*snapshot saved/);
     assert.equal(events(),before);
     assert.equal(archive.objects.size,31);
+    assert.deepEqual(await nightlyCustodyStatus(db,archive,'offline'),
+      {lastIncompleteDay:'2026-03-29',lastRecordedDay:null,unresolved:true});
     const copy=[...archive.objects.values()].at(-1);
     assert.match(copy.key,/protected-profile-recovery\/incomplete\//);
     assert.equal(copy.customMetadata.listeningCustodyStatus,'incomplete');

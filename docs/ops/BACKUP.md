@@ -122,3 +122,19 @@ Bản giới hạn giữ các lượt dài đang chờ. Khi chạy lại bản h
 đã được xác nhận nhận và bản soạn trước chưa có dấu vân tay của hai giọng. Lượt ngôn ngữ
 thiếu bằng chứng sẽ soạn lại theo ngân sách còn lại. Làm mới trang bài cũ để lấy URL phát
 mới. Máy khách đã giữ URL cũ hoặc dữ liệu đệm có thể tiếp tục phát phần đã tải.
+
+### Kiểm tra sau lượt sao lưu 03:00 Berlin
+
+Trong phiên quản trị, mở `GET /api/admin/backup?status=nightly`. Đối chiếu
+`lastRecordedDay` với ngày dự kiến. `lastIncompleteDay` là ngày gần nhất có bản
+thiếu bằng chứng âm thanh. Nếu `unresolved` là true, kể cả khi hai ngày trùng
+nhau, dừng phát hành và kiểm tra thủ công. Bản xuất tay không xóa cảnh báo.
+Nếu truy vấn lỗi hoặc thiếu lượt dự kiến, trạng thái chưa xác định. Ngay cả khi
+`unresolved` là false vẫn cần kiểm tra biên nhận và thử khôi phục riêng.
+
+Đối chiếu chỉ đọc từng phiên bản và mã băm gốc với UPLOADS, biên nhận và bản
+sao được bảo vệ. Giữ nguyên mọi đối tượng, lịch sử và các bản tốt. Nếu mất
+vĩnh viễn một giọng, báo chủ hệ thống, giữ dừng mở rộng bài Nghe và ghi nhận
+khoảng trống khôi phục cho đến khi chủ hệ thống duyệt phương án riêng. Không
+tạo lại, ghi đè, xóa hoặc cấp lại biên nhận. Không dùng bản trong `incomplete/`
+để khôi phục. Bài thay thế đã lưu không khắc phục được mất mát này.

@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { getHubUser } from '../../../../lib/auth/session';
-import { backupForUiDownload,backupUiProjection,createStoredBackup,getLatestStoredBackup,type LearningBackup } from '../../../../lib/backup-store';
+import { backupForUiDownload,backupUiProjection,createStoredBackup,getLatestStoredBackup,nightlyCustodyStatus,type LearningBackup } from '../../../../lib/backup-store';
 import { apiFailure } from '../../../../lib/api-error';
 import { storage } from '../../../../db/storage';
 
@@ -16,11 +16,13 @@ async function requireAdmin() {
   return { user, bucket };
 }
 
-export async function GET() {
+export async function GET(request?: Request) {
   const access = await requireAdmin();
   if ('response' in access) return access.response;
   try {
     const environment = (env as unknown as Cloudflare.Env).ENVIRONMENT ?? 'unknown';
+    if (request && new URL(request.url).searchParams.get('status') === 'nightly')
+      return Response.json(await nightlyCustodyStatus(storage(), access.bucket, environment), { headers });
     const latest = await getLatestStoredBackup(access.bucket, environment);
     if (!latest) return Response.json({ error: 'Chưa có bản sao trong R2.' }, { status: 404, headers });
     // This route only looks under backups/, never the protected recovery

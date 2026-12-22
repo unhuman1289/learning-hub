@@ -26,7 +26,7 @@ import { languageJourneyCapability, languageScenarioCapability, languagePlanCapa
 import { goalAssignmentCapability } from '../lib/contracts/goal-assignment.ts';
 import { goalListenCapability } from '../lib/audio/goal-listen-policy.ts';
 import { issueGoalListen, seedDefaultGoalListening, seedFixedGermanListening } from '../lib/ai-jobs/goal-listen.ts';
-import { isDailyReplacement, isMarkedDailyReplacement, isTimeoutReplacement, openAiPlanTimeout, ordinaryTimeoutBookSql } from '../lib/ai-jobs/daily-timeout.ts';
+import { isDailyReplacement, isMarkedDailyReplacement, isTimeoutReplacement, openAiPlanTimeout, ordinaryReplacementRef, ordinaryTimeoutBookSql } from '../lib/ai-jobs/daily-timeout.ts';
 import { goalDailyRolloutActive, goalWriterForBook } from '../lib/ai-jobs/goal-policy.ts';
 import { goalDailyParentKeySql, goalKnowledgeDailySql, goalTimeoutDiagnostic, isGoalTimeoutChild, unmarkedGoalTimeoutChildSql } from '../lib/ai-jobs/goal-timeout.ts';
 import { isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
@@ -205,7 +205,11 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       }
       const goalListenGrant = goalAssignment ? await issueGoalListen(db, job, env) : undefined;
       if (goalListenGrant) await seedFixedGermanListening(db, job, env, goalListenGrant, leaseAt);
-      const tts = goalAssignment ? null : listeningSpeech({
+      // Preserve the text-only handoff even if a delayed enable precedes delivery.
+      const textOnly = isDailyReplacement(job) && job.ref_id?.startsWith(ordinaryReplacementRef) &&
+        !!await db.prepare("SELECT 1 FROM ai_jobs WHERE id=? AND json_extract(outcome,'$.textOnly')=1")
+          .bind(job.ref_id.slice(ordinaryReplacementRef.length)).first();
+      const tts = goalAssignment || textOnly ? null : listeningSpeech({
         languagePlan: job.language_plan === 1,
         goalV1: false,
         ttsEnabled: planSubject?.tts === 1,

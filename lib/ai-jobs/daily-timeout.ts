@@ -3,10 +3,17 @@ import { openAiLeaseClientId } from './assessment-recovery.ts';
 export const openAiPlanTimeout = 'OpenAI request timed out';
 
 // The consumer stored this exact diagnostic before timeout recovery was introduced.
-export const ordinaryTimeoutBookSql = `s.legacy_track IS NULL AND s.system_kind IS NULL
-  AND s.learning_purpose='knowledge' AND s.opening_protocol=0
+const ordinaryBookShape = `s.legacy_track IS NULL AND s.system_kind IS NULL
+  AND s.opening_protocol=0
   AND NOT EXISTS(SELECT 1 FROM ai_jobs goal WHERE goal.learner_id=s.learner_id
     AND goal.subject_id=s.id AND goal.assignment_protocol=1)`;
+
+export const ordinaryTimeoutBookSql = `(${ordinaryBookShape}) AND s.learning_purpose='knowledge'`;
+export const preparedSpeechBookSql = `(${ordinaryBookShape}) AND (s.learning_purpose IS NULL OR s.learning_purpose='knowledge')`;
+// Older CEFR notebooks have no purpose. Only the revoked parent joins the
+// bounded ordinary lineage, never an unrelated timeout on the same book.
+export const recoveryBookSql = `(${ordinaryBookShape}) AND (s.learning_purpose='knowledge' OR
+  (s.learning_purpose IS NULL AND json_extract(j.outcome,'$.textOnly') IS 1))`;
 
 export const nativeDailyTimeoutSql = `j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
   AND j.assignment_protocol=0 AND j.language_plan=0 AND j.status='failed'
@@ -19,7 +26,7 @@ export const replaceableDailySql = `j.status IN ('failed','expired') AND j.dedup
   AND NOT EXISTS(SELECT 1 FROM json_each(j.outcome,'$.subjects') WHERE json_array_length(value,'$.lessonIds')>0)`;
 
 // The caller binds j to the original and s to its notebook.
-const availableOrdinaryParentSql = `(${ordinaryTimeoutBookSql})
+const availableOrdinaryParentSql = `(${recoveryBookSql})
   AND s.source_scope_review_pending=0
   AND (s.source_scope IS NOT 'notebook' OR EXISTS(SELECT 1 FROM knowledge_versions WHERE status='active'))
   AND j.apply_token IS NULL

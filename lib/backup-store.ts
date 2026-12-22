@@ -239,3 +239,21 @@ export async function readBackupStatus(db: BackupDb, now = new Date()) {
   const row = await db.prepare("SELECT created_at FROM backup_events WHERE created_by NOT LIKE 'system:sites-import:%' ORDER BY created_at DESC LIMIT 1").first<{ created_at: string }>();
   return { lastCreatedAt: row?.created_at ?? null, due: !row || now.getTime() - Date.parse(row.created_at) > 7 * 86400000 };
 }
+
+// Read only object names. A later manual export must not hide a missed night.
+export async function nightlyCustodyStatus(db: BackupDb, bucket: R2Bucket, environment: string) {
+  const prefix = recoveryPrefix(environment) + 'incomplete/';
+  let cursor: string | undefined;
+  let lastIncompleteDay: string | null = null;
+  do {
+    const page = await bucket.list({ prefix, cursor, limit: 1000 });
+    for (const {key} of page.objects) {
+      const day = /-daily-(\d{4}-\d{2}-\d{2})\.json$/.exec(key)?.[1];
+      if (day && (!lastIncompleteDay || day > lastIncompleteDay)) lastIncompleteDay = day;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  const event = await db.prepare("SELECT id FROM backup_events WHERE created_by='system:scheduled' AND id GLOB 'daily-????-??-??' ORDER BY id DESC LIMIT 1").first<{id:string}>();
+  const lastRecordedDay = event?.id.slice(6) ?? null;
+  return { lastIncompleteDay, lastRecordedDay, unresolved: !!lastIncompleteDay && (!lastRecordedDay || lastIncompleteDay >= lastRecordedDay) };
+}

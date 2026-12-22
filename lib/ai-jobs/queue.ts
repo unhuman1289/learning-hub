@@ -8,7 +8,7 @@ import { languageLaneEligibleSql, languageRequestSubjectSql, skillSplitKeySuffix
 import { usesAdaptivePlan } from '../subjects/sql.ts';
 import { goalDailyEligibilitySql, goalDailyRolloutActive, goalDailyWriterPredicate, goalWriterForBook, type GoalWriterBindings } from './goal-policy.ts';
 
-import { genericOrdinaryParentSql, nativeDailyTimeoutSql, ordinaryReplacementRef, ordinaryTimeoutBookSql, ordinaryTimeoutRecoverableSql, replaceableDailySql } from './daily-timeout.ts';
+import { genericOrdinaryParentSql, nativeDailyTimeoutSql, ordinaryReplacementRef, recoveryBookSql, ordinaryTimeoutRecoverableSql, replaceableDailySql } from './daily-timeout.ts';
 import { goalTimeoutAdmission, goalTimeoutSuffix, heldGoalDailyParentSql } from './goal-timeout.ts';
 
 const initialSubjectEligibleSql = `s.status='setup' AND s.legacy_track IS NULL AND s.system_kind IS NULL AND u.status='active'
@@ -17,7 +17,7 @@ const initialSubjectEligibleSql = `s.status='setup' AND s.legacy_track IS NULL A
 export const scheduledPlanSql = "j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'";
 // Keep both the original job and its saved outcome as evidence. A replacement never gets its own replacement.
 export const ordinaryParentSql = `EXISTS(
-  SELECT 1 FROM subjects s WHERE s.id=j.subject_id AND s.learner_id=j.learner_id AND ${ordinaryTimeoutBookSql})`;
+  SELECT 1 FROM subjects s WHERE s.id=j.subject_id AND s.learner_id=j.learner_id AND ${recoveryBookSql})`;
 const ordinaryNativeTimeoutSql = `(${nativeDailyTimeoutSql}) AND (${ordinaryParentSql})`;
 const genericOrdinaryCandidateSql = `EXISTS(SELECT 1 FROM subjects s WHERE s.id=j.subject_id
   AND s.learner_id=j.learner_id AND ${genericOrdinaryParentSql})`;
