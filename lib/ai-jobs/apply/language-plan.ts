@@ -1,7 +1,8 @@
+import type { OriginalSet } from '../../audio/listening-original-voices.ts';
 import type { AudioReadBucket } from '../../audio/content-receipt.ts';
 import { sealListeningPackage } from '../managed-listening.ts';
 import { managedEngineSeal, managedLanguageReader } from '../managed-engine.ts';
-import { audioColumns, resolveLessonAudio, verifyVersionedLessonAudio, type LessonAudio } from '../../audio/lesson.ts';
+import { OriginalAudioMissing, audioColumns, resolveLessonAudio, verifyVersionedLessonAudio, type LessonAudio } from '../../audio/lesson.ts';
 import { openAiLeaseClientId } from '../assessment-recovery.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../../automation/privacy.ts';
 import type { PlanContext, PlanResult } from '../../contracts/ai-common.ts';
@@ -44,7 +45,7 @@ function containsUnsafeScenario(entry: Extract<LanguagePlanResult['assignments']
 }
 
 export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult,
-  token: string, now: Date, bucket: AudioReadBucket | undefined, speaking: SpeakingBindings,
+  token: string, now: Date, bucket: AudioReadBucket | undefined, speaking: SpeakingBindings, originals?: OriginalSet,
 ) {
   const errors: ValidationIssue[] = [];
   const statements: ReturnType<EvidenceDb['prepare']>[] = [];
@@ -232,7 +233,11 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       ...item.skills,...(item.rubric ?? []).flatMap(criterion=>criterion.skill ? [criterion.skill] : []),
     ])];
     if (refs.some(skill=>!expertise.has(skill))) issue(path+'/lesson','unknown_reference','Bài có kỹ năng ngoài sổ.');
-    const audio = requestedAudio.length ? await resolveLessonAudio(db,validated,context.tts,bucket,job.lease_client_id === openAiLeaseClientId)
+    const audio = requestedAudio.length ? await resolveLessonAudio(db,validated,context.tts,bucket,job.lease_client_id === openAiLeaseClientId, originals)
+      .catch(error => {
+        if (error instanceof OriginalAudioMissing) return {lesson:validated,assets:new Map<string,LessonAudio>()};
+        throw error;
+      })
       : {lesson:validated,assets:new Map<string,LessonAudio>()};
     if (requestedAudio.length !== audio.assets.size) {
       issue(path+'/lesson/items','language_audio_missing','Chưa lưu đủ hai giọng cho bài Nghe.');

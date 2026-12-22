@@ -1,3 +1,4 @@
+import type { OriginalSet } from '../../audio/listening-original-voices.ts';
 import type { AudioReadBucket } from '../../audio/content-receipt.ts';
 import { sealListeningPackage } from '../managed-listening.ts';
 import { managedEngineSeal, managedEngineSubject } from '../managed-engine.ts';
@@ -34,7 +35,7 @@ import { canonical } from '../context/common.ts';
 import { fixedGoalListenError, fixedGoalListenRequest, fixedGoalListenResult } from '../fixed-goal-listen.ts';
 import { goalListenLessonAudio, type GoalListenReference } from '../goal-listen.ts';
 export type ValidationIssue = { path: string; code: string; message: string };
-export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: AudioReadBucket, ttsSubjectIds: readonly string[] = [], goalListen?: GoalListenReference, speaking: SpeakingBindings = {}) {
+export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext, result: PlanResult, token: string, now: Date, deferReplan = false, audioBucket?: AudioReadBucket, ttsSubjectIds: readonly string[] = [], goalListen?: GoalListenReference, speaking: SpeakingBindings = {}, originals?: OriginalSet) {
   const errors: ValidationIssue[] = [],
     statements: ReturnType<EvidenceDb['prepare']>[] = [],
     applyGuards: ReturnType<EvidenceDb['prepare']>[] = [],
@@ -88,7 +89,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
     issue('/subjects', 'profile_scope', 'Chỉ xử lý yêu cầu Học mới của bước này.');
     return { errors, statements, guards:applyGuards, outcomes, savedIds:[] };
   }
-  const extra = await prepareExplorations(db, job, context, result, token, now, issue, audioBucket, goalListen);
+  const extra = await prepareExplorations(db, job, context, result, token, now, issue, audioBucket, goalListen, originals);
   const savedIds: string[] = [...extra.savedIds];
   statements.push(...extra.statements);
   applyGuards.push(...extra.guards);
@@ -408,7 +409,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       if (draftIssues.length) continue;
       const audio = goalAssignment
         ? goalListenLessonAudio(preparedInput, lessonListen)
-        : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId);
+        : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId, originals);
       const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale, maxDifficulty: context.adaptive?.difficulty?.max ?? c.limits.maxDifficulty, minDifficulty: context.adaptive?.difficulty?.min, sensitivity: c.sensitivity, subjectTitle:c.title, frameworkKey:validationFramework, itemKinds, managedEngine:managedText, aiSizes: true, adaptive: !!context.adaptive });
       for (const e of checked.issues) issue(path + '/' + field + e.path, e.code, e.message);
       if (!checked.lesson) continue;

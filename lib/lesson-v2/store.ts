@@ -8,6 +8,7 @@ import { randomId, sha256Hex } from '../hash.ts';
 import type { LessonAudio } from '../audio/lesson.ts';
 import {cutoffFor} from '../daily-policy.ts';
 import { ApiError } from '../api-error.ts';
+import { exceedsLegacyListeningLimit } from '../contracts/lesson-package-v3.ts';
 import type { AudioSpec, LessonItemAny, LessonPackage } from '../contracts/lesson-package-v3.ts';
 import type { Db } from '../subjects/service.ts';
 
@@ -82,6 +83,7 @@ export type Support = Record<string, 'hint1' | 'hint2' | 'solution'>;
 export function itemView(item: LessonItemAny & { audio?: AudioSpec & Partial<LessonAudio> }, stage: string, support: Support[string] | undefined, graded: boolean, flag: string | null = null, bakedRate?: PublicAudio['bakedRate']): ItemView {
   const { key, hints, solution, explanation, audio, ...visible } = item;
   if (!graded && isReviewedRevisitPrompt(item.prompt) && 'rubric' in visible) delete visible.rubric;
+  const suffix = audio?.lines && exceedsLegacyListeningLimit(audio) ? '?original=1' : '';
   const level = graded && key?.type !== 'dictation' ? 'solution' : support;
   const shownHints = level === 'solution' ? hints : level === 'hint2' ? hints.slice(0, 2) : level === 'hint1' ? hints.slice(0, 1) : [];
   // A distractor's error label tells which choices are wrong; it is shown only once the item is graded.
@@ -90,7 +92,7 @@ export function itemView(item: LessonItemAny & { audio?: AudioSpec & Partial<Les
     ...visible, stage, hintCount: hints.length, flag,
     ...(key?.type === "choice" && key.correct.length === 1 ? { singleChoice: true } : {}),
     ...(audio ? { audio: {
-      ...(audio.hashF && audio.hashM ? { src: { f: '/api/audio/' + audio.hashF, m: '/api/audio/' + audio.hashM } } : {}),
+      ...(audio.hashF && audio.hashM ? { src: { f: '/api/audio/' + audio.hashF + suffix, m: '/api/audio/' + audio.hashM + suffix } } : {}),
       lang: audio.lang, rate: audio.rate, maxPlays: audio.maxPlays,
       durationMs: audio.durationMs, transcript: audio.transcript,
       ...(bakedRate ? { bakedRate } : {}),

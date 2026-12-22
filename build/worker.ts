@@ -63,7 +63,7 @@ function hub2Steps(db: D1Database, env: Cloudflare.Env, at: Date): [string, () =
         try { await beginDailyCron(db,env,at); journal=true; }
         catch(error) { console.error('Daily check snapshot failed:',error instanceof Error ? error.message : error); }
         let failed=false;
-        try { const prepared=await applyPreparedDaily(db,at,env.AI_PRICE_TABLE,env.UPLOADS,env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db,env,true) : [],env,{goalListen:env,managedEngineIssuance:env.LEARN_ENGINE_REV2_ENABLED,managedListeningIssuance:env.LEARN_ENGINE_REV2_LISTEN_ENABLED}); failed ||= !!prepared.failed; }
+        try { const prepared=await applyPreparedDaily(db,at,env.AI_PRICE_TABLE,env.UPLOADS,env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db,env,true) : [],env,{textRecoveryReady:env.OPENAI_ENABLED==='true' && !!env.OPENAI_API_KEY,goalListen:env,managedEngineIssuance:env.LEARN_ENGINE_REV2_ENABLED,managedListeningIssuance:env.LEARN_ENGINE_REV2_LISTEN_ENABLED}); failed ||= !!prepared.failed; }
         catch(error) { failed=true; console.error('Apply prepared plans failed:',error instanceof Error ? error.message : error); }
         try { await maintainJobs(db,at); }
         catch(error) { failed=true; console.error('Maintain jobs failed:',error instanceof Error ? error.message : error); }
@@ -124,7 +124,7 @@ export default {
             const actual=new Date();
             if(!await canRecoverDaily(db,scheduledAt,actual)) return;
             await applyPreparedDaily(db, actual, env.AI_PRICE_TABLE, env.UPLOADS,
-              env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true) : [], env, { goalListen: env, managedEngineIssuance: env.LEARN_ENGINE_REV2_ENABLED, managedListeningIssuance: env.LEARN_ENGINE_REV2_LISTEN_ENABLED });
+              env.OPENAI_API_KEY && env.UPLOADS ? await aiSubjects(db, env, true) : [], env, { textRecoveryReady: env.OPENAI_ENABLED === 'true' && !!env.OPENAI_API_KEY, goalListen: env, managedEngineIssuance: env.LEARN_ENGINE_REV2_ENABLED, managedListeningIssuance: env.LEARN_ENGINE_REV2_LISTEN_ENABLED });
             await recoverFailedPreparedDaily(db,env,actual);
             await recoverDailyFromSnapshot(db,env,actual);
             await reconcileDailyCron(db,actual,env.UPLOADS);
@@ -194,6 +194,7 @@ export default {
       createdBy: "system:scheduled",
       now: scheduledAt,
       backupId: `daily-${day}`,
+      audioUploads: env.UPLOADS,
     }));
   },
 };

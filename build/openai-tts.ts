@@ -3,14 +3,16 @@ import type { EvidenceDb } from '../lib/evidence/submit.ts';
 import { audioVariant } from '../lib/audio/hash.mjs';
 import { ApiError } from '../lib/api-error.ts';
 import { AudioStorageError, type uploadAudio } from '../lib/audio/upload.ts';
-import { MAX_PCM_WAV_BYTES, PCM_WAV_HEADER_BYTES, pcmWav, pcmWavBytes } from '../lib/audio/wav.ts';
+import { MAX_PCM_WAV_DURATION_MS, MAX_PCM_WAV_BYTES, PCM_WAV_HEADER_BYTES, pcmWav, pcmWavBytes } from '../lib/audio/wav.ts';
 import { confirmedAudioAsset } from '../lib/audio/lesson.ts';
+import type { AudioReadBucket } from '../lib/audio/content-receipt.ts';
+import { confirmedOriginalListeningVoice } from '../lib/audio/listening-original-voices.ts';
 import { OPENAI_REALTIME_SPEECH_MODEL, OPENAI_REALTIME_VOICE_PREFIX, realtimeSynthesisPair, realtimeSynthesisVoice } from '../lib/audio/openai-voices.ts';
 import { dialRealtimeTts, realtimeTts, RealtimeTranscriptTextMismatch, RealtimeUpgradeError } from './realtime-tts.ts';
 import { containsContactDetails } from '../lib/automation/privacy.ts';
 import { validateLessonPackage } from '../lib/lesson-v2/validate.ts';
 import type { PlanContext, PlanResult } from '../lib/contracts/ai-common.ts';
-import type { AudioSpec } from '../lib/contracts/lesson-package-v3.ts';
+import { exceedsLegacyListeningLimit, type AudioSpec } from '../lib/contracts/lesson-package-v3.ts';
 import { sha256Hex } from '../lib/hash.ts';
 import { openAiCallLimitSql } from '../lib/subjects/intent.ts';
 
@@ -106,7 +108,7 @@ const realtimeVariantTimeoutMs = 90_000;
 export async function uploadOpenAiPlanAudio(
   context: PlanContext, result: PlanResult, apiKey: string, synthesisDeadline: number, upload: Upload,
   fetched: Set<string>, log: (entry: { variant: string; ms: number; count: number }) => void, fetcher = fetch, db?: EvidenceDb, jobId?: string, maxPerJob = 12,
-  checkPlan?: () => Promise<void>, bucket?: Pick<R2Bucket,'head'>, leaseHash?: string,
+  checkPlan?: () => Promise<void>, bucket?: AudioReadBucket, leaseHash?: string, markExtended?: () => Promise<void>,
 ) {
   const drafts = [
     ...result.subjects.flatMap((entry, index) => (['primaryLesson', 'reviewSet'] as const)
@@ -145,6 +147,12 @@ export async function uploadOpenAiPlanAudio(
     if (!validated.lesson) return validated.issues.map(issue => ({ ...issue, path: path + issue.path }));
     for (const [index, item] of lesson.items.entries()) if (item.audio) audios.push({ audio: item.audio, path: `${path}/items/${index}/audio` });
   }
+  const extended = audios.find(({audio})=>exceedsLegacyListeningLimit(audio));
+  if (extended) {
+    if (!markExtended)
+      throw new QueueAudioError({stage:'lesson_validation',code:'listening_authoring_unavailable',path:extended.path});
+    await markExtended();
+  }
   const variants = await Promise.all((['f','m'] as const).map(async variant=>{
     const pending = new Map<string, { audio: AudioSpec; voices: string[]; path: string; standard: boolean }>();
     for (const { audio, path } of audios) {
@@ -156,9 +164,14 @@ export async function uploadOpenAiPlanAudio(
       const { hash, voices } = await audioVariant(audio, synthesisPair, variant);
       if (fetched.has(hash) || pending.has(hash)) continue;
       if (db && bucket) {
-        const admitted = standard ? await audioVariant(audio, pair, variant) : null;
-        if ((admitted && await confirmedAudioAsset(db, bucket, admitted.hash)) ||
-            await confirmedAudioAsset(db, bucket, hash)) {
+        const long = exceedsLegacyListeningLimit(audio);
+        const admitted = standard && !long ? await audioVariant(audio, pair, variant) : null;
+        const stored = long ? await confirmedOriginalListeningVoice(db,bucket,hash,variant)
+          : (admitted && await confirmedAudioAsset(db,bucket,admitted.hash)) || await confirmedAudioAsset(db,bucket,hash);
+        if (long && !stored && (await db.prepare('SELECT 1 FROM audio_assets WHERE hash=?').bind(hash).first() ||
+            await bucket.head(`audio/${hash}.wav`)))
+          throw new QueueAudioError({stage:'r2',code:'listening_generation_unconfirmed',path,variant});
+        if (stored) {
           fetched.add(hash);
           continue;
         }
@@ -169,8 +182,16 @@ export async function uploadOpenAiPlanAudio(
       audio.lines.map((line, index) => ({ hash, audio, line, path: `${path}/lines/${index}/text`, voice: voices[line.speaker === 'a' ? 0 : 1], standard })));
     return {variant,pending,turns};
   }));
+  // Approximate only for new synthesis. Keep the actual PCM ceiling authoritative.
+  for (const {pending} of variants) for (const {audio,path} of pending.values()) {
+    if (!exceedsLegacyListeningLimit(audio)) continue;
+    const msPerCharacter = audio.lang === 'zh-CN' ? 180 : 70;
+    const characters = audio.lines.reduce((sum,line)=>sum+Array.from(line.text).length,0);
+    if (characters * msPerCharacter / audio.rate > MAX_PCM_WAV_DURATION_MS)
+      return [{path:path+'/lines',code:'size_limit',message:'Rút ngắn hội thoại để bản thu dưới 120 giây.'}];
+  }
   let canRepairAudioOmission = false;
-  if (result.languagePlan && db) {
+  if ((result.languagePlan || extended) && db) {
     const allTurns = variants.flatMap(group=>group.turns);
     const hashes = await Promise.all(allTurns.map(({audio,line,voice})=>speechTurnHash(audio,line,voice)));
     const job = await db.prepare(`SELECT speech_calls, openai_calls<${openAiCallLimitSql('ai_jobs')} AS can_repair
@@ -184,9 +205,9 @@ export async function uploadOpenAiPlanAudio(
       return count>2;
     });
     if (!job || job.speech_calls+allTurns.length>maxPerJob || callBudgetExceeded)
-      return [{path:'/languagePlan/assignments',code:'speech_job_limit',
+      return [{path:result.languagePlan ? '/languagePlan/assignments' : extended!.path,code:'speech_job_limit',
         message:'Không đủ lượt tạo hai giọng. Rút ngắn hội thoại hoặc bỏ bài Nghe trong lượt này.'}];
-    canRepairAudioOmission = !!context.languagePlan && job.can_repair === 1;
+    canRepairAudioOmission = !!result.languagePlan && !!context.languagePlan && job.can_repair === 1;
   }
   for (const {variant,pending,turns} of variants) {
     if (!pending.size) continue;

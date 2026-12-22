@@ -297,6 +297,14 @@ test('both actual admin download routes redact canonical profile; protected R2 r
   const recovery=[...objects.entries()].find(([key])=>key.includes('/protected-profile-recovery/'))?.[1];
   assert.match(recovery.value,new RegExp(marker));
   assert.doesNotMatch(objects.get(response.key).value,new RegExp(marker));
+  const statusRequest=new Request('http://localhost/api/admin/backup?status=nightly');
+  objects.set(response.key.split('/backups/')[0]+'/protected-profile-recovery/incomplete/t-daily-2026-03-29.json',{value:marker});
+  const status=await adminBackup.GET(statusRequest);
+  assert.equal(status.headers.get('Cache-Control'),'private, no-store');
+  assert.deepEqual(await status.json(),{lastIncompleteDay:'2026-03-29',lastRecordedDay:null,unresolved:true});
+  db.sqlite.exec("INSERT INTO backup_events(id,created_at,created_by) VALUES('daily-2026-03-30','t','system:scheduled')");
+  assert.deepEqual(await (await adminBackup.GET(statusRequest)).json(),
+    {lastIncompleteDay:'2026-03-29',lastRecordedDay:'2026-03-30',unresolved:false});
   const result=await adminBackup.GET();
   assert.equal(result.status,200);
   assert.equal(result.headers.get(headers),'redacted-ui-download');
@@ -329,6 +337,7 @@ test('both actual admin download routes redact canonical profile; protected R2 r
   assert.equal(restored.sqlite.prepare('SELECT profile_text FROM subjects WHERE id=?').get(subject).profile_text,privateText);
   await as(learner);
   assert.equal((await adminBackup.GET()).status,403);
+  assert.equal((await adminBackup.GET(statusRequest)).status,403);
   assert.equal((await generalExport.GET()).status,403);
 });
 

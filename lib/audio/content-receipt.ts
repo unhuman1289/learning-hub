@@ -8,15 +8,19 @@ export async function audioByteDigest(bytes: ArrayBuffer) {
   return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function verifyAudioBytes(bucket: AudioReadBucket, key: string, size: number, expected: string) {
+export async function readVerifiedAudioBytes(bucket: Partial<Pick<R2Bucket,'get'>>, key: string, size: number, expected: string, version?: string) {
   if (!bucket.get || !Number.isSafeInteger(size) || size <= 0 || size > MAX_PCM_WAV_BYTES || !AUDIO_HASH.test(expected))
-    return false;
+    return null;
   const object = await bucket.get(key);
-  if (!object) return false;
-  if (object.key !== key || object.size !== size) {
+  if (!object) return null;
+  if (object.key !== key || object.size !== size || (version !== undefined && object.version !== version)) {
     await object.body?.cancel();
-    return false;
+    return null;
   }
   const bytes = await object.arrayBuffer();
-  return bytes.byteLength === size && await audioByteDigest(bytes) === expected;
+  return bytes.byteLength === size && await audioByteDigest(bytes) === expected ? bytes : null;
+}
+
+export async function verifyAudioBytes(bucket: AudioReadBucket, key: string, size: number, expected: string) {
+  return !!await readVerifiedAudioBytes(bucket,key,size,expected);
 }

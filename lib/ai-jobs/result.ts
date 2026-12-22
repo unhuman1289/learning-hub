@@ -1,6 +1,10 @@
-import { isDailyReplacement, isMarkedDailyReplacement, ordinaryReplacementSql } from './daily-timeout.ts';
+import { OriginalAudioMissing } from '../audio/lesson.ts';
+import { isDailyReplacement, isMarkedDailyReplacement, ordinaryMeasuredParentSql, preparedSpeechBookSql, ordinaryReplacementSql } from './daily-timeout.ts';
 import { isGoalTimeoutChild } from './goal-timeout.ts';
-import { assertListeningLeaseAvailable, heldListeningAuthoringSql, holdsListeningLease, measuredListeningAuthoring } from '../audio/listening-authoring.ts';
+import { assertListeningLeaseAvailable, extendedListeningWriteSql, heldListeningAuthoringSql, holdsListeningLease, isMeasuredListeningLease, listeningAuthoringHeldMessage, measuredListeningAuthoring } from '../audio/listening-authoring.ts';
+import { exceedsLegacyListeningLimit } from '../contracts/lesson-package-v3.ts';
+import { openAiLeaseClientId } from './assessment-recovery.ts';
+import { originalsCurrentSql, originalsPresent, type OriginalSet } from '../audio/listening-original-voices.ts';
 import type { AudioReadBucket } from '../audio/content-receipt.ts';
 import { managedListeningAssessmentGuard, managedListeningGuard } from './managed-listening.ts';
 import { assertWeeklyPracticeCurrent,weeklyPracticeStatement } from './weekly-profile.ts';
@@ -50,7 +54,7 @@ export async function applyResult(
   priceTable?: string,
   audioBucket?: AudioReadBucket,
   ttsSubjectIds: readonly string[] = [],
-  options: { internalPreparedJob?: Job; checkDailyContext?: boolean; speaking?: RevisitBindings; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings; managedEngineIssuance?: string; managedExtraIssuance?: string; managedListeningIssuance?: string; goalTimeoutAuthorized?: () => boolean } = {},
+  options: { textRecoveryReady?: boolean; internalPreparedJob?: Job & {result?:string}; checkDailyContext?: boolean; speaking?: RevisitBindings; goalListen?: GoalListenBindings; skipErrorRevisit?: boolean; profileAuthor?: BriefBindings; managedEngineIssuance?: string; managedExtraIssuance?: string; managedListeningIssuance?: string; goalTimeoutAuthorized?: () => boolean } = {},
 ) {
   const { internalPreparedJob } = options;
   const job = internalPreparedJob ?? await leasedJob(db, client, id, leaseToken, now, true),
@@ -139,6 +143,32 @@ export async function applyResult(
   }
   const goalListen = goalAssignment ? await readGoalListenProof(db, job, input, options.goalListen) : {};
   const parsed = (job.kind === 'plan' ? planResult : assessResult).safeParse(input);
+  let extendedListening = false;
+  if (parsed.success && 'subjects' in parsed.data) {
+    const result = parsed.data;
+    const drafts = [
+      ...result.subjects.flatMap(subject=>[subject.primaryLesson,subject.reviewSet]),
+      ...result.explorations.map(entry=>entry.lesson),
+      ...(result.languagePlan?.assignments ?? []).flatMap(entry=>entry.type==='reader' ? [entry.lesson] : []),
+    ];
+    extendedListening = drafts.some(draft=>draft?.items.some(item=>item.audio && exceedsLegacyListeningLimit(item.audio)));
+    // An empty speech allowlist alone can also mean a transient provider outage.
+    if (extendedListening && internalPreparedJob && options.textRecoveryReady && audioBucket?.get &&
+        job.language_plan === 0 && job.assignment_protocol === 0 && job.purpose === 'daily' &&
+        job.trigger === 'scheduled' && !isDailyReplacement(job) && isMeasuredListeningLease(job) &&
+        job.lease_client_id === openAiLeaseClientId && !planContext?.managedEngineListening &&
+        planContext?.subjects[0]?.framework?.key === 'de-cefr' && job.subject_id &&
+        !ttsSubjectIds.includes(job.subject_id) &&
+        await db.prepare(`SELECT 1 FROM ai_jobs WHERE id=? AND ${revokedPreparedSql}`).bind(id).first())
+      return {status:422,errors:[{code:'prepared_tts_off',path:'/subjects',message:'Đã tắt giọng đọc.'}]};
+    if (extendedListening && (!isMeasuredListeningLease(job) || job.lease_client_id !== openAiLeaseClientId ||
+        !job.subject_id || !ttsSubjectIds.includes(job.subject_id)))
+      throw new ApiError(409,listeningAuthoringHeldMessage);
+  }
+  // An unavailable binding is not evidence that a stored voice disappeared.
+  if (extendedListening && internalPreparedJob && job.language_plan === 0 && !audioBucket?.get)
+    throw new ApiError(409,listeningAuthoringHeldMessage);
+  const originals: OriginalSet = new Map();
   let issues = parsed.success ? [] : parsed.error.issues.map((e) => ({
     path: '/' + e.path.join('/'), code: 'schema', message: job.kind === 'plan' ? schemaIssueMessage(e) : e.message,
   }));
@@ -148,8 +178,8 @@ export async function applyResult(
   if (goalListen.issue) issues = [goalListen.issue];
   const token = (goalAssignment ? 'goal-v1:' : '') + crypto.randomUUID();
   const prepareAssignment = (result: typeof planResult._output) => job.language_plan === 1
-    ? prepareLanguagePlan(db,job,planContext!,result,token,now,audioBucket,options.speaking ?? {})
-    : preparePlan(db,job,planContext!,result,token,now,false,audioBucket,ttsSubjectIds,goalListen.proof?.reference,options.speaking ?? {});
+    ? prepareLanguagePlan(db,job,planContext!,result,token,now,audioBucket,options.speaking ?? {},originals)
+    : preparePlan(db,job,planContext!,result,token,now,false,audioBucket,ttsSubjectIds,goalListen.proof?.reference,options.speaking ?? {},originals);
   let prepared = parsed.success && !wrongContract && !goalListen.issue
     ? 'subjects' in parsed.data
       ? await prepareAssignment(parsed.data)
@@ -213,7 +243,7 @@ export async function applyResult(
         return copy;
       });
       // A rejected replan stays pending. The lesson still has to pass its original context and target checks.
-      prepared=await preparePlan(db,job,context,{...result,subjects},token,now,rejectedReplan,audioBucket,ttsSubjectIds);
+      prepared=await preparePlan(db,job,context,{...result,subjects},token,now,rejectedReplan,audioBucket,ttsSubjectIds,undefined,{},originals);
       skippedRoadmap=true;
     }
   }
@@ -266,6 +296,23 @@ export async function applyResult(
     }
     return null;
   };
+  const expected = canonical([...originals.values()].sort((a,b)=>a.hash.localeCompare(b.hash)));
+  const fingerprint = extendedListening ? await sha256Hex(expected) : null;
+  const missingPreparedAudio = () => {
+    if (job.language_plan !== 1) throw new OriginalAudioMissing();
+    return {status:422,errors:[{path:'/languagePlan/assignments',
+      code:'language_audio_missing',message:'Chưa xác nhận đủ hai bản âm thanh.'}]};
+  };
+  if (extendedListening && internalPreparedJob &&
+      JSON.parse(internalPreparedJob.result ?? '{}').originalsFingerprint !== fingerprint)
+    return missingPreparedAudio();
+  const extendedGuard = extendedListening ? `(${extendedListeningWriteSql}) AND ${originalsCurrentSql}
+    ${internalPreparedJob ? "AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND json_extract(p.result,'$.originalsFingerprint')=?)" : ''}` : '1';
+  const originalBindings = fingerprint ? [expected,...(internalPreparedJob ? [fingerprint] : [])] : [];
+  const checkObjects = async () => {
+    if (extendedListening && !await originalsPresent(audioBucket,originals))
+      throw new ApiError(409,listeningAuthoringHeldMessage);
+  };
   if (dryRun) {
     const lost = await lostGoalAudio();
     return lost ? await rereadGoalAudioCommit() ?? lost : { status: 200, outcome: { dryRun: true, validated: true }, replayed: false };
@@ -283,12 +330,14 @@ export async function applyResult(
     }
     const insert = db.prepare(`INSERT OR IGNORE INTO prepared_daily_plans(job_id,result,result_hash,created_at)
       SELECT id,?,?,? FROM ai_jobs WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>?
-        AND apply_token IS NULL AND ${planSourcesAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql} AND (${written.sql}) AND (${managedAudio.sql})`)
-      .bind(JSON.stringify(input), hash, now.toISOString(), id, job.lease_token_sha256, now.toISOString(), now.toISOString(),
-        ...dailyGuard.bindings, ...listenGuard.bindings, ...written.bindings, ...managedAudio.bindings);
+        AND apply_token IS NULL AND ${planSourcesAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql}
+        AND (${written.sql}) AND (${managedAudio.sql}) AND (${extendedGuard})`)
+      .bind(JSON.stringify(fingerprint ? {originalsFingerprint:fingerprint,input} : input), hash, now.toISOString(), id, job.lease_token_sha256, now.toISOString(), now.toISOString(),
+        ...dailyGuard.bindings, ...listenGuard.bindings, ...written.bindings, ...managedAudio.bindings,...originalBindings);
     let saved;
     try {
       const week=weeklyPracticeStatement(db,job,token,now);
+      await checkObjects();
       saved = week ? (await db.batch([week.guard,insert,week.cleanup]) as {meta:{changes?:number}}[])[1] : await insert.run();
     } catch (error) {
       const replay = await rereadGoalAudioCommit();
@@ -362,16 +411,17 @@ export async function applyResult(
     : '';
   const claim = internalPreparedJob
     ? db.prepare(`UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND expires_at>? AND apply_token IS NULL
-        AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?) AND ${planSourcesAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql} AND (${written.sql}) AND (${managedAudio.sql})`)
-      .bind(token, id, now.toISOString(), hash, ...dailyGuard.bindings, ...listenGuard.bindings, ...written.bindings, ...managedAudio.bindings)
+        AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?) AND ${planSourcesAllowedSql} AND ${dailyGuard.sql} AND ${listenGuard.sql}
+        AND (${written.sql}) AND (${managedAudio.sql}) AND (${extendedGuard})`)
+      .bind(token, id, now.toISOString(), hash, ...dailyGuard.bindings, ...listenGuard.bindings, ...written.bindings, ...managedAudio.bindings,...originalBindings)
     : db.prepare(`${recoveryClaim}UPDATE ai_jobs SET apply_token=? WHERE id=? AND status='leased' AND lease_token_sha256=? AND lease_expires_at>? AND expires_at>? AND apply_token IS NULL
         AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)
         AND ${recoveryClaim ? 'id IN (SELECT id FROM recovery_sources)' : job.kind==='plan' ? planSourcesAllowedSql : jobKnowledgeAllowedSql}
         ${recoveryClaim ? 'AND ?=1 AND id IN (SELECT id FROM recovery_context)' : guardDailyClaim ? 'AND ' + dailyGuard.sql : ''}
-        AND ${listenGuard.sql} AND ${profileGuard.sql} AND (${written.sql}) AND (${managedAudio.sql})`)
+        AND ${listenGuard.sql} AND ${profileGuard.sql} AND (${written.sql}) AND (${managedAudio.sql}) AND (${extendedGuard})`)
       .bind(...(recoveryClaim ? [id,...dailyGuard.bindings,id] : []),token,id,job.lease_token_sha256,now.toISOString(),now.toISOString(),
         ...(recoveryClaim ? [Number(options.goalTimeoutAuthorized?.()===true)] : guardDailyClaim ? dailyGuard.bindings : []),
-        ...listenGuard.bindings,...profileGuard.bindings,...written.bindings,...managedAudio.bindings);
+        ...listenGuard.bindings,...profileGuard.bindings,...written.bindings,...managedAudio.bindings,...originalBindings);
   let outcomeSql: string, outcomeParams: unknown[];
   const languageOutcome = 'languageOutcome' in prepared ? prepared.languageOutcome : null;
   const hasLanguageAssignments = languageOutcome?.lanes.some(lane=>lane.status==='saved') ?? false;
@@ -473,13 +523,21 @@ export async function applyResult(
       `UPDATE ai_jobs SET status=${finalStatus},error=${finalError},result_hash=?,outcome=${outcomeSql},usage=?,cost_usd=?,updated_at=?,finished_at=? WHERE id=? AND apply_token=?`,
     )
     .bind(...(validNoop ? [now.toISOString(),now.toISOString()] : []), hash, ...params, JSON.stringify(usage), estimateCost(usage, priceTable, job.openai_calls ?? 0), now.toISOString(), now.toISOString(), id, token);
+  // A guard violation also rolls back the claim and all lesson writes if
+  // an in-batch trigger changes custody after the claim.
+  const finalOriginalCheck = extendedListening ? [db.prepare(`INSERT INTO ai_apply_guards(token,valid)
+    SELECT ?,${originalsCurrentSql} FROM ai_jobs WHERE id=? AND apply_token=?`)
+    .bind(token+':originals',expected,id,token)] : [];
   const cleanup = db.prepare('DELETE FROM ai_apply_guards WHERE token LIKE ?').bind(token + ':%');
   let claimed = false;
   try {
     // Gap descriptions can also carry prose from the reviewed cases.
     const gaps = await jobGapStatements(db, job, planContext?.errorRevisitTarget || profileGuard.sql !== '1' ? [] : parsed.data.knowledgeGaps ?? [], token);
     const week=weeklyPracticeStatement(db,job,token,now,token);
-    const results = await db.batch([claim, ...(week ? [week.guard] : []), ...guards, ...(revisitWrites ? [revisitWrites.guard] : []), ...prepared.statements, ...(revisitWrites ? [revisitWrites.receipt, revisitWrites.verify] : []), ...gaps, finish(outcomeParams), ...(internalPreparedJob ? [db.prepare('DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)').bind(id,id,token)] : []), cleanup]) as {meta:{changes?:number}}[];
+    if (internalPreparedJob && extendedListening) {
+      if (!await originalsPresent(audioBucket,originals)) return missingPreparedAudio();
+    } else await checkObjects();
+    const results = await db.batch([claim, ...(week ? [week.guard] : []), ...guards, ...(revisitWrites ? [revisitWrites.guard] : []), ...prepared.statements, ...(revisitWrites ? [revisitWrites.receipt, revisitWrites.verify] : []), ...gaps, finish(outcomeParams), ...finalOriginalCheck, ...(internalPreparedJob ? [db.prepare('DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)').bind(id,id,token)] : []), cleanup]) as {meta:{changes?:number}}[];
     claimed = !!results[0]?.meta.changes;
   } catch (error) {
     const replay = await rereadGoalAudioCommit();
@@ -514,6 +572,8 @@ export async function applyResult(
   if (!claimed && saved?.prepared_result_hash) {
     if (saved.prepared_result_hash !== hash) throw new ApiError(409, 'Job đã được soạn với kết quả khác.');
     if (internalPreparedJob) {
+      if (extendedListening &&
+          !await db.prepare(`SELECT 1 WHERE ${originalsCurrentSql}`).bind(expected).first()) return missingPreparedAudio();
       await assertJobKnowledgeScope(db,job);
       await assertManagedWrittenCurrent(db,job,context,options.managedEngineIssuance);
       const lost = await lostGoalAudio();
@@ -549,7 +609,13 @@ export async function applyResult(
 }
 
 /** Apply stored plans once on their learning day; no runner or model call is involved. */
-export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: AudioReadBucket, ttsSubjectIds: readonly string[] = [], speaking: RevisitBindings = {}, options: { goalListen?: GoalListenBindings; managedEngineIssuance?: string; managedListeningIssuance?: string } = {}) {
+// Invalidation only. Never use this predicate to authorize a lesson or audio write.
+const revokedPreparedSql = `(${heldListeningAuthoringSql}) AND ai_jobs.openai_calls=1
+  AND EXISTS(SELECT 1 FROM subjects s JOIN ai_subject_controls c ON c.subject_id=s.id
+    WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id AND s.sensitivity='normal'
+      AND c.tts_enabled=0 AND ${preparedSpeechBookSql})`;
+
+export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?: string, audioBucket?: AudioReadBucket, ttsSubjectIds: readonly string[] = [], speaking: RevisitBindings = {}, options: { textRecoveryReady?: boolean; goalListen?: GoalListenBindings; managedEngineIssuance?: string; managedListeningIssuance?: string } = {}) {
   const day = berlinDay(now), stamp = now.toISOString();
   let failed=0;
   const available = measuredListeningAuthoring ? '1' : `NOT (${heldListeningAuthoringSql})`;
@@ -568,25 +634,41 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
     }
     try {
       // Internal execution still uses the same validator, eligibility checks and atomic writer.
-      const payload = JSON.parse(job.result) as {subjects?: {primaryLesson?: unknown}[]};
-      const applied = await applyResult(db, {} as AutomationClient, job.id, null, payload, false, now, priceTable, audioBucket, ttsSubjectIds, { internalPreparedJob: job, speaking, goalListen: options.goalListen, managedEngineIssuance: options.managedEngineIssuance, managedListeningIssuance: options.managedListeningIssuance });
+      const stored = JSON.parse(job.result);
+      const payload = stored?.originalsFingerprint ? stored.input : stored;
+      const applied = await applyResult(db, {} as AutomationClient, job.id, null, payload, false, now, priceTable, audioBucket, ttsSubjectIds, { internalPreparedJob: job, textRecoveryReady: options.textRecoveryReady, speaking, goalListen: options.goalListen, managedEngineIssuance: options.managedEngineIssuance, managedListeningIssuance: options.managedListeningIssuance })
+        .catch(error => {
+          // Only a definitive loss on a marked ordinary preparation can use
+          // this handoff. Transport failures and uncertain writes stay retryable.
+          if (!(error instanceof OriginalAudioMissing) || job.language_plan !== 0 || !isMeasuredListeningLease(job))
+            throw error;
+          return {status:422,errors:[{code:'original_audio_missing',path:'/subjects',message:error.message}]};
+        });
       if (job.language_plan === 1 && applied.status === 422 && 'errors' in applied && applied.errors?.length &&
         applied.errors.every(issue=>issue.code==='language_audio_missing')) {
         await finishStalePreparedDaily(db,job,job.prepared_hash,now,'prepared_audio_missing');
         continue;
       }
-      if (applied.status === 422) await db.batch([
+      if (applied.status !== 422) continue;
+      const revoked = applied.errors?.[0]?.code === 'prepared_tts_off';
+      const ordinaryLong = job.language_plan === 0 && isMeasuredListeningLease(job);
+      const daily = ordinaryLong ? dailyContextGuard(job,true) : {sql:'1',bindings:[]};
+      const managed = ordinaryLong
+        ? managedListeningGuard(job,JSON.parse(job.context_snapshot!),options.managedListeningIssuance)
+        : {sql:'1',bindings:[]};
+      await db.batch([
         db.prepare(`UPDATE ai_jobs SET status='failed',error='Bản soạn không còn hợp lệ',
           result_hash=?,outcome=CASE WHEN journey_version=1 THEN json_object('reason','prepared_invalid','languagePlanProtocol',1,'languageJourneyProtocol',1)
             WHEN language_plan=1 THEN json_object('reason','prepared_invalid','languagePlanProtocol',1)
             WHEN assignment_protocol=1 THEN json_object('reason','prepared_invalid','goalAssignment',json_object('protocol',1))
-            ELSE json_object('reason','prepared_invalid') END,finished_at=?,updated_at=?
+            ELSE ${revoked ? "json_object('reason','prepared_invalid','textOnly',1)" : "json_object('reason','prepared_invalid')"} END,finished_at=?,updated_at=?
           WHERE id=? AND status='leased' AND apply_token IS NULL
-            AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND p.result_hash=?)`)
-          .bind(job.prepared_hash,stamp,stamp,job.id,job.prepared_hash),
+            AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND p.result_hash=?)
+            AND (${ordinaryLong ? `(${revoked ? revokedPreparedSql : extendedListeningWriteSql}) AND (${planSourcesAllowedSql})` : '1'}) AND (${daily.sql}) AND (${managed.sql})`)
+          .bind(job.prepared_hash,stamp,stamp,job.id,job.prepared_hash,...daily.bindings,...managed.bindings),
         db.prepare("DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND status='failed' AND result_hash=prepared_daily_plans.result_hash)").bind(job.id,job.id),
       ]);
-      if (applied.status === 422) failed++;
+      failed++;
     } catch (error) {
       if (error instanceof DailyContextChanged || error instanceof JobKnowledgeChanged) {
         if (job.language_plan === 1) {
@@ -595,9 +677,16 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
         }
         await db.batch([
           db.prepare(`UPDATE ai_jobs SET status='failed',error=?,result_hash=(SELECT result_hash FROM prepared_daily_plans WHERE job_id=ai_jobs.id),
-            outcome=CASE WHEN assignment_protocol=1 THEN json_object('reason','daily_context_changed','goalAssignment',json_object('protocol',1)) ELSE json_object('reason','daily_context_changed') END,finished_at=?,updated_at=?
+            outcome=CASE
+            WHEN assignment_protocol=1 THEN json_object('reason','daily_context_changed','goalAssignment',json_object('protocol',1))
+            WHEN (${ordinaryMeasuredParentSql('ai_jobs')}) AND EXISTS(
+              SELECT 1 FROM subjects s WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id
+                AND s.sensitivity='normal' AND ${preparedSpeechBookSql})
+              THEN json_object('reason','daily_context_changed','textOnly',EXISTS(
+                SELECT 1 FROM ai_subject_controls c WHERE c.subject_id=ai_jobs.subject_id AND c.tts_enabled=0))
+            ELSE json_object('reason','daily_context_changed') END,finished_at=?,updated_at=?
             WHERE id=? AND status='leased' AND apply_token IS NULL
-              AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`).bind(error.message, stamp, stamp, job.id),
+              AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?)`).bind(error.message, stamp, stamp, job.id, job.prepared_hash),
           db.prepare("DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND status='failed' AND result_hash=prepared_daily_plans.result_hash)").bind(job.id, job.id),
         ]);
         continue;

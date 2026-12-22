@@ -1,4 +1,4 @@
-import { heldListeningAuthoringSql, holdsListeningLease, measuredListeningAuthoring } from '../lib/audio/listening-authoring.ts';
+import { heldListeningAuthoringSql, holdsListeningLease, isMeasuredListeningLease, markExtendedListeningLease, measuredListeningAuthoring } from '../lib/audio/listening-authoring.ts';
 import { assertManagedListeningCurrent, managedListeningAssessmentGuard, managedListeningCapability, managedListeningGuard } from '../lib/ai-jobs/managed-listening.ts';
 import { assertWeeklyPracticeCurrent,retireLegacyWeeklyPracticeLease,WeeklyPracticeChanged,weeklyPracticeStatement } from '../lib/ai-jobs/weekly-profile.ts';
 import { learnProfileAuthorGuard, type GuidedPlanSnapshot } from '../lib/ai-jobs/learn-profile-author.ts';
@@ -26,7 +26,7 @@ import { languageJourneyCapability, languageScenarioCapability, languagePlanCapa
 import { goalAssignmentCapability } from '../lib/contracts/goal-assignment.ts';
 import { goalListenCapability } from '../lib/audio/goal-listen-policy.ts';
 import { issueGoalListen, seedDefaultGoalListening, seedFixedGermanListening } from '../lib/ai-jobs/goal-listen.ts';
-import { isDailyReplacement, isMarkedDailyReplacement, isTimeoutReplacement, openAiPlanTimeout, ordinaryTimeoutBookSql } from '../lib/ai-jobs/daily-timeout.ts';
+import { isDailyReplacement, isMarkedDailyReplacement, isTimeoutReplacement, openAiPlanTimeout, ordinaryReplacementRef, ordinaryTimeoutBookSql } from '../lib/ai-jobs/daily-timeout.ts';
 import { goalDailyRolloutActive, goalWriterForBook } from '../lib/ai-jobs/goal-policy.ts';
 import { goalDailyParentKeySql, goalKnowledgeDailySql, goalTimeoutDiagnostic, isGoalTimeoutChild, unmarkedGoalTimeoutChildSql } from '../lib/ai-jobs/goal-timeout.ts';
 import { isClassifiedOpening, notebookIntentCapability, openAiCallLimitSql } from '../lib/subjects/intent.ts';
@@ -205,7 +205,11 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       }
       const goalListenGrant = goalAssignment ? await issueGoalListen(db, job, env) : undefined;
       if (goalListenGrant) await seedFixedGermanListening(db, job, env, goalListenGrant, leaseAt);
-      const tts = goalAssignment ? null : listeningSpeech({
+      // Preserve the text-only handoff even if a delayed enable precedes delivery.
+      const textOnly = isDailyReplacement(job) && job.ref_id?.startsWith(ordinaryReplacementRef) &&
+        !!await db.prepare("SELECT 1 FROM ai_jobs WHERE id=? AND json_extract(outcome,'$.textOnly')=1")
+          .bind(job.ref_id.slice(ordinaryReplacementRef.length)).first();
+      const tts = goalAssignment || textOnly ? null : listeningSpeech({
         languagePlan: job.language_plan === 1,
         goalV1: false,
         ttsEnabled: planSubject?.tts === 1,
@@ -416,6 +420,9 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
             const verify = async () => {
               const current = await leasedJob(db,client,id,token);
               await assertManagedListeningCurrent(db,current,snapshot,env.LEARN_ENGINE_REV2_LISTEN_ENABLED);
+              if (isMeasuredListeningLease(current) &&
+                  (env.OPENAI_ENABLED !== 'true' || (await queuePlanSubject(db,job.subject_id!))?.tts !== 1))
+                throw new DailyContextChanged();
               return current;
             };
             const currentLease = await verify();
@@ -427,9 +434,13 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
             }, uploaded, entry => console.info(JSON.stringify({ component: 'openai-queue-tts', jobId: id, ...entry })),
             fetcher, db, id, speechJobLimit(env.OPENAI_SPEECH_MAX_PER_JOB), async () => {
               if (env.OPENAI_ENABLED !== 'true') throw new Error('OpenAI hiện đã tắt.');
-              await assertManagedListeningCurrent(db,active,snapshot,env.LEARN_ENGINE_REV2_LISTEN_ENABLED);
+              await verify();
               await checkPlan?.();
-            }, bucket,active.lease_token_sha256!);
+            }, bucket,active.lease_token_sha256!, async () => {
+              if (!bucket.get || env.OPENAI_ENABLED !== 'true') throw new DailyContextChanged();
+              await checkPlan?.();
+              await markExtendedListeningLease(db,await verify());
+            });
           } catch (error) {
             if (error instanceof DailyContextChanged) throw error;
             if (error instanceof QueueAudioError && ['speech_call_limit', 'speech_job_limit'].includes(error.diagnostic.code)) speechLimit = true;

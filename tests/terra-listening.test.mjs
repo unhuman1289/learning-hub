@@ -2,23 +2,29 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { consumeOpenAi } from '../build/openai-queue.ts';
 import { speech } from '../build/openai-tts.ts';
 import { setAiControls } from '../lib/ai-controls.ts';
-import { OPENAI_REALTIME_VOICE_PREFIX, OPENAI_VOICE_PREFIX, openAiGermanVoices } from '../lib/audio/openai-voices.ts';
+import { OPENAI_REALTIME_VOICE_PREFIX, OPENAI_VOICE_PREFIX, openAiGermanVoices, realtimeSynthesisPair } from '../lib/audio/openai-voices.ts';
 import { audioVariant } from '../lib/audio/hash.mjs';
 import { playAudio } from '../lib/audio/playback.ts';
 import { readLessonV2 } from '../lib/lesson-v2/store.ts';
-import { pcmWavDurationMs } from '../lib/audio/wav.ts';
+import { pcmWav, pcmWavDurationMs } from '../lib/audio/wav.ts';
 import { saveDraft } from '../lib/lesson-v2/actions.ts';
 import { submitLesson } from '../lib/evidence/submit.ts';
 import { queueSubmission } from './legacy-assessment-job.mjs';
-import { readJob } from '../lib/ai-jobs/lease.ts';
+import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
+import { applyResult } from '../lib/ai-jobs/result.ts';
+import { markExtendedListeningLease, measuredListeningAuthoring } from '../lib/audio/listening-authoring.ts';
 import { systemPrompt } from '../lib/ai/job.mjs';
 import { memoryDb } from './d1-adapter.mjs';
 import { seedListeningRequest } from './listening-authoring-fixture.mjs';
 import { previousProfileWeek } from '../lib/subjects/notebook-memory-evidence.ts';
 import { adaptFromWeeklyPractice } from '../lib/ai-jobs/weekly-profile.ts';
+import { createStoredBackup, nightlyCustodyStatus } from '../lib/backup-store.ts';
+import { buildRestoreSql } from '../lib/backup-contract.mjs';
+import { audioSpec, legacyAudioSpec } from '../lib/contracts/lesson-package-v3.ts';
 
 function realtimeFixture(onTurn = () => {}) {
   const handlers = new Map();
@@ -32,7 +38,7 @@ function realtimeFixture(onTurn = () => {}) {
     send(payload) {
       const event = JSON.parse(payload);
       if (event.type === 'session.update') {
-        assert.equal(event.session.audio.output.speed, 0.8);
+        assert([0.8,0.9,1].includes(event.session.audio.output.speed));
         return emit({ type: 'session.updated', session: event.session });
       }
       assert.equal(event.type, 'response.create');
@@ -40,7 +46,7 @@ function realtimeFixture(onTurn = () => {}) {
       const text = input[0].content[0].text;
       onTurn(text, voice);
       emit({ type: 'response.created', response: { id: 'response' } });
-      emit({ type: 'response.output_audio.delta', ...stream, delta: 'AAA=' });
+      emit({ type: 'response.output_audio.delta', ...stream, delta: voice==='marin' ? 'CAA=' : 'EAA=' });
       emit({ type: 'response.output_audio.done', ...stream });
       emit({ type: 'response.output_audio_transcript.done', ...stream, transcript: text });
       emit({ type: 'response.done', response: { id: 'response', status: 'completed' } });
@@ -48,7 +54,7 @@ function realtimeFixture(onTurn = () => {}) {
   }};
 }
 
-async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDate, managed = false } = {}) {
+async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDate, managed = false, extended = false, through } = {}) {
   const raw = JSON.parse(readFileSync(new URL('./fixtures/qwen/l4-listening-sample.json', import.meta.url))).listeningSample;
   raw.explorations[0].lesson = JSON.parse(readFileSync(new URL('../fixtures/lessons/deutsch-listening.json', import.meta.url)));
   const lesson = raw.explorations[0].lesson;
@@ -70,10 +76,14 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
   ].map(([prompt, solution], index) => ({ ...short, id: 'i' + (index + 4), prompt, solution })));
   lesson.stages[1].itemIds = lesson.items.slice(2).map(item => item.id);
   for (const item of lesson.items) item.estMinutes = item === listening ? 5 : 2;
-  const db = memoryDb(managed ? {through:'0102'} : {});
+  const db = memoryDb({through:through ?? (extended ? '0108' : managed ? '0102' : undefined)});
   t.after(() => db.sqlite.close());
   const { subject, learner, request } = await seedListeningRequest(db, { at: new Date() });
   db.sqlite.prepare("UPDATE roadmap_steps SET listening=1 WHERE id='time-2'").run();
+  if (extended) {
+    db.sqlite.prepare("UPDATE subjects SET limits=json_set(limits,'$.maxDifficulty',4) WHERE id=?").run(subject.id);
+    db.sqlite.prepare("UPDATE roadmap_steps SET band=3 WHERE subject_id=?").run(subject.id);
+  }
   const job = db.sqlite.prepare('SELECT job_id FROM learner_requests WHERE id=?').get(request.id);
   if (managed) db.sqlite.prepare("INSERT INTO learner_settings(user_id,role,updated) VALUES(?,'adult','t')").run(learner);
   if (weeklyDate) {
@@ -104,16 +114,18 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
       async put(key, bytes, options) {
         if (put) return put();
         assert.equal(options.onlyIf.etagDoesNotMatch, '*');
-        assert.equal(options.httpMetadata.contentType, 'audio/wav');
+        assert.equal(options.httpMetadata.contentType, key.endsWith('.json') ? 'application/json' : 'audio/wav');
         if (objects.has(key)) return null;
-        const object = { bytes, size: bytes.byteLength, customMetadata: options.customMetadata };
+        const body = typeof bytes === 'string' ? new TextEncoder().encode(bytes).buffer : bytes.slice(0);
+        const object = { key, version:crypto.randomUUID(),bytes:body,size:body.byteLength,customMetadata:options.customMetadata };
         objects.set(key, object);
         return object;
       },
       async head(key) { return head ? head() : objects.get(key) ?? null; },
       async get(key, { range } = {}) {
-        const bytes = objects.get(key)?.bytes;
-        return bytes && { body: range ? bytes.slice(range.offset, range.offset + range.length) : bytes };
+        const object = objects.get(key);
+        return object && {...object,arrayBuffer:async()=>object.bytes.slice(0),text:async()=>new TextDecoder().decode(object.bytes),
+        body:new Response(range ? object.bytes.slice(range.offset,range.offset+range.length) : object.bytes).body};
       },
     },
   };
@@ -121,6 +133,8 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
   const batch = { messages: [{ body: { jobId: job.job_id }, ack: () => acks++, retry: retry ?? (() => assert.fail('Unexpected Queue retry')) }] };
   let terraCalls = 0;
   let assessCalls = 0;
+  let transportFailure;
+  let draftResult;
   const voicesByText = new Map();
   const fetcher = async (url, init) => {
     if (url === 'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini') {
@@ -137,22 +151,25 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
     const body = JSON.parse(init.body);
     if (url === 'https://api.openai.com/v1/responses') {
       assert.equal(body.store, false);
-      const context = JSON.parse(body.input.split('<context>\n')[1].split('\n</context>')[0]);
+      const sealedAssess = body.text.format.type === 'json_schema' && body.input.startsWith('{');
+      const context = sealedAssess ? JSON.parse(body.input) : JSON.parse(body.input.split('<context>\n')[1].split('\n</context>')[0]);
       assert.equal(body.model, 'gpt-6.2-sol');
       assert.equal(body.reasoning.effort, 'medium');
       if (body.text.format.type === 'json_schema') {
         assessCalls++;
         assert.equal(context.attempts.length, 6);
         const heard = context.attempts.filter(item => item.transcript);
-        assert.deepEqual(heard.map(item => item.input), ['short', 'long']);
-        assert.deepEqual(heard.map(item => item.transcript), lesson.items.slice(0, 2).map(item => item.audio.lines));
+        if (sealedAssess) assert.ok(context.issuedStimulus);
+        else assert.deepEqual(heard.map(item => item.input), ['short', 'long']);
+        assert.deepEqual(heard.map(item => item.transcript),draftResult.explorations[0].lesson.items.slice(0,2).map(item=>item.audio.lines));
         assert(context.attempts.every(item => item.rubric.length === 2 && item.solution && !item.autoGrade && !item.key));
         return Response.json({ status: 'completed', model: body.model, usage: { input_tokens: 100, output_tokens: 100, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 } },
           output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
             contract: 'assess-result/1', summary: 'Đã đối chiếu lời thoại và bài làm.',
             grades: context.attempts.map(item => ({
               attemptId: item.attemptId, result: 'correct', score: 1,
-              rubricScores: item.rubric.map(entry => ({ criterion: entry.criterion, points: entry.points, max: entry.points })),
+              rubricScores: item.rubric.map(entry => ({ criterion: entry.criterion, points: entry.points, max: entry.points,
+                ...(sealedAssess && {quote:item.answer}) })),
               feedback: 'Đủ ý.', correction: '', errors: [], checkItem: null,
             })),
             diagnosis: [], masteryProposals: [], errorPatternUpdates: [], reviewProposals: [], recheckDecision: null,
@@ -206,7 +223,8 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
         } },
       ];
       Object.assign(result.explorations[0], { subjectId: subject.id, requestId: request.id });
-      mutate?.(result.explorations[0].lesson);
+      mutate?.(result.explorations[0].lesson,terraCalls);
+      draftResult = result;
       return Response.json({
         status: 'completed', model: body.model, usage: { input_tokens: 100, output_tokens: 100, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 } },
         output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(result) }] }],
@@ -214,14 +232,347 @@ async function setupTerraFixture(t, { mutate, speech, put, head, retry, weeklyDa
     }
     assert.fail('Unexpected OpenAI URL ' + url);
   };
+  const recordTransport = (...args) => fetcher(...args).catch(error=>{
+    transportFailure = error;
+    throw error;
+  });
   return { raw, db, subject, learner, job, objects, env, voicesByText,
-    run: () => consumeOpenAi(batch, env, systemPrompt, fetcher),
-    async assess(jobId) {
-      await consumeOpenAi({ messages: [{ body: { jobId }, ack() {}, retry: () => assert.fail('Unexpected assessment retry') }] },
-        env, systemPrompt, fetcher);
+    get draftResult() { return draftResult; },
+    run: (consume = consumeOpenAi, bindings = env) => consume(batch, bindings, systemPrompt, fetcher),
+    async assess(jobId, consume = consumeOpenAi) {
+      await consume({ messages: [{ body: { jobId }, ack() {}, retry: () => assert.fail('Unexpected assessment retry') }] },
+        env, systemPrompt, recordTransport);
+      if (transportFailure) throw transportFailure;
       assert.equal(assessCalls, 1);
     }, counts: () => ({ terraCalls, acks }),
   };
+}
+
+function offlineBackupBucket() {
+  const objects = new Map();
+  return {
+    objects,
+    async put(key,value,options) {
+      if (options.onlyIf?.etagDoesNotMatch === '*' && objects.has(key)) return null;
+      const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : new Uint8Array(value).slice();
+      const object = {key,version:crypto.randomUUID(),size:bytes.byteLength,customMetadata:options.customMetadata,
+        arrayBuffer:async()=>bytes.slice().buffer,text:async()=>new TextDecoder().decode(bytes)};
+      objects.set(key,object);
+      return object;
+    },
+    async get(key) { return objects.get(key) ?? null; },
+    async list({prefix}) { return {objects:[...objects.values()].filter(object=>object.key.startsWith(prefix)),truncated:false}; },
+    async delete() { assert.fail('No stored object should be removed'); },
+  };
+}
+
+async function exactRollbackHandlers() {
+  const file=process.env.LH_TEST_LISTENING_ROLLBACK;
+  assert.equal(createHash('sha256').update(readFileSync(file)).digest('hex'),process.env.LH_TEST_LISTENING_ROLLBACK_SHA256);
+  const handlers=await import(pathToFileURL(file).href);
+  assert.equal(handlers.measuredListeningAuthoring,false);
+  return handlers;
+}
+
+async function extendedFixture(t, managed, options = {}) {
+  const lines = [
+    {speaker:'a',text:'Guten Morgen, ich habe eine Frage zum Ersatzbus. Mein Zug nach Lübeck fährt heute nicht direkt, weil an der Strecke gearbeitet wird. Auf der Anzeige steht, dass der erste Bus um neun Uhr abfährt. Ist die Haltestelle noch vor dem Haupteingang, oder muss ich zur anderen Seite des Bahnhofs gehen? Ich habe einen großen Koffer und möchte ungern die Treppe nehmen.'},
+    {speaker:'b',text:'Der erste Bus fährt tatsächlich um neun Uhr. Gehen Sie durch den Seitenausgang auf der rechten Seite. Hinter der Apotheke sehen Sie ein blaues Schild mit der Aufschrift Ersatzverkehr. Wenn Sie den Aufzug am Ende der Halle nehmen, kommen Sie ohne Treppe dorthin. Planen Sie fünf Minuten für den Weg ein und zeigen Sie beim Einstieg einfach Ihre Zugfahrkarte.'},
+  ];
+  assert(lines.map(turn=>turn.text.length).reduce((a,b)=>a+b)>600);
+  const evidence = await setupTerraFixture(t,{...options,managed,extended:true,mutate(lesson,call){
+    lesson.items[0].audio.lines=lines;
+    lesson.items[0].prompt='Mấy giờ xe trung chuyển đầu tiên rời ga?';
+    lesson.items[0].solution='Um neun Uhr.';
+    for (const item of lesson.items) {
+      item.difficulty=2;
+      for (const rubric of item.rubric) rubric.description='Dẫn thông tin đúng trong ngữ liệu đã giao.';
+    }
+    lesson.items[0].difficulty=4;
+    lesson.items[0].audio.rate=1;
+    lesson.items[1].audio.rate=.9;
+    options.changeDraft?.(lesson,call);
+  }});
+  return Object.assign(evidence,{lines});
+}
+
+async function archiveExtendedFixture(evidence, backup = createStoredBackup) {
+  const {db,env,learner} = evidence;
+  const archive = offlineBackupBucket();
+  const result = await backup(db,archive,{
+    environment:'offline',deploymentId:'listening-demo',createdBy:learner,audioUploads:env.UPLOADS,
+  });
+  const recovery = [...archive.objects.values()].find(object=>object.key.includes('/protected-profile-recovery/'));
+  const snapshot = JSON.parse(await recovery.text());
+  const storedReceipt = await env.UPLOADS.get(recovery.customMetadata.listeningCustodyKey);
+  assert.equal(storedReceipt.version,recovery.customMetadata.listeningCustodyVersion);
+  const receipt = JSON.parse(await storedReceipt.text());
+  const fullCopy = await archive.get(result.key);
+  const download=JSON.parse(await fullCopy.text());
+  assert.equal(download.downloadScope,'redacted-ui-download');
+  assert.deepEqual(download.tables.listening_original_voices,[]);
+  const audio = new Map();
+  const archived = new Map();
+  const destination = new Map();
+  for (const voice of receipt.voices) {
+    const copy=await env.UPLOADS.get(voice.archiveKey);
+    const live=await env.UPLOADS.get(voice.object_key);
+    assert.equal(copy.version,voice.archiveVersion);
+    const bytes=Buffer.from(await copy.arrayBuffer());
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),voice.byte_sha256);
+    assert.deepEqual(Buffer.from(await live.arrayBuffer()),bytes);
+    destination.set(voice.object_key,{key:voice.object_key,version:live.version,bytes:Buffer.from(await live.arrayBuffer())});
+    archived.set(voice.archiveKey,{key:voice.archiveKey,version:copy.version,bytes});
+  }
+  for (const [key,object] of evidence.objects) {
+    if (!audio.has(key)) audio.set(key,Buffer.from(object.bytes));
+  }
+  const expected = {
+    scope:'learning-hub-original-listening',environment:'offline',deploymentId:'listening-demo',
+    backupId:result.backupId,exportedAt:result.createdAt,format:4,
+    snapshotSha256:recovery.key.match(/-([a-f0-9]{64})\.json$/)[1],
+  };
+  return {snapshot,receipt,download,options:{listeningCustody:{receipt,expected,
+    readArchivedVoice:key=>archived.get(key),readDestinationVoice:key=>destination.get(key)},
+    readListeningAudio:key=>audio.get(key)}};
+}
+
+if (measuredListeningAuthoring) {
+for (const managed of [false,true]) for (const fault of [
+  'receipt-f','receipt-m','asset','digest','generation','trigger','create-only','lost-response',
+]) test(`long Queue commit ${fault} managed=${managed}`,async t=>{
+  const e=await extendedFixture(t,managed,{retry:()=>{}});
+  const {db,env,job}=e;
+  const batch=db.batch;
+  let fired=false;
+  db.batch=async statements=>{
+    if (fired || !statements[0].sql.includes('UPDATE ai_jobs SET apply_token=?')) return batch(statements);
+    fired=true;
+    const row=db.sqlite.prepare('SELECT * FROM listening_original_voices WHERE voice_role=?').get(fault==='receipt-m'?'m':'f');
+    if (fault.startsWith('receipt')) db.sqlite.prepare('DELETE FROM listening_original_voices WHERE hash=?').run(row.hash);
+    if (fault==='asset') db.sqlite.prepare('UPDATE audio_assets SET duration_ms=duration_ms+1 WHERE hash=?').run(row.hash);
+    if (fault==='digest') {
+      // Simulate out-of-band corruption despite the independent freeze trigger.
+      db.sqlite.exec('DROP TRIGGER audio_asset_digest_frozen');
+      db.sqlite.prepare('UPDATE audio_asset_digests SET byte_sha256=? WHERE hash=?').run('0'.repeat(64),row.hash);
+    }
+    if (fault==='generation') {
+      db.sqlite.prepare('INSERT OR REPLACE INTO listening_original_voices VALUES(?,?,?,?,?,?,?)')
+        .run(row.hash,row.object_key,'changed',row.byte_sha256,row.bytes,row.voice_role,row.scope);
+    }
+    if (fault==='trigger') db.sqlite.exec(`CREATE TRIGGER fixture_loss AFTER INSERT ON lesson_items
+      BEGIN DELETE FROM listening_original_voices WHERE voice_role='m'; END`);
+    if (fault==='create-only') {
+      const result=await env.UPLOADS.put(row.object_key,new Uint8Array(5),{
+        onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'audio/wav'}});
+      assert.equal(result,null);
+      assert.equal((await env.UPLOADS.head(row.object_key)).version,row.object_version);
+    }
+    const result=await batch(statements);
+    if (fault==='lost-response') throw Error('lost D1 response');
+    return result;
+  };
+  await e.run();
+  assert(fired);
+  const saved=await readJob(db,job.job_id);
+  const success=['create-only','lost-response'].includes(fault);
+  assert.equal(saved.status==='succeeded',success);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons').get().n,Number(success));
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM ai_apply_guards').get().n,0);
+  if (fault==='trigger') assert.equal(db.sqlite.prepare('SELECT count(*) n FROM listening_original_voices').get().n,2);
+  if (success) {
+    await e.run();
+    const replay=await readJob(db,job.job_id);
+    assert.equal(replay.result_hash,saved.result_hash);
+    assert.equal(replay.outcome,saved.outcome);
+    assert.equal(e.counts().terraCalls,1);
+  }
+});
+
+test('oversized long draft is repaired before any Speech reservation',async t=>{
+  const e=await extendedFixture(t,true,{changeDraft(lesson,call){
+    if (call===1) lesson.items[0].audio.lines=['a','b','a'].map((speaker,i)=>({
+      speaker,text:(i+' '+'Der Bus fährt heute um neun Uhr ab und hält hinter der Apotheke. '.repeat(12)).slice(0,595).trim(),
+    }));
+  }});
+  await e.run();
+  const saved=await readJob(e.db,e.job.job_id);
+  assert.equal(saved.status,'succeeded');
+  assert.equal(e.counts().terraCalls,2);
+  assert.equal(saved.speech_calls,10);
+});
+
+for (const managed of [true,false]) test(`extended Listening issues two original voices and verifies archived restore (managed=${managed})`,async t=>{
+  const evidence=await extendedFixture(t,managed);
+  const {db,env,job,lines,objects,counts,voicesByText,learner,run,assess} = evidence;
+  await run();
+  const saved=await readJob(db,job.job_id);
+  assert.equal(saved.status,'succeeded',JSON.stringify({error:saved.error,runner:saved.runner}));
+  assert.equal(saved.speech_calls,10);
+  assert.deepEqual(counts(),{terraCalls:1,acks:1});
+  const [lessonId]=JSON.parse(saved.outcome).extraLessonIds;
+  await run();
+  assert.deepEqual(counts(),{terraCalls:1,acks:2});
+  const payload=JSON.parse(db.sqlite.prepare('SELECT payload FROM learning_lessons WHERE id=?').get(lessonId).payload);
+  assert.deepEqual(payload.items[0].audio.lines,lines);
+  for (const {text,speaker} of lines)
+    assert.deepEqual(voicesByText.get(text),speaker==='a'?['marin','cedar']:['cedar','marin']);
+  const original=db.sqlite.prepare('SELECT * FROM listening_original_voices ORDER BY voice_role').all();
+  assert.deepEqual(original.map(row=>row.voice_role),['f','m']);
+  assert.equal(new Set(original.map(row=>row.byte_sha256)).size,2);
+  for (const row of original) assert.equal(row.object_version,(await env.UPLOADS.get(row.object_key)).version);
+  const view=await readLessonV2(db,learner,lessonId);
+  assert.match(view.items[0].audio.src.f,/\?original=1$/);
+  const at=new Date();
+  const answers=Object.fromEntries(payload.items.map(item=>[item.id,{answer:item.solution}]));
+  await saveDraft(db,learner,lessonId,{revision:0,answers},at);
+  const submission=await submitLesson(db,learner,lessonId,{clientSubmissionId:crypto.randomUUID(),draftRevision:1,stage:null},at);
+  const assessJob=await queueSubmission(db,{},learner,submission.id,at);
+  await assess(assessJob.id);
+  const grades = db.sqlite.prepare('SELECT * FROM grades ORDER BY id').all();
+  assert.deepEqual(grades.map(grade=>grade.score),[1,1,1,1,1,1]);
+  const {snapshot,receipt,download,options}=await archiveExtendedFixture(evidence);
+  assert.throws(()=>buildRestoreSql(download,options),/trusted Listening snapshot/);
+  assert.throws(()=>buildRestoreSql(snapshot,{readListeningAudio:options.readListeningAudio}),/trusted snapshot digest/);
+  const changed=structuredClone(snapshot);
+  changed.tables.learning_lessons[0].payload='{}';
+  assert.throws(()=>buildRestoreSql(changed,options),/trusted Listening snapshot/);
+  const conflict=structuredClone(receipt);
+  conflict.voices[0].object_version='substituted-generation';
+  assert.throws(()=>buildRestoreSql(snapshot,{...options,listeningCustody:{...options.listeningCustody,receipt:conflict}}),/voice generation/);
+  assert.throws(()=>buildRestoreSql(snapshot,{...options,listeningCustody:{...options.listeningCustody,
+    readArchivedVoice:key=>({...options.listeningCustody.readArchivedVoice(key),version:'another-archive-generation'}),
+  }}),/archive voice differs/);
+  assert.throws(()=>buildRestoreSql(snapshot,{...options,listeningCustody:{...options.listeningCustody,
+    readDestinationVoice:key=>({...options.listeningCustody.readDestinationVoice(key),version:'another-destination-generation'}),
+  }}),/Standby Listening original generation/);
+  assert.throws(()=>buildRestoreSql(snapshot,{...options,readListeningAudio:key=>
+    key===original[0].object_key ? options.readListeningAudio(original[1].object_key) : options.readListeningAudio(key)}),
+  /matching verified audio objects/);
+  const rollback=process.env.LH_TEST_LISTENING_ROLLBACK ? await exactRollbackHandlers() : null;
+  const restored=memoryDb({through:'0108'});
+  t.after(()=>restored.sqlite.close());
+  restored.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Demo','offline@example.test','learner','active',1)").run(learner);
+  restored.sqlite.exec((rollback?.buildRestoreSql ?? buildRestoreSql)(snapshot,options));
+  assert.equal(restored.sqlite.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+  assert.deepEqual(restored.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+  assert.deepEqual(restored.sqlite.prepare('SELECT * FROM listening_original_voices ORDER BY voice_role').all(),original);
+  assert.deepEqual(restored.sqlite.prepare('SELECT * FROM grades ORDER BY id').all(),grades);
+  for (const row of original) {
+    const path='https://fixture.invalid/api/audio/'+row.hash;
+    const playback=rollback?.playAudio ?? playAudio;
+    await assert.rejects(playback(restored,env.UPLOADS,{id:'other'},new Request(path),row.hash),{status:404});
+    const played=await playback(restored,env.UPLOADS,{id:learner},new Request(path),row.hash);
+    assert.equal(played.status,200);
+    assert.equal(played.headers.get('Cache-Control'),'private, no-store');
+    const range=await playback(restored,env.UPLOADS,{id:learner},new Request(path,{
+      headers:{Range:'bytes=0-5','If-None-Match':'"'+row.hash+'"'}}),row.hash);
+    assert.equal(range.status,206);
+    assert.equal(range.headers.get('Cache-Control'),'private, no-store');
+    assert.deepEqual(Buffer.from(await range.arrayBuffer()),options.readListeningAudio(row.object_key).subarray(0,6));
+    assert.deepEqual(Buffer.from(await played.arrayBuffer()),options.readListeningAudio(row.object_key));
+  }
+  if (rollback) {
+    await run(rollback.consumeOpenAi,{...env,DB:restored});
+    assert.deepEqual(counts(),{terraCalls:1,acks:3});
+    const replay=await rollback.readJob(restored,job.job_id);
+    assert.equal(replay.result_hash,saved.result_hash);
+    assert.equal(replay.outcome,saved.outcome);
+    const next=await archiveExtendedFixture({...evidence,db:restored},rollback.createStoredBackup);
+    assert.equal(next.options.listeningCustody.expected.deploymentId,'listening-demo');
+    assert.doesNotThrow(()=>buildRestoreSql(next.snapshot,next.options));
+  }
+  const object=objects.get(original[0].object_key);
+  object.version=crypto.randomUUID();
+  await assert.rejects((rollback?.playAudio ?? playAudio)(restored,env.UPLOADS,{id:learner},
+    new Request('https://fixture.invalid/api/audio/'+original[0].hash,{headers:{Range:'bytes=0-5'}}),original[0].hash),{status:404});
+  for (const backup of new Set([createStoredBackup,rollback?.createStoredBackup].filter(Boolean))) {
+    const archive=offlineBackupBucket();
+    for (let i=0;i<30;i++) archive.objects.set('learning-hub/offline/protected-profile-recovery/'+i+'.json',{key:'learning-hub/offline/protected-profile-recovery/'+i+'.json'});
+    const events=()=>db.sqlite.prepare('SELECT count(*) n FROM backup_events').get().n;
+    const before=events();
+    await assert.rejects(backup(db,archive,{environment:'offline',createdBy:'system:scheduled',backupId:'daily-2026-03-29',audioUploads:env.UPLOADS}),
+      /custody incomplete.*snapshot saved/);
+    assert.equal(events(),before);
+    assert.equal(archive.objects.size,31);
+    assert.deepEqual(await nightlyCustodyStatus(db,archive,'offline'),
+      {lastIncompleteDay:'2026-03-29',lastRecordedDay:null,unresolved:true});
+    const copy=[...archive.objects.values()].at(-1);
+    assert.match(copy.key,/protected-profile-recovery\/incomplete\//);
+    assert.equal(copy.customMetadata.listeningCustodyStatus,'incomplete');
+    const incomplete=JSON.parse(await copy.text());
+    assert.deepEqual(incomplete.tables.grades,snapshot.tables.grades);
+    assert.deepEqual(incomplete.tables.attempts,snapshot.tables.attempts);
+    assert.deepEqual(incomplete.tables.learning_lessons,snapshot.tables.learning_lessons);
+    assert.throws(()=>buildRestoreSql(incomplete,options),/Incomplete Listening/);
+  }
+});
+
+test('extended Listening keeps turn, metadata, budget and migration bounds',async t=>{
+  const spec={lang:'de-DE',rate:1,maxPlays:2,transcript:'never'};
+  const dialogue=(a,b)=>({...spec,lines:[{speaker:'a',text:'a'.repeat(a)},{speaker:'b',text:'b'.repeat(b)}]});
+  assert(legacyAudioSpec.safeParse(dialogue(300,300)).success);
+  assert(!legacyAudioSpec.safeParse(dialogue(300,301)).success);
+  assert(audioSpec.safeParse(dialogue(600,1)).success);
+  assert(!audioSpec.safeParse(dialogue(601,1)).success);
+  assert(!audioSpec.safeParse({...spec,lines:Array(12).fill({speaker:'a',text:'漢'.repeat(600)})}).success);
+  for (const [label,through,limit] of [['previous schema','0107','12'],['speech budget','0108','9']]) {
+    await t.test(label,async t=>{
+      const {db,env,job,objects,run}=await extendedFixture(t,true,{through});
+      env.OPENAI_SPEECH_MAX_PER_JOB=limit;
+      await run();
+      const saved=await readJob(db,job.job_id);
+      assert.equal(saved.status,'failed');
+      assert.equal(saved.speech_calls,0);
+      assert.equal(objects.size,0);
+    });
+  }
+});
+
+test('an existing WAV without an original receipt cannot enroll or publish',async t=>{
+  const {db,job,objects,run,raw,lines}=await extendedFixture(t,false);
+  const spec={...raw.explorations[0].lesson.items[0].audio,lines,rate:1};
+  const {hash}=await audioVariant(spec,realtimeSynthesisPair(openAiGermanVoices['de-DE']),'f');
+  const key=`audio/${hash}.wav`;
+  const bytes=pcmWav([new Uint8Array([8,0]),new Uint8Array([16,0])]);
+  objects.set(key,{key,bytes,size:bytes.byteLength,version:'unregistered-version'});
+  await run();
+  assert.equal((await readJob(db,job.job_id)).speech_calls,0);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM listening_original_voices').get().n,0);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons').get().n,0);
+  assert.equal(objects.get(key).version,'unregistered-version');
+  assert.equal(objects.size,1);
+});
+
+test('an old, unmarked lease cannot submit a long draft',async t=>{
+  const {db,job,subject,raw,lines,run,counts}=await extendedFixture(t,false);
+  const client={id:'openai-staging',scopes:['jobs:plan'],purposes:['request'],triggers:['on_demand']};
+  const [lease]=await leaseJobs(db,client,{
+    jobId:job.job_id,kinds:['plan'],max:1,runner:{name:'older',version:'1',model:'fixture'},
+    capabilities:['adaptive-plan','lesson-v3','roadmap-v2','tts','source-scope-v1'],ttsVoices:openAiGermanVoices,
+  },'staging');
+  assert(lease);
+  const saved=await readJob(db,job.job_id);
+  assert.equal(JSON.parse(saved.runner).listeningAuthoringRevision,undefined);
+  const result=structuredClone(raw);
+  result.contextHash=saved.context_hash;
+  result.subjects[0].subjectId=subject.id;
+  result.explorations[0].lesson.items[0].audio.lines=lines;
+  await assert.rejects(applyResult(db,client,job.job_id,lease.leaseToken,result),{status:409});
+  assert.equal((await readJob(db,job.job_id)).status,'leased');
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons').get().n,0);
+  if (process.env.LH_TEST_LISTENING_ROLLBACK) {
+    const rollback=await exactRollbackHandlers();
+    const old=await rollback.leasedJob(db,client,job.job_id,lease.leaseToken);
+    await markExtendedListeningLease(db,old);
+    await assert.rejects(rollback.leasedJob(db,client,job.job_id,lease.leaseToken),{status:409});
+    const pending=await readJob(db,job.job_id);
+    await run(rollback.consumeOpenAi);
+    assert.deepEqual(counts(),{terraCalls:0,acks:1});
+    assert.deepEqual(await readJob(db,job.job_id),pending);
+  }
+});
+
 }
 
 test('legacy CEFR listening stays ordinary even if eligible weekly work is disputed after the draft',async t=>{
