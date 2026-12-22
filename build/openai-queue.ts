@@ -52,7 +52,7 @@ const goalProviderMaxMs = 300_000;
 const goalWindowError = 'OpenAI Goal time budget exhausted';
 
 function openAiFailureDetail(reason: string) {
-  return reason.match(/OpenAI (?:HTTP \d{3}(?: \([a-z_]+\))?|schema preparation failed|request timed out|request transport failed|response body timed out|response body transport failed|Goal time budget exhausted|response status: (?:failed|incomplete|cancelled|queued|in_progress|unknown)(?: \((?:max_output_tokens|content_filter)\))?|declined this response|response was not valid JSON)/)?.[0];
+  return reason.match(/OpenAI (?:HTTP \d{3}(?: \([a-z_]+\))?|schema preparation failed|request timed out|request transport failed|response headers arrived late|response body timed out|response body transport failed|Goal time budget exhausted|response status: (?:failed|incomplete|cancelled|queued|in_progress|unknown)(?: \((?:max_output_tokens|content_filter)\))?|declined this response|response was not valid JSON)/)?.[0];
 }
 
 function planFieldNames(node: unknown, fields: Set<string>) {

@@ -3686,6 +3686,24 @@ for (const phase of ['before reservation','in reservation','after reservation'])
   });
 }
 
+for (const late of [true, false]) {
+  test('native Goal holds ' + (late ? 'late 200 headers' : 'unrelated abort') + ' without owner retry', async t => {
+    const f = await goalTimeoutFixture(t, {queuedOnly:true});
+    await f.consume(f.id, async () => {
+      if (!late) throw new DOMException('Synthetic cancellation', 'AbortError');
+      f.time(new Date(+f.midnight + 300_000));
+      return new Response('{}');
+    });
+    const row = await readJob(f.db, f.id);
+    assert.deepEqual([row.status,row.openai_calls,row.error], ['failed',1,
+      late ? 'OpenAI response headers arrived late' : 'OpenAI request transport failed']);
+    assert.equal((await f.read()).retryableTimeout, undefined);
+    assert.equal(await f.retry().catch(error => error.status), 409);
+    assert.equal((await queueDaily(f.db,f.env,f.midnight)).subjects, 0);
+    assert.deepEqual(f.outbox,[f.id]);
+  });
+}
+
 for (const [name, error, diagnostic] of [
   ['timeout','TimeoutError','OpenAI response body timed out'],
   ['transport','TypeError','OpenAI response body transport failed'],
