@@ -1,5 +1,5 @@
 import { OriginalAudioMissing } from '../audio/lesson.ts';
-import { isDailyReplacement, isMarkedDailyReplacement, preparedSpeechBookSql, ordinaryReplacementSql } from './daily-timeout.ts';
+import { isDailyReplacement, isMarkedDailyReplacement, ordinaryMeasuredParentSql, preparedSpeechBookSql, ordinaryReplacementSql } from './daily-timeout.ts';
 import { isGoalTimeoutChild } from './goal-timeout.ts';
 import { assertListeningLeaseAvailable, extendedListeningWriteSql, heldListeningAuthoringSql, holdsListeningLease, isMeasuredListeningLease, listeningAuthoringHeldMessage, measuredListeningAuthoring } from '../audio/listening-authoring.ts';
 import { exceedsLegacyListeningLimit } from '../contracts/lesson-package-v3.ts';
@@ -677,9 +677,16 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
         }
         await db.batch([
           db.prepare(`UPDATE ai_jobs SET status='failed',error=?,result_hash=(SELECT result_hash FROM prepared_daily_plans WHERE job_id=ai_jobs.id),
-            outcome=CASE WHEN assignment_protocol=1 THEN json_object('reason','daily_context_changed','goalAssignment',json_object('protocol',1)) ELSE json_object('reason','daily_context_changed') END,finished_at=?,updated_at=?
+            outcome=CASE
+            WHEN assignment_protocol=1 THEN json_object('reason','daily_context_changed','goalAssignment',json_object('protocol',1))
+            WHEN (${ordinaryMeasuredParentSql('ai_jobs')}) AND EXISTS(
+              SELECT 1 FROM subjects s WHERE s.id=ai_jobs.subject_id AND s.learner_id=ai_jobs.learner_id
+                AND s.sensitivity='normal' AND ${preparedSpeechBookSql})
+              THEN json_object('reason','daily_context_changed','textOnly',EXISTS(
+                SELECT 1 FROM ai_subject_controls c WHERE c.subject_id=ai_jobs.subject_id AND c.tts_enabled=0))
+            ELSE json_object('reason','daily_context_changed') END,finished_at=?,updated_at=?
             WHERE id=? AND status='leased' AND apply_token IS NULL
-              AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`).bind(error.message, stamp, stamp, job.id),
+              AND EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id AND result_hash=?)`).bind(error.message, stamp, stamp, job.id, job.prepared_hash),
           db.prepare("DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND status='failed' AND result_hash=prepared_daily_plans.result_hash)").bind(job.id, job.id),
         ]);
         continue;

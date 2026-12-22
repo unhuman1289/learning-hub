@@ -3,7 +3,7 @@ import type { Job } from '../ai-jobs/context/common.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 
 // This is part of the build, independent of notebook permission and rollout flags.
-export const measuredListeningAuthoring = true;
+export const measuredListeningAuthoring = false;
 export const listeningAuthoringRevision = 1;
 
 export const heldListeningAuthoringSql = `kind='plan' AND coalesce(assignment_protocol,0)<>1

@@ -1884,7 +1884,7 @@ function longDailyFixture(db, ordinaryResult) {
       () => 'synthetic',
       fetcher,
     );
-  return { env, objects, ctl, run };
+  return { env, objects, ctl, run, fetcher };
 }
 if (measuredListeningAuthoring)
   for (const managed of [false, true])
@@ -1959,7 +1959,7 @@ if (measuredListeningAuthoring)
       });
 
 // Ordinary CEFR notebook (not a language-plan notebook), prepared overnight.
-async function prepOrdinary(t, { long, managed }) {
+async function prepOrdinary(t, { long, managed, worker }) {
   const db = memoryDb({ through: '0108' });
   t.after(() => db.sqlite.close());
   const before = new Date('2026-03-28T17:00:00Z');
@@ -2092,7 +2092,12 @@ async function prepOrdinary(t, { long, managed }) {
   delete w.env.OPENAI_REALTIME_TTS_SUBJECT_IDS;
   if (managed) w.env.LEARN_ENGINE_REV2_LISTEN_ENABLED = 'true';
   const job = await queuePreparedDaily(db, w.env, who, prev, before);
-  const run = (id) => w.run(consumeOpenAi, id);
+  if (worker) {
+    const original = global.fetch;
+    global.fetch = w.fetcher;
+    t.after(() => { global.fetch = original; });
+  }
+  const run = (id) => w.run(worker ? worker.queue.bind(worker) : consumeOpenAi, id);
   await run(job.id);
   const saved = await readJob(db, job.id);
   assert.equal(saved.status, 'prepared');
@@ -2257,4 +2262,102 @@ if (measuredListeningAuthoring) for (const delayedEnable of [false,true])
     assert.equal(w.ctl.calls,2);
     assert.equal(cnt(db,'ai_jobs'),2);
     assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE assigned_date=? AND slot='primary'").get(day).n,1);
+  });
+
+// Exercise both real entry points. A capped build can consume a replacement
+// after a forward writer has rejected its long preparation.
+async function listeningWorker(forward) {
+  const { build } = await import('esbuild');
+  const { createRequire } = await import('node:module');
+  const bundle = await build({
+    entryPoints: ['build/worker.ts'], bundle: true, write: false, platform: 'node', format: 'cjs',
+    loader: { '.md': 'text' }, define: { 'import.meta.url': JSON.stringify(new URL('../lib/ai/job.mjs', import.meta.url).href) },
+    plugins: [{ name: 'offline-worker', setup(b) {
+      b.onResolve({ filter: /^(vinext|\.\/(speaking-call|direct-mcp-worker))/ }, a => ({ path: a.path, namespace: 'stub' }));
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export default {}; export class SpeakingCallRoom {}' }));
+      if (forward) b.onLoad({ filter: /listening-authoring\.ts$/ }, a => ({
+        contents: readFileSync(a.path, 'utf8').replace('measuredListeningAuthoring = false', 'measuredListeningAuthoring = true'),
+        loader: 'ts',
+      }));
+    } }],
+  });
+  const mod = { exports: {} };
+  new Function('module', 'exports', 'require', bundle.outputFiles[0].text)(mod, mod.exports, createRequire(import.meta.url));
+  return mod.exports.default;
+}
+
+let workers;
+for (const mode of ['valid','invalid','knowledge','exhausted','unknown','unlinked','old','wrong','spent','changed','stale','key','short','managed'])
+  test('stale speech recovery '+mode, async t => {
+    workers ??= Promise.all([listeningWorker(true), listeningWorker(false)]);
+    const [writer, consumer] = await workers;
+    const {db,w,id,args} = await prepOrdinary(t,{long:mode!=='short',managed:mode==='managed',worker:writer});
+    const {env,ctl} = w;
+    const turns = ctl.turns;
+    const tick = async (worker,min) => {
+      const scheduledTime = Date.parse('2026-03-28T23:00Z') + min*60000;
+      t.mock.timers.setTime(scheduledTime);
+      db.setSqlClock(new Date(scheduledTime));
+      const pending = [];
+      worker.scheduled({scheduledTime,cron:min?'*/5 * * * *':'0 * * * *'},env,{waitUntil:p=>pending.push(p)});
+      await Promise.all(pending);
+    };
+    const primary = () => db.sqlite.prepare("SELECT origin_job_id FROM learning_lessons WHERE assigned_date=? AND slot='primary'").all(day);
+    if (mode==='key') delete env.OPENAI_API_KEY;
+    else db.sqlite.prepare("INSERT INTO ai_subject_controls(subject_id,openai_enabled,tts_enabled,updated_by,updated_at) VALUES(?,1,0,'demo','t')").run(args[4][0]);
+    if (mode==='knowledge') db.sqlite.exec("UPDATE subjects SET learning_purpose='knowledge'");
+    db.sqlite.exec('UPDATE subjects SET revision=revision+1');
+    if (mode==='unknown' || mode==='exhausted') db.sqlite.prepare('UPDATE ai_jobs SET openai_calls=?').run(mode==='unknown'?0:2);
+    if (!measuredListeningAuthoring && mode==='valid') {
+      await tick(consumer,0);
+      assert.equal((await readJob(db,id)).status,'prepared');
+    }
+    await tick(writer,0);
+    await Promise.all([tick(writer,5),tick(consumer,5)]);
+    const parent = await readJob(db,id);
+    assert.equal(parent.status,'failed');
+    assert.deepEqual(primary(),[]);
+    const outcome = JSON.parse(parent.outcome);
+    assert.equal(outcome.reason,'daily_context_changed');
+    if (['managed','short','key'].includes(mode)) {
+      assert.notEqual(outcome.textOnly,1);
+      return;
+    }
+    assert.equal(outcome.textOnly,1);
+    if (['exhausted','unknown'].includes(mode)) {
+      assert.equal(cnt(db,'ai_jobs'),1);
+      return;
+    }
+    const child = db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id<>?').get(id);
+    assert.equal(child.ref_id,'daily-r1:'+id);
+    assert.equal(child.dedupe_key,parent.dedupe_key+':r1');
+    db.sqlite.exec('UPDATE ai_subject_controls SET tts_enabled=1');
+    if (mode==='old') db.sqlite.prepare("UPDATE ai_jobs SET outcome=json_remove(outcome,'$.textOnly') WHERE id=?").run(id);
+    if (['old','unlinked','wrong'].includes(mode))
+      db.sqlite.prepare('UPDATE ai_jobs SET ref_id=? WHERE id=?').run(mode==='wrong'?'daily-r1:job_wrong':null,child.id);
+    if (mode==='spent') db.sqlite.prepare('UPDATE ai_jobs SET openai_calls=2 WHERE id=?').run(id);
+    const invalid = ['invalid','knowledge'].includes(mode);
+    if (mode==='changed') db.sqlite.prepare("UPDATE ai_jobs SET dedupe_key=dedupe_key||'-changed' WHERE id=?").run(id);
+    if (mode==='stale') global.fetch = async url => {
+      const response = await w.fetcher(url);
+      db.sqlite.exec('UPDATE subjects SET revision=revision+1');
+      return response;
+    };
+    if (invalid) global.fetch = async url => {
+      const response = await w.fetcher(url);
+      if (ctl.calls!==2 || !url.endsWith('/responses')) return response;
+      const body = await response.json();
+      body.output[0].content[0].text = '{}';
+      return Response.json(body);
+    };
+    const deliver = worker => worker.queue({messages:[{body:{jobId:child.id},ack(){},retry(){}}]},env);
+    await deliver(consumer);
+    await deliver(writer);
+    await tick(consumer,10);
+    assert.equal(cnt(db,'ai_jobs'),2);
+    const expectedCalls = invalid || mode==='valid' || mode==='stale' ? 2 : 1;
+    assert.equal(ctl.calls,expectedCalls);
+    assert.equal((await readJob(db,child.id)).openai_calls,expectedCalls-1);
+    assert.equal(ctl.turns,turns);
+    assert.deepEqual(primary().map(row=>row.origin_job_id),mode==='valid'?[child.id]:[]);
   });
