@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import { ordinaryReplacementSql, ordinaryReplacementCallLimitSql } from '../ai-jobs/daily-timeout.ts';
-import { goalTimeoutChildSql, unmarkedGoalTimeoutChildSql } from '../ai-jobs/goal-timeout.ts';
+import { goalDailyParentKeySql, goalKnowledgeDailySql, goalTimeoutChildSql, unmarkedGoalTimeoutChildSql } from '../ai-jobs/goal-timeout.ts';
 export { legacyGermanWithoutIntent } from './language.ts';
 
 export const notebookIntentCapability = 'notebook-intent-v2';
@@ -16,6 +16,7 @@ export function isClassifiedOpening(job: {kind: string; purpose: string; runner?
 
 export const openAiCallLimitSql = (job: string) => `CASE WHEN ${ordinaryReplacementSql(job)} THEN ${ordinaryReplacementCallLimitSql(job)}
   WHEN ${goalTimeoutChildSql(job)} THEN 1
+  WHEN ${goalKnowledgeDailySql(job)} AND (${goalDailyParentKeySql(job)}) THEN 1
   WHEN ${unmarkedGoalTimeoutChildSql(job)} THEN 0
   WHEN (${job}.kind='plan' AND ${job}.purpose='initial'
   AND (${job}.assignment_protocol=1 OR json_extract(${job}.context_snapshot,'$.subjects[0].opening.protocol')=2)) THEN 1 ELSE 2 END`;

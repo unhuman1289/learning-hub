@@ -8,7 +8,8 @@ const input = {
   schema: { type: 'object', properties: { score: { type: 'number' }, comment: { type: 'string' } }, required: ['score'] },
 };
 
-test('OpenAI uses Responses, a strict schema, and the intended model for each job', async () => {
+test('OpenAI uses Responses, a strict schema, and the intended model and 90s timeout for each default job', async t => {
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
   for (const [kind, purpose, model, effort, diagnosisOnly = false] of [
     ['assess', 'submission', 'gpt-6.2-sol', 'medium'],
     ['assess', 'submission', 'gpt-6-luna', 'none', true],
@@ -46,6 +47,7 @@ test('OpenAI uses Responses, a strict schema, and the intended model for each jo
     assert.equal(result.usage.outputTokens, 20);
     assert.equal(result.usage.cachedInputTokens, 12);
   }
+  assert.deepEqual(timeout.mock.calls.map(call=>call.arguments[0]), Array(6).fill(90_000));
 });
 
 test('OpenAI rejects images before fetch and treats exhausted credit as non-retryable', async () => {
