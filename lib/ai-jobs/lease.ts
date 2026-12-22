@@ -211,12 +211,9 @@ export async function leaseJobs(
       const written = managedWrittenGuard(job, context, bindings.LEARN_ENGINE_REV2_ENABLED);
       const listening = 'subjects' in context ? managedListeningGuard(job,context,bindings.LEARN_ENGINE_REV2_LISTEN_ENABLED) : {sql:'1',bindings:[]};
       const changed = await db
-        .prepare(`UPDATE ai_jobs SET context_snapshot=?,context_hash=?,
-          runner=CASE WHEN ?=1 THEN json_set(runner,'$.listeningAuthoringRevision',${listeningAuthoringRevision}) ELSE runner END
+        .prepare(`UPDATE ai_jobs SET context_snapshot=?,context_hash=?
           WHERE id=? AND status='leased' AND lease_token_sha256=? AND (${written.sql}) AND (${listening.sql})`)
-        .bind(JSON.stringify(context), context.contextHash,
-          Number(measuredListeningAuthoring && 'subjects' in context && !!context.tts && job.assignment_protocol !== 1),
-          job.id, hash, ...written.bindings, ...listening.bindings)
+        .bind(JSON.stringify(context), context.contextHash,job.id,hash,...written.bindings,...listening.bindings)
         .run();
       if (!changed.meta.changes) throw new ApiError(409, 'Lease đã thay đổi khi dựng ngữ cảnh.');
       jobs.push({

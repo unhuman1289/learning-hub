@@ -58,6 +58,7 @@ export async function POST(request: Request) {
       environment: (env as unknown as Cloudflare.Env).ENVIRONMENT ?? 'unknown',
       deploymentId: (env as unknown as Cloudflare.Env).DEPLOYMENT_ID ?? 'learning-hub',
       createdBy: access.user.id,
+      audioUploads: (env as unknown as Cloudflare.Env).UPLOADS,
     });
     return Response.json({ ...backup, retentionWarning: backup.retentionWarning || undefined }, { headers });
   } catch (error) {

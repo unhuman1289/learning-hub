@@ -194,6 +194,7 @@ export default {
       createdBy: "system:scheduled",
       now: scheduledAt,
       backupId: `daily-${day}`,
+      audioUploads: env.UPLOADS,
     }));
   },
 };

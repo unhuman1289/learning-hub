@@ -1,3 +1,4 @@
+import type { OriginalSet } from '../../audio/listening-original-voices.ts';
 import type { AudioReadBucket } from '../../audio/content-receipt.ts';
 import { sealListeningPackage } from '../managed-listening.ts';
 import { bindPlanLessonSources } from './source-citation.ts';
@@ -37,7 +38,7 @@ export async function prepareExplorations(
   now: Date,
   issue: Issue,
   audioBucket?: AudioReadBucket,
-  goalListen?: GoalListenReference,
+  goalListen?: GoalListenReference, originals?: OriginalSet,
 ) {
   const statements: Statement[] = [],
     guards: Statement[] = [],
@@ -114,7 +115,7 @@ export async function prepareExplorations(
     if (draftIssues.length) continue;
     const audio = context.goalAssignment
       ? goalListenLessonAudio(preparedInput, lessonListen)
-      : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId);
+      : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId, originals);
     const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale,
       maxDifficulty: context.adaptive?.difficulty?.max ?? known?.limits.maxDifficulty ?? DEFAULT_LIMITS.maxDifficulty,
       minDifficulty:context.adaptive?.difficulty?.min,

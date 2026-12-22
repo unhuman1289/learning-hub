@@ -1,5 +1,6 @@
 import {withoutLocalFractionConsent} from './lesson-v2/local-fraction-consent-key.mjs';
 import { backupColumns, nonRestorableProfileTables } from './backup-contract.mjs';
+import { captureListeningExport, extendedListeningPairs, type ListeningCustodyBucket } from './audio/listening-export-custody.ts';
 
 type Statement = {
   bind(...values: unknown[]): Statement;
@@ -35,14 +36,16 @@ function withoutLocalConsent(tables:LearningBackup['tables']) {
 const privateSubjectColumns=new Set(['profile_text','profile_private_layout','profile_auto_assessment','profile_review_week']);
 
 export function backupForUiDownload(snapshot:LearningBackup):LearningBackup {
-  let redacted=snapshot.downloadScope==='redacted-ui-download';
+  let redacted=snapshot.downloadScope==='redacted-ui-download' ||
+    !!snapshot.tables.listening_original_voices?.length || extendedListeningPairs(snapshot).length > 0;
   const subjects=(snapshot.tables.subjects??[]).map(row=>Object.fromEntries(Object.entries(row)
     .filter(([key,value])=>{
       if(!privateSubjectColumns.has(key))return true;
       if(value!=null && (key!=='profile_private_layout'||Number(value)!==0))redacted=true;
       return false;
     })));
-  return {...snapshot,tables:{...withoutLocalConsent(snapshot.tables),subjects},...(redacted&&{downloadScope:'redacted-ui-download' as const})};
+  return {...snapshot,tables:{...withoutLocalConsent(snapshot.tables),subjects,listening_original_voices:[]},
+    ...(redacted&&{downloadScope:'redacted-ui-download' as const})};
 }
 
 
@@ -51,6 +54,7 @@ async function snapshotQueries(db: BackupDb) {
   const catalog = await db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all<{ name: string }>();
   const present = new Set((catalog.results ?? []).map(row => row.name));
   const retired = new Set([
+    'listening_original_voices',
     'audio_asset_digests', 'lesson_engine_seals', 'lesson_error_revisits', 'study_batches', 'reviewed_public_source_grants', 'reviewed_public_source_control', 'public_reference_editions', 'knowledge_weekly_runs', 'notebook_public_source_pools', 'notebook_public_source_rotations', 'public_rotation_lookup_runs', 'goal_assignments', 'notebook_reference_exercise_provenance', 'language_journeys', 'language_journey_steps', 'speaking_history', 'daily_manual_requests', 'language_assignments', 'daily_cron_runs', 'assessment_work', 'assessment_admission', 'submission_skill_work', 'submission_skill_scan', 'assessment_rollback_fence', // Additive tables may be absent on the previous schema.
     'learning_workspace', 'learning_slots', 'learning_runs', 'runs', 'legacy_run_items',
     'automation_runs', 'run_targets', 'run_items', 'run_events',
@@ -125,7 +129,8 @@ async function pruneBackups(bucket: R2Bucket, prefix: string, keep = 30): Promis
   let cursor: string | undefined;
   do {
     const page = await bucket.list({ prefix, cursor, limit: 1000 });
-    objects.push(...page.objects.map(({ key }) => ({ key })));
+    // Incomplete snapshots never displace a confirmed recovery generation.
+    objects.push(...page.objects.filter(({key})=>!key.startsWith(prefix+'incomplete/')).map(({ key }) => ({ key })));
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
 
@@ -163,6 +168,7 @@ export async function createStoredBackup(
     deploymentId?: string;
     now?: Date;
     backupId?: string;
+    audioUploads?: ListeningCustodyBucket;
   },
 ) {
   const now = options.now ?? new Date();
@@ -171,13 +177,48 @@ export async function createStoredBackup(
   const filename=`${now.toISOString().replaceAll(':', '-')}-${backupId}.json`;
   const key=prefix+filename;
   const snapshot = await readConsistentSnapshot(db, options.deploymentId ?? 'learning-hub', now, backupId);
+  let listening;
+  try {
+    listening = await captureListeningExport(snapshot,options.environment,options.audioUploads);
+  } catch (cause) {
+    // Preserve all D1 tables in the existing protected namespace. No UI copy,
+    // successful event or retention pass until custody can be confirmed.
+    const incompleteKey = recoveryPrefix(options.environment)+'incomplete/'+filename;
+    const body = JSON.stringify({...snapshot,listeningCustodyStatus:'incomplete'});
+    const written = await bucket.put(incompleteKey,body,{
+      onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json; charset=utf-8'},
+      customMetadata:{environment:options.environment,backupId,listeningCustodyStatus:'incomplete'},
+    });
+    const copy = await bucket.get(incompleteKey);
+    if (!copy?.version || copy.key !== incompleteKey || (written && written.version !== copy.version) ||
+        copy.customMetadata?.listeningCustodyStatus !== 'incomplete' || await copy.text() !== body)
+      throw new Error('Listening custody incomplete. Protected D1 snapshot unconfirmed.',{cause});
+    throw new Error('Original extended Listening custody incomplete. Protected D1 snapshot saved without restore approval.',{cause});
+  }
   const download=backupForUiDownload(snapshot);
   const protectedRecovery=download.downloadScope==='redacted-ui-download';
   const putOptions={
     httpMetadata:{contentType:'application/json; charset=utf-8'},
     customMetadata:{environment:options.environment,backupId},
   };
-  if(protectedRecovery)await bucket.put(recoveryPrefix(options.environment)+filename,JSON.stringify(snapshot),putOptions);
+  if(listening) {
+    const originalKey = recoveryPrefix(options.environment)+filename.replace(/\.json$/, `-${listening.snapshotSha256}.json`);
+    const original = JSON.stringify(snapshot);
+    const metadata = {...putOptions.customMetadata,
+      listeningCustodyKey:listening.receiptKey,listeningCustodyVersion:listening.receiptVersion};
+    const written = await bucket.put(originalKey,original,{
+      ...putOptions,onlyIf:{etagDoesNotMatch:'*'},customMetadata:metadata,
+    });
+    const confirmed = await bucket.get(originalKey);
+    if (!confirmed || confirmed.key !== originalKey || !confirmed.version ||
+        (written && written.version !== confirmed.version) ||
+        confirmed.customMetadata?.listeningCustodyKey !== metadata.listeningCustodyKey ||
+        confirmed.customMetadata?.listeningCustodyVersion !== metadata.listeningCustodyVersion ||
+        await confirmed.text() !== original)
+      throw new Error('Original extended Listening recovery backup is unconfirmed.');
+  } else if (protectedRecovery) {
+    await bucket.put(recoveryPrefix(options.environment)+filename,JSON.stringify(snapshot),putOptions);
+  }
   await bucket.put(key,JSON.stringify(download),{...putOptions,customMetadata:{...putOptions.customMetadata,
     uiProjection:backupUiProjection,...(protectedRecovery?{downloadScope:'redacted-ui-download'}:{})}});
   await db.prepare('INSERT OR IGNORE INTO backup_events(id,created_at,created_by) VALUES(?,?,?)')

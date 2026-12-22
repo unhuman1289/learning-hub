@@ -1,0 +1,138 @@
+import { canonical } from '../ai-jobs/context/common.ts';
+import type { LearningBackup } from '../backup-store.ts';
+import { sha256Hex } from '../hash.ts';
+import { exceedsLegacyListeningLimit } from '../contracts/lesson-package-v3.ts';
+import { audioByteDigest, readVerifiedAudioBytes } from './content-receipt.ts';
+import { AUDIO_HASH } from './hash.mjs';
+import { extendedListeningScope, type OriginalListeningVoice } from './listening-original-voices.ts';
+import { pcmWavDurationMs } from './wav.ts';
+
+export type ListeningCustodyBucket = Pick<R2Bucket,'get' | 'put'>;
+const unavailable = () => Error('Original extended Listening custody is incomplete.');
+export const listeningCustodyScope = 'learning-hub-original-listening';
+
+export type ListeningExportIdentity = {
+  scope: typeof listeningCustodyScope;
+  environment: string;
+  deploymentId: string;
+  backupId: string;
+  exportedAt: string;
+  format: 4;
+  snapshotSha256: string;
+};
+
+export function listeningExportIdentity(snapshot: LearningBackup, environment: string, snapshotSha256: string): ListeningExportIdentity {
+  return {scope:listeningCustodyScope,environment,deploymentId:snapshot.deploymentId,
+    backupId:snapshot.backupId,exportedAt:snapshot.exportedAt,format:snapshot.format,snapshotSha256};
+}
+
+export function listeningCustodyPaths(identity: ListeningExportIdentity) {
+  if (!identity.environment || !identity.deploymentId || !identity.backupId || !AUDIO_HASH.test(identity.snapshotSha256))
+    throw unavailable();
+  const root = ['listening-custody','v1',identity.environment,identity.deploymentId]
+    .map(encodeURIComponent).join('/');
+  return {root, receiptKey:`${root}/exports/${encodeURIComponent(identity.backupId)}/${identity.snapshotSha256}.json`};
+}
+
+function extended(audio: {lines?: {text:string}[]} | undefined) {
+  return Array.isArray(audio?.lines) && exceedsLegacyListeningLimit({
+    lines:audio.lines.filter(line=>typeof line?.text === 'string'),
+  });
+}
+
+function decode(payload: unknown) {
+  if (typeof payload !== 'string') return;
+  try { return JSON.parse(payload); } catch { return; }
+}
+
+// Inspect both projections so removing a marker from one cannot hide a long item.
+export function extendedListeningPairs(snapshot: LearningBackup) {
+  const pairs = new Map<string,{f:string; m:string}>();
+  const rows = new Map((snapshot.tables.lesson_items ?? []).map(row=>[JSON.stringify([row.lesson_id,row.item_id]),row]));
+  const addPair = (row: Record<string,unknown> | undefined) => {
+    if (!row || row.stimulus !== 'audio' || typeof row.audio_hash_f !== 'string' || typeof row.audio_hash_m !== 'string' ||
+        !AUDIO_HASH.test(row.audio_hash_f) || !AUDIO_HASH.test(row.audio_hash_m) || row.audio_hash_f === row.audio_hash_m)
+      throw unavailable();
+    const pair = {f:row.audio_hash_f,m:row.audio_hash_m};
+    pairs.set(JSON.stringify(pair),pair);
+  };
+  for (const row of rows.values())
+    if (extended(decode(row.payload)?.audio)) addPair(row);
+  for (const lesson of snapshot.tables.learning_lessons ?? []) {
+    const items = decode(lesson.payload)?.items;
+    if (!Array.isArray(items)) continue;
+    for (const item of items)
+      if (extended(item?.audio)) addPair(rows.get(JSON.stringify([lesson.id,item.id])));
+  }
+  return [...pairs.values()];
+}
+
+export type ListeningCustodyVoice = OriginalListeningVoice & {archiveKey:string; archiveVersion:string};
+export type ListeningCustodyReceipt = {
+  version: 1;
+  canonicalVersion: 'sorted-json-utf8-v1';
+  identity: ListeningExportIdentity;
+  voices: ListeningCustodyVoice[];
+};
+
+export function listeningArchiveVoiceKey(root:string, source:OriginalListeningVoice) {
+  return `${root}/voices/${encodeURIComponent(source.object_version)}/${source.hash}.wav`;
+}
+
+export function originalListeningVoices(snapshot: LearningBackup, pairs: ReturnType<typeof extendedListeningPairs>) {
+  const rows = snapshot.tables.listening_original_voices ?? [];
+  const voices = new Map(rows.map(row=>[row.hash,row]));
+  if (voices.size !== rows.length) throw unavailable();
+  const assets = new Map((snapshot.tables.audio_assets ?? []).map(row=>[row.hash,row]));
+  const digests = new Map((snapshot.tables.audio_asset_digests ?? []).map(row=>[row.hash,row.byte_sha256]));
+  const required = new Map<string,OriginalListeningVoice>();
+  for (const [hash,voice] of voices) {
+    const asset = assets.get(hash);
+    if (typeof hash !== 'string' || !AUDIO_HASH.test(hash) || !asset || voice.scope !== extendedListeningScope ||
+        (voice.voice_role !== 'f' && voice.voice_role !== 'm') ||
+        voice.object_key !== `audio/${hash}.wav` || asset.r2_key !== voice.object_key || asset.bytes !== voice.bytes ||
+        typeof voice.object_version !== 'string' || !voice.object_version ||
+        typeof voice.byte_sha256 !== 'string' || !AUDIO_HASH.test(voice.byte_sha256) ||
+        digests.get(hash) !== voice.byte_sha256) throw unavailable();
+    required.set(hash,voice as OriginalListeningVoice);
+  }
+  for (const pair of pairs) {
+    const f = required.get(pair.f), m = required.get(pair.m);
+    if (f?.voice_role !== 'f' || m?.voice_role !== 'm' || f.byte_sha256 === m.byte_sha256) throw unavailable();
+  }
+  return [...required.values()].sort((a,b)=>a.hash.localeCompare(b.hash));
+}
+
+/** Called only on snapshots captured in the stored-backup transaction. */
+export async function captureListeningExport(
+  snapshot: LearningBackup, environment: string, uploads?: ListeningCustodyBucket,
+) {
+  const pairs = extendedListeningPairs(snapshot);
+  const originals = originalListeningVoices(snapshot,pairs);
+  if (!originals.length) return null;
+  if (!uploads || snapshot.downloadScope) throw unavailable();
+  const identity = listeningExportIdentity(snapshot,environment,await sha256Hex(canonical(snapshot)));
+  const {root,receiptKey} = listeningCustodyPaths(identity);
+  const assets = new Map(snapshot.tables.audio_assets.map(row=>[row.hash,row]));
+  const voices: ListeningCustodyVoice[] = [];
+  for (const voice of originals) {
+    const bytes = await readVerifiedAudioBytes(uploads,voice.object_key,voice.bytes,voice.byte_sha256,voice.object_version);
+    if (!bytes || pcmWavDurationMs(bytes) !== assets.get(voice.hash)?.duration_ms) throw unavailable();
+    const archiveKey = listeningArchiveVoiceKey(root,voice);
+    const copy = await uploads.put(archiveKey,bytes,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'audio/wav'}});
+    const object = await uploads.get(archiveKey);
+    if (!object || object.key !== archiveKey || !object.version || object.size !== voice.bytes ||
+        (copy && object.version !== copy.version)) throw unavailable();
+    const stored = await object.arrayBuffer();
+    if (stored.byteLength !== voice.bytes || await audioByteDigest(stored) !== voice.byte_sha256) throw unavailable();
+    voices.push({...voice,archiveKey,archiveVersion:object.version});
+  }
+  const record: ListeningCustodyReceipt = {version:1,canonicalVersion:'sorted-json-utf8-v1',identity,voices};
+  const body = canonical(record);
+  const put = await uploads.put(receiptKey,body,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'application/json'}});
+  const readback = await uploads.get(receiptKey);
+  if (!readback || readback.key !== receiptKey || !readback.version ||
+      readback.size !== new TextEncoder().encode(body).length || (put && put.version !== readback.version) ||
+      await readback.text() !== body) throw unavailable();
+  return {receiptKey,receiptVersion:readback.version,snapshotSha256:identity.snapshotSha256};
+}

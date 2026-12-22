@@ -36,6 +36,26 @@ Snapshot Sites dùng `scripts/d1-import.mjs` riêng. Import chỉ chạy vào D1
 
 Chưa chạy lệnh restore lên database đã có người dùng. Khi có sự cố, tạo database đích mới, restore và verify ở đó trước; chỉ đổi binding sau khi đối chiếu xong. Không dùng SQL `REPLACE`, `DELETE` hoặc import vào D1 đang hoạt động để sửa lệch dữ liệu.
 
+### Sao lưu bài Nghe có lời thoại dài
+
+Bản bảo trì giữ migration 0108, bản đọc bài và kiểm tra phục hồi. Bản này giữ giới hạn soạn 600 ký tự tổng cộng và giữ các lượt đã đánh dấu soạn Nghe dài ở trạng thái chờ. Dùng bản bảo trì này khi quay lui từ bản mở soạn dài, giữ schema và chỉ chuyển sau khi các Queue consumer của bản trước đã dừng nhận việc và các lượt đang ghi đã kết thúc. Kiểm tra job theo ID và đối chiếu outcome trước khi chuyển.
+
+Bản sao trên Cloudflare kiểm tra hai giọng theo biên nhận lúc tạo, rồi lưu WAV và biên nhận bản sao dưới `listening-custody/v1/` trong chính `UPLOADS`. Bản D1 đầy đủ nằm ở prefix `protected-profile-recovery/` trong kho backup hiện hành. Metadata của bản D1 ghi khóa và phiên bản của biên nhận. Tệp tải trong giao diện được đánh dấu đã lược bỏ và chỉ dùng để xem. Các bản WAV dưới prefix sao lưu cùng phụ thuộc vào `UPLOADS`.
+
+Để diễn tập với D1 dự phòng dùng cùng `UPLOADS`, lấy bản D1 đầy đủ và danh tính dự kiến từ biên bản đọc lại của lần sao lưu đã chọn. Đối chiếu khóa và phiên bản của biên nhận với metadata bản D1. Tải riêng các WAV của bản sao và WAV ở khóa phát, giữ nguyên đường dẫn theo khóa. Các tệp phiên bản là mảng JSON gồm `{key,version}` lấy cùng lần đọc từng object. Truyền các tham số sau cho `db:restore:drill` hoặc `db:restore:local`.
+
+```text
+--file <snapshot>
+--expected-listening-export <expected-identity.json>
+--listening-custody <receipt.json>
+--listening-custody-objects-dir <archive-directory>
+--listening-custody-object-versions <archive-versions.json>
+--listening-audio-dir <destination-directory>
+--listening-destination-object-versions <destination-versions.json>
+```
+
+Sau khi phục hồi D1, kiểm tra quyền phát, hai giọng, lịch sử và outcome trên bản bảo trì trước khi đổi binding. Nếu thiếu khóa phát gốc, phiên bản gốc đã đổi hoặc nội dung sai, giữ D1 dự phòng ngoài lưu lượng. WAV trong bản sao cho phép đối chiếu nội dung gốc. Đưa WAV sang một phiên bản R2 mới cần một quy trình chuyển giao riêng để giữ nguyên biên nhận nguồn.
+
 ### Chuyển phiên bản, rollback và cấp lại quyền cho Hồ sơ học
 
 1. Dừng Hồ sơ học trước **mỗi lần** đổi SHA, rollback hoặc đổi D1, kể cả khi bản kế tiếp sẽ để tính năng tắt. Bỏ `NOTEBOOK_LEARN_PROFILE_MANUAL`, `NOTEBOOK_LEARN_PROFILE_AUTHOR` và `NOTEBOOK_LEARN_PROFILE_ACTIVATION` trên HTTP Worker và mọi Queue consumer, tắt `NOTEBOOK_LEARN_PROFILE_WEEKLY`, giữ discovery tắt. Xác minh cấu hình đang phục vụ và dừng phiên bản cũ nhận việc. Chờ các lượt đã được phép gọi nhà cung cấp kết thúc và kiểm tra trạng thái từng job trước khi chuyển. Một yêu cầu đã gửi đến nhà cung cấp không thể thu hồi. Khi rollback về Worker có trước rào chắn này, giữ các công tắc tắt và xác minh cấu hình thực tế của bản rollback trước khi mở lưu lượng.
@@ -76,3 +96,29 @@ Chưa chạy lệnh restore lên database đã có người dùng. Khi có sự 
 
   Đặt `NOTEBOOK_LEARN_PROFILE_MANUAL=DEPLOYMENT_ID:APP_COMMIT:learnerId:subjectId:epoch` và `NOTEBOOK_LEARN_PROFILE_ACTIVATION` bằng mã kích hoạt đã đối chiếu. Không đưa định danh vào Git. Không sửa quyền hiện có, không ghi vào bảng đăng ký hay đề xuất. Khi đổi phiên bản hoặc chế độ, làm lại từ bước 1. Mã cũ không cấp quyền cho phiên mới.
 - **Chủ sổ tự chọn** Tủ sách → mở sổ → Cài đặt → Hồ sơ học → Cho phép rà soát cách luyện. Chỉ sau khi bật mới tính kết quả tự làm. Nút “Cập nhật giáo án ngay” lưu gợi ý cho bước chưa giao tiếp theo nếu đủ dữ liệu. Nếu thiếu kết quả hoặc bước mới, giao diện giải thích lý do. Không giao bài, sửa điểm, bật lịch hay gửi đề xuất đến OpenAI. Không thao tác thay người học.
+
+### Khi thiếu giọng gốc của bài Nghe dài
+
+Nếu không xác nhận được hai giọng hoặc biên nhận lưu trữ, tác vụ cố ghi toàn bộ bản xuất D1 vào
+`protected-profile-recovery/incomplete/` trong kho hiện tại. Cả JSON và metadata mang
+`listeningCustodyStatus=incomplete`. Tác vụ đọc lại và so sánh bản ghi, sau đó báo lỗi.
+Không có sự kiện sao lưu thành công, tệp tải mới hay lượt dọn bản cũ. Công cụ khôi phục từ chối
+bản thiếu xác nhận. Nếu cả kho sao lưu gặp lỗi, chưa thể xác nhận đã giữ được D1.
+Kiểm tra lỗi tác vụ hằng đêm và phiên bản đối tượng trực tiếp. Mốc sao lưu thành công cuối
+không cho biết lần chạy gần nhất có lỗi hay không. Bản thiếu xác nhận nằm ngoài vòng giữ
+30 bản hoàn chỉnh. Theo dõi dung lượng của chúng và của các biên nhận trong UPLOADS.
+
+Trước khi mở soạn dài, kiểm kê cả bài cũ và giọng chưa gắn bài, kiểm tra migration 0108,
+quy tắc hết hạn, quyền ghi và diễn tập khôi phục với chính UPLOADS. Chỉ cho phép tạo mới
+với điều kiện khóa chưa tồn tại. Không để thao tác ghi đè, xóa hoặc hết hạn tự động tác động
+đến `audio/` hay `listening-custody/v1/`. D1 kiểm tra lại biên nhận, tài sản và mã băm
+trong giao dịch ghi bài. Kiểm tra phiên bản trên UPLOADS diễn ra riêng, nên thay đổi ngoài
+ứng dụng sau lần kiểm tra cuối vẫn có thể làm bài đã lưu mất âm thanh. Không cấp lại biên
+nhận cho tệp mồ côi hoặc tải lại cùng nội dung để thay phiên bản đã mất.
+
+Dừng và chờ hết lượt ghi cũ trước khi chuyển bản. Khi quay về bản giới hạn 600 ký tự,
+giữ nguyên 0108 và các đối tượng, đối chiếu từng job đã đánh dấu theo ID và kết quả lưu.
+Bản giới hạn giữ các lượt dài đang chờ. Khi chạy lại bản hỗ trợ, kiểm tra cả các tin Queue
+đã được xác nhận nhận và bản soạn trước chưa có dấu vân tay của hai giọng. Lượt ngôn ngữ
+thiếu bằng chứng sẽ soạn lại theo ngân sách còn lại. Làm mới trang bài cũ để lấy URL phát
+mới. Máy khách đã giữ URL cũ hoặc dữ liệu đệm có thể tiếp tục phát phần đã tải.

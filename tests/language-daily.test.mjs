@@ -1,3 +1,4 @@
+import { measuredListeningAuthoring } from '../lib/audio/listening-authoring.ts';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -1762,3 +1763,196 @@ test('two-version listening handoff drains the old lease before issuance and rep
     assert.equal(answered.attempts[0].result,'correct');
     assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,1);
   });
+
+const cnt = (db, table) => db.sqlite.prepare('SELECT count(*) n FROM ' + table).get().n;
+function longDailyFixture(db) {
+  const objects = new Map();
+  const bucket = {
+    async head(k) {
+      return objects.get(k) ?? null;
+    },
+    async get(k) {
+      const o = objects.get(k);
+      return (
+        o && {
+          ...o,
+          arrayBuffer: async () => o.bytes.slice(0),
+          text: async () => new TextDecoder().decode(o.bytes),
+          body: new Response(o.bytes).body,
+        }
+      );
+    },
+    async put(k, b, o) {
+      assert.equal(o.onlyIf.etagDoesNotMatch, '*');
+      if (objects.has(k)) return null;
+      const bytes = typeof b === 'string' ? new TextEncoder().encode(b).buffer : b.slice(0);
+      const r = {
+        key: k,
+        version: crypto.randomUUID(),
+        bytes,
+        size: bytes.byteLength,
+        customMetadata: o.customMetadata,
+      };
+      objects.set(k, r);
+      return r;
+    },
+  };
+  const env = {
+    DB: db,
+    OPENAI_ENABLED: 'true',
+    OPENAI_API_KEY: 'x',
+    OPENAI_REALTIME_TTS_SUBJECT_IDS: subject,
+    UPLOADS: bucket,
+  };
+  db.sqlite.prepare("UPDATE subjects SET limits=json_set(limits,'$.maxDifficulty',4) WHERE id=?").run(subject);
+  const entry = listening();
+  const [a, b] = entry.lesson.items;
+  a.difficulty = 4;
+  a.audio.rate = 1;
+  b.difficulty = 3;
+  b.audio.rate = 0.9;
+  const seg = 'Der Ersatzbus fährt heute um neun Uhr hinter der Apotheke ab und hält direkt vor der Bibliothek. ';
+  a.audio.lines = [
+    { speaker: 'a', text: ('Guten Tag. ' + seg.repeat(4)).trim() },
+    { speaker: 'b', text: ('Vielen Dank. ' + seg.repeat(4)).trim() },
+  ];
+  b.audio.lines = b.audio.lines.slice(0, 2);
+  const ctl = { turns: 0, calls: 0, acks: 0 };
+  const fetcher = async (url) => {
+    if (url.endsWith('/responses')) {
+      ctl.calls++;
+      const j = db.sqlite
+        .prepare("SELECT context_snapshot c FROM ai_jobs WHERE status='leased' AND context_snapshot IS NOT NULL")
+        .get();
+      return Response.json({
+        ...solReceipt,
+        output: [
+          {
+            type: 'message',
+            content: [{ type: 'output_text', text: JSON.stringify(result(JSON.parse(j.c), [reading(), entry])) }],
+          },
+        ],
+      });
+    }
+    ctl.turns++;
+    const L = new Map();
+    const emit = (v) => queueMicrotask(() => L.get('message')?.({ data: JSON.stringify(v) }));
+    let voice;
+    return {
+      status: 101,
+      webSocket: {
+        addEventListener: (k, f) => L.set(k, f),
+        removeEventListener: (k) => L.delete(k),
+        accept: () => emit({ type: 'session.created' }),
+        close() {},
+        send(d) {
+          const e = JSON.parse(d);
+          if (e.type === 'session.update') return emit({ type: 'session.updated', session: e.session });
+          voice = e.response.audio.output.voice;
+          const s = { response_id: 'r', item_id: 'i', output_index: 0, content_index: 0 };
+          const text = e.response.input[0].content[0].text;
+          emit({ type: 'response.created', response: { id: 'r' } });
+          const total = Math.round(text.length * 0.06);
+          for (let i = 0; i < total; i++)
+            emit({
+              type: 'response.output_audio.delta',
+              delta: Buffer.alloc(48000, voice === 'marin' ? 2 : 4).toString('base64'),
+              ...s,
+            });
+          emit({ type: 'response.output_audio.done', ...s });
+          emit({ type: 'response.output_audio_transcript.done', transcript: text, ...s });
+          emit({ type: 'response.done', response: { id: 'r', status: 'completed' } });
+        },
+      },
+    };
+  };
+  const run = (consume, id) =>
+    consume(
+      {
+        messages: [
+          {
+            body: { jobId: id },
+            ack: () => ctl.acks++,
+            retry: () => {
+              ctl.retry = 1;
+            },
+          },
+        ],
+      },
+      env,
+      () => 'synthetic',
+      fetcher,
+    );
+  return { env, objects, ctl, run };
+}
+if (measuredListeningAuthoring)
+  for (const managed of [false, true])
+    for (const fault of ['none', 'missing', 'swapped', 'replaced', 'late'])
+      test(`daily prepared managed ${managed} fault ${fault}`, async (t) => {
+        const db = setup(t, 'de-DE', '0108');
+        const before = new Date('2026-03-28T17:00:00Z');
+        t.mock.timers.enable({ apis: ['Date'], now: before });
+        db.setSqlClock(before);
+        const previous = await insertLessonV2(db, {
+          learnerId: learner,
+          subjectId: subject,
+          day: yesterday,
+          lesson: lessonPackage(germanLesson),
+        });
+        db.sqlite.prepare("UPDATE learning_lessons SET completed_at='2026-03-28T15:00:00Z' WHERE id=?").run(previous);
+        db.sqlite
+          .prepare(
+            `INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at)
+    VALUES('prior-submit',?,?,'whole-lesson','prior-submit','hash','graded','2026-03-28T15:00:00Z')`,
+          )
+          .run(learner, previous);
+        const w = longDailyFixture(db);
+        if (managed) w.env.LEARN_ENGINE_REV2_LISTEN_ENABLED = 'true';
+        const job = await queuePreparedDaily(db, w.env, learner, previous, before);
+        await w.run(consumeOpenAi, job.id);
+        let j = await readJob(db, job.id);
+        assert.equal(j.status, 'prepared');
+        assert.equal(cnt(db, 'listening_original_voices'), 2);
+        t.mock.timers.setTime(now.getTime());
+        db.setSqlClock(now);
+        const opt = {
+          goalListen: w.env,
+          managedEngineIssuance: w.env.LEARN_ENGINE_REV2_ENABLED,
+          managedListeningIssuance: w.env.LEARN_ENGINE_REV2_LISTEN_ENABLED,
+        };
+        const args = [db, now, undefined, w.env.UPLOADS, [subject], w.env, opt];
+        if (process.env.LH_TEST_LISTENING_ROLLBACK) {
+          const file = process.env.LH_TEST_LISTENING_ROLLBACK;
+          assert.equal(
+            createHash('sha256').update(readFileSync(file)).digest('hex'),
+            process.env.LH_TEST_LISTENING_ROLLBACK_SHA256,
+          );
+          const rollback = await import(pathToFileURL(file).href);
+          if (rollback.applyPreparedDaily) await rollback.applyPreparedDaily(...args);
+          assert.equal((await readJob(db, job.id)).status, 'prepared');
+        }
+        const v = db.sqlite.prepare('SELECT * FROM listening_original_voices').get();
+        if (fault === 'missing') w.objects.delete(v.object_key);
+        if (fault === 'swapped') w.objects.get(v.object_key).version = 'swap';
+        if (fault === 'late') {
+          const batch = db.batch;
+          db.batch = async (statements) => {
+            if (statements[0].sql.includes('UPDATE ai_jobs SET apply_token=?'))
+              db.sqlite.exec("DELETE FROM listening_original_voices WHERE voice_role='m'");
+            return batch(statements);
+          };
+        }
+        if (fault === 'replaced') {
+          w.objects.get(v.object_key).version = 'different';
+          db.sqlite.prepare('DELETE FROM listening_original_voices WHERE hash=?').run(v.hash);
+          db.sqlite
+            .prepare('INSERT INTO listening_original_voices VALUES(?,?,?,?,?,?,?)')
+            .run(v.hash, v.object_key, 'different', v.byte_sha256, v.bytes, v.voice_role, v.scope);
+        }
+        assert.deepEqual(await applyPreparedDaily(...args), { failed: 0 });
+        j = await readJob(db, job.id);
+        assert.equal(j.status, fault === 'none' ? 'succeeded' : 'queued');
+        assert.equal(cnt(db, 'prepared_daily_plans'), 0);
+        assert.equal(cnt(db, 'language_assignments'), fault === 'none' ? 2 : 0);
+        assert.equal(w.ctl.calls, 1);
+      });

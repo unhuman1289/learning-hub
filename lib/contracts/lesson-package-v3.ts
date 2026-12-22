@@ -83,7 +83,11 @@ export const retainedAudioSpec = audioShape.extend({lines:retainedListeningLines
   {path:["lines"],message:"Thông tin lời thoại vượt giới hạn byte của lượt tải âm thanh."},
 );
 
-export const audioSpec = measuredListeningAuthoring ? retainedAudioSpec : legacyAudioSpec;
+const authoredLongAudioSpec = audioShape.refine(
+  audio => retainedAudioSpec.safeParse(audio).success,
+  {path:["lines"],message:"Thông tin lời thoại vượt giới hạn byte của lượt tải âm thanh."},
+);
+export const audioSpec = measuredListeningAuthoring ? authoredLongAudioSpec : legacyAudioSpec;
 export type AudioSpec = z.infer<typeof audioSpec>;
 
 const storedAudioSpec = retainedAudioSpec.safeExtend({

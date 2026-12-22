@@ -1,9 +1,15 @@
 import type { PlanContext } from '../contracts/ai-common.ts';
-import type { LessonPackage } from '../contracts/lesson-package-v3.ts';
+import { exceedsLegacyListeningLimit, type LessonPackage } from '../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { verifyAudioBytes, type AudioReadBucket } from './content-receipt.ts';
 import { audioVariant } from './hash.mjs';
 import { realtimeSynthesisPair } from './openai-voices.ts';
+import { confirmedOriginalListeningVoice, type OriginalSet } from './listening-original-voices.ts';
+import { ApiError } from '../api-error.ts';
+
+export class OriginalAudioMissing extends ApiError {
+  constructor() { super(409,'Bài nghe dài cần hai bản thu gốc đã xác nhận.'); }
+}
 
 export type LessonAudio = { hashF: string; hashM: string; durationMs: number };
 
@@ -28,7 +34,7 @@ export async function verifyVersionedLessonAudio(db: EvidenceDb, bucket: AudioRe
 
 export async function resolveLessonAudio(
   db: EvidenceDb, lesson: LessonPackage, tts: PlanContext['tts'], bucket?: AudioReadBucket,
-  internalRealtime = false,
+  internalRealtime = false, originals?: OriginalSet,
 ) {
   const assets = new Map<string, LessonAudio>();
   if (lesson.contract !== 'lesson-package/3') return { lesson, assets };
@@ -38,6 +44,24 @@ export async function resolveLessonAudio(
     const pair = tts?.voices[item.audio.lang];
     if (pair && bucket) {
       const audio = item.audio;
+      const extended = exceedsLegacyListeningLimit(audio);
+      if (extended) {
+        const synthesis = internalRealtime && realtimeSynthesisPair(pair);
+        if (!synthesis) throw new OriginalAudioMissing();
+        const [f,m] = await Promise.all((['f','m'] as const).map(async role => {
+          const {hash,voices} = await audioVariant(audio,synthesis,role);
+          const saved = await confirmedOriginalListeningVoice(db,bucket,hash,role);
+          if (!saved || saved.row.lang !== audio.lang || saved.row.rate !== audio.rate ||
+              saved.row.voices !== JSON.stringify(voices)) return null;
+          return saved;
+        }));
+        if (!f || !m || f.byteDigest === m.byteDigest)
+          throw new OriginalAudioMissing();
+        originals?.set(f.hash,f.row);
+        originals?.set(m.hash,m.row);
+        assets.set(item.id,{hashF:f.hash,hashM:m.hash,durationMs:Math.max(f.durationMs,m.durationMs)});
+        continue;
+      }
       const [f, m] = await Promise.all((['f', 'm'] as const).map(async variant => {
         const { hash } = await audioVariant(audio, pair, variant);
         const saved = await confirmedAudioAsset(db,bucket,hash);
