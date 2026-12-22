@@ -49,7 +49,7 @@ async function setup(t, voices = pair, managed = false) {
     async put(key, bytes, options) {
       assert.equal(options.onlyIf.etagDoesNotMatch, '*');
       if (objects.has(key)) return null;
-      const object = { key, bytes, size: bytes.byteLength, customMetadata: options.customMetadata };
+      const object = { key, version: crypto.randomUUID(), bytes, size: bytes.byteLength, customMetadata: options.customMetadata };
       objects.set(key, object);
       return object;
     },

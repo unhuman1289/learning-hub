@@ -1,3 +1,4 @@
+import { createAudioObject } from '../audio/create.ts';
 import { dialRealtimeTts, realtimeTts } from '../../build/realtime-tts.ts';
 import { ApiError } from '../api-error.ts';
 import { audioVariant } from '../audio/hash.mjs';
@@ -123,8 +124,7 @@ export async function prepareQaListening(
       const asset = await assetFor(voice, canary);
       if (ready(await bucket.head(asset.key))) continue;
       // The marker is written before the dial and retained on every failure.
-      const onlyIf = { etagDoesNotMatch: '*' };
-      const reservation = await bucket.put(asset.reservationKey, '1', { onlyIf });
+      const reservation = await createAudioObject(bucket, { kind: 'previewReservation', key: asset.reservationKey });
       if (!reservation) {
         if (ready(await bucket.head(asset.key))) continue;
         throw new ApiError(409, 'Đã dùng lượt tạo âm thanh.');
@@ -144,9 +144,7 @@ export async function prepareQaListening(
       });
       const duration = pcmWavDurationMs(wav);
       if (!duration) throw unavailable();
-      await bucket.put(asset.key, wav, {
-        onlyIf, httpMetadata: { contentType: 'audio/wav' }, customMetadata: { durationMs: String(duration) },
-      });
+      await createAudioObject(bucket, { kind: 'previewVoice', key: asset.key, bytes: wav, durationMs: duration });
       const stored = await bucket.head(asset.key);
       if (!stored || !ready(stored) || stored.size !== wav.byteLength || stored.customMetadata?.durationMs !== String(duration))
         throw unavailable();

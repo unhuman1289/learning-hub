@@ -49,7 +49,7 @@ export async function listeningJob(db, { sample = defaultSample, ttsVoices = ger
     async head(key) { return objects.get(key) ?? null; },
     async put(key, bytes, options) {
       if (objects.has(key)) return null;
-      const object = { size: bytes.byteLength, customMetadata: options.customMetadata };
+      const object = { key, version: crypto.randomUUID(), size: bytes.byteLength, customMetadata: options.customMetadata };
       objects.set(key, object);
       return object;
     },
