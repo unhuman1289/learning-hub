@@ -6,7 +6,7 @@ Bảng tổng hợp trên `codex/hub-next-wip`, cập nhật khi gộp PR. Chi t
 
 ## Môi trường
 
-staging: Sổ AI timeout 300s, đến 09:43 Europe/Berlin
+Đã đóng khung staging Sổ AI 300 giây ngày 22/12/2026. Hub và MCP chạy `8285af3d`, không có migration mới. [Kiểm tra đăng nhập](https://github.com/unhuman1289/learning-hub/actions/runs/51007874501) đạt. Goal dùng dữ liệu mô phỏng cục bộ.
 Đã đóng khung staging Sổ AI và Luyện thêm ngày 21/12/2026. Hub và MCP chạy `37ff741b`, đã áp dụng đến `0107` và kiểm tra đăng nhập thành công ([Actions](https://github.com/unhuman1289/learning-hub/actions/runs/50845328125)).
 
 Mục tiêu là các luồng AI trên staging dùng OpenAI API và bỏ phụ thuộc Qwen local theo [quyết định 16/11](HUB-NEXT.md#quyết-định-16112026--openai-api-và-chấm-cuối-bài). Queue OpenAI và chế độ nộp cả bài hiện mới bật cho sổ demo người lớn **QA H5 Deutsch**. Bài nghe đã chạy qua Terra và OpenAI Speech (L4).
