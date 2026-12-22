@@ -16,7 +16,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { memoryDb } from './d1-adapter.mjs';
-import { enqueue, queueDaily, queuePreparedDaily } from '../lib/ai-jobs/queue.ts';
+import { seedListeningRequest } from './listening-authoring-fixture.mjs';
+import { enqueue, queueDaily, queuePreparedDaily, recoverFailedPreparedDaily } from '../lib/ai-jobs/queue.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { applyPreparedDaily, applyResult } from '../lib/ai-jobs/result.ts';
 import { insertLessonV2, readLessonV2 } from '../lib/lesson-v2/store.ts';
@@ -1765,7 +1766,7 @@ test('two-version listening handoff drains the old lease before issuance and rep
   });
 
 const cnt = (db, table) => db.sqlite.prepare('SELECT count(*) n FROM ' + table).get().n;
-function longDailyFixture(db) {
+function longDailyFixture(db, ordinaryResult) {
   const objects = new Map();
   const bucket = {
     async head(k) {
@@ -1829,7 +1830,7 @@ function longDailyFixture(db) {
         output: [
           {
             type: 'message',
-            content: [{ type: 'output_text', text: JSON.stringify(result(JSON.parse(j.c), [reading(), entry])) }],
+            content: [{ type: 'output_text', text: JSON.stringify(ordinaryResult ? ordinaryResult(JSON.parse(j.c),entry.lesson) : result(JSON.parse(j.c), [reading(), entry])) }],
           },
         ],
       });
@@ -1955,4 +1956,270 @@ if (measuredListeningAuthoring)
         assert.equal(cnt(db, 'prepared_daily_plans'), 0);
         assert.equal(cnt(db, 'language_assignments'), fault === 'none' ? 2 : 0);
         assert.equal(w.ctl.calls, 1);
+      });
+
+// Ordinary CEFR notebook (not a language-plan notebook), prepared overnight.
+async function prepOrdinary(t, { long, managed }) {
+  const db = memoryDb({ through: '0108' });
+  t.after(() => db.sqlite.close());
+  const before = new Date('2026-03-28T17:00:00Z');
+  const s = await seedListeningRequest(db, { at: new Date() });
+  db.sqlite.exec("UPDATE subjects SET created_at='2026-03-01T00:00:00.000Z',updated_at='2026-03-01T00:00:00.000Z'");
+  t.mock.timers.enable({ apis: ['Date'], now: before });
+  db.setSqlClock(before);
+  const sub = s.subject.id,
+    who = s.learner;
+  db.sqlite.prepare("UPDATE learner_requests SET status='done'").run();
+  db.sqlite.prepare('DELETE FROM learner_requests').run();
+  db.sqlite.prepare('DELETE FROM ai_jobs').run();
+  db.sqlite.prepare("UPDATE subjects SET limits=json_set(limits,'$.maxDifficulty',4) WHERE id=?").run(sub);
+  db.sqlite.prepare('UPDATE roadmap_steps SET band=3,listening=1 WHERE subject_id=?').run(sub);
+  db.sqlite
+    .prepare(
+      "INSERT OR IGNORE INTO learner_settings(user_id,role,updated,daily_target_minutes) VALUES(?,'adult','t',45)",
+    )
+    .run(who);
+  const base = JSON.parse(JSON.stringify(lessonPackage(germanLesson)).replaceAll(skill, 'sk_listeningtime'));
+  const prev = await insertLessonV2(db, { learnerId: who, subjectId: sub, day: yesterday, lesson: base });
+  db.sqlite.prepare("UPDATE learning_lessons SET completed_at='2026-03-28T15:00:00Z' WHERE id=?").run(prev);
+  db.sqlite
+    .prepare(
+      "INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at) VALUES('ps',?,?,'whole-lesson','ps','h','graded','2026-03-28T15:00:00Z')",
+    )
+    .run(who, prev);
+
+  const sample = JSON.parse(
+    readFileSync(new URL('./fixtures/qwen/l4-listening-sample.json', import.meta.url)),
+  ).listeningSample;
+  const w = longDailyFixture(db, (c, template) => {
+    const lesson = JSON.parse(JSON.stringify(template).replaceAll(skill, 'sk_listeningtime'));
+    const [a, b] = lesson.items;
+    if (!long || w.ctl.calls > 1) for (const line of a.audio.lines) line.text = line.text.slice(0, 100);
+    lesson.kind = c.adaptive.mode === 'learn' ? 'new' : 'review';
+    if (lesson.kind !== 'new') {
+      lesson.sheet = null;
+      lesson.stages = lesson.stages.filter((z) => z.stage !== 'sheet');
+    }
+    lesson.gradingMode = 'whole-lesson';
+    lesson.estMinutes = 45;
+    const tail = lesson.items[2] ?? structuredClone(b);
+    delete tail.audio;
+    delete tail.key;
+    delete tail.choices;
+    tail.input = 'short';
+    tail.difficulty = 2;
+    tail.rubric = [
+      { criterion: 'Dùng um với giờ', points: 1, description: 'Có um trước giờ.' },
+      { criterion: 'Giữ đúng giờ', points: 1, description: 'Giữ giờ trong đề.' },
+    ];
+    const hours = [
+      'eins',
+      'zwei',
+      'drei',
+      'vier',
+      'fünf',
+      'sechs',
+      'sieben',
+      'acht',
+      'zehn',
+      'elf',
+      'zwölf',
+      'halb drei',
+      'halb vier',
+    ];
+    const verbs = [
+      'Wir treffen uns',
+      'Der Kurs beginnt',
+      'Das Museum öffnet',
+      'Mein Arzttermin ist',
+      'Die Bibliothek schließt',
+      'Unser Zug fährt',
+      'Das Konzert endet',
+      'Die Besprechung startet',
+      'Der Markt öffnet',
+      'Mein Flug landet',
+      'Das Restaurant schließt',
+      'Die Führung beginnt',
+      'Der Film startet',
+    ];
+    lesson.items = [
+      a,
+      b,
+      ...hours.map((h, i) => ({
+        ...structuredClone(tail),
+        prompt: `Viết câu tiếng Đức hoàn chỉnh số ${i + 1}: ${verbs[i]} (${h} Uhr).`,
+        solution: `${verbs[i]} um ${h} Uhr.`,
+      })),
+    ];
+    for (const z of [a, b]) {
+      delete z.key;
+      delete z.choices;
+      z.input = 'short';
+      z.rubric = structuredClone(tail.rubric);
+      z.solution ??= 'Um neun Uhr.';
+    }
+    lesson.items.forEach((z, i) => {
+      z.id = 'i' + (i + 1);
+      z.estMinutes = 3;
+    });
+    const last = lesson.stages.filter((z) => z.itemIds?.length);
+    last[0].itemIds = ['i1', 'i2'];
+    if (last[1]) last[1].itemIds = lesson.items.slice(2).map((z) => z.id);
+    else last[0].itemIds = lesson.items.map((z) => z.id);
+    lesson.stages = lesson.stages.filter((z) => z.stage === 'sheet' || z === last[0] || z === last[1]);
+    const r = structuredClone(sample);
+    r.contextHash = c.contextHash;
+    r.explorations = [];
+    const q = r.subjects[0];
+    Object.assign(q, {
+      subjectId: sub,
+      expectedRevision: c.subjects[0].revision,
+      expectedOpenPrimaryLessonId: c.subjects[0].slot.openPrimaryLessonId,
+      action: 'assign',
+      primaryLesson: lesson,
+      reason: c.adaptive.reason,
+    });
+    delete q.roadmapChanges;
+    r.subjects = [q];
+    return r;
+  });
+  delete w.env.OPENAI_REALTIME_TTS_SUBJECT_IDS;
+  if (managed) w.env.LEARN_ENGINE_REV2_LISTEN_ENABLED = 'true';
+  const job = await queuePreparedDaily(db, w.env, who, prev, before);
+  const run = (id) => w.run(consumeOpenAi, id);
+  await run(job.id);
+  const saved = await readJob(db, job.id);
+  assert.equal(saved.status, 'prepared');
+  assert.equal(saved.language_plan, 0);
+  assert.equal(w.ctl.calls, 1);
+  t.mock.timers.setTime(now.getTime());
+  db.setSqlClock(now);
+  return {
+    db,
+    w,
+    id: job.id,
+    run,
+    args: [
+      db,
+      now,
+      undefined,
+      w.env.UPLOADS,
+      [sub],
+      w.env,
+      { managedListeningIssuance: w.env.LEARN_ENGINE_REV2_LISTEN_ENABLED },
+    ],
+  };
+}
+for (const long of measuredListeningAuthoring ? [false, true] : [false])
+  for (const managed of [false, true])
+    for (const fault of long
+      ? ['missing', 'version', 'receipt', 'replaced', 'late', 'head', 'transient', 'authority', 'binding', 'lost', 'lost-invalid', 'none']
+      : ['missing', 'none'])
+      test(`ordinary German prepared recovery long=${long} managed=${managed} ${fault}`, async (t) => {
+        const { db, w, id, run, args } = await prepOrdinary(t, { long, managed });
+        const v = db.sqlite.prepare('SELECT * FROM listening_original_voices').get();
+        const key = long
+          ? v.object_key
+          : db.sqlite.prepare('SELECT r2_key k FROM audio_assets ORDER BY duration_ms DESC').get().k;
+        const primary = () =>
+          db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE assigned_date=? AND slot='primary'").get(day)
+            .n;
+        const tick = async () => {
+          await applyPreparedDaily(...args);
+          await recoverFailedPreparedDaily(db, w.env, now);
+        };
+        if (fault === 'missing' || fault === 'lost-invalid') w.objects.delete(key);
+        if (long && fault === 'missing' && process.env.LH_TEST_LISTENING_ROLLBACK) {
+          const file = process.env.LH_TEST_LISTENING_ROLLBACK;
+          assert.equal(createHash('sha256').update(readFileSync(file)).digest('hex'),
+            process.env.LH_TEST_LISTENING_ROLLBACK_SHA256);
+          const rollback = await import(pathToFileURL(file).href);
+          await rollback.applyPreparedDaily(...args);
+          await recoverFailedPreparedDaily(db, w.env, now);
+          assert.equal((await readJob(db, id)).status, 'prepared');
+          assert.equal(cnt(db, 'ai_jobs'), 1);
+        }
+        if (fault === 'binding') {
+          args[3] = undefined;
+          await tick();
+          assert.equal((await readJob(db, id)).status, 'prepared');
+          assert.equal(cnt(db, 'ai_jobs'), 1);
+          args[3] = w.env.UPLOADS;
+        }
+        if (fault === 'lost-invalid') {
+          const batch = db.batch;
+          db.batch = async stmts => {
+            if (!stmts[0].sql.includes('prepared_invalid')) return batch(stmts);
+            db.batch = batch;
+            await batch(stmts);
+            throw Error('lost invalidation response');
+          };
+        }
+        if (fault === 'version' || fault === 'replaced') w.objects.get(key).version = 'different';
+        if (fault === 'receipt' || fault === 'replaced')
+          db.sqlite.prepare('DELETE FROM listening_original_voices WHERE hash=?').run(v.hash);
+        if (fault === 'replaced')
+          db.sqlite
+            .prepare('INSERT INTO listening_original_voices VALUES(?,?,?,?,?,?,?)')
+            .run(v.hash, key, 'different', v.byte_sha256, v.bytes, v.voice_role, v.scope);
+        if (fault === 'head' || fault === 'transient' || fault === 'authority') {
+          const bucket = w.env.UPLOADS;
+          const method = fault === 'head' ? 'head' : 'get';
+          const original = bucket[method];
+          bucket[method] = async (k) => {
+            if (k !== key) return original(k);
+            if (fault === 'transient') throw Error('temporary storage outage');
+            if (fault === 'authority') db.sqlite.exec("UPDATE subjects SET sensitivity='clinical'");
+            return null;
+          };
+          if (fault !== 'head') {
+            await tick();
+            assert.equal((await readJob(db, id)).status, 'prepared');
+            assert.equal(cnt(db, 'ai_jobs'), 1);
+            assert.equal(primary(), 0);
+            bucket[method] = original;
+            if (fault === 'authority') {
+              assert.equal(db.sqlite.prepare("SELECT sensitivity FROM subjects").get().sensitivity, 'clinical');
+              db.sqlite.exec("UPDATE subjects SET sensitivity='normal'");
+            }
+          }
+        }
+        if (fault === 'late' || fault === 'lost') {
+          const batch = db.batch;
+          db.batch = async (stmts) => {
+            if (!stmts[0].sql.includes('UPDATE ai_jobs SET apply_token=?')) return batch(stmts);
+            db.batch = batch;
+            if (fault === 'late') db.sqlite.exec("DELETE FROM listening_original_voices WHERE voice_role='m'");
+            const saved = await batch(stmts);
+            if (fault === 'lost') throw Error('uncertain D1 response');
+            return saved;
+          };
+        }
+        const turns = w.ctl.turns;
+        await tick();
+        await tick();
+        await run(id);
+        assert.equal(w.ctl.calls, 1);
+        assert.equal(w.ctl.turns, turns);
+        const job = await readJob(db, id);
+        if (['none', 'transient', 'authority', 'binding', 'lost'].includes(fault)) {
+          assert.equal(job.status, 'succeeded');
+          assert.equal(cnt(db, 'ai_jobs'), 1);
+        } else {
+          assert.equal(job.status, 'failed');
+          assert.equal(JSON.parse(job.outcome).reason, 'prepared_invalid');
+          assert.equal(primary(), 0);
+          assert.equal(cnt(db, 'ai_jobs'), 2);
+          const retry = db.sqlite.prepare("SELECT id FROM ai_jobs WHERE status='queued'").get().id;
+          await run(retry);
+          const replacementTurns = w.ctl.turns;
+          await tick();
+          await run(retry);
+          assert.equal(w.ctl.turns, replacementTurns);
+          assert.equal((await readJob(db, retry)).status, 'succeeded');
+          assert.equal(w.ctl.calls, 2);
+          assert.equal(cnt(db, 'ai_jobs'), 2);
+        }
+        assert.equal(primary(), 1);
+        assert.equal(cnt(db, 'prepared_daily_plans'), 0);
       });

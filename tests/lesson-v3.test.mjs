@@ -156,12 +156,10 @@ test('v3 accepts the same audio spec on every input and rejects runner audio ref
       rubric: [{ criterion: 'Đúng', points: 1 }, { criterion: 'Rõ', points: 1 }] },
   ];
   for (const item of inputs) assert.deepEqual(authoredLessonPackageV3.parse(lesson({ ...item, audio })).items[0].audio, audio);
-  const extended = {...audio,lines:[{speaker:'a',text:'a'.repeat(301)},{speaker:'b',text:'b'.repeat(300)}]};
-  assert.deepEqual(authoredLessonPackageV3.parse(lesson({...basic,audio:extended})).items[0].audio,extended);
   for (const invalid of [
     { lines: [] },
     { lines: Array(13).fill(audio.lines[0]) },
-    { lines: [{ speaker: 'a', text: 'a'.repeat(601) }] },
+    { lines: [{ speaker: 'a', text: 'a'.repeat(301) }, { speaker: 'b', text: 'b'.repeat(300) }] },
     { lines: [{ speaker: 'c', text: 'Hallo' }] },
     { lang: 'de' }, { rate: 0.85 }, { maxPlays: 4 }, { transcript: 'always' },
     { audioRef: { hash: 'runner-hash' } },

@@ -1,3 +1,4 @@
+import { OriginalAudioMissing } from '../audio/lesson.ts';
 import { isDailyReplacement, isMarkedDailyReplacement, ordinaryReplacementSql } from './daily-timeout.ts';
 import { isGoalTimeoutChild } from './goal-timeout.ts';
 import { assertListeningLeaseAvailable, extendedListeningWriteSql, heldListeningAuthoringSql, holdsListeningLease, isMeasuredListeningLease, listeningAuthoringHeldMessage, measuredListeningAuthoring } from '../audio/listening-authoring.ts';
@@ -155,6 +156,9 @@ export async function applyResult(
         !job.subject_id || !ttsSubjectIds.includes(job.subject_id)))
       throw new ApiError(409,listeningAuthoringHeldMessage);
   }
+  // An unavailable binding is not evidence that a stored voice disappeared.
+  if (extendedListening && internalPreparedJob && job.language_plan === 0 && !audioBucket?.get)
+    throw new ApiError(409,listeningAuthoringHeldMessage);
   const originals: OriginalSet = new Map();
   let issues = parsed.success ? [] : parsed.error.issues.map((e) => ({
     path: '/' + e.path.join('/'), code: 'schema', message: job.kind === 'plan' ? schemaIssueMessage(e) : e.message,
@@ -285,11 +289,14 @@ export async function applyResult(
   };
   const expected = canonical([...originals.values()].sort((a,b)=>a.hash.localeCompare(b.hash)));
   const fingerprint = extendedListening ? await sha256Hex(expected) : null;
-  const missingLanguageAudio = () => ({status:422,errors:[{path:'/languagePlan/assignments',
-    code:'language_audio_missing',message:'Chưa xác nhận đủ hai bản âm thanh.'}]});
-  if (extendedListening && internalPreparedJob && job.language_plan === 1 &&
+  const missingPreparedAudio = () => {
+    if (job.language_plan !== 1) throw new OriginalAudioMissing();
+    return {status:422,errors:[{path:'/languagePlan/assignments',
+      code:'language_audio_missing',message:'Chưa xác nhận đủ hai bản âm thanh.'}]};
+  };
+  if (extendedListening && internalPreparedJob &&
       JSON.parse(internalPreparedJob.result ?? '{}').originalsFingerprint !== fingerprint)
-    return missingLanguageAudio();
+    return missingPreparedAudio();
   const extendedGuard = extendedListening ? `(${extendedListeningWriteSql}) AND ${originalsCurrentSql}
     ${internalPreparedJob ? "AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND json_extract(p.result,'$.originalsFingerprint')=?)" : ''}` : '1';
   const originalBindings = fingerprint ? [expected,...(internalPreparedJob ? [fingerprint] : [])] : [];
@@ -518,8 +525,8 @@ export async function applyResult(
     // Gap descriptions can also carry prose from the reviewed cases.
     const gaps = await jobGapStatements(db, job, planContext?.errorRevisitTarget || profileGuard.sql !== '1' ? [] : parsed.data.knowledgeGaps ?? [], token);
     const week=weeklyPracticeStatement(db,job,token,now,token);
-    if (internalPreparedJob && extendedListening && job.language_plan === 1) {
-      if (!await originalsPresent(audioBucket,originals)) return missingLanguageAudio();
+    if (internalPreparedJob && extendedListening) {
+      if (!await originalsPresent(audioBucket,originals)) return missingPreparedAudio();
     } else await checkObjects();
     const results = await db.batch([claim, ...(week ? [week.guard] : []), ...guards, ...(revisitWrites ? [revisitWrites.guard] : []), ...prepared.statements, ...(revisitWrites ? [revisitWrites.receipt, revisitWrites.verify] : []), ...gaps, finish(outcomeParams), ...finalOriginalCheck, ...(internalPreparedJob ? [db.prepare('DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND apply_token=?)').bind(id,id,token)] : []), cleanup]) as {meta:{changes?:number}}[];
     claimed = !!results[0]?.meta.changes;
@@ -556,8 +563,8 @@ export async function applyResult(
   if (!claimed && saved?.prepared_result_hash) {
     if (saved.prepared_result_hash !== hash) throw new ApiError(409, 'Job đã được soạn với kết quả khác.');
     if (internalPreparedJob) {
-      if (extendedListening && job.language_plan === 1 &&
-          !await db.prepare(`SELECT 1 WHERE ${originalsCurrentSql}`).bind(expected).first()) return missingLanguageAudio();
+      if (extendedListening &&
+          !await db.prepare(`SELECT 1 WHERE ${originalsCurrentSql}`).bind(expected).first()) return missingPreparedAudio();
       await assertJobKnowledgeScope(db,job);
       await assertManagedWrittenCurrent(db,job,context,options.managedEngineIssuance);
       const lost = await lostGoalAudio();
@@ -614,24 +621,38 @@ export async function applyPreparedDaily(db: EvidenceDb, now: Date, priceTable?:
       // Internal execution still uses the same validator, eligibility checks and atomic writer.
       const stored = JSON.parse(job.result);
       const payload = stored?.originalsFingerprint ? stored.input : stored;
-      const applied = await applyResult(db, {} as AutomationClient, job.id, null, payload, false, now, priceTable, audioBucket, ttsSubjectIds, { internalPreparedJob: job, speaking, goalListen: options.goalListen, managedEngineIssuance: options.managedEngineIssuance, managedListeningIssuance: options.managedListeningIssuance });
+      const applied = await applyResult(db, {} as AutomationClient, job.id, null, payload, false, now, priceTable, audioBucket, ttsSubjectIds, { internalPreparedJob: job, speaking, goalListen: options.goalListen, managedEngineIssuance: options.managedEngineIssuance, managedListeningIssuance: options.managedListeningIssuance })
+        .catch(error => {
+          // Only a definitive loss on a marked ordinary preparation can use
+          // this handoff. Transport failures and uncertain writes stay retryable.
+          if (!(error instanceof OriginalAudioMissing) || job.language_plan !== 0 || !isMeasuredListeningLease(job))
+            throw error;
+          return {status:422,errors:[{code:'original_audio_missing',path:'/subjects',message:error.message}]};
+        });
       if (job.language_plan === 1 && applied.status === 422 && 'errors' in applied && applied.errors?.length &&
         applied.errors.every(issue=>issue.code==='language_audio_missing')) {
         await finishStalePreparedDaily(db,job,job.prepared_hash,now,'prepared_audio_missing');
         continue;
       }
-      if (applied.status === 422) await db.batch([
+      if (applied.status !== 422) continue;
+      const ordinaryLong = job.language_plan === 0 && isMeasuredListeningLease(job);
+      const daily = ordinaryLong ? dailyContextGuard(job,true) : {sql:'1',bindings:[]};
+      const managed = ordinaryLong
+        ? managedListeningGuard(job,JSON.parse(job.context_snapshot!),options.managedListeningIssuance)
+        : {sql:'1',bindings:[]};
+      await db.batch([
         db.prepare(`UPDATE ai_jobs SET status='failed',error='Bản soạn không còn hợp lệ',
           result_hash=?,outcome=CASE WHEN journey_version=1 THEN json_object('reason','prepared_invalid','languagePlanProtocol',1,'languageJourneyProtocol',1)
             WHEN language_plan=1 THEN json_object('reason','prepared_invalid','languagePlanProtocol',1)
             WHEN assignment_protocol=1 THEN json_object('reason','prepared_invalid','goalAssignment',json_object('protocol',1))
             ELSE json_object('reason','prepared_invalid') END,finished_at=?,updated_at=?
           WHERE id=? AND status='leased' AND apply_token IS NULL
-            AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND p.result_hash=?)`)
-          .bind(job.prepared_hash,stamp,stamp,job.id,job.prepared_hash),
+            AND EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE p.job_id=ai_jobs.id AND p.result_hash=?)
+            AND (${ordinaryLong ? `(${extendedListeningWriteSql}) AND (${planSourcesAllowedSql})` : '1'}) AND (${daily.sql}) AND (${managed.sql})`)
+          .bind(job.prepared_hash,stamp,stamp,job.id,job.prepared_hash,...daily.bindings,...managed.bindings),
         db.prepare("DELETE FROM prepared_daily_plans WHERE job_id=? AND EXISTS(SELECT 1 FROM ai_jobs WHERE id=? AND status='failed' AND result_hash=prepared_daily_plans.result_hash)").bind(job.id,job.id),
       ]);
-      if (applied.status === 422) failed++;
+      failed++;
     } catch (error) {
       if (error instanceof DailyContextChanged || error instanceof JobKnowledgeChanged) {
         if (job.language_plan === 1) {
