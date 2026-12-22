@@ -3588,12 +3588,16 @@ async function goalTimeoutFixture(t, { prewarm = false, staleInitial = false, pa
   if (queuedOnly) return setup;
   let parentCalls = 0;
   let originalWire;
+  const controller = new AbortController();
+  const clock = t.mock.method(AbortSignal, 'timeout', () => controller.signal);
   await consume(id, async (_url,init) => {
     parentCalls++;
     originalWire=goalWireContext(init);
     if (paidFailure) return paidFailure.respond();
-    throw new DOMException('Synthetic timeout', 'TimeoutError');
+    controller.abort(new DOMException('Synthetic timeout', 'TimeoutError'));
+    throw controller.signal.reason;
   });
+  clock.mock.restore();
   assert.equal(parentCalls, paidFailure?.calls ?? 1);
   const parent = db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(id);
   assert.deepEqual([parent.assignment_protocol, parent.status, parent.error, parent.openai_calls, parent.outcome],
@@ -3683,6 +3687,27 @@ for (const phase of ['before reservation','in reservation','after reservation'])
     assert.equal(tried, phase === 'before reservation' ? 0 : 1);
     assert.equal(after.openai_calls, phase === 'after reservation' ? 1 : 0);
     assert.equal((await f.read()).retryableTimeout, undefined);
+  });
+}
+
+for (const phase of ['early timeout','stalled body']) {
+  test('native Goal holds ' + phase + ' without retry', {timeout: 5000}, async t => {
+    const f = await goalTimeoutFixture(t, {queuedOnly:true});
+    const clock = new AbortController();
+    t.mock.method(AbortSignal, 'timeout', () => clock.signal);
+    await f.consume(f.id, async () => {
+      if (phase === 'early timeout') throw new DOMException('Unrelated timeout', 'TimeoutError');
+      return {ok:true, json:() => new Promise(() => {
+        clock.abort(new DOMException('Synthetic body deadline', 'TimeoutError'));
+      })};
+    });
+    const row = await readJob(f.db,f.id);
+    assert.deepEqual([row.status,row.openai_calls,row.error], ['failed',1,
+      phase === 'early timeout' ? 'OpenAI request transport failed' : 'OpenAI response body timed out']);
+    assert.equal((await f.read()).retryableTimeout, undefined);
+    assert.equal(await f.retry().catch(error => error.status), 409);
+    assert.equal((await queueDaily(f.db,f.env,f.midnight)).subjects, 0);
+    assert.deepEqual(f.outbox,[f.id]);
   });
 }
 
@@ -4028,7 +4053,12 @@ test('Goal timeout marks the failure before a concurrent Cron can see it',async 
     return statement;
   };
   await queueDaily(f.db,f.env,next);
-  await f.consume(f.outbox.at(-1),async()=>{throw new DOMException('Synthetic timeout','TimeoutError');});
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+  await f.consume(f.outbox.at(-1),async()=>{
+    deadline.abort(new DOMException('Synthetic timeout','TimeoutError'));
+    throw deadline.signal.reason;
+  });
   assert.equal(atFailure,1);
   assert.equal(f.outbox.length,2);
 });
