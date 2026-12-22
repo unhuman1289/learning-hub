@@ -64,10 +64,10 @@ jobs:
             echo "Record an active staging reservation in HUB-NEXT-STATUS.md before deploying."
             exit 1
           fi
-          target=12aa87ec34fad2919fb23d0ae9e8cf238a971609
+          target=8285af3ddfdaab3b70dd37c5f8fd9e604121c227
           test "$(git rev-parse refs/remotes/origin/unhuman1289/lh-goal-timeout-1222)" = "$target"
-          test "$(git rev-parse "$target^{tree}")" = b0c8b6baa30185b22b32f14249d68f7a9970772c
-          test "$(git show -s --format=%P "$target")" = a1440f1c5b8049cf4dcac6ae9774c9f8117287ad
+          test "$(git rev-parse "$target^{tree}")" = f4ae7e05667c0dd14d5333b3bffcb6929e61180c
+          test "$(git show -s --format=%P "$target")" = 12aa87ec34fad2919fb23d0ae9e8cf238a971609
           git switch --detach "$target"
           touch .staging-checkout
           npm run deploy:staging -- "$target" --apply-migrations
