@@ -402,7 +402,14 @@ export async function applyResult(
   if ('guards' in prepared) guards.push(...prepared.guards);
   const isDaily = job.kind === 'plan' && job.purpose === 'daily';
   const dailyContext = isDaily ? JSON.parse(job.context_snapshot!) as PlanContext : null;
-  const validNoop = !!dailyContext && 'outcomes' in prepared && prepared.outcomes.length > 0 && prepared.outcomes.every(o =>
+  // An ordinary scheduled Goal slot that the server marked eligible cannot
+  // count an author's empty response as a completed daily delivery. Keep the
+  // terminal receipt/reservation and fail once, rather than asking AI again.
+  // Reviewed revisit lanes have their own consent/availability exception.
+  const eligibleGoalNoDelivery = !!dailyContext && goalAssignment && job.trigger==='scheduled' &&
+    !dailyContext.errorRevisitTarget && 'outcomes' in prepared && prepared.outcomes.some(o =>
+      o.status==='no_action' && dailyContext.subjects.some(s=>s.subjectId===o.subjectId && s.slot.eligibleForPrimary===true));
+  const validNoop = !eligibleGoalNoDelivery && !!dailyContext && 'outcomes' in prepared && prepared.outcomes.length > 0 && prepared.outcomes.every(o =>
     o.status === 'no_action' && (goalAssignment || dailyContext.adaptive?.mode === 'none' || dailyContext.subjects.some(s => s.subjectId === o.subjectId && !s.slot.eligibleForPrimary)));
   const guardDailyClaim = checkDailyContext || validNoop;
   const recoveryClaim = recoveringGoalTimeout
@@ -482,6 +489,7 @@ export async function applyResult(
           WHERE lesson_id=delivered.lesson_id AND stimulus='audio' ORDER BY rowid))),
       'itemIds',json((SELECT json_group_array(json_extract(item.value,'$.id'))
         FROM json_each(metadata,'$.steps') step,json_each(step.value,'$.items') item))) FROM (${goalDelivery}) delivered))) )`;
+  if(eligibleGoalNoDelivery) outcomeSql=`json_set(${outcomeSql},'$.goalDailyNonDelivery','eligible_primary_missing')`;
   // Plan versus actual: what the planner asked for, and the Speak exercise that was really saved (or null).
   const goalSpeaking = prepared && 'speaking' in prepared ? prepared.speaking : undefined;
   if (goalAssignment && goalSpeaking) {
@@ -515,7 +523,7 @@ export async function applyResult(
   const finalStatus = profileGuard.sql !== '1' ? `CASE WHEN ${guidedIntroSaved} THEN 'succeeded' ELSE 'failed' END` : languageOutcome ? (hasLanguageAssignments ? "'succeeded'" : "'cancelled'") : isDaily ? `CASE WHEN ${goalAssignment ? `EXISTS(${goalDelivery})` : savedDailyLesson} THEN 'succeeded' WHEN ${committedNoop} THEN 'cancelled' ELSE 'failed' END`
     : goalAssignment && job.purpose==='initial' ? `CASE WHEN EXISTS(${goalDelivery}) THEN 'succeeded' ELSE 'failed' END`
     : classifiedOpening ? `CASE WHEN ${savedOpening} THEN 'succeeded' ELSE 'failed' END` : "'succeeded'";
-  const finalError = profileGuard.sql !== '1' ? `CASE WHEN ${guidedIntroSaved} THEN NULL ELSE 'Chưa lưu được bài Học mới.' END` : languageOutcome ? 'NULL' : isDaily ? `CASE WHEN ${savedDailyLesson} OR ${committedNoop} THEN NULL ELSE 'Không lưu được bài theo lịch.' END`
+  const finalError = profileGuard.sql !== '1' ? `CASE WHEN ${guidedIntroSaved} THEN NULL ELSE 'Chưa lưu được bài Học mới.' END` : languageOutcome ? 'NULL' : isDaily ? `CASE WHEN ${savedDailyLesson} OR ${committedNoop} THEN NULL ELSE ${eligibleGoalNoDelivery?"'Sổ đủ điều kiện nhưng chưa giao bài mới.'":"'Không lưu được bài theo lịch.'"} END`
     : goalAssignment && job.purpose==='initial' ? `CASE WHEN EXISTS(${goalDelivery}) THEN NULL ELSE 'Chưa lưu được bài đầu tiên.' END`
     : classifiedOpening ? `CASE WHEN ${savedOpening} THEN NULL ELSE 'Chưa lưu được bài đầu tiên.' END` : 'NULL';
   const finish = (params: unknown[]) => db
