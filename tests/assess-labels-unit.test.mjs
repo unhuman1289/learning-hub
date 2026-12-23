@@ -38,6 +38,9 @@ test('same score with labels, without labels, with help and without help',async(
 test('unrelated skill and absent quote are filtered',async()=>{
  assert.deepEqual((await probe([{...tag,skillId:'wrong'},{...tag,evidence:'không hề có'}])).tags,[])
 })
+test('synthetic identifier label is filtered independently of the adjacent grounded quote',async()=>{
+ assert.deepEqual(await probe([{...tag,label:'MRN'}]),{tags:[],issues:[]})
+})
 test('partial evidence strength, hint, solution and tutor',()=>{
  const base={status:'graded',result:'partial',attemptNo:1}
  assert.deepEqual(['none','hint1','hint2','solution'].map(support=>evidenceStrength({...base,support})),[2,1,1,0])

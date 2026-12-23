@@ -3664,6 +3664,12 @@ test('Goal assigned evidence requires a new primary and a single applied receipt
     f.db.sqlite.exec('ROLLBACK TO mismatch; RELEASE mismatch');
   }
   assert.deepEqual(results,Array(7).fill(['failed','missing']));
+  const saved=await readJob(f.db,f.id);
+  const later=new Date(Date.parse(saved.finished_at)+1000).toISOString();
+  f.db.sqlite.prepare("UPDATE daily_cron_runs SET captured_at=?,snapshot=json_set(snapshot,'$[0].previousPrimaryId',?) WHERE learning_day=?")
+    .run(later,id,f.day);
+  assert.deepEqual((await f.read()).lessonIds,[id]);
+  assert.equal(await journal(),'assigned');
 });
 
 test('native Goal timeout offers its owner a same-Berlin-day explicit retry', async t => {

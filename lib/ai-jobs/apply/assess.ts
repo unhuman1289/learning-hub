@@ -110,6 +110,9 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
     )
       issue(path, 'privacy', 'Lời phê có thể chứa định danh.');
     const solutionSeen = !managed && appended.gradingMode === 'whole-lesson' && a.support === 'solution';
+    const privateErrorText = (label: string, evidence: string) =>
+      [label, evidence, label + ' ' + evidence].some(text =>
+        containsContactDetails(text) || containsPossibleClinicalIdentifier(text, context.subject.sensitivity));
     if (managed) {
       const matches = matchRubricScores(g, a);
       if (g.result === 'ungradable' || matches?.some(({score}) =>
@@ -128,8 +131,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
             }) &&
             (!e.patternId || context.openErrorPatterns.some(p => p.patternId === e.patternId && p.skillId === e.skillId)) &&
             hasRevision2Evidence(e.evidence, a.answer) && hasRevision2Evidence(e.evidence, answer) &&
-            !containsContactDetails(e.label + e.evidence) &&
-            !containsPossibleClinicalIdentifier(e.label + e.evidence, context.subject.sensitivity))
+            !privateErrorText(e.label, e.evidence))
         : [];
       result.grades[index] = g;
     }
@@ -149,7 +151,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
         (e.patternId && !context.openErrorPatterns.some((p) => p.patternId === e.patternId && p.skillId === e.skillId))
       )
         issue(path + '/errors', 'unknown_reference', 'Lỗi không thuộc kỹ năng/ngữ cảnh.');
-      if (containsContactDetails(e.label + e.evidence) || containsPossibleClinicalIdentifier(e.label + e.evidence, context.subject.sensitivity))
+      if (privateErrorText(e.label, e.evidence))
         issue(path + '/errors', 'privacy', 'Chẩn đoán lỗi có định danh.');
     }
     const id = 'gr_' + crypto.randomUUID().replaceAll('-', '').slice(0, 20);
