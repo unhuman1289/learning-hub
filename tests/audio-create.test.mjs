@@ -5,6 +5,7 @@ import { memoryDb } from './d1-adapter.mjs';
 import { createAudio } from '../lib/audio/create.ts';
 import { uploadAudio } from '../lib/audio/upload.ts';
 import { playAudio } from '../lib/audio/playback.ts';
+import {audioObjectKey,lessonAudioVariant,plannedAudioLessonId} from '../lib/audio/lesson-key.mjs';
 import { audioVariant } from '../lib/audio/hash.mjs';
 import { openAiRealtimeLanguageVoices } from '../lib/audio/openai-voices.ts';
 import { pcmWav } from '../lib/audio/wav.ts';
@@ -142,4 +143,46 @@ test('preview and Goal operations preserve marker bodies, digests and metadata',
   assert.equal(w[4].options.sha256,sha);
   assert.equal(w[6].options.sha256,digest);
   assert.deepEqual(w[6].value,Buffer.from(bytes));
+});
+
+
+test('scoped create-only bytes are distinct across exact lesson IDs; playback rejects an unrelated pointer',async t=>{
+  const db=memoryDb({through:'0108'}), bucket=memory();
+  t.after(()=>db.sqlite.close());
+  const audio={lang:'de-DE',lines:[{speaker:'a',text:'Heute ist Montag.'}],rate:0.8,maxPlays:3,transcript:'never'};
+  const pair=openAiRealtimeLanguageVoices[audio.lang], bytes=sample(1);
+  const target={kind:'subject',subjectId:'de',slot:'primary'};
+  const ids=await Promise.all(['job-one','job-two'].map(job=>plannedAudioLessonId(job,target)));
+  assert.equal(await plannedAudioLessonId('job-one',target),ids[0]);
+  assert.notEqual(ids[0],ids[1]);
+  const hashes=await Promise.all(ids.map(async id=>(await lessonAudioVariant(id,audio,pair,'f')).hash));
+  assert.notEqual(hashes[0],hashes[1]);
+  assert.notEqual((await audioVariant(audio,pair,'f')).hash,hashes[0]);
+  assert.notEqual((await lessonAudioVariant(ids[0],{...audio,rate:1},pair,'f')).hash,hashes[0]);
+  const put=(id,hash)=>createAudio(bucket,{kind:'lesson',hash,mime:'audio/wav',bytes,durationMs:100,lessonId:id});
+  await assert.rejects(put('../bad',hashes[0]),/invalid audio scope/);
+  const first=(await put(ids[0],hashes[0])).object;
+  const second=(await put(ids[1],hashes[1])).object;
+  assert.equal((await put(ids[0],hashes[0])).state,'existing');
+  assert.equal(bucket.objects.get(first.key),first);
+  assert.notEqual(first.key,second.key);
+  assert.equal(first.key,audioObjectKey(hashes[0],'audio/wav',ids[0]));
+  db.sqlite.exec(`INSERT INTO subjects(id,learner_id,title,template,created_by,created_at,updated_at)
+    VALUES('de','demo','Deutsch','skill','demo','now','now');`);
+  for(let i=0;i<2;i++) {
+    db.sqlite.prepare(`INSERT INTO learning_lessons(id,user_id,payload,assigned_date,updated,subject_id,package_version)
+      VALUES(?,'demo','{}',?,'now','de','3')`).run(ids[i],i?'2026-03-02':'2026-03-01');
+    db.sqlite.prepare(`INSERT INTO lesson_items(lesson_id,item_id,learner_id,subject_id,stage,activity,input_kind,
+      skill_ids,difficulty,auto_gradable,prompt_hash,payload,created_at,stimulus,audio_hash_f)
+      VALUES(?,'i1','demo','de','guided','recall','short','[]',1,1,'demo',?,'now','audio',?)`)
+      .run(ids[i],JSON.stringify({audio}),hashes[i]);
+    db.sqlite.prepare(`INSERT INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
+      VALUES(?,'de-DE',0.8,'[]',100,?,?,'fixture','now')`).run(hashes[i],bytes.byteLength,i?second.key:first.key);
+  }
+  const viewer={id:'demo'}, req=new Request('https://demo.invalid/?learner=demo');
+  const played=await playAudio(db,bucket,viewer,req,hashes[0]);
+  assert.deepEqual(await played.arrayBuffer(),bytes);
+  db.sqlite.prepare(`UPDATE lesson_items SET audio_hash_f=NULL WHERE lesson_id=?`).run(ids[0]);
+  db.sqlite.prepare(`UPDATE lesson_items SET audio_hash_f=? WHERE lesson_id=?`).run(hashes[0],ids[1]);
+  await assert.rejects(playAudio(db,bucket,viewer,req,hashes[0]),{status:404});
 });

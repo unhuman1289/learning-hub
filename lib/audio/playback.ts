@@ -2,6 +2,7 @@ import { resolveLearner } from '../access.ts';
 import { ApiError } from '../api-error.ts';
 import type { Db } from '../subjects/service.ts';
 import { AUDIO_HASH } from './hash.mjs';
+import { matchesScopedAudioObject } from './lesson-key.mjs';
 import { exceedsLegacyListeningLimit } from '../contracts/lesson-package-v3.ts';
 
 function byteRange(header: string, size: number) {
@@ -31,11 +32,14 @@ export async function playAudio(
   }
   const learner = await resolveLearner(db, viewer, new Request(target), 'read_work');
   if (learner instanceof Response) return learner;
-  const asset = await db.prepare(`SELECT a.bytes,a.r2_key,i.payload,i.audio_hash_f FROM audio_assets a
+  const asset = await db.prepare(`SELECT a.bytes,a.r2_key,i.payload,i.audio_hash_f,i.lesson_id FROM audio_assets a
     JOIN lesson_items i ON i.learner_id=? AND (i.audio_hash_f=a.hash OR i.audio_hash_m=a.hash)
-    WHERE a.hash=? LIMIT 1`)
-    .bind(learner,hash).first<{ bytes: number; r2_key: string; payload:string; audio_hash_f:string }>();
-  if (!asset) throw missing();
+    WHERE a.hash=? AND (substr(a.r2_key,1,10)<>'audio/les_' OR
+      a.r2_key IN ('audio/'||i.lesson_id||'/'||a.hash||'.wav',
+                   'audio/'||i.lesson_id||'/'||a.hash||'.aac',
+                   'audio/'||i.lesson_id||'/'||a.hash||'.m4a')) LIMIT 1`)
+    .bind(learner,hash).first<{ bytes: number; r2_key: string; payload:string; audio_hash_f:string; lesson_id:string }>();
+  if (!asset || !matchesScopedAudioObject(hash,asset.r2_key,asset.lesson_id)) throw missing();
   const audio = JSON.parse(asset.payload).audio;
   const extended = Array.isArray(audio?.lines) && exceedsLegacyListeningLimit(audio);
   const original = extended && await db.prepare(`SELECT v.object_version FROM listening_original_voices v

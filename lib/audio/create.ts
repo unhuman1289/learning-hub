@@ -1,11 +1,12 @@
 import { AUDIO_HASH } from './hash.mjs';
+import { audioObjectKey } from './lesson-key.mjs';
 import type { GoalBankPublicationAsset } from '../qa/goal-bank-package.ts';
 import type { ListeningCustodyReceipt } from './listening-export-custody.ts';
 import { canonical } from '../ai-jobs/context/common.ts';
 
 type Destination = Pick<R2Bucket, 'put'>;
 type AudioCreate =
-  | { kind: 'lesson'; hash: string; mime: 'audio/wav'|'audio/aac'|'audio/mp4'; durationMs: number; bytes: ArrayBuffer }
+  | { kind: 'lesson'; hash: string; mime: 'audio/wav'|'audio/aac'|'audio/mp4'; durationMs: number; bytes: ArrayBuffer; lessonId?: string }
   | { kind: 'archiveVoice'; key: string; bytes: ArrayBuffer }
   | { kind: 'archiveReceipt'; key: string; record: ListeningCustodyReceipt }
   | { kind: 'previewReservation'; key: string }
@@ -32,9 +33,7 @@ function destination(input: AudioCreate): {
 } {
   switch (input.kind) {
     case 'lesson': {
-      if (!AUDIO_HASH.test(input.hash)) throw invalid();
-      const extension = { 'audio/wav':'wav', 'audio/aac':'aac', 'audio/mp4':'m4a' }[input.mime];
-      return { key: `audio/${input.hash}.${extension}`, body: input.bytes, options: {
+      return { key: audioObjectKey(input.hash,input.mime,input.lessonId), body: input.bytes, options: {
         httpMetadata: { contentType: input.mime }, customMetadata: { durationMs: String(input.durationMs) },
       }};
     }
