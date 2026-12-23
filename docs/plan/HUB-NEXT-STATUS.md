@@ -6,6 +6,7 @@ Bảng tổng hợp trên `codex/hub-next-wip`, cập nhật khi gộp PR. Chi t
 
 ## Môi trường
 
+staging: Learn theme PR 275 c1723617, đến 17:00 Europe/Berlin
 Đã đóng khung staging Sổ AI 300 giây ngày 22/12/2026. Hub và MCP chạy `8285af3d`, không có migration mới. [Kiểm tra đăng nhập](https://github.com/unhuman1289/learning-hub/actions/runs/51007874501) đạt. Goal dùng dữ liệu mô phỏng cục bộ.
 Đã đóng khung staging Sổ AI và Luyện thêm ngày 21/12/2026. Hub và MCP chạy `37ff741b`, đã áp dụng đến `0107` và kiểm tra đăng nhập thành công ([Actions](https://github.com/unhuman1289/learning-hub/actions/runs/50845328125)).
 
