@@ -5,7 +5,7 @@ import { guidedPlanSnapshot } from './learn-profile-author.ts';
 import type { BriefBindings } from '../subjects/learn-profile-scope.ts';
 import { fixedGoalListenFocuses } from './fixed-goal-listen.ts';
 import { ordinaryReplacementSql, timeoutReplacementSql } from './daily-timeout.ts';
-import { goalTimeoutChildSql, unmarkedGoalTimeoutChildSql } from './goal-timeout.ts';
+import { goalTimeoutChildSql, unmarkedGoalTimeoutChildSql, goalKnowledgeDailySql, goalDailyParentKeySql, goalPreSendDiagnostic } from './goal-timeout.ts';
 import { openAiLeaseClientId } from './assessment-recovery.ts';
 import { LegacyDailySourceSplit, groupedCapacityAvailableSql, splitLegacyDaily } from './legacy-daily-sources.ts';
 import { dailyJobCap, type QueueBindings } from './queue.ts';
@@ -293,13 +293,20 @@ export function recheckEscalation(db: EvidenceDb, job: Job, minimumValidationFai
     .bind(job.ref_id, job.learner_id, job.id, job.lease_token_sha256, minimumValidationFailures);
 }
 
-export async function failLeasedJob(db: EvidenceDb, job: Job, retryable: boolean, now = new Date(), reason = 'Runner báo thất bại') {
+export async function failLeasedJob(db: EvidenceDb, job: Job, retryable: boolean, now = new Date(), reason = 'Runner báo thất bại', proveGoalPreSend = false) {
   const status = retryable && job.lease_count < 3 ? 'queued' : 'failed';
   const stamp = now.toISOString();
+  // Mark the proof while holding the same native lease and checking the
+  // counters in the failure UPDATE, never from an earlier counter read.
+  const markPreSend = proveGoalPreSend && status==='failed';
+  const failureReason = markPreSend ? `CASE WHEN openai_calls=0 AND assignment_call_serial=0
+      AND speech_calls=0 AND validation_failures=0 AND outcome IS NULL AND result_hash IS NULL
+      AND ${goalKnowledgeDailySql('ai_jobs')} AND (${goalDailyParentKeySql('ai_jobs')})
+      THEN '${goalPreSendDiagnostic}' ELSE ? END` : '?';
   // Runner text may contain answers or credentials.
   const update = db
     .prepare(
-      "UPDATE ai_jobs SET status=?,error=?,updated_at=?,finished_at=?,lease_token_sha256=NULL,lease_expires_at=NULL WHERE id=? AND status='leased' AND lease_token_sha256=? AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)",
+      `UPDATE ai_jobs SET status=?,error=${failureReason},updated_at=?,finished_at=?,lease_token_sha256=NULL,lease_expires_at=NULL WHERE id=? AND status='leased' AND lease_token_sha256=? AND apply_token IS NULL AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=ai_jobs.id)`,
     )
     .bind(status, reason, stamp, status === 'failed' ? stamp : null, job.id, job.lease_token_sha256);
   const changed = status === 'failed' && job.purpose === 'recheck'

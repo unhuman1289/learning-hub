@@ -8,6 +8,9 @@ import { primarySnapshotSql } from './daily-eligibility.ts';
 // The old reader still recognizes the :r1 slot, and ref_id remains a lesson ID.
 export const goalTimeoutSuffix = ':goal-timeout:r1';
 export const goalTimeoutDiagnostic = 'Goal daily: OpenAI request timed out';
+export const goalPreSendDiagnostic = 'Goal daily: verified before provider send';
+export const goalPersistenceReserveMs = 30_000;
+export const goalProviderMinMs = 90_000;
 export const goalTimeoutBookSql = `s.legacy_track IS NULL AND s.system_kind IS NULL AND s.learning_purpose='knowledge'`;
 export const goalKnowledgeDailySql = (job: string) => `(${job}.kind='plan' AND ${job}.purpose='daily'
   AND ${job}.trigger='scheduled' AND ${job}.assignment_protocol=1 AND ${job}.adaptive=1
@@ -18,12 +21,13 @@ export const goalDailyParentKeySql = (job: string) =>
   `${job}.dedupe_key='plan:daily:'||${job}.learner_id||':'||${job}.subject_id||':'||${job}.learning_day`;
 export const nativeGoalTimeoutSql = `j.kind='plan' AND j.purpose='daily' AND j.trigger='scheduled'
   AND j.assignment_protocol=1 AND j.language_plan=0 AND j.lease_client_id IS '${openAiLeaseClientId}'
-  AND j.error IS '${goalTimeoutDiagnostic}'`;
+  AND ((j.error IS '${goalTimeoutDiagnostic}' AND j.openai_calls=1 AND j.assignment_call_serial=1)
+    OR (j.error IS '${goalPreSendDiagnostic}' AND j.openai_calls=0 AND j.assignment_call_serial=0))`;
 
 export const goalTimeoutParentSql = `(${nativeGoalTimeoutSql}) AND (${replaceableDailySql})
   AND (${goalTimeoutBookSql}) AND s.source_scope_review_pending=0 AND s.status='active' AND u.status='active'
   AND (s.source_scope IS NOT 'notebook' OR EXISTS(SELECT 1 FROM knowledge_versions WHERE status='active'))
-  AND j.status='failed' AND j.journey_version=0 AND j.adaptive=1 AND j.openai_calls=1 AND j.assignment_call_serial=1 AND j.speech_calls=0
+  AND j.status='failed' AND j.journey_version=0 AND j.adaptive=1 AND j.speech_calls=0
   AND j.validation_failures=0 AND j.apply_token IS NULL AND j.outcome IS NULL AND j.result_hash IS NULL
   AND j.lease_token_sha256 IS NULL AND j.lease_expires_at IS NULL AND j.finished_at IS NOT NULL
   AND j.dedupe_key='plan:daily:'||j.learner_id||':'||j.subject_id||':'||j.learning_day
@@ -40,6 +44,9 @@ export const goalTimeoutParentSql = `(${nativeGoalTimeoutSql}) AND (${replaceabl
   AND (s.source_scope IS NOT 'notebook' OR EXISTS(SELECT 1 FROM knowledge_versions
     WHERE status='active' AND seq=json_extract(j.context_snapshot,'$.knowledge.versionSeq')))
   AND j.expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+  AND (j.error IS NOT '${goalPreSendDiagnostic}' OR NOT EXISTS(SELECT 1 FROM learning_lessons present
+    WHERE present.user_id=j.learner_id AND present.subject_id=j.subject_id AND present.slot='primary'
+      AND present.assigned_date>=j.learning_day))
   AND NOT EXISTS(SELECT 1 FROM goal_assignments g WHERE g.job_id=j.id)
   AND NOT EXISTS(SELECT 1 FROM language_assignments a WHERE a.job_id=j.id)`;
 
@@ -61,6 +68,8 @@ export function goalTimeoutAdmission(env: GoalWriterBindings & {OPENAI_ENABLED?:
       SELECT j.id,j.dedupe_key,${goalPriorBasisSql('j')} AS prior_lesson_id FROM ai_jobs j JOIN eligible e ON e.id=j.subject_id AND e.learner_id=j.learner_id
       JOIN subjects s ON s.id=e.id JOIN user u ON u.id=e.learner_id CROSS JOIN cfg
       WHERE j.id=? AND j.learning_day=cfg.day
+        AND (j.error IS NOT '${goalPreSendDiagnostic}' OR j.expires_at>=
+          strftime('%Y-%m-%dT%H:%M:%fZ','now','+${(goalPersistenceReserveMs + goalProviderMinMs)/1000} seconds'))
         AND (${goalTimeoutParentSql}) AND ${noOtherGoalDailySql('')}
         AND NOT (${pendingDailyAssessmentSql('j', goalPriorBasisSql('j'))})
     )`;
