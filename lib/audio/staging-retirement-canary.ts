@@ -42,12 +42,12 @@ export async function runStagingRetirementCanary(env:Env,at=new Date(),clock:()=
     s("INSERT INTO subjects(id,learner_id,title,template,status,created_by,created_at,updated_at) VALUES(?,?,'QA audio retirement','skill','archived',?,?,?)",subjectId,learnerId,learnerId,submitted,graded),
     s("INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at) VALUES(?,'plan','daily','scheduled',?,?,?,30,'succeeded',?,?,?,?)",jobId,learnerId,subjectId,day,jobId,submitted,graded,graded),
   ]);
-  if(!await claimScopedAudioWrite(db,{hash,lessonId,jobId,key,at})||!canAct())return {status:'held'};
+  if(!canAct()||!await claimScopedAudioWrite(db,{hash,lessonId,jobId,key,at})||!canAct())return {status:'held'};
   // Tiny deterministic 8 kHz mono PCM WAV: no provider or personal recording.
   const bytes=new Uint8Array(60),v=new DataView(bytes.buffer);bytes.set(new TextEncoder().encode('RIFF'),0);v.setUint32(4,52,true);bytes.set(new TextEncoder().encode('WAVEfmt '),8);v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,8000,true);v.setUint32(28,16000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);bytes.set(new TextEncoder().encode('data'),36);v.setUint32(40,16,true);
   const digest=await audioByteDigest(bytes.buffer);const object=await uploads.put(key,bytes,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'audio/wav'}});
   if(!object?.version||object.key!==key||object.size!==bytes.byteLength||!canAct())return {status:'held'};
-  const read=await uploads.get(key);if(!read||read.version!==object.version||await audioByteDigest(await read.arrayBuffer())!==digest)return {status:'held'};
+  const read=await uploads.get(key);if(!read||read.version!==object.version||await audioByteDigest(await read.arrayBuffer())!==digest||!canAct())return {status:'held'};
   await db.batch([
     s("INSERT INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at) VALUES(?,'de-DE',1,'[]',1,?,?,?,?)",hash,bytes.byteLength,key,jobId,submitted),
     s('INSERT INTO audio_asset_digests VALUES(?,?)',hash,digest),

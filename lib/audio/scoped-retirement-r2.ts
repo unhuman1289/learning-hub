@@ -249,7 +249,7 @@ export async function runExactStagingQaRetirement(env:Context,scope:{hash:string
     JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=u.id AND j.subject_id=s.id JOIN scoped_audio_versions v ON v.lesson_id=l.id AND v.origin_job_id=j.id
     WHERE u.id=? AND u.email=? AND u.status='blocked' AND s.id=? AND s.status='archived' AND l.id=? AND j.id=? AND v.hash=? AND v.object_key=?`)
     .bind(scope.learnerId,scope.learnerId+'@example.test',scope.subjectId,scope.lessonId,scope.jobId,scope.hash,scope.key).first();
-  if(!owned)return 'held';
+  if(!owned||!canAct())return 'held';
   const exact=(key:string)=>{if(key!==scope.key)throw Error('QA audio scope mismatch');return key;};
   const bucket:Uploads={head:key=>uploads.head(exact(key)),delete:async key=>{if(typeof key!=='string'||!canAct())throw Error('QA authorization expired');return uploads.delete(exact(key));}};
   const receipts=new Set(['snapshot.json','checkpoint.json','absence.json'].map(name=>scope.prefix+'proof/'+scope.hash+'/'+name));

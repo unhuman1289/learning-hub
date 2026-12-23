@@ -34,3 +34,17 @@ test('staging one-shot exact synthetic audio canary, isolated restore, no reissu
  assert.equal(restored.sqlite.prepare('SELECT score FROM grades').get().score,.5);assert.equal(restored.sqlite.prepare('SELECT label FROM error_patterns').get().label,'Fixtured');
  assert.equal(restored.sqlite.prepare('SELECT removed_at FROM scoped_audio_retirements').get().removed_at,receipt.observedAt);
 });
+
+test('expiry after synthetic audio readback holds before subsequent D1 fixture batch',async t=>{
+ const {Miniflare}=await import('miniflare');
+ const mf=new Miniflare({modules:true,script:'export default {fetch:()=>new Response()}',d1Databases:{DB:'synthetic-expiry'},r2Buckets:{UPLOADS:'synthetic-up',BACKUPS:'synthetic-bk'},compatibilityDate:'2026-05-15'});t.after(()=>mf.dispose());
+ const db=await mf.getD1Database('DB'),uploads=await mf.getR2Bucket('UPLOADS'),backups=await mf.getR2Bucket('BACKUPS');
+ const schema=memoryDb({through:'0113'});t.after(()=>schema.sqlite.close());
+ await db.batch(schema.sqlite.prepare("SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END,rowid").all().map(row=>db.prepare(row.sql)));
+ const suffix='b1234567890123456789',at=new Date('2026-12-23T12:00:00.000Z'),nonce=suffix+':'+(+at+600000);let now=at,deleted=0;
+ const up={head:k=>uploads.head(k),put:(...args)=>uploads.put(...args),get:async k=>{const rd=await uploads.get(k);now=new Date(+at+600001);return rd;},delete:async()=>{deleted++;throw Error('expired must not delete');}};
+ const env={ENVIRONMENT:'staging',DEPLOYMENT_ID:'learning-hub-staging',STAGING_AUDIO_RETIREMENT_QA:nonce,DB:db,UPLOADS:up,BUCKET:backups};
+ assert.deepEqual(await runStagingRetirementCanary(env,at,()=>now),{status:'held'});
+ assert.equal(deleted,0);assert.equal((await db.prepare('SELECT count(*) n FROM learning_lessons').first()).n,0);assert.equal((await db.prepare('SELECT count(*) n FROM audio_assets').first()).n,0);
+ assert.deepEqual(await runStagingRetirementCanary(env,at,()=>now),{status:'already-claimed'});
+});
