@@ -1,20 +1,23 @@
-import {canonical} from '../ai-jobs/context/common.ts';
+import {canonical,type Job} from '../ai-jobs/context/common.ts';
 import {createBackup,type LearningBackup} from '../backup-store.ts';
 import {sha256Hex} from '../hash.ts';
+import {freshGoalRecipe} from './goal-fresh-versions.ts';
+import {readScopedAudioVersion} from './scoped-version.ts';
 import {AUDIO_HASH} from './hash.mjs';
 import {executeScopedRetirement,selectScopedRetirementCohort,type AbsenceReceipt,type ProtectedCheckpoint,
   type ScopedRetirementRow,type ScopedRetirementPort} from './scoped-retirement.ts';
 
 const policy='new-scoped-ordinary-short-only/v1';
+const goalPolicy='new-scoped-ordinary-and-fresh-goal-short/v2';
 type PrivateBackup=Pick<R2Bucket,'get'|'put'>;
 type Uploads=Pick<R2Bucket,'head'|'delete'>;
 type Context={
-  ENVIRONMENT?:string;DEPLOYMENT_ID?:string;
+  ENVIRONMENT?:string;DEPLOYMENT_ID?:string;GOAL_LISTEN_AUDIO_MANIFEST?:string;
   LEARN_SCOPED_AUDIO_RETIREMENT?:string;LEARN_SCOPED_AUDIO_RETIREMENT_ATTESTATION?:string;
   DB?:D1Database;UPLOADS?:Uploads;BUCKET?:PrivateBackup;
 };
 type Gate={
-  policy:typeof policy;environment:'staging'|'production';deploymentId:string;
+  policy:typeof policy|typeof goalPolicy;environment:'staging'|'production';deploymentId:string;
   effectiveWriter:'verified';protectedRestore:'verified';copyCustody:'verified';verifiedAt:string;expiresAt:string;
 };
 
@@ -24,7 +27,7 @@ function gate(env:Context,at:Date):Gate|null{
      env.LEARN_SCOPED_AUDIO_RETIREMENT_ATTESTATION.length>1024||!Number.isFinite(+at))return null;
   try{
     const g=JSON.parse(env.LEARN_SCOPED_AUDIO_RETIREMENT_ATTESTATION) as Gate;
-    if(!g||Object.keys(g).length!==8||g.policy!==policy||!['staging','production'].includes(g.environment)||
+    if(!g||Object.keys(g).length!==8||![policy,goalPolicy].includes(g.policy)||!['staging','production'].includes(g.environment)||
        g.environment!==env.ENVIRONMENT||g.deploymentId!==env.DEPLOYMENT_ID||g.deploymentId!=='learning-hub-'+g.environment||
        g.effectiveWriter!=='verified'||g.protectedRestore!=='verified'||g.copyCustody!=='verified'||
        !time(g.verifiedAt)||!time(g.expiresAt)||Date.parse(g.verifiedAt)>+at||Date.parse(g.expiresAt)<=+at||
@@ -55,7 +58,7 @@ function rowMatch(row:ScopedRetirementRow,r:StageRecord){
     c.evidenceHash===row.evidence_hash&&c.dispatchedAt===row.dispatched_at&&AUDIO_HASH.test(c.snapshotSha256);
 }
 
-function port(db:D1Database,bucket:Uploads,backups:PrivateBackup,g:Gate,at:Date,canAct:()=>boolean):ScopedRetirementPort {
+function port(db:D1Database,bucket:Uploads,backups:PrivateBackup,g:Gate,at:Date,canAct:()=>boolean,manifest?:string):ScopedRetirementPort {
   const prefix=`learning-hub/${g.environment}/audio-retirement-proof/v1/`;
   const base=(hash:string)=>prefix+hash+'/';
   async function readProtectedCheckpoint(row:ScopedRetirementRow) {
@@ -71,6 +74,32 @@ function port(db:D1Database,bucket:Uploads,backups:PrivateBackup,g:Gate,at:Date,
     // The D1 dispatch transition and schema triggers enforce the per-lesson
     // mutation barrier across Worker instances until confirmed absence.
     // R2 writer custody must still be verified independently.
+    ...(g.policy===goalPolicy?{async verifyFreshGoal(row:ScopedRetirementRow){
+      if(!canAct()||!manifest)return false;
+      const job=await db.prepare(`SELECT j.* FROM scoped_goal_retirement_lesson g JOIN ai_jobs j ON j.id=g.job_id
+        WHERE g.lesson_id=?`).bind(row.lesson_id).first<Job>();
+      if(!job||!job.context_snapshot)return false;
+      try{
+        const context=JSON.parse(job.context_snapshot);
+        const {contextHash,...basis}=context;
+        if(context.goalFreshAudio!==1||contextHash!==job.context_hash||contextHash!=='sha256:'+await sha256Hex(canonical(basis)))return false;
+        const recipe=await freshGoalRecipe(job,context.goalAssignment.listen,manifest);
+        if(recipe?.lessonId!==row.lesson_id)return false;
+        const variant=recipe?.variants.find(v=>v.hash===row.hash);
+        if(!variant||variant.key!==row.object_key)return false;
+        const item=await db.prepare("SELECT audio_hash_f,audio_hash_m,payload FROM lesson_items WHERE lesson_id=? AND stimulus='audio'").bind(row.lesson_id).first<{audio_hash_f:string;audio_hash_m:string;payload:string}>();
+        const {hashF,hashM,durationMs,...audio}=JSON.parse(item?.payload??'{}').audio??{};
+        if(item?.audio_hash_f!==recipe.variants[0].hash||item?.audio_hash_m!==recipe.variants[1].hash||
+          hashF!==item.audio_hash_f||hashM!==item.audio_hash_m||canonical(audio)!==canonical(recipe.audio))return false;
+        for(const v of recipe.variants){
+          const saved=await readScopedAudioVersion(db,v.hash,row.lesson_id,v.role);
+          if(!saved||saved.origin_job_id!==job.id||saved.object_key!==v.key||saved.lang!==recipe.audio.lang||saved.rate!==recipe.audio.rate||
+             saved.voices!==JSON.stringify(v.voices)||saved.duration_ms<=0)return false;
+          if(v.hash===row.hash&&(saved.object_version!==row.object_version||saved.byte_sha256!==row.byte_sha256))return false;
+        }
+        return true;
+      }catch{return false;}
+    }}:{}),
     head:key=>bucket.head(key),
     delete(key){
       if(!canAct()||!/^audio\/les_[a-f0-9]{20}\/[a-f0-9]{64}\.(wav|aac|m4a)$/.test(key))
@@ -121,8 +150,8 @@ export async function runScopedR2Retirement(env:Context,at=new Date(),clock:()=>
     const current=gate(env,clock());
     return !!current&&canonical(current)===canonical(authority);
   };
-  const cohort=await selectScopedRetirementCohort(db,at);
-  const managed=port(db,uploads,backups,authority,at,canAct);
+  const cohort=await selectScopedRetirementCohort(db,at,authority.policy===goalPolicy);
+  const managed=port(db,uploads,backups,authority,at,canAct,env.GOAL_LISTEN_AUDIO_MANIFEST);
   const proof={exactStoreVerified:true,effectiveWriterExclusive:true,custodyCopiesAbsent:true,historyRestoreVerified:true};
   const result={status:'checked',examined:0,removed:0,held:0,uncertain:0};
   for(const hash of cohort){

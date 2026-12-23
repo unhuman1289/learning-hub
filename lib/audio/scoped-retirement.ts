@@ -3,13 +3,14 @@ import {sha256Hex} from '../hash.ts';
 
 export type ScopedRetirementDb=Pick<EvidenceDb,'prepare'>;
 export type ScopedRetirementRow={hash:string;lesson_id:string;object_key:string;object_version:string;byte_sha256:string;bytes:number;
-  evidence_hash?:string;last_accepted_at:string;prepared_at?:string;dispatched_at?:string|null;removed_at?:string|null};
+  goal?:number;evidence_hash?:string;last_accepted_at:string;prepared_at?:string;dispatched_at?:string|null;removed_at?:string|null};
 export type ScopedRetirementProof=Readonly<{exactStoreVerified:boolean;effectiveWriterExclusive:boolean;custodyCopiesAbsent:boolean;historyRestoreVerified:boolean}>;
 
 const elapsed=168*60*60*1000;
 const canonical=(column:string)=>`strftime('%Y-%m-%dT%H:%M:%fZ',${column},'+0 seconds') IS ${column} AND ${column} IS NOT NULL`;
 const eligibility=`
   SELECT v.hash,v.lesson_id,v.object_key,v.object_version,v.byte_sha256,v.bytes,
+    EXISTS(SELECT 1 FROM goal_assignments g WHERE g.lesson_id=v.lesson_id) AS goal,
     (SELECT max(s.created_at) FROM submissions s WHERE s.lesson_id=v.lesson_id) AS last_accepted_at
   FROM scoped_audio_versions v JOIN scoped_audio_write_claims c
     ON c.hash=v.hash AND c.lesson_id=v.lesson_id AND c.object_key=v.object_key AND c.origin_job_id=v.origin_job_id
@@ -18,8 +19,7 @@ const eligibility=`
   JOIN learning_lessons l ON l.id=v.lesson_id AND l.origin_job_id=v.origin_job_id
   WHERE ${"/*exact-hash*/"} AND ${canonical('l.completed_at')} AND l.completed_at<=?3
    AND NOT EXISTS(SELECT 1 FROM listening_original_voices o WHERE o.hash=v.hash)
-   AND NOT EXISTS(SELECT 1 FROM goal_assignments g WHERE g.lesson_id=v.lesson_id)
-   AND NOT EXISTS(SELECT 1 FROM lesson_engine_seals e WHERE e.lesson_id=v.lesson_id)
+   AND /*lesson-cohort*/
    AND NOT EXISTS(SELECT 1 FROM audio_assets other WHERE other.r2_key=v.object_key AND other.hash<>v.hash)
    AND EXISTS(SELECT 1 FROM lesson_items i WHERE i.lesson_id=v.lesson_id AND
      (i.audio_hash_f=v.hash OR i.audio_hash_m=v.hash))
@@ -44,13 +44,17 @@ const eligibility=`
       OR EXISTS(SELECT 1 FROM json_tree(p.result) WHERE key='audio' AND type='object'))
 `;
 
-const eligible=eligibility.replace('/*exact-hash*/','v.hash=?1');
-export async function selectScopedRetirementCohort(db:ScopedRetirementDb,at:Date) {
+const ordinary="NOT EXISTS(SELECT 1 FROM goal_assignments g WHERE g.lesson_id=v.lesson_id) AND NOT EXISTS(SELECT 1 FROM lesson_engine_seals e WHERE e.lesson_id=v.lesson_id)";
+function selected(includeGoal:boolean){return eligibility.replace('/*lesson-cohort*/',includeGoal?
+  `((${ordinary}) OR EXISTS(SELECT 1 FROM scoped_goal_retirement_lesson g WHERE g.lesson_id=v.lesson_id AND g.job_id=v.origin_job_id))`:
+  ordinary);}
+function eligibleSql(includeGoal:boolean){return selected(includeGoal).replace('/*exact-hash*/','v.hash=?1');}
+export async function selectScopedRetirementCohort(db:ScopedRetirementDb,at:Date,includeGoal=false) {
   const [cutoff,stamp]=clock('',at).slice(1);
   const retry=await db.prepare(`SELECT hash FROM scoped_audio_retirements
-    WHERE dispatched_at IS NOT NULL AND removed_at IS NULL ORDER BY dispatched_at,hash LIMIT 1`).first<{hash:string}>();
+    WHERE dispatched_at IS NOT NULL AND removed_at IS NULL AND (?1=1 OR NOT EXISTS(SELECT 1 FROM goal_assignments g WHERE g.lesson_id=scoped_audio_retirements.lesson_id)) ORDER BY dispatched_at,hash LIMIT 1`).bind(Number(includeGoal)).first<{hash:string}>();
   const gathered=await db.prepare(`SELECT candidate.hash FROM (
-    ${eligibility.replace('/*exact-hash*/','1=1').replaceAll('?2','?1').replaceAll('?3','?2')}) candidate
+    ${selected(includeGoal).replace('/*exact-hash*/','1=1').replaceAll('?2','?1').replaceAll('?3','?2')}) candidate
     WHERE NOT EXISTS(SELECT 1 FROM scoped_audio_retirements t WHERE t.hash=candidate.hash AND t.dispatched_at IS NOT NULL)
     ORDER BY candidate.last_accepted_at,candidate.hash LIMIT 4`).bind(cutoff,stamp).all<{hash:string}>();
   return [...(retry?[retry.hash]:[]),...(gathered.results??[]).map(row=>row.hash)];
@@ -60,9 +64,9 @@ function clock(hash:string,at:Date){
   return [hash,new Date(+at-elapsed).toISOString(),at.toISOString()] as const;
 }
 
-export async function inspectScopedRetirement(db:ScopedRetirementDb,hash:string,at:Date) {
+export async function inspectScopedRetirement(db:ScopedRetirementDb,hash:string,at:Date,includeGoal=false) {
   if(!/^[a-f0-9]{64}$/.test(hash)||!Number.isFinite(+at))return null;
-  return db.prepare(eligible).bind(...clock(hash,at)).first<ScopedRetirementRow>();
+  return db.prepare(eligibleSql(includeGoal)).bind(...clock(hash,at)).first<ScopedRetirementRow>();
 }
 
 function isVerified(proof:ScopedRetirementProof) {
@@ -84,6 +88,7 @@ export type ScopedRetirementPort=Readonly<{
   mode:'synthetic-only'|'native-scoped-reviewed'; head(key:string):Promise<{key:string;version:string;size:number}|null>;
   delete(key:string):Promise<void>;
   exclusive?<T>(op:()=>Promise<T>):Promise<T>;
+  verifyFreshGoal?(row:ScopedRetirementRow):Promise<boolean>;
   protectBeforeDelete(row:ScopedRetirementRow):Promise<ProtectedCheckpoint|null>;
   readProtectedCheckpoint(row:ScopedRetirementRow):Promise<ProtectedCheckpoint|null>;
   recordConfirmedAbsence(receipt:AbsenceReceipt):Promise<string|boolean>;
@@ -129,8 +134,10 @@ export async function executeScopedRetirement(db:ScopedRetirementDb,port:ScopedR
       // protected pre-delete checkpoint must already exist for this exact intent.
       return settle(db,port,row,at,await port.readProtectedCheckpoint(row));
     }
-    const current=await inspectScopedRetirement(db,hash,at);
-    if(!current||!match(current,await port.head(current.object_key)))return 'held';
+    const includeGoal=!!port.verifyFreshGoal;
+    const eligible=eligibleSql(includeGoal);
+    const current=await inspectScopedRetirement(db,hash,at,includeGoal);
+    if(!current||current.goal&&!(await port.verifyFreshGoal?.(current))||!match(current,await port.head(current.object_key)))return 'held';
     const evidenceHash=await sha256Hex(JSON.stringify([current.hash,current.lesson_id,current.object_key,current.object_version,
       current.byte_sha256,current.bytes,current.last_accepted_at]));
     if(!row){
@@ -156,8 +163,8 @@ export async function executeScopedRetirement(db:ScopedRetirementDb,port:ScopedR
     // DELETE. Neither a stale snapshot nor a lost checkpoint ACK authorizes it.
     const checkpoint=await port.protectBeforeDelete(dispatched);
     if(!verifiedCheckpoint(dispatched,checkpoint)||!match(dispatched,await port.head(dispatched.object_key)))return 'uncertain';
-    const final=await inspectScopedRetirement(db,hash,at);
-    if(!final||final.object_version!==dispatched.object_version||final.last_accepted_at!==dispatched.last_accepted_at)
+    const final=await inspectScopedRetirement(db,hash,at,includeGoal);
+    if(!final||final.goal&&!(await port.verifyFreshGoal?.(final))||final.object_version!==dispatched.object_version||final.last_accepted_at!==dispatched.last_accepted_at)
       return 'uncertain';
     try{await port.delete(dispatched.object_key);}catch{}
     return settle(db,port,dispatched,at,checkpoint);
