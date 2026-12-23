@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { feedbackForItems } from "../../../lib/feedback-history";
 import { formatChemicalText, isChemistryNotebook } from "../../../lib/chemistry";
 import { hasReaderAnswer } from "../../../lib/lesson-v2/answer";
@@ -58,6 +58,16 @@ export function LessonReader({
   performance.mark("f3:reader-render-start");
   const session = useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClosed, onCompleted });
   const { lesson, answers, history, readonly, busy, pending, error, feedbackError, state } = session;
+  // Remember even off-page and historical marks. Item layout effects run before this
+  // passive effect, so only the first committed result can animate.
+  const seenMarks = useRef(new Set<string>());
+  useEffect(() => {
+    for (const submission of history) for (const attempt of submission.attempts) {
+      if (attempt.result || ("replayed" in submission && submission.replayed)) {
+        seenMarks.current.add(JSON.stringify([ownerId, id, attempt.id]));
+      }
+    }
+  }, [history, ownerId, id]);
   const [working,setWorking]=useState(false);
   const startWork=useCallback(()=>setWorking(true),[]);
   const workSubject=working && lesson && !readonly && !lesson.completedAt && !pending &&
@@ -299,6 +309,10 @@ export function LessonReader({
           disabled={playSaving || busy || pending} readOnly={frozen}
           onChange={answer => { activate(); session.change(item.id, answer); }}
           onUploadState={uploading => setUploadingPhotos(photos => uploading ? [...photos, item.id] : photos.filter(id => id !== item.id))}
+          mark={latest && !frozen && !pending && !session.offline && !feedbackError && !error &&
+            !latest.dispute && !unsubmitted.includes(item) && !("replayed" in current && current.replayed)
+            ? { key: JSON.stringify([ownerId, id, latest.id]), state: latest.assessment_state, seen: seenMarks }
+            : undefined}
           feedbackResult={latest?.result} feedbackFromEarlier={!!latest && unsubmitted.includes(item)} feedbackSupported={latest?.support === "solution"}
           feedbackPreview={latest?.feedback ? formatText(shortFeedback(latest.feedback)) :
             latest?.result ? words.result[latest.result as keyof typeof words.result] : current ?
