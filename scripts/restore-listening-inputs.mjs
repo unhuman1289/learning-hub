@@ -28,6 +28,8 @@ export function restoreListeningInputs(args) {
   const directory = args['listening-audio-dir'];
   const digests = args['listening-audio-digests'];
   const history=args['trusted-audio-history-snapshot-sha256'];
+  const historyAbsences=args['trusted-audio-history-absence-receipts'];
+  if(historyAbsences&&!history)throw Error('A trusted snapshot digest is required with trusted audio absence receipts');
   const receipt = args['listening-custody'];
   const expected = args['expected-listening-export'];
   const archive = args['listening-custody-objects-dir'];
@@ -47,6 +49,7 @@ export function restoreListeningInputs(args) {
   return {
     goalAudioManifest:manifests.map(file=>readFileSync(resolve(file),'utf8')),
     ...(history&& {trustedHistorySnapshotSha256:history}),
+    ...(historyAbsences&&{trustedHistoryAbsences:JSON.parse(readFileSync(resolve(historyAbsences),'utf8'))}),
     ...(digests && {trustedAudioDigests:JSON.parse(readFileSync(resolve(digests),'utf8'))}),
     ...(hasCustody && {listeningCustody:{
       receipt:JSON.parse(readFileSync(resolve(receipt),'utf8')),

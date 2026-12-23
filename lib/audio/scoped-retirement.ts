@@ -66,11 +66,31 @@ function match(row:Row,object:{key:string;version:string;size:number}|null) {
   return object?.key===row.object_key&&object.version===row.object_version&&object.size===row.bytes;
 }
 
+type ProtectedCheckpoint={snapshotSha256:string;hash:string;objectVersion:string;evidenceHash:string;dispatchedAt:string};
+type AbsenceReceipt=ProtectedCheckpoint & {lessonId:string;objectKey:string;observedAt:string};
 type SimulatedKeyOnlyPort=Readonly<{
   mode:'synthetic-only'; head(key:string):Promise<{key:string;version:string;size:number}|null>;
   delete(key:string):Promise<void>;
   exclusive<T>(op:()=>Promise<T>):Promise<T>;
+  protectBeforeDelete(row:Row):Promise<ProtectedCheckpoint|null>;
+  readProtectedCheckpoint(row:Row):Promise<ProtectedCheckpoint|null>;
+  recordConfirmedAbsence(receipt:AbsenceReceipt):Promise<boolean>;
 }>;
+
+function verifiedCheckpoint(row:Row,c:ProtectedCheckpoint|null):c is ProtectedCheckpoint {
+  return !!c&&/^[a-f0-9]{64}$/.test(c.snapshotSha256)&&c.hash===row.hash&&c.objectVersion===row.object_version&&
+    c.evidenceHash===row.evidence_hash&&c.dispatchedAt===row.dispatched_at;
+}
+
+async function settle(db:ReadDb,port:SimulatedKeyOnlyPort,row:Row,at:Date,checkpoint:ProtectedCheckpoint|null) {
+  if(!verifiedCheckpoint(row,checkpoint)||!row.dispatched_at||at.toISOString()<row.dispatched_at||
+      await port.head(row.object_key)!==null)return 'uncertain';
+  if(!await port.recordConfirmedAbsence({...checkpoint,lessonId:row.lesson_id,objectKey:row.object_key,
+      observedAt:at.toISOString()}))return 'uncertain';
+  await db.prepare(`UPDATE scoped_audio_retirements SET removed_at=? WHERE hash=? AND removed_at IS NULL
+    AND dispatched_at IS NOT NULL AND evidence_hash=?`).bind(at.toISOString(),row.hash,row.evidence_hash).run();
+  return 'removed';
+}
 
 /** Offline transport rehearsal only; do not wire a real R2 binding to this
  * port. A deletion is dispatched once, only under actual exclusive custody
@@ -82,11 +102,9 @@ export async function rehearseScopedRetirement(db:ReadDb,port:SimulatedKeyOnlyPo
     let row=await read(db,hash);
     if(row?.removed_at)return 'removed';
     if(row?.dispatched_at){
-      // Check a possible lost acknowledgement, never dispatch it twice.
-      if(await port.head(row.object_key)!==null)return 'uncertain';
-      await db.prepare(`UPDATE scoped_audio_retirements SET removed_at=? WHERE hash=? AND removed_at IS NULL
-        AND dispatched_at IS NOT NULL`).bind(at.toISOString(),hash).run();
-      return 'removed';
+      // Check a possible lost acknowledgement, never dispatch it twice. A
+      // protected pre-delete checkpoint must already exist for this exact intent.
+      return settle(db,port,row,at,await port.readProtectedCheckpoint(row));
     }
     const current=await inspectScopedRetirement(db,hash,at);
     if(!current||!match(current,await port.head(current.object_key)))return 'held';
@@ -107,13 +125,14 @@ export async function rehearseScopedRetirement(db:ReadDb,port:SimulatedKeyOnlyPo
          AND candidate.last_accepted_at=scoped_audio_retirements.last_accepted_at)`)
       .bind(...clock(hash,at),evidenceHash).run();
     if(dispatch.meta.changes!==1)return 'held';
-    // The irrevocable marker precedes key-only deletion. The verified writer
-    // fence closes supported writes, but cannot serialize unknown credentials.
-    if(!match(row,await port.head(row.object_key)))return 'uncertain';
-    try{await port.delete(row.object_key);}catch{}
-    if(await port.head(row.object_key)!==null)return 'uncertain';
-    await db.prepare(`UPDATE scoped_audio_retirements SET removed_at=? WHERE hash=? AND removed_at IS NULL
-      AND dispatched_at IS NOT NULL`).bind(at.toISOString(),hash).run();
-    return 'removed';
+    const dispatched=await read(db,hash);
+    if(!dispatched?.dispatched_at)return 'uncertain';
+    // Persist the exact protected recovery checkpoint before even the simulated
+    // DELETE. Neither a stale snapshot nor a lost checkpoint ACK authorizes it.
+    const checkpoint=await port.protectBeforeDelete(dispatched);
+    if(!verifiedCheckpoint(dispatched,checkpoint)||!match(dispatched,await port.head(dispatched.object_key)))return 'uncertain';
+    try{await port.delete(dispatched.object_key);}catch{}
+    return settle(db,port,dispatched,at,checkpoint);
+
   });
 }

@@ -281,10 +281,29 @@ test('scoped submitted audio retires once through a key-only port, cannot be rec
   const {audio_hash_f:f,audio_hash_m:m}=audioItem;
   const proof={exactStoreVerified:true,effectiveWriterExclusive:true,custodyCopiesAbsent:true,historyRestoreVerified:true};
   let tail=Promise.resolve(),deletes=0;
-  let changed;
+  let changed, delayAbsenceOf;
+  const checkpoints=new Map(), snapshots=new Map(), effects=new Map();
+  const originalObjects=new Map(objects);
   const port={mode:'synthetic-only',exclusive(asyncOp){const turn=tail.then(asyncOp);tail=turn.catch(()=>{});return turn;},
     head:async key=>objects.get(key)??null,
-    delete:async key=>{deletes++;objects.delete(key);throw Error('artificial lost delete reply after completion');}};
+    async protectBeforeDelete(row){
+      const snapshot=await createBackup(db,learnerId,after);
+      const snapHash=createHash('sha256').update(canonical(snapshot)).digest('hex');
+      const cp={snapshotSha256:snapHash,hash:row.hash,objectVersion:row.object_version,
+        evidenceHash:row.evidence_hash,dispatchedAt:row.dispatched_at};
+      assert.equal(snapshot.tables.scoped_audio_retirements.find(r=>r.hash===row.hash).removed_at,null);
+      snapshots.set(row.hash,snapshot);checkpoints.set(row.hash,cp);return cp;
+    },
+    readProtectedCheckpoint:async row=>checkpoints.get(row.hash)??null,
+    async recordConfirmedAbsence(receipt){
+      if(delayAbsenceOf===receipt.hash){delayAbsenceOf=undefined;return false;}
+      effects.set(receipt.hash,receipt);return true;
+    },
+    delete:async key=>{
+      assert([...checkpoints.keys()].some(hash=>snapshots.get(hash).tables.scoped_audio_retirements.some(r=>r.object_key===key)),
+        'deletion never precedes a recoverable checkpoint');
+      deletes++;objects.delete(key);throw Error('artificial lost delete reply after completion');
+    }};
   assert.equal(await inspectScopedRetirement(db,f,new Date(+after-1)),null);
   const candidate=await inspectScopedRetirement(db,f,after);
   assert.ok(candidate);
@@ -302,9 +321,26 @@ test('scoped submitted audio retires once through a key-only port, cannot be rec
   assert.equal(objects.has(candidate.object_key),false);
   assert.equal(await claimScopedAudioWrite(db,{hash:f,lessonId,jobId:lease.jobId,key:candidate.object_key,at:after}),false);
   await assert.rejects(playAudio(db,bucket,{id:learnerId},new Request('http://synthetic.test/audio'),f),{status:404});
+  delayAbsenceOf=m;
+  assert.equal(await rehearseScopedRetirement(db,port,proof,m,after),'uncertain');
+  assert.equal(deletes,2);
+  assert.equal(db.sqlite.prepare('SELECT removed_at FROM scoped_audio_retirements WHERE hash=?').get(m).removed_at,null);
   assert.equal(await rehearseScopedRetirement(db,port,proof,m,after),'removed');
   assert.equal(deletes,2);
   assert.deepEqual(before(),previous);
+
+  // Restore from the protected checkpoint that existed *before* DELETE,
+  // even when a crash prevents another backup. Only the exact separately
+  // verified absence receipt may change that checkpoint's pending status.
+  const beforeDelete=snapshots.get(f), proofF=effects.get(f);
+  assert.throws(()=>buildRestoreSql(beforeDelete,{trustedHistorySnapshotSha256:proofF.snapshotSha256,
+    trustedHistoryAbsences:[{...proofF,objectVersion:'different'}]}),/absence receipt/);
+  const fromCheckpoint=memoryDb({through:'0111'});t.after(()=>fromCheckpoint.sqlite.close());
+  fromCheckpoint.sqlite.exec(buildRestoreSql(beforeDelete,{trustedHistorySnapshotSha256:proofF.snapshotSha256,
+    trustedHistoryAbsences:[proofF],readListeningAudio:key=>originalObjects.has(key)?new Uint8Array(originalObjects.get(key).bytes):undefined}));
+  assert.equal(fromCheckpoint.sqlite.prepare('SELECT removed_at FROM scoped_audio_retirements WHERE hash=?').get(f).removed_at,
+    proofF.observedAt);
+  assert.equal(fromCheckpoint.sqlite.prepare("SELECT score FROM grades WHERE id='fixture-grade'").get().score,.5);
   const snapshot=await createBackup(db,learnerId,after);
   const digest=createHash('sha256').update(canonical(snapshot)).digest('hex');
   assert.deepEqual(backupForUiDownload(snapshot).tables.scoped_audio_retirements,[]);
