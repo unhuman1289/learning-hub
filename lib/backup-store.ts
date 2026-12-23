@@ -250,7 +250,7 @@ export async function createStoredBackup(
 }
 
 export async function readBackupStatus(db: BackupDb, now = new Date()) {
-  const row = await db.prepare("SELECT created_at FROM backup_events WHERE created_by NOT LIKE 'system:sites-import:%' ORDER BY created_at DESC LIMIT 1").first<{ created_at: string }>();
+  const row = await db.prepare("SELECT created_at FROM backup_events WHERE created_by NOT LIKE 'system:sites-import:%' AND created_by<>'system:fresh-goal-restore-fence' ORDER BY created_at DESC LIMIT 1").first<{ created_at: string }>();
   return { lastCreatedAt: row?.created_at ?? null, due: !row || now.getTime() - Date.parse(row.created_at) > 7 * 86400000 };
 }
 

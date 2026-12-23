@@ -64,3 +64,11 @@ CREATE TRIGGER scoped_audio_retirement_no_relink BEFORE UPDATE OF audio_hash_f,a
 WHEN EXISTS(SELECT 1 FROM scoped_audio_retirements r WHERE r.lesson_id<>NEW.lesson_id
   AND (r.hash=NEW.audio_hash_f OR r.hash=NEW.audio_hash_m))
 BEGIN SELECT RAISE(ABORT,'scoped_audio_retirement_no_relink'); END;
+--> statement-breakpoint
+-- A recovery image does not carry one-use provider reservations. For at
+-- least an entire possible Berlin day (including the 25-hour DST day), do
+-- not allow fresh Goal speech after restore; never restore uncertain leases.
+CREATE TRIGGER goal_fresh_audio_after_recovery_hold BEFORE INSERT ON goal_fresh_audio_admissions
+WHEN EXISTS(SELECT 1 FROM backup_events b WHERE b.created_by='system:fresh-goal-restore-fence'
+  AND b.created_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-26 hours'))
+BEGIN SELECT RAISE(IGNORE); END;

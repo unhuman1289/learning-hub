@@ -1703,7 +1703,7 @@ test('Goal fresh reservation atomically limits three jobs per notebook and prese
   // This fixture stands in for current verified Goal authority; negative
   // branches below deny both before and after the atomic ledger charge.
   const allowed={sql:'1',bindings:[]}, denied={sql:'0',bindings:[]};
-  const source=async (i,fresh=true)=>{
+  const source=async (i,fresh=true,targetDb=db)=>{
     const jobId='job_scope_fresh_'+i;
     const date=new Date(+now-i*86_400_000).toISOString().slice(0,10);
     const snapshot={...context,jobId,learningDay:date,...(fresh?{goalFreshAudio:1}:{})};
@@ -1712,7 +1712,7 @@ test('Goal fresh reservation atomically limits three jobs per notebook and prese
       context_snapshot:JSON.stringify(snapshot),speech_calls:0,
       expires_at:'2099-01-01T10:00:00.000Z',lease_expires_at:'2099-01-01T10:00:00.000Z'};
     const keys=Object.keys(row);
-    db.sqlite.prepare(`INSERT INTO ai_jobs(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...keys.map(k=>row[k]));
+    targetDb.sqlite.prepare(`INSERT INTO ai_jobs(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...keys.map(k=>row[k]));
     const recipe=await freshGoalRecipe(row,snapshot.goalAssignment.listen,env.GOAL_LISTEN_AUDIO_MANIFEST);
     assert.ok(recipe);
     return {row,recipe};
@@ -1737,6 +1737,22 @@ test('Goal fresh reservation atomically limits three jobs per notebook and prese
   assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,0,allowed,now),false);
   assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,8,allowed,now),false);
   assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,1,allowed,new Date(+now+86400000)),false);
+  // A protected restore does not carry the durable admission journal, so
+  // it cancels unresolved old marked leases and blocks new fresh permits
+  // for the restored day rather than quietly resetting the quota.
+  const snapshot=await createBackup(db,learner,now);
+  const restored=memoryDb({through:'0111'});t.after(()=>restored.sqlite.close());
+  restored.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Fixture','fixture@example.test','learner','active',1)").run(learner);
+  restored.sqlite.exec(buildRestoreSql(snapshot));
+  assert.equal(restored.sqlite.prepare("SELECT count(*) n FROM backup_events WHERE created_by='system:fresh-goal-restore-fence'").get().n,1);
+  assert.equal(restored.sqlite.prepare('SELECT status FROM ai_jobs WHERE id=?').get(one.row.id).status,'cancelled');
+  assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM goal_fresh_audio_admissions').get().n,0);
+  const newJob=await source(8,true,restored);
+  assert.equal(await reserveFreshGoalAudio(restored,native,newJob.row,newJob.recipe,allowed,now),false);
+  assert.equal(restored.sqlite.prepare('SELECT speech_calls n FROM ai_jobs WHERE id=?').get(newJob.row.id).n,0);
+  restored.sqlite.prepare("UPDATE backup_events SET created_at='2000-01-01T00:00:00.000Z' WHERE created_by='system:fresh-goal-restore-fence'").run();
+  assert.equal(await reserveFreshGoalAudio(restored,native,newJob.row,newJob.recipe,allowed,now),true);
+
   db.sqlite.prepare("UPDATE subjects SET source_scope='notebook',revision=revision+1 WHERE id=?").run(one.row.subject_id);
   assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,1,allowed,now),false);
   db.sqlite.prepare("UPDATE subjects SET source_scope='supplemental',revision=revision+1 WHERE id=?").run(one.row.subject_id);

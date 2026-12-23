@@ -41,6 +41,8 @@ export async function markFreshGoalSpeechAttempt(db:EvidenceDb,policy:NativeSpee
     SELECT id,? FROM ai_jobs
     WHERE id=? AND status='leased' AND lease_client_id=? AND context_hash=? AND lease_token_sha256=? AND apply_token IS NULL
       AND expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now') AND lease_expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      AND NOT EXISTS(SELECT 1 FROM backup_events b WHERE b.created_by='system:fresh-goal-restore-fence'
+        AND b.created_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-26 hours'))
       AND EXISTS(SELECT 1 FROM goal_fresh_audio_admissions a WHERE a.job_id=ai_jobs.id
         AND a.day=? AND a.learner_id=ai_jobs.learner_id AND a.subject_id=ai_jobs.subject_id AND a.lesson_id=?
         AND a.script_hash=? AND a.context_hash=ai_jobs.context_hash AND a.lease_hash=ai_jobs.lease_token_sha256
