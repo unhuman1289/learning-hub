@@ -2,7 +2,7 @@ import {sha256Hex} from './hash.ts';
 import {canonical} from './ai-jobs/context/common.ts';
 import {withoutLocalFractionConsent} from './lesson-v2/local-fraction-consent-key.mjs';
 import { backupColumns, nonRestorableProfileTables } from './backup-contract.mjs';
-import { captureListeningExport, extendedListeningPairs, type ListeningCustodyBucket } from './audio/listening-export-custody.ts';
+import { captureListeningExport, prepareScopedLongArchives, extendedListeningPairs, type ListeningCustodyBucket } from './audio/listening-export-custody.ts';
 
 type Statement = {
   bind(...values: unknown[]): Statement;
@@ -40,14 +40,14 @@ const privateSubjectColumns=new Set(['profile_text','profile_private_layout','pr
 export function backupForUiDownload(snapshot:LearningBackup):LearningBackup {
   let redacted=snapshot.downloadScope==='redacted-ui-download' ||
     !!snapshot.tables.listening_original_voices?.length || !!snapshot.tables.scoped_audio_versions?.length ||
-    !!snapshot.tables.scoped_audio_write_claims?.length || !!snapshot.tables.scoped_audio_retirements?.length || extendedListeningPairs(snapshot).length > 0;
+    !!snapshot.tables.scoped_audio_write_claims?.length || !!snapshot.tables.scoped_long_audio_custody?.length || !!snapshot.tables.scoped_audio_retirements?.length || extendedListeningPairs(snapshot).length > 0;
   const subjects=(snapshot.tables.subjects??[]).map(row=>Object.fromEntries(Object.entries(row)
     .filter(([key,value])=>{
       if(!privateSubjectColumns.has(key))return true;
       if(value!=null && (key!=='profile_private_layout'||Number(value)!==0))redacted=true;
       return false;
     })));
-  return {...snapshot,tables:{...withoutLocalConsent(snapshot.tables),subjects,listening_original_voices:[],scoped_audio_versions:[],scoped_audio_write_claims:[],scoped_audio_retirements:[]},
+  return {...snapshot,tables:{...withoutLocalConsent(snapshot.tables),subjects,listening_original_voices:[],scoped_audio_versions:[],scoped_audio_write_claims:[],scoped_long_audio_custody:[],scoped_audio_retirements:[]},
     ...(redacted&&{downloadScope:'redacted-ui-download' as const})};
 }
 
@@ -57,7 +57,7 @@ async function snapshotQueries(db: BackupDb) {
   const catalog = await db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all<{ name: string }>();
   const present = new Set((catalog.results ?? []).map(row => row.name));
   const retired = new Set([
-    'listening_original_voices','scoped_audio_versions','scoped_audio_write_claims','scoped_audio_retirements',
+    'listening_original_voices','scoped_audio_versions','scoped_audio_write_claims','scoped_long_audio_custody','scoped_audio_retirements',
     'audio_asset_digests', 'lesson_engine_seals', 'lesson_error_revisits', 'study_batches', 'reviewed_public_source_grants', 'reviewed_public_source_control', 'public_reference_editions', 'knowledge_weekly_runs', 'notebook_public_source_pools', 'notebook_public_source_rotations', 'public_rotation_lookup_runs', 'goal_assignments', 'notebook_reference_exercise_provenance', 'language_journeys', 'language_journey_steps', 'speaking_history', 'daily_manual_requests', 'language_assignments', 'daily_cron_runs', 'assessment_work', 'assessment_admission', 'submission_skill_work', 'submission_skill_scan', 'assessment_rollback_fence', // Additive tables may be absent on the previous schema.
     'learning_workspace', 'learning_slots', 'learning_runs', 'runs', 'legacy_run_items',
     'automation_runs', 'run_targets', 'run_items', 'run_events',
@@ -179,11 +179,17 @@ export async function createStoredBackup(
   const prefix = backupPrefix(options.environment);
   const filename=`${now.toISOString().replaceAll(':', '-')}-${backupId}.json`;
   const key=prefix+filename;
-  const snapshot = await readConsistentSnapshot(db, options.deploymentId ?? 'learning-hub', now, backupId);
+  let snapshot = await readConsistentSnapshot(db, options.deploymentId ?? 'learning-hub', now, backupId);
   let listening;
   try {
+    if(await prepareScopedLongArchives(snapshot,options.environment,db,options.audioUploads,now))
+      snapshot = await readConsistentSnapshot(db,options.deploymentId??'learning-hub',now,backupId);
     listening = await captureListeningExport(snapshot,options.environment,options.audioUploads);
   } catch (cause) {
+    // An archive write can be unconfirmed after its irrevocable D1 claim.
+    // Capture that claim in the incomplete recovery image too, rather than
+    // exposing an older pre-claim snapshot as an available restore.
+    snapshot=await readConsistentSnapshot(db,options.deploymentId??'learning-hub',now,backupId);
     // Preserve all D1 tables in the existing protected namespace. No UI copy,
     // successful event or retention pass until custody can be confirmed.
     const incompleteKey = recoveryPrefix(options.environment)+'incomplete/'+filename;

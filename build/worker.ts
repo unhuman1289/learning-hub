@@ -188,15 +188,20 @@ export default {
     if (scheduledAt.getUTCMinutes()!==0||!isBerlinBackupTime(scheduledAt)) return;
     if (!env.DB || !env.BUCKET) throw new Error("Staging backup requires D1 and R2 bindings.");
 
-    const day = berlinBackupDay(scheduledAt);
-    ctx.waitUntil(createStoredBackup(env.DB, env.BUCKET, {
+    const day = berlinBackupDay(scheduledAt),db=env.DB,bucket=env.BUCKET;
+    ctx.waitUntil((async()=>{
+      // A prior long retirement may already have removed one component.
+      // Reconcile only an existing protected dispatch before the next backup;
+      // never admit a new deletion without today's successful backup.
+      if(env.LEARN_SCOPED_AUDIO_RETIREMENT==='1')await runScopedR2Retirement(env,new Date(),()=>new Date(),true);
+      return createStoredBackup(db,bucket, {
       environment: env.ENVIRONMENT ?? "unknown",
       deploymentId: env.DEPLOYMENT_ID ?? "learning-hub",
       createdBy: "system:scheduled",
       now: scheduledAt,
       backupId: `daily-${day}`,
       audioUploads: env.UPLOADS,
-    }).then(async verified=>{
+    });})().then(async verified=>{
       if(env.LEARN_SCOPED_AUDIO_RETIREMENT!=='1'||verified.retentionWarning)return;
       const result=await runScopedR2Retirement(env);
       console.info({event:'scoped_audio_retirement',...result});

@@ -2,7 +2,7 @@ import { restoreListeningInputs } from './restore-listening-inputs.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { buildRestoreSql, columnsForSnapshotTable, restoreTargetTable, snapshotCell, snapshotRowsForTarget } from '../lib/backup-contract.mjs';
+import { buildRestoreSql, columnsForSnapshotTable, restoreTargetTable, snapshotCell, snapshotRowsForTarget, trustedAudioHistorySnapshot } from '../lib/backup-contract.mjs';
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, value, index, list) => {
   if (value.startsWith('--')) pairs.push([value.slice(2), list[index + 1]]);
@@ -17,10 +17,12 @@ try {
   for (const migration of readdirSync('drizzle').filter((name) => name.endsWith('.sql')).sort()) {
     sqlite.exec(readFileSync(resolve('drizzle', migration), 'utf8'));
   }
-  sqlite.exec(buildRestoreSql(snapshot, { legacyOwnerId, ...restoreListeningInputs(args) }));
+  const inputs=restoreListeningInputs(args);
+  sqlite.exec(buildRestoreSql(snapshot,{legacyOwnerId,...inputs}));
+  const expectedSnapshot=trustedAudioHistorySnapshot(snapshot,inputs);
 
   const tables = [];
-  for (const [sourceTable, expected] of Object.entries(snapshot.tables)) {
+  for (const [sourceTable, expected] of Object.entries(expectedSnapshot.tables)) {
     const table = restoreTargetTable(snapshot, sourceTable);
     const columns = columnsForSnapshotTable(snapshot, sourceTable);
     if (!columns || !Array.isArray(expected)) throw new Error(`Invalid backup table: ${table}`);
@@ -32,7 +34,7 @@ try {
       continue;
     }
     const actual = sqlite.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all();
-    const sourceRows = snapshotRowsForTarget(snapshot, table) ?? expected;
+    const sourceRows = snapshotRowsForTarget(expectedSnapshot, table) ?? expected;
     const canonical = (row) => JSON.stringify(columns.map((column) => snapshotCell(table, row, column, legacyOwnerId) ?? null));
     const expectedRows = sourceRows.map(canonical).sort();
     let comparable = actual;
