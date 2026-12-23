@@ -1,5 +1,5 @@
 import type { EvidenceDb } from '../evidence/submit.ts';
-import { goalTimeoutBookSql, goalTimeoutAdmission, goalTimeoutDiagnostic, goalTimeoutChildSql, goalTimeoutParentMatchSql } from './goal-timeout.ts';
+import { goalTimeoutBookSql, goalTimeoutAdmission, goalTimeoutDiagnostic, goalPreSendDiagnostic, goalTimeoutChildSql, goalTimeoutParentMatchSql } from './goal-timeout.ts';
 
 // A scheduled knowledge Goal has exactly one target. A cron baseline may
 // be absent for an on-demand opening, but must never count as a new lesson.
@@ -76,10 +76,11 @@ export async function readGoalDailyPlan(db: EvidenceDb, learner: string, subject
     FROM latest j LEFT JOIN delivered ON true`)
     .bind(learner,subject,day).first<{id:string;status:string;lesson_id:string|null;error:string|null;replaces:string|null}>();
   if (!row) return null;
-  const retry = ownerBindings && row.status==='failed' && row.error===goalTimeoutDiagnostic && !row.replaces
+  const retry = ownerBindings && row.status==='failed' && (row.error===goalTimeoutDiagnostic || row.error===goalPreSendDiagnostic) && !row.replaces
     ? goalTimeoutAdmission(ownerBindings,day,learner,subject,row.id) : null;
   const retryable = retry && await db.prepare(retry.sql).bind(...retry.bindings).first();
   return {id:row.id,status:row.status==='succeeded' && !row.lesson_id ? 'failed' : row.status,learningDay:day,
     lessonIds:row.lesson_id ? [row.lesson_id] : [],
-    ...(retryable ? {retryableTimeout:true} : {}),...(row.replaces ? {replaces:row.replaces} : {})};
+    ...(retryable ? {retryableTimeout:true} : {}),
+    ...(!retryable && row.status==='failed' ? {retryUnavailable:true} : {}),...(row.replaces ? {replaces:row.replaces} : {})};
 }

@@ -3637,6 +3637,10 @@ for (const failure of ['request','response','contract_error','save_result','rese
     const events=warnings.mock.calls.flatMap(({arguments:[line]})=>
       typeof line==='string' && line.includes('"goal_failure"')?[JSON.parse(line)]:[]);
     assert.deepEqual(events,[{component:'openai-queue',event:'goal_failure',jobId:f.id,leaseCount:1,stage:failure}]);
+    const receipts=warnings.mock.calls.flatMap(({arguments:[line]})=>
+      typeof line==='string' && line.includes('"goal_terminal_receipt"')?[JSON.parse(line)]:[]);
+    assert.deepEqual(receipts,[{component:'openai-queue',event:'goal_terminal_receipt',jobId:f.id,leaseCount:1,stage:failure,
+      terminal:failure==='contract_error'?'validation_rejected':'unconfirmed',reservation:'one'}]);
   });
 }
 
@@ -3670,6 +3674,133 @@ test('Goal assigned evidence requires a new primary and a single applied receipt
     .run(later,id,f.day);
   assert.deepEqual((await f.read()).lessonIds,[id]);
   assert.equal(await journal(),'assigned');
+});
+
+test('Goal pre-send recovery reserves one owner replacement and holds ambiguous failures', async t => {
+  const f=await goalTimeoutFixture(t,{queuedOnly:true});
+  const migration=readFileSync(new URL('../drizzle/0109_goal_presend_retry.sql',import.meta.url),'utf8');
+  f.db.sqlite.exec(migration);
+  const proof='Goal daily: verified before provider send';
+  const readParent=()=>f.db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(f.id);
+  const prepare=f.db.prepare;
+  f.db.prepare=sql=>{
+    const statement=prepare(sql);
+    if(sql.includes('UPDATE ai_jobs SET openai_calls=openai_calls+1'))
+      statement.run=async()=>({meta:{changes:0}});
+    return statement;
+  };
+  for(let turn=0;turn<3;turn++)
+    await f.consume(f.id,()=>assert.fail('provider called before reservation'),()=>{});
+  f.db.prepare=prepare;
+  assert.deepEqual([readParent().status,readParent().error,readParent().openai_calls,readParent().assignment_call_serial],
+    ['failed',proof,0,0]);
+  const overwritten=f.db.sqlite.prepare("UPDATE ai_jobs SET error='Runner báo thất bại' WHERE id=?").run(f.id);
+  assert.equal(overwritten.changes,0);
+  assert.equal(readParent().error,proof);
+  const {requestGoalDailyPlan}=await import('../lib/ai-jobs/request-daily-plan.ts');
+  await assert.rejects(requestGoalDailyPlan(f.db,f.env,'unrelated-owner',subject,new Date(),true,f.intent),{status:404});
+  f.db.sqlite.exec('SAVEPOINT same_day_already_saved');
+  f.db.sqlite.prepare("UPDATE learning_lessons SET assigned_date=? WHERE subject_id=? AND slot='primary'").run(f.day,subject);
+  await assert.rejects(f.retry(),{status:409});
+  assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM goal_daily_timeout_parents WHERE id=?').get(f.id).n,0);
+  f.db.sqlite.exec('ROLLBACK TO same_day_already_saved; RELEASE same_day_already_saved');
+  assert.equal((await f.read()).retryableTimeout,true);
+  const before=readParent();
+  const [a,b]=await Promise.all([f.retry(),f.retry()]);
+  assert.equal(a.id,b.id);
+  assert.equal(a.replaces,f.id);
+  assert.deepEqual(readParent(),before);
+  await queueDaily(f.db,f.env,new Date(),[subject]);
+  assert.deepEqual(f.outbox,[f.id,a.id]);
+  const {goalTimeoutReply}=await import('./fixtures/goal-timeout.mjs');
+  let calls=0;
+  await f.consume(a.id,async () => {
+    calls++;
+    return goalTimeoutReply(JSON.parse((await readJob(f.db,a.id)).context_snapshot));
+  });
+  assert.equal(calls,1);
+  assert.equal((await f.read()).lessonIds.length,1);
+  assert.deepEqual(readParent(),before);
+});
+
+test('Goal pre-send recovery never relabels a reserved generic failure', async t => {
+  const f=await goalTimeoutFixture(t);
+  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0109_goal_presend_retry.sql',import.meta.url),'utf8'));
+  for(const reason of ['Runner báo thất bại','Goal daily: verified before provider send']) {
+    f.db.sqlite.prepare('UPDATE ai_jobs SET error=? WHERE id=?').run(reason,f.id);
+    assert.equal((await f.read()).retryUnavailable,true);
+    await assert.rejects(f.retry(),{status:409});
+    assert.equal(f.db.sqlite.prepare('SELECT count(*) n FROM goal_daily_timeout_parents WHERE id=?').get(f.id).n,0);
+    await queueDaily(f.db,f.env,new Date(),[subject]);
+    assert.deepEqual(f.outbox,[f.id]);
+  }
+});
+
+test('Goal pre-send recovery preserves the existing zero-call automatic Cron route', async t => {
+  const f=await goalTimeoutFixture(t,{queuedOnly:true});
+  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0109_goal_presend_retry.sql',import.meta.url),'utf8'));
+  const prepare=f.db.prepare;
+  f.db.prepare=sql=>{
+    const statement=prepare(sql);
+    if(sql.includes('UPDATE ai_jobs SET openai_calls=openai_calls+1'))
+      statement.run=async()=>({meta:{changes:0}});
+    return statement;
+  };
+  for(let turn=0;turn<3;turn++)
+    await f.consume(f.id,()=>assert.fail('provider called before reservation'),()=>{});
+  f.db.prepare=prepare;
+  assert.equal((await f.read()).retryableTimeout,true);
+  await queueDaily(f.db,f.env,new Date(),[subject]);
+  assert.equal(f.outbox.length,2);
+  const automatic=f.outbox[1];
+  assert.match((await readJob(f.db,automatic)).dedupe_key,/:r1$/);
+  assert.doesNotMatch((await readJob(f.db,automatic)).dedupe_key,/:goal-timeout:r1$/);
+  await assert.rejects(f.retry(),{status:409});
+  assert.equal(f.outbox.length,2);
+});
+
+test('Goal pre-send recovery proves zero counters in the leased terminal update', async t => {
+  const f=await goalTimeoutFixture(t,{queuedOnly:true});
+  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0109_goal_presend_retry.sql',import.meta.url),'utf8'));
+  const prepare=f.db.prepare;
+  f.db.prepare=sql=>{
+    const statement=prepare(sql);
+    if(sql.includes('UPDATE ai_jobs SET openai_calls=openai_calls+1'))
+      statement.run=async()=>({meta:{changes:0}});
+    if(sql.includes('UPDATE ai_jobs SET status=?,error=CASE')) {
+      const run=statement.run;
+      statement.run=async()=>{
+        f.db.sqlite.prepare("UPDATE ai_jobs SET openai_calls=1,assignment_call_serial=1 WHERE id=? AND status='leased'").run(f.id);
+        return run();
+      };
+    }
+    return statement;
+  };
+  for(let turn=0;turn<3;turn++)
+    await f.consume(f.id,()=>assert.fail('provider called in synthetic reservation race'),()=>{});
+  f.db.prepare=prepare;
+  const row=await readJob(f.db,f.id);
+  assert.deepEqual([row.status,row.openai_calls,row.assignment_call_serial],['failed',1,1]);
+  assert.notEqual(row.error,'Goal daily: verified before provider send');
+  assert.equal((await f.read()).retryUnavailable,true);
+  await assert.rejects(f.retry(),{status:409});
+});
+
+test('Goal pre-send recovery does not block the next Berlin day after ambiguous failure', async t => {
+  const f=await goalTimeoutFixture(t);
+  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0109_goal_presend_retry.sql',import.meta.url),'utf8'));
+  f.db.sqlite.prepare("UPDATE ai_jobs SET error='Runner báo thất bại' WHERE id=?").run(f.id);
+  assert.equal((await f.read()).retryUnavailable,true);
+  const next=new Date(+f.midnight+86_400_000);
+  f.time(next);
+  await queueDaily(f.db,f.env,next,[subject]);
+  const child=f.outbox.at(-1);
+  assert.notEqual(child,f.id);
+  const {goalTimeoutReply}=await import('./fixtures/goal-timeout.mjs');
+  await f.consume(child,async()=>goalTimeoutReply(JSON.parse((await readJob(f.db,child)).context_snapshot)));
+  assert.equal((await f.read()).lessonIds.length,1);
+  const former=await readJob(f.db,f.id);
+  assert.deepEqual([former.status,former.error,former.openai_calls],['failed','Runner báo thất bại',1]);
 });
 
 test('native Goal timeout offers its owner a same-Berlin-day explicit retry', async t => {
@@ -4106,7 +4237,7 @@ test('Goal timeout marks the failure before a concurrent Cron can see it',async 
   const prepare=f.db.prepare;
   f.db.prepare=sql=>{
     const statement=prepare(sql);
-    if (sql.includes('UPDATE ai_jobs SET status=?,error=?')) {
+    if (sql.includes('UPDATE ai_jobs SET status=?,error=') && sql.includes('lease_token_sha256=NULL')) {
       const run=statement.run;
       statement.run=async()=>{
         const result=await run();

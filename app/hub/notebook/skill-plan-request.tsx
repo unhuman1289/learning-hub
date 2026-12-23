@@ -74,7 +74,9 @@ export function NotebookPlanRequest({ subjectId, plan, language, slow, blocked, 
     : plan && "skills" in plan && (plan.journeyId || plan.skills.length)
       ? "Hôm nay đã có bài."
       : plan && "lessonIds" in plan && plan.lessonIds.length ? "Hôm nay đã có bài."
-        : suspended ? speakingUnavailable + "." : plan ? "Lượt hôm nay chưa lưu được bài." : "";
+        : suspended ? speakingUnavailable + "." : plan && "retryUnavailable" in plan && plan.retryUnavailable
+          ? "Bài hôm nay chưa soạn xong. Chưa thể thử lại an toàn. Sổ sẽ kiểm tra lại theo lịch."
+          : plan ? "Lượt hôm nay chưa lưu được bài." : "";
   if (blocked && !status && !error) return null;
   return <div>
     {status && <p role="status">{status}</p>}
