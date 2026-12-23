@@ -1622,3 +1622,35 @@ for (const mode of ['saved','omitted','stale grade','concurrent grade','paused',
     assert.equal(skillState().retention,2);
   }
 });
+
+test('eligible scheduled ordinary Goal no-action records one terminal non-delivery without a second call',async t=>{
+  const db=memoryDb();t.after(()=>db.sqlite.close());seedHistorical(db);
+  const target='sub_05400000000000001999',skill='sk_fixtureRequiredPrimary';
+  db.sqlite.prepare(`INSERT INTO subjects(id,learner_id,title,template,status,goal,legacy_track,ai_enabled,learning_purpose,target_language,created_by,created_at,updated_at)
+    VALUES(?,?,'Fixture required primary','skill','active',?,NULL,1,'knowledge',NULL,?,'t','t')`).run(target,learner,domainGoal,learner);
+  db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at) VALUES(?,?,?,'fixture-primary','Fixture','active','user','t','t')`).run(skill,target,learner);
+  db.sqlite.prepare('UPDATE subjects SET framework=? WHERE id=?').run(JSON.stringify({key:'custom',custom:'Fixture',label:'Fixture'}),target);
+  for(let step=1;step<=5;step++)db.sqlite.prepare("INSERT INTO roadmap_steps(id,learner_id,subject_id,ord,title,objective,skill_ids,band,status,origin,created_at,updated_at) VALUES(?,?,?,?,?,?,json_array(?),2,?,'user','t','t')").run(target+':s'+step,learner,target,step,'Fixture','Fixture objective',skill,step===1?'practising':'planned');
+  db.sqlite.prepare("INSERT INTO learning_lessons(id,user_id,payload,assigned_date,updated,subject_id,package_version,slot) VALUES('les_fixtureOpenExtra',?,'{}',?, 't',?,'3','extra')").run(learner,day,target);
+  const env={...writer,OPENAI_ENABLED:'true'};
+  await beginDailyCron(db,env,now);
+  await queueDaily(db,env,now,[target]);
+  const {id}=db.sqlite.prepare("SELECT id FROM ai_jobs WHERE subject_id=? AND learning_day=? AND purpose='daily'").get(target,day);
+  const [lease]=await leaseJobs(db,client,{...leaseInput,jobId:id},'test',now);
+  const context=JSON.parse((await readJob(db,id)).context_snapshot);
+  assert.equal(context.subjects[0].slot.eligibleForPrimary,true);
+  const result=laterResult(context,skill,'Fixture');
+  Object.assign(result.subjects[0],{action:'no_action',primaryLesson:null,primarySourceIds:[]});result.goalAssignment.scenario=null;
+  db.sqlite.prepare("UPDATE ai_jobs SET openai_calls=1,assignment_call_serial=1 WHERE id=?").run(id);
+  const applied=await applyResult(db,client,id,lease.leaseToken,result,false,now);
+  assert.equal(applied.status,200,JSON.stringify(applied));
+  assert.equal(applied.outcome.goalDailyNonDelivery,'eligible_primary_missing');assert.equal(applied.outcome.goalAssignment.delivery,null);
+  const done=await readJob(db,id);assert.equal(done.status,'failed');assert.equal(done.openai_calls,1);assert.match(done.error,/chưa giao bài mới/);
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(id).n,0);
+  const replay=await applyResult(db,client,id,lease.leaseToken,result,false,now);assert.equal(replay.replayed,true);
+  await queueDaily(db,env,now,[target]);assert.equal(db.sqlite.prepare("SELECT count(*) n FROM ai_jobs WHERE subject_id=? AND learning_day=? AND purpose='daily'").get(target,day).n,1);
+  assert.equal((await readJob(db,id)).openai_calls,1);
+  await finishDailyCron(db,now,false);await reconcileDailyCron(db,now);
+  assert.equal(JSON.parse(db.sqlite.prepare('SELECT outcome FROM daily_cron_runs WHERE learning_day=?').get(day).outcome).subjects.find(row=>row.subjectId===target).status,'missing');
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM learning_lessons WHERE id='les_fixtureOpenExtra' AND completed_at IS NULL").get().n,1);
+});

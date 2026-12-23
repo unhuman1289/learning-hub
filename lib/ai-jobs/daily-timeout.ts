@@ -31,6 +31,7 @@ export const nativeDailyTimeoutSql = `j.kind='plan' AND j.purpose='daily' AND j.
   AND j.adaptive=1 AND j.lease_client_id IS '${openAiLeaseClientId}' AND j.error IS '${openAiPlanTimeout}'`;
 
 export const replaceableDailySql = `j.status IN ('failed','expired') AND j.dedupe_key NOT LIKE '%:r1'
+  AND NOT (j.assignment_protocol=1 AND json_extract(j.outcome,'$.goalDailyNonDelivery') IS 'eligible_primary_missing')
   AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans WHERE job_id=j.id)
   AND NOT EXISTS(SELECT 1 FROM learning_lessons WHERE origin_job_id=j.id)
   AND coalesce(json_array_length(j.outcome,'$.extraLessonIds'),0)=0
