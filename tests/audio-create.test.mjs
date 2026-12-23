@@ -147,7 +147,7 @@ test('preview and Goal operations preserve marker bodies, digests and metadata',
 
 
 test('scoped create-only bytes are distinct across exact lesson IDs; playback rejects an unrelated pointer',async t=>{
-  const db=memoryDb({through:'0109'}), bucket=memory();
+  const db=memoryDb({through:'0111'}), bucket=memory();
   t.after(()=>db.sqlite.close());
   const audio={lang:'de-DE',lines:[{speaker:'a',text:'Heute ist Montag.'}],rate:0.8,maxPlays:3,transcript:'never'};
   const pair=openAiRealtimeLanguageVoices[audio.lang], bytes=sample(1);

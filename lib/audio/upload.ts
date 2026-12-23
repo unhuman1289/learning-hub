@@ -1,3 +1,4 @@
+import {claimScopedAudioWrite} from './scoped-write-claim.ts';
 import {insertScopedAudioVersion,verifiedScopedAudioVersion} from './scoped-version.ts';
 import {audioObjectKey,lessonAudioVariant,plannedAudioLessonId} from './lesson-key.mjs';
 import {allowedAudioTarget,audioTarget} from './lesson-destination.ts';
@@ -128,6 +129,11 @@ export async function uploadAudio(
   // key during synthesis or treat the replacement as the original.
   if (extended && await db.prepare('SELECT 1 FROM audio_assets WHERE hash=?').bind(hash).first())
     return readOriginal();
+  if(lessonId&&!await claimScopedAudioWrite(db,{hash,lessonId,jobId:job.id,key,at:now})){
+    const prior=await readScoped();
+    if(prior)return extended?readOriginal():prior;
+    throw new AudioStorageError('r2_object_unconfirmed');
+  }
   // R2's precondition also covers concurrent uploads from separate leases.
   let object;
   try {

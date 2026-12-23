@@ -1,3 +1,4 @@
+import {claimScopedAudioWrite} from '../lib/audio/scoped-write-claim.ts';
 import {readGoalListenProof,type GoalListenBindings} from '../lib/ai-jobs/goal-listen.ts';
 import {markFreshGoalSpeechAttempt,reserveFreshGoalAudio} from '../lib/audio/goal-fresh-admission.ts';
 import {audioByteDigest,readVerifiedAudioBytes} from '../lib/audio/content-receipt.ts';
@@ -51,7 +52,8 @@ export async function prepareFreshGoalAudio(db:EvidenceDb,bucket:Writer,job:Job,
     const publish = [];
     for(const {variant,bytes,duration,digest} of [f,m]){
       await verify();
-      if(!within()||!enabled())return false;
+      if(!within()||!enabled()||!await claimScopedAudioWrite(db,{hash:variant.hash,lessonId:recipe.lessonId,
+          jobId:job.id,key:variant.key,at:new Date()}))return false;
       const object=await createAudioObject(bucket,{kind:'lesson',hash:variant.hash,lessonId:recipe.lessonId,
         mime:'audio/wav',bytes,durationMs:duration});
       // Existing/ambiguous objects are not adopted or replaced.

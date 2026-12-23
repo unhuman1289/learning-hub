@@ -50,7 +50,7 @@ const runner = { name: 'local-fixture', version: '1', model: 'fixture' };
 const capabilities = ['lesson-v3', 'roadmap-v2', 'adaptive-plan', 'goal-assignment-v1', goalListenCapability];
 
 async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false, durable = false, seeded = false, firstSkill = false, managed = false, fresh = false } = {}) {
-  const db = memoryDb(fresh ? {through:'0109'} : managed ? {through:'0101'} : durable || seeded ? {through:'0055'} : {});
+  const db = memoryDb(fresh ? {through:'0111'} : managed ? {through:'0101'} : durable || seeded ? {through:'0055'} : {});
   t.after(() => db.sqlite.close());
   seedHistorical(db);
   // A default book keeps its existing, non-listening goal and curriculum.

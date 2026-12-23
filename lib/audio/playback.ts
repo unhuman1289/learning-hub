@@ -45,6 +45,8 @@ export async function playAudio(
   const extended = Array.isArray(audio?.lines) && exceedsLegacyListeningLimit(audio);
   const scoped=asset.r2_key.startsWith('audio/les_');
   const role=asset.audio_hash_f===hash?'f':'m';
+  if(scoped&&await db.prepare('SELECT 1 FROM scoped_audio_retirements WHERE hash=? AND lesson_id=? AND dispatched_at IS NOT NULL')
+      .bind(hash,asset.lesson_id).first())throw missing();
   const scopedReceipt=scoped?await readScopedAudioVersion(db,hash,asset.lesson_id,role):null;
   if(scoped&&(!scopedReceipt||scopedReceipt.object_key!==asset.r2_key||scopedReceipt.bytes!==asset.bytes))throw missing();
   const original = extended && await db.prepare(`SELECT v.object_version FROM listening_original_voices v

@@ -1,0 +1,119 @@
+import type {EvidenceDb} from '../evidence/submit.ts';
+import {sha256Hex} from '../hash.ts';
+
+type ReadDb=Pick<EvidenceDb,'prepare'>;
+type Row={hash:string;lesson_id:string;object_key:string;object_version:string;byte_sha256:string;bytes:number;
+  evidence_hash?:string;last_accepted_at:string;prepared_at?:string;dispatched_at?:string|null;removed_at?:string|null};
+type Proof=Readonly<{exactStoreVerified:boolean;effectiveWriterExclusive:boolean;custodyCopiesAbsent:boolean;historyRestoreVerified:boolean}>;
+
+const elapsed=168*60*60*1000;
+const canonical=(column:string)=>`strftime('%Y-%m-%dT%H:%M:%fZ',${column},'+0 seconds') IS ${column} AND ${column} IS NOT NULL`;
+const eligible=`
+  SELECT v.hash,v.lesson_id,v.object_key,v.object_version,v.byte_sha256,v.bytes,
+    (SELECT max(s.created_at) FROM submissions s WHERE s.lesson_id=v.lesson_id) AS last_accepted_at
+  FROM scoped_audio_versions v JOIN scoped_audio_write_claims c
+    ON c.hash=v.hash AND c.lesson_id=v.lesson_id AND c.object_key=v.object_key AND c.origin_job_id=v.origin_job_id
+  JOIN audio_asset_digests d ON d.hash=v.hash AND d.byte_sha256=v.byte_sha256
+  JOIN audio_assets a ON a.hash=v.hash AND a.r2_key=v.object_key AND a.bytes=v.bytes AND a.created_job_id=v.origin_job_id
+  JOIN learning_lessons l ON l.id=v.lesson_id AND l.origin_job_id=v.origin_job_id
+  WHERE v.hash=?1 AND ${canonical('l.completed_at')} AND l.completed_at<=?3
+   AND NOT EXISTS(SELECT 1 FROM listening_original_voices o WHERE o.hash=v.hash)
+   AND NOT EXISTS(SELECT 1 FROM goal_assignments g WHERE g.lesson_id=v.lesson_id)
+   AND NOT EXISTS(SELECT 1 FROM lesson_engine_seals e WHERE e.lesson_id=v.lesson_id)
+   AND NOT EXISTS(SELECT 1 FROM audio_assets other WHERE other.r2_key=v.object_key AND other.hash<>v.hash)
+   AND EXISTS(SELECT 1 FROM lesson_items i WHERE i.lesson_id=v.lesson_id AND
+     (i.audio_hash_f=v.hash OR i.audio_hash_m=v.hash))
+   AND NOT EXISTS(SELECT 1 FROM lesson_items i WHERE (i.audio_hash_f=v.hash OR i.audio_hash_m=v.hash)
+    AND (i.lesson_id<>v.lesson_id OR i.learner_id<>l.user_id OR i.subject_id IS NOT l.subject_id OR i.stimulus<>'audio'
+      OR i.audio_hash_f=i.audio_hash_m OR (CASE WHEN i.audio_hash_f=v.hash THEN 'f' ELSE 'm' END)<>v.voice_role
+      OR NOT EXISTS(SELECT 1 FROM attempts t WHERE t.lesson_id=l.id AND t.item_id=i.item_id)))
+   AND EXISTS(SELECT 1 FROM submissions s WHERE s.lesson_id=l.id)
+   AND NOT EXISTS(SELECT 1 FROM submissions s WHERE s.lesson_id=l.id AND
+    (s.learner_id<>l.user_id OR s.status<>'graded' OR NOT (${canonical('s.created_at')}) OR NOT (${canonical('s.graded_at')})
+     OR s.created_at>?2 OR s.created_at>l.completed_at OR s.graded_at<s.created_at OR s.graded_at>?3
+     OR EXISTS(SELECT 1 FROM assessment_work w WHERE w.submission_id=s.id AND w.phase IN ('handoff','linked'))
+     OR EXISTS(SELECT 1 FROM ai_jobs j WHERE j.kind='assess' AND j.ref_id=s.id AND j.status IN ('queued','leased'))))
+   AND NOT EXISTS(SELECT 1 FROM attempts t LEFT JOIN submissions s ON s.id=t.submission_id
+    LEFT JOIN grades g ON g.id=t.current_grade_id AND g.attempt_id=t.id
+    WHERE t.lesson_id=l.id AND (t.learner_id<>l.user_id OR t.subject_id IS NOT l.subject_id OR t.status<>'graded'
+     OR s.id IS NULL OR s.lesson_id<>l.id OR s.learner_id<>l.user_id OR s.status<>'graded'
+     OR g.id IS NULL OR g.result NOT IN ('correct','partial','incorrect') OR g.superseded_by IS NOT NULL
+     OR EXISTS(SELECT 1 FROM disputes p WHERE (p.attempt_id=t.id OR p.grade_id=g.id)
+      AND p.status IN ('open','rechecking','needs_human','item_void'))))
+   AND NOT EXISTS(SELECT 1 FROM prepared_daily_plans p WHERE NOT json_valid(p.result)
+      OR EXISTS(SELECT 1 FROM json_tree(p.result) WHERE key='audio' AND type='object'))
+`;
+
+function clock(hash:string,at:Date){
+  return [hash,new Date(+at-elapsed).toISOString(),at.toISOString()] as const;
+}
+
+export async function inspectScopedRetirement(db:ReadDb,hash:string,at:Date) {
+  if(!/^[a-f0-9]{64}$/.test(hash)||!Number.isFinite(+at))return null;
+  return db.prepare(eligible).bind(...clock(hash,at)).first<Row>();
+}
+
+function isVerified(proof:Proof) {
+  return proof.exactStoreVerified===true&&proof.effectiveWriterExclusive===true&&
+    proof.custodyCopiesAbsent===true&&proof.historyRestoreVerified===true;
+}
+
+function read(db:ReadDb,hash:string) {
+  return db.prepare('SELECT * FROM scoped_audio_retirements WHERE hash=?').bind(hash).first<Row>();
+}
+
+function match(row:Row,object:{key:string;version:string;size:number}|null) {
+  return object?.key===row.object_key&&object.version===row.object_version&&object.size===row.bytes;
+}
+
+type SimulatedKeyOnlyPort=Readonly<{
+  mode:'synthetic-only'; head(key:string):Promise<{key:string;version:string;size:number}|null>;
+  delete(key:string):Promise<void>;
+  exclusive<T>(op:()=>Promise<T>):Promise<T>;
+}>;
+
+/** Offline transport rehearsal only; do not wire a real R2 binding to this
+ * port. A deletion is dispatched once, only under actual exclusive custody
+ * and independently verified history restoration. This function never
+ * touches lessons, submissions, attempts, scores or error history. */
+export async function rehearseScopedRetirement(db:ReadDb,port:SimulatedKeyOnlyPort,proof:Proof,hash:string,at:Date){
+  if(port.mode!=='synthetic-only'||!isVerified(proof)||!Number.isFinite(+at))return 'held';
+  return port.exclusive(async()=>{
+    let row=await read(db,hash);
+    if(row?.removed_at)return 'removed';
+    if(row?.dispatched_at){
+      // Check a possible lost acknowledgement, never dispatch it twice.
+      if(await port.head(row.object_key)!==null)return 'uncertain';
+      await db.prepare(`UPDATE scoped_audio_retirements SET removed_at=? WHERE hash=? AND removed_at IS NULL
+        AND dispatched_at IS NOT NULL`).bind(at.toISOString(),hash).run();
+      return 'removed';
+    }
+    const current=await inspectScopedRetirement(db,hash,at);
+    if(!current||!match(current,await port.head(current.object_key)))return 'held';
+    const evidenceHash=await sha256Hex(JSON.stringify([current.hash,current.lesson_id,current.object_key,current.object_version,
+      current.byte_sha256,current.bytes,current.last_accepted_at]));
+    if(!row){
+      await db.prepare(`INSERT INTO scoped_audio_retirements
+        (hash,lesson_id,object_key,object_version,byte_sha256,bytes,evidence_hash,policy,last_accepted_at,prepared_at)
+        SELECT hash,lesson_id,object_key,object_version,byte_sha256,bytes,?4,'accepted-submission-168h',last_accepted_at,?3
+        FROM (${eligible}) candidate WHERE object_version=?5 AND last_accepted_at=?6
+        ON CONFLICT DO NOTHING`).bind(...clock(hash,at),evidenceHash,current.object_version,current.last_accepted_at).run();
+      row=await read(db,hash);
+    }
+    if(!row||row.evidence_hash!==evidenceHash||!match(row,await port.head(row.object_key)))return 'held';
+    const dispatch=await db.prepare(`UPDATE scoped_audio_retirements SET dispatched_at=?3 WHERE hash=?1
+      AND dispatched_at IS NULL AND evidence_hash=?4 AND EXISTS(SELECT 1 FROM (${eligible}) candidate
+        WHERE candidate.object_version=scoped_audio_retirements.object_version
+         AND candidate.last_accepted_at=scoped_audio_retirements.last_accepted_at)`)
+      .bind(...clock(hash,at),evidenceHash).run();
+    if(dispatch.meta.changes!==1)return 'held';
+    // The irrevocable marker precedes key-only deletion. The verified writer
+    // fence closes supported writes, but cannot serialize unknown credentials.
+    if(!match(row,await port.head(row.object_key)))return 'uncertain';
+    try{await port.delete(row.object_key);}catch{}
+    if(await port.head(row.object_key)!==null)return 'uncertain';
+    await db.prepare(`UPDATE scoped_audio_retirements SET removed_at=? WHERE hash=? AND removed_at IS NULL
+      AND dispatched_at IS NOT NULL`).bind(at.toISOString(),hash).run();
+    return 'removed';
+  });
+}

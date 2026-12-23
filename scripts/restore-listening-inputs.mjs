@@ -27,23 +27,26 @@ export function restoreListeningInputs(args) {
   const manifests = process.argv.flatMap((arg,index) => arg === '--goal-listening-manifest' ? [process.argv[index+1]] : []);
   const directory = args['listening-audio-dir'];
   const digests = args['listening-audio-digests'];
+  const history=args['trusted-audio-history-snapshot-sha256'];
   const receipt = args['listening-custody'];
   const expected = args['expected-listening-export'];
   const archive = args['listening-custody-objects-dir'];
   const archiveIndex = args['listening-custody-object-versions'];
   const destinationIndex = args['listening-destination-object-versions'];
   const custodyInputs = [receipt,expected,archive,archiveIndex,destinationIndex];
-  if (!manifests.length && !directory && !digests && !custodyInputs.some(Boolean)) return {};
+  if (!manifests.length && !directory && !digests && !history && !custodyInputs.some(Boolean)) return {};
   const hasCustody = custodyInputs.every(Boolean);
   if (custodyInputs.some(Boolean) && !hasCustody)
     throw Error('Provide the trusted Listening receipt, expected export identity and archive and destination readback versions.');
-  if (manifests.some(file=>!file || file.startsWith('--')) || !directory)
+  if (history&&!/^[a-f0-9]{64}$/.test(history))throw Error('Provide the digest from the protected audio history snapshot metadata');
+  if (manifests.some(file=>!file || file.startsWith('--')) || !directory&&(manifests.length||digests||hasCustody))
     throw Error('Provide --listening-audio-dir and any required trusted manifests for sealed listening restore.');
   const readVersions = file=>new Map(JSON.parse(readFileSync(resolve(file),'utf8')).map(row=>[row.key,row.version]));
   const versions = hasCustody && readVersions(archiveIndex);
   const destinationVersions = hasCustody && readVersions(destinationIndex);
   return {
     goalAudioManifest:manifests.map(file=>readFileSync(resolve(file),'utf8')),
+    ...(history&& {trustedHistorySnapshotSha256:history}),
     ...(digests && {trustedAudioDigests:JSON.parse(readFileSync(resolve(digests),'utf8'))}),
     ...(hasCustody && {listeningCustody:{
       receipt:JSON.parse(readFileSync(resolve(receipt),'utf8')),
@@ -58,7 +61,7 @@ export function restoreListeningInputs(args) {
       },
     }}),
     readListeningAudio(key,size) {
-      if (/^audio\/[a-f0-9]{64}\.(?:wav|aac|m4a)$/.test(key)) return readBounded(directory,key,size);
+      if (directory&&/^audio\/(?:les_[a-f0-9]{20}\/)?[a-f0-9]{64}\.(?:wav|aac|m4a)$/.test(key)) return readBounded(directory,key,size);
     },
   };
 }

@@ -941,7 +941,7 @@ test('existing ordinary listening extra uses the same quota and cached pair when
 
 
 test('scoped native long Listening preserves exact Goal-independent versioned backup and restoration',async t=>{
-  const e=await extendedFixture(t,false,{through:'0109'});
+  const e=await extendedFixture(t,false,{through:'0111'});
   const {db,env,job,objects}=e;
   env.LH_AUDIO_LESSON_KEYS='1';
   await e.run();
