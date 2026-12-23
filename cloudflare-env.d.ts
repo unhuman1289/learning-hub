@@ -69,6 +69,7 @@ declare namespace Cloudflare {
     APP_VERSION?: string;
     APP_COMMIT?: string;
     DEPLOYMENT_ID?: string;
+    STAGING_AUDIO_RETIREMENT_QA?:string;
     LEARN_SCOPED_AUDIO_RETIREMENT?:string;
     LEARN_SCOPED_AUDIO_RETIREMENT_ATTESTATION?:string;
     ENVIRONMENT?: string;

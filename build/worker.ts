@@ -1,3 +1,4 @@
+import {runStagingRetirementCanary} from '../lib/audio/staging-retirement-canary.ts';
 import {runScopedR2Retirement} from '../lib/audio/scoped-retirement-r2.ts';
 import tutorPrompt from '../integrations/runner-prompts/tutor.md?raw';
 export { SpeakingCallRoom } from './speaking-call';
@@ -109,6 +110,7 @@ export default {
   },
   scheduled(controller: ScheduledController, env: Cloudflare.Env, ctx: ExecutionContext) {
     const scheduledAt = new Date(controller.scheduledTime);
+    if(env.ENVIRONMENT==='staging'&&env.STAGING_AUDIO_RETIREMENT_QA)ctx.waitUntil(runStagingRetirementCanary(env,new Date()).then(result=>console.info({event:'staging_audio_retirement_qa',...result})).catch(()=>console.error({event:'staging_audio_retirement_qa',status:'held'})));
     if (controller.cron === assessmentMaintenanceCron && scheduledAt.getUTCMinutes() % 5 === 2) {
       const db = env.DB;
       if (db) ctx.waitUntil(runSteps([['recover submission skill state', () => recoverSkillsTick(db, scheduledAt)]]));

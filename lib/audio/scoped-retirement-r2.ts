@@ -61,8 +61,8 @@ function rowMatch(row:ScopedRetirementRow,r:StageRecord){
     c.evidenceHash===row.evidence_hash&&c.dispatchedAt===row.dispatched_at&&AUDIO_HASH.test(c.snapshotSha256);
 }
 
-function port(db:D1Database,bucket:Uploads,backups:PrivateBackup,g:Gate,at:Date,canAct:()=>boolean,manifest?:string):ScopedRetirementPort {
-  const prefix=`learning-hub/${g.environment}/audio-retirement-proof/v1/`;
+function port(db:D1Database,bucket:Uploads,backups:PrivateBackup,g:Pick<Gate,'policy'|'environment'|'deploymentId'>,at:Date,canAct:()=>boolean,manifest?:string,qa?:{prefix:string; snapshot:()=>Promise<LearningBackup>}):ScopedRetirementPort {
+  const prefix=qa?.prefix??`learning-hub/${g.environment}/audio-retirement-proof/v1/`;
   const base=(hash:string)=>prefix+hash+'/';
   async function readProtectedCheckpoint(row:ScopedRetirementRow) {
     const stored=await readJson<StageRecord>(backups,base(row.hash)+'checkpoint.json');
@@ -179,7 +179,7 @@ function port(db:D1Database,bucket:Uploads,backups:PrivateBackup,g:Gate,at:Date,
     },
     async protectBeforeDelete(row){
       if(!canAct()||!row.dispatched_at||!row.evidence_hash)return null;
-      const snapshot=await createBackup(db,'system:scoped-audio-retirement-checkpoint',at,g.deploymentId);
+      const snapshot=qa?await qa.snapshot():await createBackup(db,'system:scoped-audio-retirement-checkpoint',at,g.deploymentId);
       // First rollout cannot certify a history-only checkpoint while it also
       // relies on sealed long originals not held by this protected path.
       if(snapshot.tables.listening_original_voices?.length&&g.policy!==longPolicy)return null;
@@ -235,4 +235,26 @@ export async function runScopedR2Retirement(env:Context,at=new Date(),clock:()=>
     catch {result.uncertain++;}
   }
   return result;
+}
+
+/** Internal staging-only QA command. The only caller is the scheduled synthetic
+ * fixture; never use this to authorize production or another existing lesson. */
+export async function runExactStagingQaRetirement(env:Context,scope:{hash:string;lessonId:string;key:string;learnerId:string;subjectId:string;jobId:string;prefix:string},at:Date,canAct:()=>boolean,snapshot:()=>Promise<LearningBackup>){
+  const {DB:db,UPLOADS:uploads,BUCKET:backups}=env;
+  if(env.ENVIRONMENT!=='staging'||env.DEPLOYMENT_ID!=='learning-hub-staging'||env.LEARN_SCOPED_AUDIO_RETIREMENT==='1'||!db||!uploads||!backups||!canAct())return 'held';
+  const suffix=scope.learnerId.match(/^qa-audio-retirement-([a-f0-9]{20})$/)?.[1];
+  if(!suffix||scope.lessonId!=='les_'+suffix||scope.subjectId!=='sub_'+suffix||scope.jobId!=='qa-audio-retirement-job-'+suffix||
+     scope.prefix!=='learning-hub/staging/qa-audio-retirement/v1/'+suffix+'/'||scope.key!=='audio/'+scope.lessonId+'/'+scope.hash+'.wav'||scope.hash!==await sha256Hex('qa-audio-retirement/v1/'+suffix))return 'held';
+  const owned=await db.prepare(`SELECT 1 FROM user u JOIN subjects s ON s.learner_id=u.id JOIN learning_lessons l ON l.user_id=u.id AND l.subject_id=s.id
+    JOIN ai_jobs j ON j.id=l.origin_job_id AND j.learner_id=u.id AND j.subject_id=s.id JOIN scoped_audio_versions v ON v.lesson_id=l.id AND v.origin_job_id=j.id
+    WHERE u.id=? AND u.email=? AND u.status='blocked' AND s.id=? AND s.status='archived' AND l.id=? AND j.id=? AND v.hash=? AND v.object_key=?`)
+    .bind(scope.learnerId,scope.learnerId+'@example.test',scope.subjectId,scope.lessonId,scope.jobId,scope.hash,scope.key).first();
+  if(!owned)return 'held';
+  const exact=(key:string)=>{if(key!==scope.key)throw Error('QA audio scope mismatch');return key;};
+  const bucket:Uploads={head:key=>uploads.head(exact(key)),delete:async key=>{if(typeof key!=='string'||!canAct())throw Error('QA authorization expired');return uploads.delete(exact(key));}};
+  const receipts=new Set(['snapshot.json','checkpoint.json','absence.json'].map(name=>scope.prefix+'proof/'+scope.hash+'/'+name));
+  const proofBucket:PrivateBackup={get:key=>{if(!receipts.has(key))throw Error('QA checkpoint scope mismatch');return backups.get(key);},put:(key,value,options)=>{if(!canAct()||!receipts.has(key))throw Error('QA checkpoint scope mismatch');return backups.put(key,value,options);}};
+  const managed=port(db,bucket,proofBucket,{policy,environment:'staging',deploymentId:'learning-hub-staging'},at,canAct,undefined,{prefix:scope.prefix+'proof/',snapshot});
+  // Synthetic ownership is exact and unique, never an effective-wide writer attestation.
+  return executeScopedRetirement(db,managed,{exactStoreVerified:true,effectiveWriterExclusive:true,custodyCopiesAbsent:true,historyRestoreVerified:true},scope.hash,at);
 }

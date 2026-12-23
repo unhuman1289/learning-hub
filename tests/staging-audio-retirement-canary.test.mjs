@@ -1,0 +1,36 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {memoryDb} from './d1-adapter.mjs';
+import {runStagingRetirementCanary} from '../lib/audio/staging-retirement-canary.ts';
+import {runExactStagingQaRetirement} from '../lib/audio/scoped-retirement-r2.ts';
+import {buildRestoreSql} from '../lib/backup-contract.mjs';
+
+test('staging one-shot exact synthetic audio canary, isolated restore, no reissue/global activation',async t=>{
+ const {Miniflare}=await import('miniflare');
+ const mf=new Miniflare({modules:true,script:'export default {fetch:()=>new Response()}',d1Databases:{DB:'synthetic-canary'},r2Buckets:{UPLOADS:'synthetic-up',BACKUPS:'synthetic-bk'},compatibilityDate:'2026-05-15'});t.after(()=>mf.dispose());
+ const db=await mf.getD1Database('DB'),uploads=await mf.getR2Bucket('UPLOADS'),backups=await mf.getR2Bucket('BACKUPS');
+ const schema=memoryDb({through:'0113'});t.after(()=>schema.sqlite.close());
+ await db.batch(schema.sqlite.prepare("SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END,rowid").all().map(row=>db.prepare(row.sql)));
+ const suffix='a1234567890123456789',at=new Date('2026-12-23T12:00:00.000Z'),nonce=suffix+':'+(+at+600000),hash=createHash('sha256').update('qa-audio-retirement/v1/'+suffix).digest('hex'),lessonId='les_'+suffix,key='audio/'+lessonId+'/'+hash+'.wav',prefix='learning-hub/staging/qa-audio-retirement/v1/'+suffix+'/';
+ const hold=await uploads.put('audio/legacy-held.wav','untouched');let deleted=[];
+ const up={head:k=>uploads.head(k),get:k=>uploads.get(k),put:(...args)=>uploads.put(...args),delete:async k=>{deleted.push(k);return uploads.delete(k);}};
+ const env={ENVIRONMENT:'staging',DEPLOYMENT_ID:'learning-hub-staging',DB:db,UPLOADS:up,BUCKET:backups};
+ for(const invalid of [{},{STAGING_AUDIO_RETIREMENT_QA:nonce,ENVIRONMENT:'production'},{STAGING_AUDIO_RETIREMENT_QA:nonce,DEPLOYMENT_ID:'wrong'},{STAGING_AUDIO_RETIREMENT_QA:'real-learner:'+ (+at+600000)},{STAGING_AUDIO_RETIREMENT_QA:nonce,LEARN_SCOPED_AUDIO_RETIREMENT:'1'},{STAGING_AUDIO_RETIREMENT_QA:nonce,OPENAI_GOAL_LISTEN_FRESH:'1'},{STAGING_AUDIO_RETIREMENT_QA:suffix+':'+(+at-1)}])assert.deepEqual(await runStagingRetirementCanary({...env,...invalid},at,()=>at),{status:'off'});
+ assert.equal((await db.prepare('SELECT count(*) n FROM user').first()).n,0);assert.deepEqual(deleted,[]);
+ assert.equal(await runExactStagingQaRetirement(env,{hash,key,lessonId,learnerId:'actual',subjectId:'sub_'+suffix,jobId:'unknown',prefix},at,()=>true,async()=>{throw Error('must not read');}),'held');
+ await db.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES('unrelated','Unrelated fixture','unrelated@example.test','learner','blocked',1)").run();
+ await db.prepare("INSERT INTO subjects(id,learner_id,title,template,status,created_by,created_at,updated_at) VALUES('unrelated-sub','unrelated','Untouched','skill','archived','unrelated','t','t')").run();
+ env.STAGING_AUDIO_RETIREMENT_QA=nonce;
+ assert.deepEqual(await runStagingRetirementCanary(env,at,()=>at),{status:'removed'});
+ assert.deepEqual(deleted,[key]);assert.equal(await uploads.head(key),null);
+ assert.equal((await db.prepare("SELECT title FROM subjects WHERE id='unrelated-sub'").first()).title,'Untouched');assert.equal((await uploads.head('audio/legacy-held.wav')).version,hold.version);
+ assert.deepEqual(await runStagingRetirementCanary(env,at,()=>at),{status:'already-claimed'});assert.deepEqual(deleted,[key]);
+ const snapshot=await (await backups.get(prefix+'proof/'+hash+'/snapshot.json')).json(),receipt=await(await backups.get(prefix+'proof/'+hash+'/absence.json')).json();
+ assert.equal(snapshot.tables.subjects.length,1);assert.equal(snapshot.tables.subjects[0].id,'sub_'+suffix);
+ assert.equal(snapshot.tables.learning_lessons.length,1);assert.equal(snapshot.tables.learning_lessons[0].id,lessonId);
+ const restored=memoryDb({through:'0113'});t.after(()=>restored.sqlite.close());
+ restored.sqlite.exec(buildRestoreSql(snapshot,{trustedHistorySnapshotSha256:receipt.snapshotSha256,trustedHistoryAbsences:[receipt]}));
+ assert.equal(restored.sqlite.prepare('SELECT score FROM grades').get().score,.5);assert.equal(restored.sqlite.prepare('SELECT label FROM error_patterns').get().label,'Fixtured');
+ assert.equal(restored.sqlite.prepare('SELECT removed_at FROM scoped_audio_retirements').get().removed_at,receipt.observedAt);
+});
