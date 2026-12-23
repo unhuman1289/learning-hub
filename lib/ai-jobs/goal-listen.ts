@@ -22,6 +22,7 @@ import { goalWriterForBook, type GoalWriterBindings } from './goal-policy.ts';
 export type GoalListenBindings = GoalListenAssetBindings & FixedGoalListenBindings & DailyListeningBindings & GoalWriterBindings & {
   OPENAI_ENABLED?: string;
   OPENAI_GOAL_LISTEN_FRESH?: string;
+  LH_AUDIO_LESSON_KEYS?:string;
   OPENAI_API_KEY?: string;
 };
 
@@ -166,22 +167,28 @@ export function goalListenLessonAudio(lesson: LessonPackage, reference?: GoalLis
   return { lesson, assets };
 }
 
-type GoalListenProof = Readonly<{
-  reference: GoalListenReference;
-  witness: Pick<VerifiedGoalListenAssets,'durationMs'> & {
-    f:Pick<VerifiedGoalListenAssets['f'],'row'>; m:Pick<VerifiedGoalListenAssets['m'],'row'>;
-  };
-  fresh?: NonNullable<Awaited<ReturnType<typeof verifyFreshGoalPair>>>;
-  goal: string;
-  goalHash: string;
-  daily?: GoalListenSnapshot['basis']['daily'];
-  revision: number;
-  manifest: string | undefined;
-  inheritedRequestTarget: boolean;
-  fixed?: { focus: FixedGoalListenFocus; skill: NonNullable<Awaited<ReturnType<typeof verifiedFixedListeningSkill>>> };
-  germanPromptHash?: string;
-  path: string;
+type GoalListenAuthority = Readonly<{
+  goal:string;
+  goalHash:string;
+  daily?:GoalListenSnapshot['basis']['daily'];
+  revision:number;
+  manifest:string|undefined;
+  inheritedRequestTarget:boolean;
+  fixed?:{focus:FixedGoalListenFocus;skill:NonNullable<Awaited<ReturnType<typeof verifiedFixedListeningSkill>>>};
+  germanPromptHash?:string;
+  path:string;
+  locale:GoalListenSnapshot['locale'];
+  requireFresh:boolean;
 }>;
+type GoalListenProof = GoalListenAuthority & Readonly<{
+  reference:GoalListenReference;
+  witness:Pick<VerifiedGoalListenAssets,'durationMs'> & {
+    f:Pick<VerifiedGoalListenAssets['f'],'row'>;m:Pick<VerifiedGoalListenAssets['m'],'row'>;
+  };
+  fresh?:NonNullable<Awaited<ReturnType<typeof verifyFreshGoalPair>>>;
+}>;
+type FreshGoalPrepare=(recipe:NonNullable<Awaited<ReturnType<typeof freshGoalRecipe>>>,
+  authority:ReturnType<typeof goalListenAuthorityGuard>)=>Promise<boolean>;
 
 export const goalAudioMissing = (path: string) => ({
   path, code: 'goal_audio_missing', message: 'Ngữ liệu nghe đã duyệt không còn đủ hai bản âm thanh cho lượt này.',
@@ -190,7 +197,7 @@ const invalidAudio = (path: string) => ({
   path, code: 'goal_audio', message: 'Câu nghe và bước luyện cần khớp đúng ngữ liệu đã cấp cho lượt soạn.',
 });
 
-export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unknown, env?: GoalListenBindings) {
+export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unknown, env?: GoalListenBindings,prepareFresh?:FreshGoalPrepare) {
   const rawResult = record(input);
   if (rawResult?.contextHash !== job.context_hash) return {};
   const items = rawAudioItems(rawResult);
@@ -265,6 +272,12 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
     return { issue: invalidAudio(path) };
 
   const manifest = env.GOAL_LISTEN_AUDIO_MANIFEST;
+  const authority:GoalListenAuthority={
+    goal:eligible.row.goal,goalHash:eligible.capability.basis.goalHash,daily:listen.basis.daily,revision:eligible.row.revision,
+    manifest,inheritedRequestTarget,path,locale:listen.locale,requireFresh:context.goalFreshAudio===1,
+    ...(fixedSkill&&focus?{fixed:{focus,skill:fixedSkill}}:{}),
+    ...(german&&typeof item.prompt==='string'?{germanPromptHash:await promptHash(item.prompt)}:{}),
+  };
   let witness: GoalListenProof['witness'];
   let fresh: GoalListenProof['fresh'];
   let lessonId:string|undefined;
@@ -274,6 +287,8 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
     const recipe=env.OPENAI_GOAL_LISTEN_FRESH==='1'&&env.UPLOADS&&await freshGoalRecipe(job,listen,manifest);
     if(!recipe||!env.UPLOADS)return {issue:goalAudioMissing(path)};
     fresh=await verifyFreshGoalPair(db,env.UPLOADS,job,recipe)??undefined;
+    if(!fresh&&prepareFresh&&await prepareFresh(recipe,goalListenAuthorityGuard(job,authority,env)))
+      fresh=await verifyFreshGoalPair(db,env.UPLOADS,job,recipe)??undefined;
     if(!fresh)return {issue:goalAudioMissing(path)};
     lessonId=recipe.lessonId;
     const asset=(row:NonNullable<GoalListenProof['fresh']>['f'])=>({row:{...row,r2_key:row.object_key,lang:listen.locale}});
@@ -293,26 +308,23 @@ export async function readGoalListenProof(db: EvidenceDb, job: Job, input: unkno
     reference: { lessonPath, itemId: item.id, locale: listen.locale, ...(lessonId?{lessonId}:{}),audio: {
       hashF: witness.f.row.hash, hashM: witness.m.row.hash, durationMs: witness.durationMs,
     } },
-    witness, ...(fresh?{fresh}:{}),goal: eligible.row.goal, goalHash: eligible.capability.basis.goalHash, daily:listen.basis.daily, revision: eligible.row.revision, manifest, inheritedRequestTarget, path,
-    ...(fixedSkill && focus ? { fixed: { focus, skill: fixedSkill } } : {}),
-    ...(german && typeof item.prompt === 'string' ? { germanPromptHash: await promptHash(item.prompt) } : {}),
+    ...authority,witness,...(fresh?{fresh}:{}),
   };
   return { proof };
 }
 
-export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalListenBindings) {
-  if (!proof) return { sql: '1=1', bindings: [] };
-  const { witness, fixed, germanPromptHash } = proof;
+function goalListenAuthorityGuard(job:Job,proof:GoalListenAuthority,env?:GoalListenBindings) {
+  const {fixed,germanPromptHash}=proof;
   const german = fixed?.focus === germanFixedListenFocus;
   const explicit=dailyListeningPin(env?.OPENAI_GOAL_LISTEN_DAILY_PINS,job,env?.OPENAI_GOAL_LISTEN_BOOK_PINS);
   // A default grant stays bound to its sealed basis; SQL below rechecks the epoch and exact row.
   const daily=explicit!==undefined || !proof.daily || !env || !job.subject_id ? explicit :
-    defaultDailyListeningScope(env,job,proof.goal) && proof.daily.skillKey===seededListeningCompetency(proof.reference.locale)?.key
-      ? { learnerId:job.learner_id, subjectId:job.subject_id, locale:proof.reference.locale, goalHash:proof.goalHash, basis:proof.daily }
+    defaultDailyListeningScope(env,job,proof.goal) && proof.daily.skillKey===seededListeningCompetency(proof.locale)?.key
+      ? { learnerId:job.learner_id, subjectId:job.subject_id, locale:proof.locale, goalHash:proof.goalHash, basis:proof.daily }
       : undefined;
   const scopeCurrent=daily===undefined && !proof.daily ? resolveGoalListenLocale(env?.OPENAI_GOAL_LISTEN_BOOK_PINS, {
       learnerId:job.learner_id,subjectId:job.subject_id ?? '',goal:proof.goal,revision:proof.revision,goalHash:proof.goalHash,
-    })===proof.reference.locale : daily && daily.goalHash===proof.goalHash && daily.locale===proof.reference.locale &&
+    })===proof.locale : daily && daily.goalHash===proof.goalHash && daily.locale===proof.locale &&
       JSON.stringify(daily.basis)===JSON.stringify(proof.daily);
   const currentFixed = fixed && env && job.subject_id && fixedListeningSkillPin(env, job.learner_id, job.subject_id, fixed.focus);
   const sameFixed = !fixed || (fixed.skill.seeded
@@ -320,20 +332,9 @@ export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalLis
       goalWriterForBook(env, job.learning_day, job.learner_id, job.subject_id)
     : currentFixed && fixedListeningSkillArgs(currentFixed).every((value, index) => value === fixedListeningSkillArgs(fixed.skill)[index]));
   const configured = env?.OPENAI_ENABLED === 'true' && !!env.OPENAI_API_KEY && !!env.UPLOADS &&
-    env.GOAL_LISTEN_AUDIO_MANIFEST === proof.manifest && (!proof.fresh||env.OPENAI_GOAL_LISTEN_FRESH==='1') && sameFixed &&
+    env.GOAL_LISTEN_AUDIO_MANIFEST === proof.manifest && (!proof.requireFresh||env.OPENAI_GOAL_LISTEN_FRESH==='1') && sameFixed &&
     goalListenAllowlisted(env.OPENAI_GOAL_LISTEN_LEARNER_IDS, job.learner_id) && !!job.subject_id &&
     goalListenAllowlisted(env.OPENAI_GOAL_LISTEN_SUBJECT_IDS, job.subject_id) && scopeCurrent;
-  const asset = `EXISTS(SELECT 1 FROM audio_assets
-    WHERE hash=? AND r2_key=? AND lang=? AND rate=? AND voices=? AND bytes=? AND duration_ms=?)`;
-  const assetBindings = ({ row }: GoalListenProof['witness']['f']) =>
-    [row.hash, row.r2_key, row.lang, row.rate, row.voices, row.bytes, row.duration_ms];
-  const exactFresh = `EXISTS(SELECT 1 FROM scoped_audio_versions v JOIN audio_asset_digests d ON d.hash=v.hash
-    WHERE v.hash=? AND v.lesson_id=? AND v.object_key=? AND v.object_version=? AND v.byte_sha256=?
-      AND v.bytes=? AND v.voice_role=? AND v.origin_job_id=ai_jobs.id AND d.byte_sha256=v.byte_sha256)`;
-  const versionArgs=(v:NonNullable<GoalListenProof['fresh']>['f'])=>
-    [v.hash,v.lesson_id,v.object_key,v.object_version,v.byte_sha256,v.bytes,v.voice_role];
-  // Config and R2 are checked in the resolver. D1 facts and the lease snapshot
-  // are matched atomically by the statement that prepares or claims the job.
   return {
     sql: `?=1 AND ai_jobs.assignment_protocol=1 AND ai_jobs.language_plan=0 AND ai_jobs.kind='plan' AND ai_jobs.purpose=? AND ai_jobs.learning_day=?
       AND ai_jobs.dedupe_key=? AND ai_jobs.learner_id=? AND ai_jobs.subject_id=? AND ai_jobs.ref_id IS ? AND ai_jobs.lease_client_id=?
@@ -345,16 +346,34 @@ export function goalListenGuard(job: Job, proof?: GoalListenProof, env?: GoalLis
         ${german ? `AND ${notebookLanguageSql('s')}='de-DE'` : ''}
         ${fixed?.skill.seeded ? "AND coalesce(s.source_scope,'supplemental')='supplemental'" : ''}
         ${daily ? 'AND '+dailyListeningAuthoritySql('s') : ''})
-      AND ${asset} AND ${asset}
-      ${proof.fresh?'AND '+exactFresh+' AND '+exactFresh:''}
       ${proof.inheritedRequestTarget || german ? 'AND ' + extraPracticeTargetSql : ''}
       ${fixed ? 'AND ' + activeFixedListeningSkillSql(fixed.skill) : ''}
       ${german ? `AND NOT EXISTS(SELECT 1 FROM lesson_items i
         WHERE i.learner_id=ai_jobs.learner_id AND i.subject_id=ai_jobs.subject_id AND i.prompt_hash=? AND i.created_at>=?)` : ''}`,
     bindings: [Number(Boolean(configured)), job.purpose, job.learning_day, job.dedupe_key, job.learner_id, job.subject_id, job.ref_id, openAiLeaseClientId,
-      job.context_hash, job.context_snapshot, proof.revision, proof.goal, ...(daily ? dailyListeningAuthorityArgs(daily) : []), ...assetBindings(witness.f), ...assetBindings(witness.m),
-      ...(proof.fresh?[...versionArgs(proof.fresh.f),...versionArgs(proof.fresh.m)]:[]),
+      job.context_hash, job.context_snapshot, proof.revision, proof.goal, ...(daily ? dailyListeningAuthorityArgs(daily) : []),
       ...(fixed ? fixedListeningSkillGuardArgs(fixed.skill) : []), ...(german ? [germanPromptHash, addDays(job.learning_day, -89)] : [])],
+  };
+}
+
+export function goalListenGuard(job:Job,proof?:GoalListenProof,env?:GoalListenBindings) {
+  if(!proof)return {sql:'1=1',bindings:[]};
+  const guard=goalListenAuthorityGuard(job,proof,env);
+  const {witness}=proof;
+  const asset = `EXISTS(SELECT 1 FROM audio_assets
+    WHERE hash=? AND r2_key=? AND lang=? AND rate=? AND voices=? AND bytes=? AND duration_ms=?)`;
+  const assetBindings = ({ row }: GoalListenProof['witness']['f']) =>
+    [row.hash, row.r2_key, row.lang, row.rate, row.voices, row.bytes, row.duration_ms];
+  const exactFresh = `EXISTS(SELECT 1 FROM scoped_audio_versions v JOIN audio_asset_digests d ON d.hash=v.hash
+    WHERE v.hash=? AND v.lesson_id=? AND v.object_key=? AND v.object_version=? AND v.byte_sha256=?
+      AND v.bytes=? AND v.voice_role=? AND v.origin_job_id=ai_jobs.id AND d.byte_sha256=v.byte_sha256)`;
+  const versionArgs=(v:NonNullable<GoalListenProof['fresh']>['f'])=>
+    [v.hash,v.lesson_id,v.object_key,v.object_version,v.byte_sha256,v.bytes,v.voice_role];
+
+  return {
+    sql:`${guard.sql} AND ${asset} AND ${asset} ${proof.fresh?'AND '+exactFresh+' AND '+exactFresh:''}`,
+    bindings:[...guard.bindings,...assetBindings(witness.f),...assetBindings(witness.m),
+      ...(proof.fresh?[...versionArgs(proof.fresh.f),...versionArgs(proof.fresh.m)]:[])],
   };
 }
 

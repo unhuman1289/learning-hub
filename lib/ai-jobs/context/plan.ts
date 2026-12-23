@@ -44,6 +44,8 @@ export type GoalListenBindings = SpeakingBindings & FixedGoalListenBindings & Da
   OPENAI_GOAL_LISTEN_LEARNER_IDS?: string;
   OPENAI_GOAL_LISTEN_SUBJECT_IDS?: string;
   OPENAI_GOAL_LISTEN_BOOK_PINS?: string;
+  OPENAI_GOAL_LISTEN_FRESH?:string;
+  LH_AUDIO_LESSON_KEYS?:string;
   UPLOADS?: unknown;
 };
 
@@ -511,7 +513,8 @@ export async function buildPlanContext(db: EvidenceDb, job: Job, environment: st
     const listen = await issuedGoalListen(db, job, targetSubject, speaking, goalListenGrant, limits.maxDifficulty,
       (safe.adaptive as PlanContext['adaptive'])?.difficulty);
     if (listen) {
-      const withListen = { ...safe, goalAssignment: { ...goal, listen, listeningLanguages: [listen.locale] } };
+      const withListen = { ...safe, goalAssignment: { ...goal, listen, listeningLanguages: [listen.locale] },
+        ...(speaking.OPENAI_GOAL_LISTEN_FRESH==='1'&&speaking.LH_AUDIO_LESSON_KEYS==='1'?{goalFreshAudio:1}:{}) };
       if (bytesOf(withListen) <= hardCap) {
         const parsed = planContext.parse(withListen);
         const managedListening = await managedListeningGrant(db, job, parsed, speaking.LEARN_ENGINE_REV2_LISTEN_ENABLED, requested.mode);

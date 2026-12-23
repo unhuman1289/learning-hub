@@ -1743,3 +1743,86 @@ test('Goal fresh reservation atomically limits three jobs per notebook and prese
   assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,1,allowed,now),false);
   assert.equal(db.sqlite.prepare("SELECT count(*) n FROM goal_fresh_audio_attempts").get().n,1);
 });
+
+test('native Goal fresh Worker obtains eight one-use permits and persists the new two-voice pair without an author/model call',async t=>{
+  for(const [locale,ambiguous] of [['de-DE',false],['zh-CN',false],['de-DE',true]]){
+    const e=await fixture(t,{locale,purpose:'request',fixed:true,mixed:true,firstSkill:true,durable:true,fresh:true});
+    const {db,env,objects,requestInput,hashes}=e;
+    if(locale==='de-DE')env.GOAL_GERMAN_BAKERY_SEED_PIN=germanSeedPin;
+    env.GOAL_ASSIGNMENT_WRITER=JSON.stringify({fromDay:day,books:[{learnerId:learner,subjectId:target}]});
+    env.OPENAI_GOAL_LISTEN_FRESH='1';
+    env.LH_AUDIO_LESSON_KEYS='1';
+    let jobId;
+    env.AI_QUEUE={async send(job){jobId=job.jobId;}};
+    await createRequest(db,env,learner,learner,parseRequest(requestInput),new Date());
+    assert.match(jobId,/^job_/);
+    env.UPLOADS.put=async (key,bytes,options)=>{
+      assert.equal(options.onlyIf.etagDoesNotMatch,'*');
+      if(objects.has(key))return null;
+      const row={key,size:bytes.byteLength,bytes:new Uint8Array(bytes),version:crypto.randomUUID(),
+        etag:crypto.randomUUID(),httpMetadata:options.httpMetadata,customMetadata:options.customMetadata};
+      objects.set(key,row);
+      return row;
+    };
+    let acks=0,languageCalls=0;
+    const requests=[];
+    const speech=async(url,init)=>{
+      assert.equal(url,'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
+      assert.equal(init.headers.Upgrade,'websocket');
+      languageCalls++;
+      if(ambiguous&&languageCalls===1)throw Error('artificial lost speech reply');
+      const handlers=new Map();
+      const emit=value=>queueMicrotask(()=>handlers.get('message')?.({data:JSON.stringify(value)}));
+      const stream={response_id:'response',item_id:'item',output_index:0,content_index:0};
+      return {status:101,webSocket:{
+        addEventListener:(type,fn)=>handlers.set(type,fn),removeEventListener:type=>handlers.delete(type),
+        accept:()=>emit({type:'session.created'}),close(){},
+        send(payload){
+          const event=JSON.parse(payload);
+          if(event.type==='session.update')return emit({type:'session.updated',session:event.session});
+          assert.equal(event.type,'response.create');
+          const text=event.response.input[0].content[0].text, voice=event.response.audio.output.voice;
+          requests.push({text,voice});
+          emit({type:'response.created',response:{id:'response'}});
+          emit({type:'response.output_audio.delta',...stream,delta:voice==='marin'?'CAA=':'EAA='});
+          emit({type:'response.output_audio.done',...stream});
+          emit({type:'response.output_audio_transcript.done',...stream,transcript:text});
+          emit({type:'response.done',response:{id:'response',status:'completed'}});
+        },
+      }};
+    };
+    const run=()=>consumeOpenAi({messages:[{body:{jobId},ack:()=>acks++,retry:()=>assert.fail('never retry Goal audio ambiguously')}]},
+      env,()=>assert.fail('fixed case must not call author'),speech);
+    await run();
+    const saved=await readJob(db,jobId);
+    if(ambiguous){
+      assert.equal(saved.status,'failed');
+      assert.equal(saved.speech_calls,8);
+      assert.equal(saved.openai_calls,0);
+      assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(jobId).n,0);
+      assert.equal(db.sqlite.prepare('SELECT count(*) n FROM scoped_audio_versions WHERE origin_job_id=?').get(jobId).n,0);
+      assert.equal(objects.size,2,'only the old catalogue objects exist');
+      const count=languageCalls;
+      assert(count>0&&count<=8);
+      await run();
+      assert.equal(languageCalls,count);
+      assert.equal(acks,2);
+      continue;
+    }
+    assert.equal(saved.status,'succeeded',JSON.stringify({error:saved.error,calls:saved.speech_calls,locale}));
+    assert.equal(saved.speech_calls,8);
+    assert.equal(saved.openai_calls,0);
+    assert.equal(languageCalls,8);
+    assert.equal(acks,1);
+    const output=JSON.parse(saved.outcome).goalAssignment.delivery;
+    const [,f,m]=output.audioRefs[0];
+    assert.notEqual(f,hashes.f);
+    assert.notEqual(m,hashes.m);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM scoped_audio_versions WHERE lesson_id=?').get(output.lessonId).n,2);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM goal_fresh_audio_attempts WHERE job_id=?').get(jobId).n,8);
+    assert.deepEqual([...new Set(requests.map(r=>r.text))].sort(),e.entry.audio.lines.map(line=>line.text).sort());
+    await run();
+    assert.equal(languageCalls,8);
+    assert.equal(acks,2);
+  }
+});
