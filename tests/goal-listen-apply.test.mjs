@@ -1,9 +1,15 @@
+import {reserveFreshGoalAudio,markFreshGoalSpeechAttempt} from '../lib/audio/goal-fresh-admission.ts';
+import {claimScopedAudioWrite} from '../lib/audio/scoped-write-claim.ts';
+import {inspectScopedRetirement} from '../lib/audio/scoped-retirement.ts';
+import {runScopedR2Retirement} from '../lib/audio/scoped-retirement-r2.ts';
+import {freshGoalRecipe} from '../lib/audio/goal-fresh-versions.ts';
+import {audioByteDigest} from '../lib/audio/content-receipt.ts';
 import { lessonPackageV3 } from '../lib/contracts/lesson-package-v3.ts';
-import { recoverAssessmentHandoff } from '../lib/ai-jobs/assessment-recovery.ts';
+import { dispatchLinkedAssessment, recoverAssessmentHandoff } from '../lib/ai-jobs/assessment-recovery.ts';
 import { engineAssessment } from './fixtures/lesson-engine.mjs';
 import { buildRestoreSql } from '../lib/backup-contract.mjs';
 import { createBackup } from '../lib/backup-store.ts';
-import { recordListeningPlay, revealListening, saveDraft } from '../lib/lesson-v2/actions.ts';
+import { completeLesson, recordListeningPlay, revealListening, saveDraft } from '../lib/lesson-v2/actions.ts';
 import { skillEvidence } from '../lib/learner-model/recompute.ts';
 import { processJob } from '../lib/ai/job.mjs';
 import { solReceipt } from './fixtures/sol-receipt.mjs';
@@ -46,8 +52,8 @@ const client = { id: openAiLeaseClientId, scopes: ['jobs:plan'], purposes: ['dai
 const runner = { name: 'local-fixture', version: '1', model: 'fixture' };
 const capabilities = ['lesson-v3', 'roadmap-v2', 'adaptive-plan', 'goal-assignment-v1', goalListenCapability];
 
-async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false, durable = false, seeded = false, firstSkill = false, managed = false } = {}) {
-  const db = memoryDb(managed ? {through:'0101'} : durable || seeded ? {through:'0055'} : {});
+async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false, durable = false, seeded = false, firstSkill = false, managed = false, fresh = false } = {}) {
+  const db = memoryDb(fresh ? {through:'0112'} : managed ? {through:'0101'} : durable || seeded ? {through:'0055'} : {});
   t.after(() => db.sqlite.close());
   seedHistorical(db);
   // A default book keeps its existing, non-listening goal and curriculum.
@@ -84,7 +90,8 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
       if (!object) return null;
       if (options?.onlyIf) assert.deepEqual(options.onlyIf,{ etagMatches: object.etag });
       const { offset, length } = options?.range ?? { offset: 0, length: object.size };
-      return { ...object, body: new Blob([object.bytes.slice(offset,offset+length)]).stream() };
+      return { ...object, body: new Blob([object.bytes.slice(offset,offset+length)]).stream(),
+        arrayBuffer: async()=>object.bytes.slice(offset,offset+length).buffer };
     },
     async put() { assert.fail('Goal must make zero R2 writes'); },
   };
@@ -1638,5 +1645,298 @@ test('listening extras require self-request before authoring, at result intake, 
     }
     assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,0);
     assert.equal(db.sqlite.prepare('SELECT result_lesson_id FROM learner_requests WHERE id=?').get(refId).result_lesson_id,null);
+  }
+});
+
+
+test('Goal fresh applied result never uses old bank bytes; exact future lesson ID, receipt and restore work on both locales',async t=>{
+  for(const [locale,managed] of [['de-DE',false],['zh-CN',false],['de-DE',true]]){
+    const e=await fixture(t,{locale,fresh:true,managed});
+    const {db,id,env,hashes,objects}=e;
+    const {context,apply,body}=await e.lease();
+    context.goalFreshAudio=1;
+    if(managed)for(const item of itemsOf(body))for(const criterion of item.rubric)criterion.description ??='Chấm ý hiểu dựa theo ngữ liệu đã giao.';
+    body.contextHash=context.contextHash=await contextHash({...context,contextHash:undefined});
+    db.sqlite.prepare('UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=?')
+      .run(JSON.stringify(context),context.contextHash,id);
+    env.OPENAI_GOAL_LISTEN_FRESH='1';
+    const job=await readJob(db,id);
+    const recipe=await freshGoalRecipe(job,context.goalAssignment.listen,env.GOAL_LISTEN_AUDIO_MANIFEST);
+    assert.ok(recipe);
+    const withoutFresh=await apply(body);
+    assert.equal(withoutFresh.status,422);
+    assert(withoutFresh.errors.some(issue=>issue.code==='goal_audio_missing'));
+    const {Miniflare}=await import('miniflare');
+    const mf=new Miniflare({modules:true,script:'export default {fetch:()=>new Response()}',
+      d1Databases:{DB:'synthetic-fresh-goal-'+locale},r2Buckets:{UPLOADS:'synthetic-goal-uploads-'+locale,BACKUPS:'synthetic-goal-backups-'+locale},
+      compatibilityDate:'2026-05-15'});
+    t.after(()=>mf.dispose());
+    const localR2=await mf.getR2Bucket('UPLOADS');
+    const upsertAsset=db.sqlite.prepare(`INSERT INTO audio_assets(hash,r2_key,lang,rate,voices,bytes,duration_ms,created_job_id,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)`);
+    for(const variant of recipe.variants){
+      const dur=variant.role==='f'?210:310;
+      const bytes=new Uint8Array(pcmWav([new Uint8Array(48*dur).fill(variant.role==='f'?3:4)]));
+      const digest=await audioByteDigest(bytes.buffer);
+      assert.equal(await claimScopedAudioWrite(db,{hash:variant.hash,lessonId:recipe.lessonId,jobId:id,key:variant.key,at:now}),true);
+      const put=await localR2.put(variant.key,bytes,{onlyIf:{etagDoesNotMatch:'*'}});
+      const version=put.version;
+      assert.notEqual(variant.hash,hashes[variant.role]);
+      objects.set(variant.key,{key:variant.key,size:bytes.length,bytes,version,httpMetadata:{contentType:'audio/wav'}});
+      upsertAsset.run(variant.hash,variant.key,locale,recipe.audio.rate,JSON.stringify(variant.voices),bytes.length,dur,id,'t');
+      db.sqlite.prepare('INSERT INTO audio_asset_digests VALUES(?,?)').run(variant.hash,digest);
+      db.sqlite.prepare('INSERT INTO scoped_audio_versions VALUES(?,?,?,?,?,?,?,?)')
+        .run(variant.hash,recipe.lessonId,variant.key,version,digest,bytes.length,variant.role,id);
+    }
+    const blocked=await apply(body,true,{...env,OPENAI_GOAL_LISTEN_FRESH:undefined});
+    assert.equal(blocked.status,422);
+    const m=recipe.variants[1], original=objects.get(m.key);
+    objects.set(m.key,{...original,version:'other-same-bytes'});
+    assert.equal((await apply(body)).status,422);
+    objects.set(m.key,original);
+    const saved=await apply(body,false);
+    assert.equal(saved.status,200,JSON.stringify(saved));
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals WHERE lesson_id=?').get(recipe.lessonId).n,Number(managed));
+    assert.deepEqual(saved.outcome.goalAssignment.delivery.audioRefs.map(item=>item.slice(1)),[recipe.variants.map(item=>item.hash)]);
+    assert.equal(saved.outcome.goalAssignment.delivery.lessonId,recipe.lessonId);
+    const answers=Object.fromEntries(itemsOf(body).map(item=>[item.id,{answer:item.solution}]));
+    await recordListeningPlay(db,learner,recipe.lessonId,'i1');
+    const edited=await saveDraft(db,learner,recipe.lessonId,{revision:0,answers},now);
+    db.setSqlClock(now);
+    const submission=await submitLesson(db,learner,recipe.lessonId,parseSubmission({clientSubmissionId:crypto.randomUUID(),draftRevision:edited.revision}),now);
+    const submitted=db.sqlite.prepare('SELECT * FROM submissions WHERE id=?').get(submission.id);
+    // Exact real submission; use the existing synthetic grade fixture only
+    // for unsettled answers, never a provider call.
+    if(managed&&submitted.status!=='graded'){
+      const graded=new Date(+now+60_000);db.setSqlClock(graded);
+      await recoverAssessmentHandoff(db,{...env,AI_QUEUE:{send:async()=>{}}},graded);
+      const assessmentId=db.sqlite.prepare('SELECT ai_job_id FROM submissions WHERE id=?').get(submission.id).ai_job_id;
+      const grader={...client,scopes:['jobs:assess'],purposes:['submission'],triggers:['on_demand','deferred']};
+      const [active]=await leaseJobs(db,grader,{kinds:['assess'],jobId:assessmentId,max:1,runner,capabilities:[...capabilities,'local-grading','lesson-engine-listening-v1']},'test',graded,env);
+      assert(active);
+      const basis=JSON.parse((await readJob(db,assessmentId)).context_snapshot);
+      const result=engineAssessment(basis,'synthetic');
+      for(const [index,grade] of result.grades.entries())for(const score of grade.rubricScores)score.quote=basis.attempts[index].answer;
+      assert.equal((await applyResult(db,grader,assessmentId,active.leaseToken,result,false,graded)).status,200);
+    }else if(submitted.status!=='graded'){
+      const graded=new Date(+now+60_000).toISOString();
+      for(const attempt of db.sqlite.prepare('SELECT * FROM attempts WHERE submission_id=?').all(submission.id)){
+        if(attempt.status==='graded')continue;
+        const grade='fixture-grade-'+attempt.id;
+        db.sqlite.prepare("INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at) VALUES(?,?,'admin','partial',.5,'fixture',?)").run(grade,attempt.id,graded);
+        db.sqlite.prepare("UPDATE attempts SET status='graded',current_grade_id=? WHERE id=?").run(grade,attempt.id);
+      }
+      db.sqlite.prepare("UPDATE submissions SET status='graded',graded_at=? WHERE id=?").run(graded,submission.id);
+      db.sqlite.prepare("UPDATE assessment_work SET phase='stopped',due_at=NULL,token=NULL,lease_until=NULL,job_id=NULL,job_expires_at=NULL,slot=NULL WHERE submission_id=?").run(submission.id);
+      db.sqlite.prepare("UPDATE ai_jobs SET status='cancelled' WHERE kind='assess' AND ref_id=?").run(submission.id);
+    }
+    await completeLesson(db,learner,recipe.lessonId,true,(await readLessonV2(db,learner,recipe.lessonId)).updated,new Date(+now+60_000));
+    const after=new Date(+now+168*60*60*1000);
+    if(managed){
+      // A linked assessment receipt remains an intentional hold until the
+      // normal recovery scheduler has closed its successfully completed job.
+      db.setSqlClock(after);
+      await dispatchLinkedAssessment(db,{...env,AI_QUEUE:{send:async()=>assert.fail('finalized assessment must not dispatch')}});
+    }
+    const snapshot=await createBackup(db,'staging',after);
+    const restoreInputs={goalAudioManifest:env.GOAL_LISTEN_AUDIO_MANIFEST,readListeningAudio:key=>objects.get(key)?.bytes};
+    const restore=buildRestoreSql(snapshot,restoreInputs);
+    assert.match(restore,/scoped_audio_versions/);
+    const workerd=await mf.getD1Database('DB'), backups=await mf.getR2Bucket('BACKUPS');
+    const definitions=db.sqlite.prepare("SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END,rowid").all();
+    await workerd.batch(definitions.map(row=>workerd.prepare(row.sql)));
+    for(const row of db.sqlite.prepare('SELECT * FROM user').all()){
+      const keys=Object.keys(row);
+      await workerd.prepare(`INSERT INTO user(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).bind(...keys.map(k=>row[k])).run();
+    }
+    await workerd.batch(restore.trim().split('\n').map(sql=>workerd.prepare(sql)));
+    const [freshF,freshM]=recipe.variants;
+    assert.equal(await inspectScopedRetirement(workerd,freshF.hash,after),null,'legacy attestation cannot select Goal');
+    assert.equal(await inspectScopedRetirement(workerd,freshF.hash,new Date(+after-1),true),null);
+    assert(await inspectScopedRetirement(workerd,freshF.hash,after,true),'exact Goal delivery and final grades admit fresh audio: '+JSON.stringify({
+      eligible:(await workerd.prepare('SELECT count(*) n FROM scoped_goal_retirement_lesson').first()).n,
+      lesson:await workerd.prepare('SELECT completed_at FROM learning_lessons WHERE id=?').bind(recipe.lessonId).first(),
+      submissions:(await workerd.prepare('SELECT status,created_at,graded_at FROM submissions WHERE lesson_id=?').bind(recipe.lessonId).all()).results,
+      attempts:(await workerd.prepare('SELECT t.status,g.result,g.superseded_by FROM attempts t LEFT JOIN grades g ON g.id=t.current_grade_id WHERE t.lesson_id=?').bind(recipe.lessonId).all()).results,
+      prepared:(await workerd.prepare('SELECT count(*) n FROM prepared_daily_plans').first()).n,
+      work:(await workerd.prepare('SELECT phase FROM assessment_work WHERE lesson_id=?').bind(recipe.lessonId).all()).results,
+      assess:(await workerd.prepare("SELECT status FROM ai_jobs WHERE kind='assess'").all()).results,
+      audioItems:(await workerd.prepare("SELECT item_id,stimulus FROM lesson_items WHERE lesson_id=? AND (audio_hash_f=? OR audio_hash_m=?)").bind(recipe.lessonId,freshF.hash,freshF.hash).all()).results,
+      originals:(await workerd.prepare('SELECT count(*) n FROM listening_original_voices').first()).n,
+    }));
+    const gate={policy:'new-scoped-ordinary-and-fresh-goal-short/v2',environment:'staging',deploymentId:'learning-hub-staging',
+      effectiveWriter:'verified',protectedRestore:'verified',copyCustody:'verified',verifiedAt:after.toISOString(),expiresAt:new Date(+after+86400000).toISOString()};
+    const base={ENVIRONMENT:'staging',DEPLOYMENT_ID:'learning-hub-staging',DB:workerd,UPLOADS:localR2,BUCKET:backups,
+      LEARN_SCOPED_AUDIO_RETIREMENT:'1',LEARN_SCOPED_AUDIO_RETIREMENT_ATTESTATION:JSON.stringify(gate)};
+    const held=await runScopedR2Retirement({...base,GOAL_LISTEN_AUDIO_MANIFEST:'invalid'},after,()=>after);
+    assert.equal(held.removed,0);
+    assert(await localR2.head(freshF.key));assert(await localR2.head(freshM.key));
+    const completed=await runScopedR2Retirement({...base,GOAL_LISTEN_AUDIO_MANIFEST:env.GOAL_LISTEN_AUDIO_MANIFEST},after,()=>after);
+    assert.equal(completed.removed,2,JSON.stringify(completed));
+    assert.equal(await localR2.head(freshF.key),null);assert.equal(await localR2.head(freshM.key),null);
+    const historical=await createBackup(workerd,'staging',after);
+    const digest=createHash('sha256').update((await import('../lib/ai-jobs/context/common.ts')).canonical(historical)).digest('hex');
+    const restored=memoryDb({through:'0112'});t.after(()=>restored.sqlite.close());
+    for(const row of db.sqlite.prepare('SELECT * FROM user').all()){
+      const keys=Object.keys(row);
+      restored.sqlite.prepare(`INSERT INTO user(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...keys.map(k=>row[k]));
+    }
+    const afterProof={goalAudioManifest:env.GOAL_LISTEN_AUDIO_MANIFEST,trustedHistorySnapshotSha256:digest};
+    assert.throws(()=>buildRestoreSql(historical,{...afterProof,goalAudioManifest:undefined}),/manifest/);
+    restored.sqlite.exec(buildRestoreSql(historical,afterProof));
+    assert.deepEqual(restored.sqlite.prepare('SELECT score,result FROM grades ORDER BY id').all(),db.sqlite.prepare('SELECT score,result FROM grades ORDER BY id').all());
+    assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM scoped_audio_retirements WHERE removed_at IS NOT NULL').get().n,2);
+  }
+});
+
+
+test('Goal fresh reservation atomically limits three jobs per notebook and preserves every existing speech gate',async t=>{
+  const e=await fixture(t,{fresh:true});
+  const {db,id,env}=e;
+  const {context}=await e.lease();
+  db.setSqlClock(now);
+  const original=db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(id);
+  assert.equal(db.sqlite.prepare("UPDATE ai_jobs SET speech_calls=speech_calls+1 WHERE id=?").run(id).changes,0);
+  const native={enabled:true,providerPermit:true,maxPerJob:12};
+  // This fixture stands in for current verified Goal authority; negative
+  // branches below deny both before and after the atomic ledger charge.
+  const allowed={sql:'1',bindings:[]}, denied={sql:'0',bindings:[]};
+  const source=async (i,fresh=true,targetDb=db)=>{
+    const jobId='job_scope_fresh_'+i;
+    const date=new Date(+now-i*86_400_000).toISOString().slice(0,10);
+    const snapshot={...context,jobId,learningDay:date,...(fresh?{goalFreshAudio:1}:{})};
+    snapshot.contextHash=await contextHash({...snapshot,contextHash:undefined});
+    const row={...original,id:jobId,learning_day:date,dedupe_key:'fresh-synthetic-'+i,context_hash:snapshot.contextHash,
+      context_snapshot:JSON.stringify(snapshot),speech_calls:0,
+      expires_at:'2099-01-01T10:00:00.000Z',lease_expires_at:'2099-01-01T10:00:00.000Z'};
+    const keys=Object.keys(row);
+    targetDb.sqlite.prepare(`INSERT INTO ai_jobs(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...keys.map(k=>row[k]));
+    const recipe=await freshGoalRecipe(row,snapshot.goalAssignment.listen,env.GOAL_LISTEN_AUDIO_MANIFEST);
+    assert.ok(recipe);
+    return {row,recipe};
+  };
+  const unmarked=await source(1,false);
+  assert.equal(await reserveFreshGoalAudio(db,native,unmarked.row,unmarked.recipe,allowed,now),false);
+  const jobs=await Promise.all([2,3,4,5].map(i=>source(i)));
+  const one=jobs[0];
+  assert.equal(await reserveFreshGoalAudio(db,{...native,enabled:false},one.row,one.recipe,allowed,now),false);
+  assert.equal(await reserveFreshGoalAudio(db,{...native,providerPermit:false},one.row,one.recipe,allowed,now),false);
+  assert.equal(await reserveFreshGoalAudio(db,{...native,maxPerJob:7},one.row,one.recipe,allowed,now),false);
+  assert.equal(await reserveFreshGoalAudio(db,native,one.row,one.recipe,denied,now),false);
+  assert.equal(db.sqlite.prepare("UPDATE ai_jobs SET speech_calls=speech_calls+8 WHERE id=?").run(one.row.id).changes,0);
+  const admitted=await Promise.all(jobs.map(({row,recipe})=>reserveFreshGoalAudio(db,native,row,recipe,allowed,now)));
+  assert.equal(admitted.filter(Boolean).length,3);
+  assert.equal(admitted[0],true);
+  assert.equal(await reserveFreshGoalAudio(db,native,one.row,one.recipe,allowed,now),false);
+  assert.equal(db.sqlite.prepare("SELECT speech_calls n FROM ai_jobs WHERE id=?").get(one.row.id).n,8);
+  assert.equal(db.sqlite.prepare("UPDATE ai_jobs SET speech_calls=speech_calls+1 WHERE id=?").run(one.row.id).changes,0);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,0,denied,now),false);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,0,allowed,now),true);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,0,allowed,now),false);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,8,allowed,now),false);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,1,allowed,new Date(+now+86400000)),false);
+  // A protected restore does not carry the durable admission journal, so
+  // it cancels unresolved old marked leases and blocks new fresh permits
+  // for the restored day rather than quietly resetting the quota.
+  const snapshot=await createBackup(db,learner,now);
+  const restored=memoryDb({through:'0111'});t.after(()=>restored.sqlite.close());
+  restored.sqlite.prepare("INSERT INTO user(id,name,email,role,status,updated_at) VALUES(?,'Fixture','fixture@example.test','learner','active',1)").run(learner);
+  restored.sqlite.exec(buildRestoreSql(snapshot));
+  assert.equal(restored.sqlite.prepare("SELECT count(*) n FROM backup_events WHERE created_by='system:fresh-goal-restore-fence'").get().n,1);
+  assert.equal(restored.sqlite.prepare('SELECT status FROM ai_jobs WHERE id=?').get(one.row.id).status,'cancelled');
+  assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM goal_fresh_audio_admissions').get().n,0);
+  const newJob=await source(8,true,restored);
+  assert.equal(await reserveFreshGoalAudio(restored,native,newJob.row,newJob.recipe,allowed,now),false);
+  assert.equal(restored.sqlite.prepare('SELECT speech_calls n FROM ai_jobs WHERE id=?').get(newJob.row.id).n,0);
+  restored.sqlite.prepare("UPDATE backup_events SET created_at='2000-01-01T00:00:00.000Z' WHERE created_by='system:fresh-goal-restore-fence'").run();
+  assert.equal(await reserveFreshGoalAudio(restored,native,newJob.row,newJob.recipe,allowed,now),true);
+
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook',revision=revision+1 WHERE id=?").run(one.row.subject_id);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,1,allowed,now),false);
+  db.sqlite.prepare("UPDATE subjects SET source_scope='supplemental',revision=revision+1 WHERE id=?").run(one.row.subject_id);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,1,allowed,now),false);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM goal_fresh_audio_attempts").get().n,1);
+});
+
+test('native Goal fresh Worker obtains eight one-use permits and persists the new two-voice pair without an author/model call',async t=>{
+  for(const [locale,ambiguous] of [['de-DE',false],['zh-CN',false],['de-DE',true]]){
+    const e=await fixture(t,{locale,purpose:'request',fixed:true,mixed:true,firstSkill:true,durable:true,fresh:true});
+    const {db,env,objects,requestInput,hashes}=e;
+    if(locale==='de-DE')env.GOAL_GERMAN_BAKERY_SEED_PIN=germanSeedPin;
+    env.GOAL_ASSIGNMENT_WRITER=JSON.stringify({fromDay:day,books:[{learnerId:learner,subjectId:target}]});
+    env.OPENAI_GOAL_LISTEN_FRESH='1';
+    env.LH_AUDIO_LESSON_KEYS='1';
+    let jobId;
+    env.AI_QUEUE={async send(job){jobId=job.jobId;}};
+    await createRequest(db,env,learner,learner,parseRequest(requestInput),new Date());
+    assert.match(jobId,/^job_/);
+    env.UPLOADS.put=async (key,bytes,options)=>{
+      assert.equal(options.onlyIf.etagDoesNotMatch,'*');
+      if(objects.has(key))return null;
+      const row={key,size:bytes.byteLength,bytes:new Uint8Array(bytes),version:crypto.randomUUID(),
+        etag:crypto.randomUUID(),httpMetadata:options.httpMetadata,customMetadata:options.customMetadata};
+      objects.set(key,row);
+      return row;
+    };
+    let acks=0,languageCalls=0;
+    const requests=[];
+    const speech=async(url,init)=>{
+      assert.equal(url,'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
+      assert.equal(init.headers.Upgrade,'websocket');
+      languageCalls++;
+      if(ambiguous&&languageCalls===1)throw Error('artificial lost speech reply');
+      const handlers=new Map();
+      const emit=value=>queueMicrotask(()=>handlers.get('message')?.({data:JSON.stringify(value)}));
+      const stream={response_id:'response',item_id:'item',output_index:0,content_index:0};
+      return {status:101,webSocket:{
+        addEventListener:(type,fn)=>handlers.set(type,fn),removeEventListener:type=>handlers.delete(type),
+        accept:()=>emit({type:'session.created'}),close(){},
+        send(payload){
+          const event=JSON.parse(payload);
+          if(event.type==='session.update')return emit({type:'session.updated',session:event.session});
+          assert.equal(event.type,'response.create');
+          const text=event.response.input[0].content[0].text, voice=event.response.audio.output.voice;
+          requests.push({text,voice});
+          emit({type:'response.created',response:{id:'response'}});
+          emit({type:'response.output_audio.delta',...stream,delta:voice==='marin'?'CAA=':'EAA='});
+          emit({type:'response.output_audio.done',...stream});
+          emit({type:'response.output_audio_transcript.done',...stream,transcript:text});
+          emit({type:'response.done',response:{id:'response',status:'completed'}});
+        },
+      }};
+    };
+    const run=()=>consumeOpenAi({messages:[{body:{jobId},ack:()=>acks++,retry:()=>assert.fail('never retry Goal audio ambiguously')}]},
+      env,()=>assert.fail('fixed case must not call author'),speech);
+    await run();
+    const saved=await readJob(db,jobId);
+    if(ambiguous){
+      assert.equal(saved.status,'failed');
+      assert.equal(saved.speech_calls,8);
+      assert.equal(saved.openai_calls,0);
+      assert.equal(db.sqlite.prepare('SELECT count(*) n FROM learning_lessons WHERE origin_job_id=?').get(jobId).n,0);
+      assert.equal(db.sqlite.prepare('SELECT count(*) n FROM scoped_audio_versions WHERE origin_job_id=?').get(jobId).n,0);
+      assert.equal(objects.size,2,'only the old catalogue objects exist');
+      const count=languageCalls;
+      assert(count>0&&count<=8);
+      await run();
+      assert.equal(languageCalls,count);
+      assert.equal(acks,2);
+      continue;
+    }
+    assert.equal(saved.status,'succeeded',JSON.stringify({error:saved.error,calls:saved.speech_calls,locale}));
+    assert.equal(saved.speech_calls,8);
+    assert.equal(saved.openai_calls,0);
+    assert.equal(languageCalls,8);
+    assert.equal(acks,1);
+    const output=JSON.parse(saved.outcome).goalAssignment.delivery;
+    const [,f,m]=output.audioRefs[0];
+    assert.notEqual(f,hashes.f);
+    assert.notEqual(m,hashes.m);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM scoped_audio_versions WHERE lesson_id=?').get(output.lessonId).n,2);
+    assert.equal(db.sqlite.prepare('SELECT count(*) n FROM goal_fresh_audio_attempts WHERE job_id=?').get(jobId).n,8);
+    assert.deepEqual([...new Set(requests.map(r=>r.text))].sort(),e.entry.audio.lines.map(line=>line.text).sort());
+    await run();
+    assert.equal(languageCalls,8);
+    assert.equal(acks,2);
   }
 });

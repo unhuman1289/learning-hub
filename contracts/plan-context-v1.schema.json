@@ -1562,6 +1562,14 @@
         }
       ]
     },
+    "audioLessonKeys": {
+      "type": "number",
+      "const": 1
+    },
+    "goalFreshAudio": {
+      "type": "number",
+      "const": 1
+    },
     "tts": {
       "type": "object",
       "properties": {

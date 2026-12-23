@@ -1,3 +1,5 @@
+import {lessonAudioVariant} from './lesson-key.mjs';
+import {verifiedScopedAudioVersion} from './scoped-version.ts';
 import type { PlanContext } from '../contracts/ai-common.ts';
 import { exceedsLegacyListeningLimit, type LessonPackage } from '../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
@@ -13,10 +15,14 @@ export class OriginalAudioMissing extends ApiError {
 
 export type LessonAudio = { hashF: string; hashM: string; durationMs: number };
 
-export async function confirmedAudioAsset(db: EvidenceDb, bucket: Pick<R2Bucket, 'head'>, hash: string) {
-  const row = await db.prepare('SELECT duration_ms,bytes,r2_key FROM audio_assets WHERE hash=?')
-    .bind(hash).first<{ duration_ms: number; bytes: number; r2_key: string }>();
-  return row && (await bucket.head(row.r2_key))?.size === row.bytes ? { hash, durationMs: row.duration_ms } : null;
+export async function confirmedAudioAsset(db: EvidenceDb, bucket: AudioReadBucket, hash: string, lessonId?:string) {
+  if(lessonId){
+    const row=await verifiedScopedAudioVersion(db,bucket,hash,lessonId);
+    return row?{hash,durationMs:row.duration_ms}:null;
+  }
+  const row=await db.prepare('SELECT duration_ms,bytes,r2_key FROM audio_assets WHERE hash=?')
+    .bind(hash).first<{duration_ms:number;bytes:number;r2_key:string}>();
+  return row&&(await bucket.head(row.r2_key))?.size===row.bytes?{hash,durationMs:row.duration_ms}:null;
 }
 
 /** A new managed seal may only bind the exact variants whose bytes were read back. */
@@ -34,9 +40,11 @@ export async function verifyVersionedLessonAudio(db: EvidenceDb, bucket: AudioRe
 
 export async function resolveLessonAudio(
   db: EvidenceDb, lesson: LessonPackage, tts: PlanContext['tts'], bucket?: AudioReadBucket,
-  internalRealtime = false, originals?: OriginalSet,
+  internalRealtime = false, originals?: OriginalSet, lessonId?:string,
 ) {
   const assets = new Map<string, LessonAudio>();
+  const variantFor=(audio:Parameters<typeof audioVariant>[0],pair:Parameters<typeof audioVariant>[1],role:'f'|'m')=>
+    lessonId?lessonAudioVariant(lessonId,audio,pair,role):audioVariant(audio,pair,role);
   if (lesson.contract !== 'lesson-package/3') return { lesson, assets };
   const dropped = new Set<string>();
   for (const item of lesson.items) {
@@ -49,8 +57,8 @@ export async function resolveLessonAudio(
         const synthesis = internalRealtime && realtimeSynthesisPair(pair);
         if (!synthesis) throw new OriginalAudioMissing();
         const [f,m] = await Promise.all((['f','m'] as const).map(async role => {
-          const {hash,voices} = await audioVariant(audio,synthesis,role);
-          const saved = await confirmedOriginalListeningVoice(db,bucket,hash,role);
+          const {hash,voices} = await variantFor(audio,synthesis,role);
+          const saved = await confirmedOriginalListeningVoice(db,bucket,hash,role,lessonId);
           if (!saved || saved.row.lang !== audio.lang || saved.row.rate !== audio.rate ||
               saved.row.voices !== JSON.stringify(voices)) return null;
           return saved;
@@ -63,13 +71,13 @@ export async function resolveLessonAudio(
         continue;
       }
       const [f, m] = await Promise.all((['f', 'm'] as const).map(async variant => {
-        const { hash } = await audioVariant(audio, pair, variant);
-        const saved = await confirmedAudioAsset(db,bucket,hash);
+        const { hash } = await variantFor(audio,pair,variant);
+        const saved = await confirmedAudioAsset(db,bucket,hash,lessonId);
         if (saved || !internalRealtime) return saved;
         const synthesisPair = realtimeSynthesisPair(pair);
         if (!synthesisPair || (synthesisPair.f === pair.f && synthesisPair.m === pair.m)) return null;
-        const synthesis = await audioVariant(audio, synthesisPair, variant);
-        return confirmedAudioAsset(db,bucket,synthesis.hash);
+        const synthesis = await variantFor(audio,synthesisPair,variant);
+        return confirmedAudioAsset(db,bucket,synthesis.hash,lessonId);
       }));
       if (f && m) {
         assets.set(item.id, { hashF: f.hash, hashM: m.hash, durationMs: Math.max(f.durationMs, m.durationMs) });

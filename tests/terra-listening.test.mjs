@@ -1,3 +1,8 @@
+import {ensureScopedLongArchive} from '../lib/audio/scoped-long-custody.ts';
+import {canonical} from '../lib/ai-jobs/context/common.ts';
+import {runScopedR2Retirement} from '../lib/audio/scoped-retirement-r2.ts';
+import {inspectScopedRetirement} from '../lib/audio/scoped-retirement.ts';
+import {plannedAudioLessonId} from '../lib/audio/lesson-key.mjs';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -11,9 +16,10 @@ import { audioVariant } from '../lib/audio/hash.mjs';
 import { playAudio } from '../lib/audio/playback.ts';
 import { readLessonV2 } from '../lib/lesson-v2/store.ts';
 import { pcmWav, pcmWavDurationMs } from '../lib/audio/wav.ts';
-import { saveDraft } from '../lib/lesson-v2/actions.ts';
+import { completeLesson, saveDraft } from '../lib/lesson-v2/actions.ts';
 import { submitLesson } from '../lib/evidence/submit.ts';
 import { queueSubmission } from './legacy-assessment-job.mjs';
+import {dispatchLinkedAssessment,recoverAssessmentHandoff} from '../lib/ai-jobs/assessment-recovery.ts';
 import { leaseJobs, readJob } from '../lib/ai-jobs/lease.ts';
 import { applyResult } from '../lib/ai-jobs/result.ts';
 import { markExtendedListeningLease, measuredListeningAuthoring } from '../lib/audio/listening-authoring.ts';
@@ -936,4 +942,198 @@ test('existing ordinary listening extra uses the same quota and cached pair when
   assert.equal(payload.listeningRevision,1);
   assert.deepEqual(payload.items.filter(item=>item.audio).map(item=>item.audio.lines),
     raw.explorations[0].lesson.items.filter(item=>item.audio).map(item=>item.audio.lines));
+});
+
+
+test('scoped native long Listening preserves exact Goal-independent versioned backup and restoration',async t=>{
+  const e=await extendedFixture(t,false,{through:'0113'});
+  const {db,env,job,objects}=e;
+  env.LH_AUDIO_LESSON_KEYS='1';
+  await e.run();
+  const saved=await readJob(db,job.job_id);
+  assert.equal(saved.status,'succeeded',saved.error);
+  assert.equal(JSON.parse(saved.context_snapshot).audioLessonKeys,1);
+  const id=db.sqlite.prepare('SELECT id FROM learning_lessons WHERE origin_job_id=?').get(job.job_id).id;
+  assert.equal(id,await plannedAudioLessonId(job.job_id,{kind:'request',requestId:saved.ref_id}));
+  assert.equal(objects.size,4);
+  assert([...objects.keys()].every(key=>key.startsWith('audio/'+id+'/')));
+  const {snapshot,receipt,options}=await archiveExtendedFixture(e);
+  assert.equal(receipt.voices.length,2);
+  assert.equal(snapshot.tables.scoped_long_audio_custody.length,2);
+  assert(snapshot.tables.scoped_long_audio_custody.every(row=>row.archive_version&&row.confirmed_at));
+  assert.equal(snapshot.tables.scoped_audio_versions.length,4);
+  assert(snapshot.tables.scoped_audio_versions.every(voice=>voice.lesson_id===id&&voice.object_version));
+  assert(receipt.voices.every(voice=>voice.object_key.startsWith('audio/'+id+'/')));
+  assert.match(buildRestoreSql(snapshot,options),/INSERT/);
+});
+
+for(const managed of [false,true])test('future scoped long archive is one-use and both original and archive retire with protected recovery managed='+managed,async t=>{
+  const e=await extendedFixture(t,managed,{through:'0113'});
+  const {db,env,job,learner}=e;
+  const {Miniflare}=await import('miniflare');
+  const mf=new Miniflare({modules:true,script:'export default {fetch:()=>new Response()}',
+    d1Databases:{DB:'synthetic-long-retirement-only'},r2Buckets:{UPLOADS:'synthetic-long-uploads',BACKUPS:'synthetic-long-backups'},
+    compatibilityDate:'2026-05-15'});
+  t.after(()=>mf.dispose());
+  const uploads=await mf.getR2Bucket('UPLOADS'), backups=await mf.getR2Bucket('BACKUPS');
+  env.UPLOADS=uploads;env.LH_AUDIO_LESSON_KEYS='1';
+  await e.run();
+  const saved=await readJob(db,job.job_id);assert.equal(saved.status,'succeeded',saved.error);
+  const [lessonId]=JSON.parse(saved.outcome).extraLessonIds;
+  assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals WHERE lesson_id=?').get(lessonId).n,Number(managed));
+  const payload=JSON.parse(db.sqlite.prepare('SELECT payload FROM learning_lessons WHERE id=?').get(lessonId).payload);
+  const at=new Date();
+  const answers=Object.fromEntries(payload.items.map(item=>[item.id,{answer:item.solution}]));
+  await saveDraft(db,learner,lessonId,{revision:0,answers},at);
+  const submission=await submitLesson(db,learner,lessonId,{clientSubmissionId:crypto.randomUUID(),draftRevision:1,stage:null},at);
+  db.setSqlClock(at);
+  await recoverAssessmentHandoff(db,{...env,AI_QUEUE:{send:async()=>{}}},at);
+  const assessmentId=db.sqlite.prepare('SELECT ai_job_id FROM submissions WHERE id=?').get(submission.id).ai_job_id;
+  assert(assessmentId);await e.assess(assessmentId);
+  await completeLesson(db,learner,lessonId,true,(await readLessonV2(db,learner,lessonId)).updated,new Date(+at+60_000));
+  const after=new Date(+at+168*60*60*1000+60_000);
+  db.setSqlClock(after);await dispatchLinkedAssessment(db,{...env,AI_QUEUE:{send:async()=>assert.fail('finalized assessment must not dispatch')}});
+  const gradeRows=db.sqlite.prepare('SELECT score,result FROM grades ORDER BY id').all();
+  const errorAttempt=db.sqlite.prepare('SELECT id,subject_id,skill_ids FROM attempts WHERE lesson_id=? LIMIT 1').get(lessonId);
+  db.sqlite.prepare(`INSERT INTO error_patterns(id,learner_id,subject_id,skill_id,label,label_norm,category,confidence,status,occurrences,days_seen,example_attempt_ids,first_seen_at,last_seen_at)
+    VALUES('retirement-error',?,?,?,'Fixture error','fixture error','knowledge','confirmed','open',1,1,?,?,?)`).run(learner,errorAttempt.subject_id,
+      JSON.parse(errorAttempt.skill_ids)[0],JSON.stringify([errorAttempt.id]),at.toISOString(),at.toISOString());
+  const sourceUploadRows=db.sqlite.prepare('SELECT hash,object_key FROM scoped_audio_versions ORDER BY hash').all();
+  const normalBackup=async database=>createStoredBackup(database,backups,{environment:'staging',deploymentId:'learning-hub-staging',
+    createdBy:'fixture',audioUploads:uploads,now:after});
+  const first=await normalBackup(db);
+  const firstRecovery=(await backups.list({prefix:'learning-hub/staging/protected-profile-recovery/'})).objects[0];
+  const protectedObject=await backups.get(firstRecovery.key);
+  const snapshot=await protectedObject.json();
+  const receipt=await (await uploads.get(protectedObject.customMetadata.listeningCustodyKey)).json();
+  const copies=new Map(),live=new Map();
+  for(const voice of receipt.voices){
+    const archived=await uploads.get(voice.archiveKey),original=await uploads.get(voice.object_key);
+    copies.set(archived.key,{key:archived.key,version:archived.version,bytes:new Uint8Array(await archived.arrayBuffer())});
+    live.set(original.key,{key:original.key,version:original.version,bytes:new Uint8Array(await original.arrayBuffer())});
+  }
+  for(const row of sourceUploadRows){
+    const object=await uploads.get(row.object_key);
+    live.set(object.key,{key:object.key,version:object.version,bytes:new Uint8Array(await object.arrayBuffer())});
+  }
+  const options={listeningCustody:{expected:receipt.identity,receipt,readArchivedVoice:key=>copies.get(key),readDestinationVoice:key=>live.get(key)},
+    readListeningAudio:key=>live.get(key)?.bytes};
+  const sql=buildRestoreSql(snapshot,options);
+  const workerd=await mf.getD1Database('DB');
+  const definitions=db.sqlite.prepare("SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END,rowid").all();
+  await workerd.batch(definitions.map(row=>workerd.prepare(row.sql)));
+  const users=db.sqlite.prepare('SELECT * FROM user').all();
+  for(const user of users){
+    const keys=Object.keys(user);await workerd.prepare(`INSERT INTO user(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).bind(...keys.map(k=>user[k])).run();
+  }
+  await workerd.batch(sql.trim().split('\n').map(statement=>workerd.prepare(statement)));
+  const witness=snapshot.tables.scoped_long_audio_custody;
+  assert.equal(witness.length,2);
+  assert.equal(await inspectScopedRetirement(workerd,witness[0].hash,after,false,false),null);
+  assert.equal(await inspectScopedRetirement(workerd,witness[0].hash,new Date(+at+168*60*60*1000-1),false,true),null);
+  assert(await inspectScopedRetirement(workerd,witness[0].hash,after,false,true),'exact long scope eligible: '+JSON.stringify({
+    lesson:await workerd.prepare('SELECT completed_at FROM learning_lessons WHERE id=?').bind(lessonId).first(),
+    submissions:(await workerd.prepare('SELECT status,created_at,graded_at FROM submissions WHERE lesson_id=?').bind(lessonId).all()).results,
+    attempts:(await workerd.prepare('SELECT t.status,g.result,g.superseded_by FROM attempts t LEFT JOIN grades g ON g.id=t.current_grade_id WHERE t.lesson_id=?').bind(lessonId).all()).results,
+    work:(await workerd.prepare('SELECT phase FROM assessment_work WHERE lesson_id=?').bind(lessonId).all()).results,
+    seal:(await workerd.prepare('SELECT count(*) n FROM lesson_engine_seals WHERE lesson_id=?').bind(lessonId).first()).n,
+    custody:(await workerd.prepare('SELECT count(*) n FROM scoped_long_audio_custody WHERE archive_version IS NOT NULL').first()).n,
+  }));
+  let lost=false,archivePuts=0;
+  const deleted=new Map();
+  const wrappedUploads={head:key=>uploads.head(key),get:key=>uploads.get(key),async put(key,body,opts){
+    if(key.includes('/voices/'))archivePuts++;return uploads.put(key,body,opts);
+  },async delete(key){
+    const row=witness.find(voice=>voice.archive_key===key);
+    if(row){
+      const voice=snapshot.tables.listening_original_voices.find(v=>v.hash===row.hash);
+      assert.equal(await ensureScopedLongArchive(workerd,wrappedUploads,voice,row.lesson_id,row.archive_key,after),null,
+        'an archive backup racing the irreversible component claim cannot recreate it');
+    }
+    deleted.set(key,(deleted.get(key)??0)+1);await uploads.delete(key);
+    if(key.includes('/voices/')&&!lost){lost=true;throw Error('artificial lost delete response');}
+  }};
+  let delay=true;
+  const wrappedBackups={get:key=>backups.get(key),async put(key,body,opts){
+    if(delay&&key.endsWith('/archive-absence.json')){delay=false;return null;}return backups.put(key,body,opts);
+  }};
+  const gate={policy:'new-scoped-ordinary-goal-and-managed-long/v3',environment:'staging',deploymentId:'learning-hub-staging',
+    effectiveWriter:'verified',protectedRestore:'verified',copyCustody:'verified',verifiedAt:after.toISOString(),expiresAt:new Date(+after+86400000).toISOString()};
+  const config={ENVIRONMENT:'staging',DEPLOYMENT_ID:'learning-hub-staging',DB:workerd,UPLOADS:wrappedUploads,BUCKET:wrappedBackups,
+    LEARN_SCOPED_AUDIO_RETIREMENT:'1',LEARN_SCOPED_AUDIO_RETIREMENT_ATTESTATION:JSON.stringify(gate)};
+  const result=await runScopedR2Retirement(config,after,()=>after);
+  assert(result.uncertain>=1,JSON.stringify(result));assert(lost);
+  const reconciled=await runScopedR2Retirement(config,after,()=>after,true);
+  assert(reconciled.removed>=1,JSON.stringify(reconciled));
+  for(let turn=0;turn<3;turn++)await runScopedR2Retirement(config,after,()=>after);
+  for(const voice of witness){assert.equal(await uploads.head(voice.original_key),null);assert.equal(await uploads.head(voice.archive_key),null);}
+  assert.equal(deleted.get(witness[0].archive_key),1);assert.equal(deleted.get(witness[1].archive_key),1);
+  assert([...deleted.values()].every(count=>count===1));
+  assert.equal(archivePuts,0,'retirement checkpoint must not recreate archive waveform');
+  // Recover at the final long deletion checkpoint, not only after another
+  // nightly backup. Exact original+archive absence is required to overlay it.
+  for(const voice of witness){
+    const prefix='learning-hub/staging/audio-retirement-proof/v1/'+voice.hash+'/';
+    const protectedSnapshot=await (await backups.get(prefix+'snapshot.json')).json();
+    if(protectedSnapshot.tables.scoped_long_audio_custody.filter(row=>row.hash!==voice.hash&&row.original_absent_at&&row.archive_absent_at).length!==1)continue;
+    const stage=await (await backups.get(prefix+'checkpoint.json')).json();
+    const absence=await (await backups.get(prefix+'absence.json')).json();
+    const priorReceipt=await (await uploads.get(stage.listeningReceipt.receiptKey)).json();
+    const proof={trustedHistorySnapshotSha256:absence.snapshotSha256,trustedHistoryAbsences:[absence],
+      listeningCustody:{receipt:priorReceipt,expected:priorReceipt.identity,readArchivedVoice:()=>undefined,readDestinationVoice:()=>undefined},
+      readListeningAudio:key=>live.get(key)?.bytes};
+    assert.throws(()=>buildRestoreSql(protectedSnapshot,{...proof,trustedHistoryAbsences:[{...absence,longCustody:{...absence.longCustody,archiveVersion:'wrong'}}]}),/both protected generations/);
+    const recoverySql=buildRestoreSql(protectedSnapshot,proof);
+    const checkpointRestore=memoryDb({through:'0113'});t.after(()=>checkpointRestore.sqlite.close());
+    for(const user of users){const keys=Object.keys(user);checkpointRestore.sqlite.prepare(`INSERT INTO user(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...keys.map(k=>user[k]));}
+    checkpointRestore.sqlite.exec(recoverySql);
+    assert.deepEqual(checkpointRestore.sqlite.prepare('SELECT score,result FROM grades ORDER BY id').all(),gradeRows);
+    assert.equal(checkpointRestore.sqlite.prepare("SELECT label FROM error_patterns WHERE id='retirement-error'").get().label,'Fixture error');
+    assert.equal(checkpointRestore.sqlite.prepare('SELECT count(*) n FROM scoped_long_audio_custody WHERE original_absent_at IS NOT NULL AND archive_absent_at IS NOT NULL').get().n,2);
+  }
+  assert.equal((await workerd.prepare('SELECT count(*) n FROM scoped_long_audio_custody WHERE original_absent_at IS NOT NULL AND archive_absent_at IS NOT NULL').first()).n,2);
+  // A later normal backup must work without resurrecting expired originals.
+  const second=await normalBackup(workerd);
+  assert(second.key!==first.key);
+  const historical=await (await backups.get(second.key)).json();assert.equal(historical.downloadScope,'redacted-ui-download');
+  const protectedRows=(await backups.list({prefix:'learning-hub/staging/protected-profile-recovery/'})).objects;
+  const latest=protectedRows.find(obj=>obj.key.includes(second.backupId));
+  const history=await (await backups.get(latest.key)).json();
+  const restore=buildRestoreSql(history,{trustedHistorySnapshotSha256:createHash('sha256').update(canonical(history)).digest('hex')});
+  const restored=memoryDb({through:'0113'});t.after(()=>restored.sqlite.close());
+  for(const user of users){const keys=Object.keys(user);restored.sqlite.prepare(`INSERT INTO user(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...keys.map(k=>user[k]));}
+  restored.sqlite.exec(restore);
+  assert.deepEqual(restored.sqlite.prepare('SELECT score,result FROM grades ORDER BY id').all(),gradeRows);
+  assert.equal(restored.sqlite.prepare("SELECT label FROM error_patterns WHERE id='retirement-error'").get().label,'Fixture error');
+  assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM scoped_long_audio_custody WHERE original_absent_at IS NOT NULL AND archive_absent_at IS NOT NULL').get().n,2);
+});
+
+
+test('unknown scoped long archive ACK holds exact voice without repeating copy and preserves another open voice',async t=>{
+  const e=await extendedFixture(t,false,{through:'0113'});
+  const {db,env,learner,objects}=e;env.LH_AUDIO_LESSON_KEYS='1';await e.run();
+  const original=db.sqlite.prepare('SELECT * FROM listening_original_voices ORDER BY hash').all();
+  const missingHash=original[0].hash;
+  let dropped=false;const writes=new Map();
+  const originalPut=env.UPLOADS.put;
+  env.UPLOADS.put=async(key,bytes,opts)=>{
+    const created=await originalPut(key,bytes,opts);
+    if(key.includes('/voices/')){
+      writes.set(key,(writes.get(key)??0)+1);
+      if(key.endsWith('/'+missingHash+'.wav')&&!dropped){dropped=true;throw Error('artificial archive PUT acknowledgement loss');}
+    }return created;
+  };
+  const recover=offlineBackupBucket();
+  const backup=()=>createStoredBackup(db,recover,{environment:'offline',deploymentId:'listening-demo',createdBy:learner,audioUploads:env.UPLOADS});
+  await assert.rejects(backup(),/custody incomplete/);await assert.rejects(backup(),/custody incomplete/);
+  const claims=db.sqlite.prepare('SELECT * FROM scoped_long_audio_custody ORDER BY hash').all();
+  assert.equal(claims.length,2);
+  assert.equal(claims[0].archive_version,null);assert(claims[1].archive_version);
+  assert.equal(writes.get(claims[0].archive_key),1);assert.equal(writes.get(claims[1].archive_key),1);
+  assert(objects.has(claims[0].archive_key));assert(objects.has(claims[1].archive_key));
+  const incomplete=[...recover.objects.values()].find(record=>record.key.includes('/incomplete/'));
+  const protectedSnapshot=JSON.parse(await incomplete.text());
+  assert.equal(protectedSnapshot.listeningCustodyStatus,'incomplete');
+  assert.equal(protectedSnapshot.tables.scoped_long_audio_custody.length,2);
+  assert.throws(()=>buildRestoreSql(protectedSnapshot),/Incomplete Listening custody/);
 });

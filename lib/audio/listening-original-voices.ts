@@ -1,3 +1,4 @@
+import {audioObjectKey} from './lesson-key.mjs';
 import type { EvidenceDb } from '../evidence/submit.ts';
 import { readVerifiedAudioBytes, type AudioReadBucket } from './content-receipt.ts';
 
@@ -13,14 +14,14 @@ export type OriginalListeningVoice = {
 };
 
 export async function confirmedOriginalListeningVoice(
-  db: EvidenceDb, bucket: AudioReadBucket, hash: string, role: 'f' | 'm',
+  db: EvidenceDb, bucket: AudioReadBucket, hash: string, role: 'f' | 'm', lessonId?:string,
 ) {
   const row = await db.prepare(`SELECT v.*,a.duration_ms,a.lang,a.rate,a.voices,a.created_job_id,a.created_at FROM listening_original_voices v
     JOIN audio_assets a ON a.hash=v.hash AND a.r2_key=v.object_key AND a.bytes=v.bytes
     JOIN audio_asset_digests d ON d.hash=v.hash AND d.byte_sha256=v.byte_sha256
     WHERE v.hash=? AND v.voice_role=? AND v.scope=?`)
     .bind(hash, role, extendedListeningScope).first<VerifiedVoice>();
-  return row && row.object_key === `audio/${hash}.wav` && await readVerifiedAudioBytes(bucket,row.object_key,row.bytes,row.byte_sha256,row.object_version)
+  return row && row.object_key === audioObjectKey(hash,'audio/wav',lessonId) && await readVerifiedAudioBytes(bucket,row.object_key,row.bytes,row.byte_sha256,row.object_version)
     ? {row,hash, durationMs:row.duration_ms, byteDigest:row.byte_sha256} : null;
 }
 

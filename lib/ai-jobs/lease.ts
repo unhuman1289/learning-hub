@@ -76,7 +76,7 @@ export async function leaseJobs(
   input: { kinds: string[]; subjectIds?: string[]; excludeSubjectIds?: string[]; jobId?: string; textOnly?: boolean; purposes?: string[]; triggers?: string[]; max: number; runner: { name: string; version: string; model: string }; capabilities?: string[]; ttsVoices?: TtsVoices },
   environment: string,
   now = new Date(),
-  bindings: GoalListenBindings & QueueBindings & BriefBindings & { LANGUAGE_RECALL_PAUSED?: string } = {},
+  bindings: GoalListenBindings & QueueBindings & BriefBindings & { LANGUAGE_RECALL_PAUSED?: string; LH_AUDIO_LESSON_KEYS?:string } = {},
   internal: { goalListenGrant?: VerifiedGoalListenGrant; retrySourceHold?: boolean; nativeProfileAuthor?: boolean } = {},
 ): Promise<LeaseReceipt[]> {
   if(input.subjectIds && !input.subjectIds.length) return [];
@@ -86,7 +86,9 @@ export async function leaseJobs(
   const triggers = (client.triggers ?? []).filter((x) => !input.triggers || input.triggers.includes(x));
   if (!kinds.length || !purposes.length || !triggers.length) throw new ApiError(403, 'Client không được lease loại công việc này.');
   const languages = Object.keys(input.ttsVoices ?? {}) as NonNullable<PlanContext['tts']>['languages'];
-  const tts = input.capabilities?.includes('tts') && input.ttsVoices && languages.length
+  const scopedAudio = bindings.LH_AUDIO_LESSON_KEYS==='1';
+  const authorizedScopedAudio = client.id===openAiLeaseClientId || input.capabilities?.includes('lesson-audio-key-v1');
+  const tts = (!scopedAudio || authorizedScopedAudio) && input.capabilities?.includes('tts') && input.ttsVoices && languages.length
     ? { languages, voices: input.ttsVoices } : undefined;
   const roadmapV2 = input.capabilities?.includes('roadmap-v2') ?? false;
   const supportsNotebookIntent = roadmapV2 && input.capabilities?.includes(notebookIntentCapability);
@@ -182,7 +184,7 @@ export async function leaseJobs(
     try {
       const base = job.kind === 'plan'
         ? await buildPlanContext(db, job, environment, roadmapV2, tts, supportsLanguageScenario, bindings,
-          bindings.LANGUAGE_RECALL_PAUSED !== 'true', supportsGoalAssignment && !input.textOnly ? internal.goalListenGrant : undefined)
+          bindings.LANGUAGE_RECALL_PAUSED !== 'true', supportsGoalAssignment && !input.textOnly ? internal.goalListenGrant : undefined, scopedAudio)
         : await buildAssessContext(db, job, environment, now);
       const scoped = internal.nativeProfileAuthor && client.id === openAiLeaseClientId && 'subjects' in base
         ? await guidedPlanSnapshot(db, bindings, job, base) : base;

@@ -2,7 +2,7 @@ import { restoreListeningInputs } from './restore-listening-inputs.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { buildRestoreSql, columnsForSnapshotTable, restoreTargetTable, snapshotCell, snapshotRowsForTarget } from '../lib/backup-contract.mjs';
+import { buildRestoreSql, columnsForSnapshotTable, restoreTargetTable, snapshotCell, snapshotRowsForTarget, trustedAudioHistorySnapshot } from '../lib/backup-contract.mjs';
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, value, index, list) => {
   if (value.startsWith('--')) pairs.push([value.slice(2), list[index + 1]]);
@@ -17,10 +17,12 @@ try {
   for (const migration of readdirSync('drizzle').filter((name) => name.endsWith('.sql')).sort()) {
     sqlite.exec(readFileSync(resolve('drizzle', migration), 'utf8'));
   }
-  sqlite.exec(buildRestoreSql(snapshot, { legacyOwnerId, ...restoreListeningInputs(args) }));
+  const inputs=restoreListeningInputs(args);
+  sqlite.exec(buildRestoreSql(snapshot,{legacyOwnerId,...inputs}));
+  const expectedSnapshot=trustedAudioHistorySnapshot(snapshot,inputs);
 
   const tables = [];
-  for (const [sourceTable, expected] of Object.entries(snapshot.tables)) {
+  for (const [sourceTable, expected] of Object.entries(expectedSnapshot.tables)) {
     const table = restoreTargetTable(snapshot, sourceTable);
     const columns = columnsForSnapshotTable(snapshot, sourceTable);
     if (!columns || !Array.isArray(expected)) throw new Error(`Invalid backup table: ${table}`);
@@ -32,10 +34,23 @@ try {
       continue;
     }
     const actual = sqlite.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all();
-    const sourceRows = snapshotRowsForTarget(snapshot, table) ?? expected;
+    const sourceRows = snapshotRowsForTarget(expectedSnapshot, table) ?? expected;
     const canonical = (row) => JSON.stringify(columns.map((column) => snapshotCell(table, row, column, legacyOwnerId) ?? null));
     const expectedRows = sourceRows.map(canonical).sort();
-    const actualRows = actual.map(canonical).sort();
+    let comparable = actual;
+    if(table==='backup_events'){
+      // The first generated statement records this recovery. Require exactly
+      // one new, canonical marker, while comparing every prior event verbatim.
+      const priorIds=new Set(sourceRows.map(row=>row.id));
+      const extra=actual.filter(row=>!priorIds.has(row.id));
+      const fence=extra[0];
+      if(extra.length!==1||fence.created_by!=='system:fresh-goal-restore-fence'||
+         !/^fresh-goal-restore:[a-f0-9]{32}$/.test(fence.id)||
+         !Number.isFinite(Date.parse(fence.created_at))||new Date(fence.created_at).toISOString()!==fence.created_at)
+        throw new Error('Restore verification failed for new Goal audio recovery fence.');
+      comparable=actual.filter(row=>row.id!==fence.id);
+    }
+    const actualRows = comparable.map(canonical).sort();
     if (JSON.stringify(expectedRows) !== JSON.stringify(actualRows)) {
       throw new Error(`Restore verification failed for ${table} (expected ${expected.length}; restored ${actual.length}).`);
     }

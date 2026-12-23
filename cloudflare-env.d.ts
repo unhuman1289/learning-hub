@@ -55,6 +55,8 @@ declare namespace Cloudflare {
     OPENAI_SPEECH_MAX_PER_JOB?: string;
     OPENAI_REALTIME_TTS_SUBJECT_IDS?: string;
     HOUSEHOLD_LIMITER?: RateLimit;
+    LH_AUDIO_LESSON_KEYS?: string;
+    OPENAI_GOAL_LISTEN_FRESH?: string;
     OPENAI_ENABLED?: string;
     GOAL_ASSIGNMENT_WRITER?: string;
     GOAL_ASSIGNMENT_DAILY_FROM_DAY?: string;
@@ -67,6 +69,9 @@ declare namespace Cloudflare {
     APP_VERSION?: string;
     APP_COMMIT?: string;
     DEPLOYMENT_ID?: string;
+    STAGING_AUDIO_RETIREMENT_QA?:string;
+    LEARN_SCOPED_AUDIO_RETIREMENT?:string;
+    LEARN_SCOPED_AUDIO_RETIREMENT_ATTESTATION?:string;
     ENVIRONMENT?: string;
     STAGING_SPIKE_LOCKDOWN?: string;
     MCP_ENABLED?:string;

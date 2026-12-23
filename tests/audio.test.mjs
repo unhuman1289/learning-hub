@@ -1,3 +1,10 @@
+import {inspectScopedRetirement,rehearseScopedRetirement} from '../lib/audio/scoped-retirement.ts';
+import {claimScopedAudioWrite} from '../lib/audio/scoped-write-claim.ts';
+import {createBackup,backupForUiDownload} from '../lib/backup-store.ts';
+import {buildRestoreSql} from '../lib/backup-contract.mjs';
+import {canonical} from '../lib/ai-jobs/context/common.ts';
+import {uploadPlanAudio} from '../lib/ai/upload-plan-audio.mjs';
+import {audioObjectKey,lessonAudioVariant,plannedAudioLessonId} from '../lib/audio/lesson-key.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -26,8 +33,8 @@ const fixture = variant => readFileSync(new URL('./fixtures/audio/de-DE-' + vari
 const lesson = JSON.parse(readFileSync(new URL('../fixtures/lessons/deutsch-modalverb.json', import.meta.url)));
 const client = { id: 'test-tts', scopes: ['jobs:plan'], purposes: ['daily'], triggers: ['scheduled'], learnerIds: [learnerId] };
 
-async function setup(t, voices = pair, managed = false) {
-  const db = memoryDb(managed ? {through:'0102'} : undefined);
+async function setup(t, voices = pair, managed = false, scoped=false) {
+  const db = memoryDb(scoped ? {through:'0111'} : managed ? {through:'0102'} : undefined);
   t.after(() => db.sqlite.close());
   db.sqlite.exec(`INSERT INTO user(id,name,email,email_verified,created_at,updated_at,role,status)
     VALUES ('${learnerId}','Demo','a@test.invalid',1,1,1,'learner','active'),
@@ -37,9 +44,9 @@ async function setup(t, voices = pair, managed = false) {
     VALUES ('${subject}','${learnerId}','Deutsch','skill','active',1,'Modalverben','A2','${learnerId}','now','now','Deutsch');`);
   await enqueue(db, {}, { learnerId, kind: 'plan', purpose: 'daily' }, now);
   const [lease] = await leaseJobs(db, client, {
-    kinds: ['plan'], max: 1, capabilities: ['lesson-v3', 'tts'], ttsVoices: { [lang]: voices },
+    kinds: ['plan'], max: 1, capabilities: ['lesson-v3', 'tts',...(scoped?['lesson-audio-key-v1']:[])], ttsVoices: { [lang]: voices },
     runner: { name: 'test', version: '1', model: 'none' },
-  }, 'test', now);
+  }, 'test', now,scoped?{LH_AUDIO_LESSON_KEYS:'1'}:{});
   const verify = (token = lease.leaseToken) => leasedJob(db, client, lease.jobId, token, now);
   const job = await verify();
   const context = JSON.parse(job.context_snapshot);
@@ -70,7 +77,7 @@ async function setup(t, voices = pair, managed = false) {
     if (managed) activeJob.context_snapshot = JSON.stringify({...context,managedEngineListening:true});
     return uploadAudio(db, bucket, req, activeJob, hash ?? expected, verify, now, internal);
   }
-  return { db, lease, context, bucket, objects, put };
+  return { db, lease, context, bucket, objects, put, verify };
 }
 
 test('managed uploads receipt admitted bytes and reject a same-size destination collision',async t=>{
@@ -192,4 +199,156 @@ test('plan drops audio items without both objects, then enforces the original it
   assert.equal(legacy.status, 206);
   assert.equal(legacy.headers.get('Content-Type'), 'audio/wav');
   assert.equal(Buffer.from(await legacy.arrayBuffer()).toString(), 'RIFF');
+});
+
+
+test('scoped runner uses the genuine frozen lease, playback, and no recreation of an already saved scoped version',async t=>{
+  const {db,lease,context,bucket,objects,put,verify}=await setup(t,pair,false,true);
+  assert.equal(context.audioLessonKeys,1);
+  await assert.rejects(put('f'),{status:409});
+  const draft=structuredClone(lesson);
+  draft.items[0].audio=audio;
+  const result=fakeResult(context,draft);
+  const target={kind:'subject',subjectId:subject,slot:'primary'};
+  const lessonId=await plannedAudioLessonId(lease.jobId,target);
+  const hub={putBinary:async(_lease,hash,encodedBytes,spec)=>{
+    const req=new Request('http://synthetic.test/audio',{method:'PUT',body:encodedBytes,headers:{
+      'Content-Type':'audio/mp4','X-Audio-Spec':spec}});
+    return uploadAudio(db,bucket,req,await verify(),hash,verify,now);
+  }};
+  let sent=0;
+  const fetched=new Set();
+  const render=async(_spec,voices)=>{sent++;return fixture(voices[0]===pair.f?'f':'m');};
+  await uploadPlanAudio(hub,lease,context,result,render,fetched);
+  await uploadPlanAudio(hub,lease,context,result,render,fetched);
+  assert.equal(sent,2);
+  assert.equal(objects.size,2);
+  const f=(await lessonAudioVariant(lessonId,audio,pair,'f')).hash;
+  assert.notEqual(f,(await audioVariant(audio,pair,'f')).hash);
+  const key=audioObjectKey(f,'audio/mp4',lessonId);
+  const object=objects.get(key);
+  assert.ok(object);
+  const encoded = Buffer.from(JSON.stringify({ audio, variant:'f',target })).toString('base64');
+  assert.equal((await hub.putBinary(lease,f,fixture('f'),encoded)).hash,f);
+  const outsider=Buffer.from(JSON.stringify({audio,variant:'f',target:{...target,subjectId:'outside'}})).toString('base64');
+  await assert.rejects(hub.putBinary(lease,f,fixture('f'),outsider),{status:409});
+  objects.delete(key);
+  await assert.rejects(hub.putBinary(lease,f,fixture('f'),encoded),{code:'r2_object_unconfirmed'});
+  assert.equal(objects.has(key),false);
+  objects.set(key,object);
+  const saved=await applyResult(db,client,lease.jobId,lease.leaseToken,result,false,now,undefined,bucket);
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  assert.equal(saved.outcome.subjects[0].lessonIds[0],lessonId);
+  assert.equal(db.sqlite.prepare("SELECT audio_hash_f FROM lesson_items WHERE lesson_id=? AND stimulus='audio'").get(lessonId).audio_hash_f,f);
+  const response=await playAudio(db,bucket,{id:learnerId},new Request('http://synthetic.test/audio',{headers:{Range:'bytes=0-3'}}),f);
+  assert.equal(response.status,206);
+});
+
+
+test('scoped submitted audio retires once through a key-only port, cannot be recreated, and trusted history recovers its grades',async t=>{
+  const {db,lease,context,bucket,objects,verify}=await setup(t,pair,false,true);
+  const draft=structuredClone(lesson);
+  draft.items[0].audio=audio;
+  const result=fakeResult(context,draft);
+  const lessonId=await plannedAudioLessonId(lease.jobId,{kind:'subject',subjectId:subject,slot:'primary'});
+  const render=async(_spec,voices)=>fixture(voices[0]===pair.f?'f':'m');
+  await uploadPlanAudio({putBinary:async(_lease,hash,bytes,spec)=>uploadAudio(db,bucket,
+    new Request('http://synthetic.test/audio',{method:'PUT',body:bytes,headers:{'Content-Type':'audio/mp4','X-Audio-Spec':spec}}),
+    await verify(),hash,verify,now)},lease,context,result,render);
+  assert.equal((await applyResult(db,client,lease.jobId,lease.leaseToken,result,false,now,undefined,bucket)).status,200);
+
+  const stamp=now.toISOString(),graded=new Date(+now+60_000).toISOString();
+  const after=new Date(+now+168*60*60*1000);
+  db.sqlite.prepare('UPDATE learning_lessons SET completed_at=? WHERE id=?').run(graded,lessonId);
+  db.sqlite.prepare(`INSERT INTO submissions(id,learner_id,lesson_id,stage,client_submission_id,request_hash,status,created_at,graded_at)
+    VALUES('fixture-s',?,?,'whole-lesson','fixture-submit','fixture','graded',?,?)`).run(learnerId,lessonId,stamp,graded);
+  const audioItem=db.sqlite.prepare("SELECT item_id,audio_hash_f,audio_hash_m FROM lesson_items WHERE lesson_id=? AND stimulus='audio'").get(lessonId);
+  db.sqlite.prepare(`INSERT INTO attempts(id,submission_id,learner_id,lesson_id,item_id,subject_id,skill_ids,activity,attempt_no,answer,support,
+      context,status,current_grade_id,day,created_at,stimulus)
+      VALUES('fixture-attempt','fixture-s',?,?,?,?,'[]','recall',1,'synthetic','none','lesson','graded','fixture-grade',?,?,'audio')`)
+    .run(learnerId,lessonId,audioItem.item_id,subject,stamp.slice(0,10),stamp);
+  db.sqlite.prepare(`INSERT INTO grades(id,attempt_id,grader,result,score,feedback,created_at)
+    VALUES('fixture-grade','fixture-attempt','auto','partial',.5,'kept',?)`).run(graded);
+  db.sqlite.prepare(`INSERT INTO skills(id,subject_id,learner_id,key,name,status,origin,created_at,updated_at)
+    VALUES('fixture-skill',?,?,'synthetic','Synthetic','active','user',?,?)`).run(subject,learnerId,stamp,graded);
+  db.sqlite.prepare(`INSERT INTO error_patterns(id,learner_id,subject_id,skill_id,label,label_norm,category,confidence,status,occurrences,days_seen,example_attempt_ids,first_seen_at,last_seen_at)
+    VALUES('fixture-error',?,?,'fixture-skill','synthetic','synthetic','knowledge','confirmed','open',1,1,'["fixture-attempt"]',?,?)`).run(learnerId,subject,stamp,graded);
+  const before=()=>[
+    db.sqlite.prepare("SELECT * FROM grades WHERE id='fixture-grade'").get(),
+    db.sqlite.prepare("SELECT * FROM error_patterns WHERE id='fixture-error'").get(),
+  ];
+  const previous=before();
+  const {audio_hash_f:f,audio_hash_m:m}=audioItem;
+  const proof={exactStoreVerified:true,effectiveWriterExclusive:true,custodyCopiesAbsent:true,historyRestoreVerified:true};
+  let tail=Promise.resolve(),deletes=0;
+  let changed, delayAbsenceOf;
+  const checkpoints=new Map(), snapshots=new Map(), effects=new Map();
+  const originalObjects=new Map(objects);
+  const port={mode:'synthetic-only',exclusive(asyncOp){const turn=tail.then(asyncOp);tail=turn.catch(()=>{});return turn;},
+    head:async key=>objects.get(key)??null,
+    async protectBeforeDelete(row){
+      const snapshot=await createBackup(db,learnerId,after);
+      const snapHash=createHash('sha256').update(canonical(snapshot)).digest('hex');
+      const cp={snapshotSha256:snapHash,hash:row.hash,objectVersion:row.object_version,
+        evidenceHash:row.evidence_hash,dispatchedAt:row.dispatched_at};
+      assert.equal(snapshot.tables.scoped_audio_retirements.find(r=>r.hash===row.hash).removed_at,null);
+      snapshots.set(row.hash,snapshot);checkpoints.set(row.hash,cp);return cp;
+    },
+    readProtectedCheckpoint:async row=>checkpoints.get(row.hash)??null,
+    async recordConfirmedAbsence(receipt){
+      if(delayAbsenceOf===receipt.hash){delayAbsenceOf=undefined;return false;}
+      effects.set(receipt.hash,receipt);return true;
+    },
+    delete:async key=>{
+      assert([...checkpoints.keys()].some(hash=>snapshots.get(hash).tables.scoped_audio_retirements.some(r=>r.object_key===key)),
+        'deletion never precedes a recoverable checkpoint');
+      deletes++;objects.delete(key);throw Error('artificial lost delete reply after completion');
+    }};
+  assert.equal(await inspectScopedRetirement(db,f,new Date(+after-1)),null);
+  const candidate=await inspectScopedRetirement(db,f,after);
+  assert.ok(candidate);
+  assert.equal(await rehearseScopedRetirement(db,port,{...proof,effectiveWriterExclusive:false},f,after),'held');
+  assert.equal(deletes,0);
+  const first=objects.get(candidate.object_key);
+  changed={...first,version:'different-generation-same-bytes'};
+  objects.set(candidate.object_key,changed);
+  assert.equal(await rehearseScopedRetirement(db,port,proof,f,after),'held');
+  assert.equal(objects.get(candidate.object_key),changed);
+  objects.set(candidate.object_key,first);
+  assert.deepEqual(await Promise.all([rehearseScopedRetirement(db,port,proof,f,after),
+    rehearseScopedRetirement(db,port,proof,f,after)]),['removed','removed']);
+  assert.equal(deletes,1);
+  assert.equal(objects.has(candidate.object_key),false);
+  assert.equal(await claimScopedAudioWrite(db,{hash:f,lessonId,jobId:lease.jobId,key:candidate.object_key,at:after}),false);
+  await assert.rejects(playAudio(db,bucket,{id:learnerId},new Request('http://synthetic.test/audio'),f),{status:404});
+  delayAbsenceOf=m;
+  assert.equal(await rehearseScopedRetirement(db,port,proof,m,after),'uncertain');
+  assert.equal(deletes,2);
+  assert.equal(db.sqlite.prepare('SELECT removed_at FROM scoped_audio_retirements WHERE hash=?').get(m).removed_at,null);
+  assert.equal(await rehearseScopedRetirement(db,port,proof,m,after),'removed');
+  assert.equal(deletes,2);
+  assert.deepEqual(before(),previous);
+
+  // Restore from the protected checkpoint that existed *before* DELETE,
+  // even when a crash prevents another backup. Only the exact separately
+  // verified absence receipt may change that checkpoint's pending status.
+  const beforeDelete=snapshots.get(f), proofF=effects.get(f);
+  assert.throws(()=>buildRestoreSql(beforeDelete,{trustedHistorySnapshotSha256:proofF.snapshotSha256,
+    trustedHistoryAbsences:[{...proofF,objectVersion:'different'}]}),/absence receipt/);
+  const fromCheckpoint=memoryDb({through:'0111'});t.after(()=>fromCheckpoint.sqlite.close());
+  fromCheckpoint.sqlite.exec(buildRestoreSql(beforeDelete,{trustedHistorySnapshotSha256:proofF.snapshotSha256,
+    trustedHistoryAbsences:[proofF],readListeningAudio:key=>originalObjects.has(key)?new Uint8Array(originalObjects.get(key).bytes):undefined}));
+  assert.equal(fromCheckpoint.sqlite.prepare('SELECT removed_at FROM scoped_audio_retirements WHERE hash=?').get(f).removed_at,
+    proofF.observedAt);
+  assert.equal(fromCheckpoint.sqlite.prepare("SELECT score FROM grades WHERE id='fixture-grade'").get().score,.5);
+  const snapshot=await createBackup(db,learnerId,after);
+  const digest=createHash('sha256').update(canonical(snapshot)).digest('hex');
+  assert.deepEqual(backupForUiDownload(snapshot).tables.scoped_audio_retirements,[]);
+  assert.throws(()=>buildRestoreSql(snapshot),/protected operator snapshot digest/);
+  const restored=memoryDb({through:'0111'});t.after(()=>restored.sqlite.close());
+  restored.sqlite.exec(buildRestoreSql(snapshot,{trustedHistorySnapshotSha256:digest}));
+  assert.equal(restored.sqlite.prepare("SELECT score FROM grades WHERE id='fixture-grade'").get().score,.5);
+  assert.equal(restored.sqlite.prepare("SELECT label FROM error_patterns WHERE id='fixture-error'").get().label,'synthetic');
+  assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM scoped_audio_retirements WHERE removed_at IS NOT NULL').get().n,2);
+  await assert.rejects(playAudio(restored,bucket,{id:learnerId},new Request('http://synthetic.test/audio'),f),{status:404});
 });

@@ -1,3 +1,4 @@
+import {prepareFreshGoalAudio} from './openai-goal-fresh-audio.ts';
 import { heldListeningAuthoringSql, holdsListeningLease, isMeasuredListeningLease, markExtendedListeningLease, measuredListeningAuthoring } from '../lib/audio/listening-authoring.ts';
 import { assertManagedListeningCurrent, managedListeningAssessmentGuard, managedListeningCapability, managedListeningGuard } from '../lib/ai-jobs/managed-listening.ts';
 import { assertWeeklyPracticeCurrent,retireLegacyWeeklyPracticeLease,WeeklyPracticeChanged,weeklyPracticeStatement } from '../lib/ai-jobs/weekly-profile.ts';
@@ -443,7 +444,20 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       }, lease, engine, {
         getPrompt, guidedProfile, ordinaryDaily, ...(timeoutRetry || extendedGoal ? {maxRounds:1} : {}),
         ...(goalTimeoutRetry || extendedGoal ? {retryUncertainResult:false} : {}),
-        ...(tts && bucket && !guidedProfile ? { prepareAudio: async (context: Parameters<typeof uploadOpenAiPlanAudio>[0],
+        ...(snapshot.goalFreshAudio===1&&bucket&&!guidedProfile ? {
+          prepareAudio:async (_ctx:unknown,result:unknown)=>{
+            const verify=async ()=>{
+              const current=await leasedJob(db,client,id,token);
+              await assertJobKnowledgeScope(db,current);
+              await assertManagedListeningCurrent(db,current,snapshot,env.LEARN_ENGINE_REV2_LISTEN_ENABLED);
+              await checkPlan?.();
+              return current;
+            };
+            const current=await verify();
+            const deadline=Math.min(invocationDeadline,Date.parse(current.expires_at),Date.parse(current.lease_expires_at!))-audioPersistenceReserveMs;
+            return prepareFreshGoalAudio(db,bucket,current,result,env,deadline,verify,fetcher);
+          },
+        } : tts && bucket && !guidedProfile ? { prepareAudio: async (context: Parameters<typeof uploadOpenAiPlanAudio>[0],
           result: Parameters<typeof uploadOpenAiPlanAudio>[1], uploaded: Set<string>) => {
           try {
             const verify = async () => {

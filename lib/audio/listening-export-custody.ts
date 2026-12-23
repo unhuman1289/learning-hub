@@ -1,3 +1,5 @@
+import {audioObjectKey,LESSON_AUDIO_ID} from './lesson-key.mjs';
+import {ensureScopedLongArchive,historyOnlyLongVoice,matchesLongCustody,type LongCustodyDb,type LongCustodyRow} from './scoped-long-custody.ts';
 import { createAudioObject } from './create.ts';
 import { canonical } from '../ai-jobs/context/common.ts';
 import type { LearningBackup } from '../backup-store.ts';
@@ -89,9 +91,13 @@ export function originalListeningVoices(snapshot: LearningBackup, pairs: ReturnT
   const required = new Map<string,OriginalListeningVoice>();
   for (const [hash,voice] of voices) {
     const asset = assets.get(hash);
+    const scope = typeof voice.object_key==='string' && voice.object_key.startsWith('audio/les_') ? voice.object_key.split('/')[1] : undefined;
+    if (scope!==undefined && (!LESSON_AUDIO_ID.test(scope) ||
+        (snapshot.tables.lesson_items??[]).some(item=>
+          (item.audio_hash_f===hash||item.audio_hash_m===hash)&&item.lesson_id!==scope))) throw unavailable();
     if (typeof hash !== 'string' || !AUDIO_HASH.test(hash) || !asset || voice.scope !== extendedListeningScope ||
         (voice.voice_role !== 'f' && voice.voice_role !== 'm') ||
-        voice.object_key !== `audio/${hash}.wav` || asset.r2_key !== voice.object_key || asset.bytes !== voice.bytes ||
+        voice.object_key !== audioObjectKey(hash,'audio/wav',scope) || asset.r2_key !== voice.object_key || asset.bytes !== voice.bytes ||
         typeof voice.object_version !== 'string' || !voice.object_version ||
         typeof voice.byte_sha256 !== 'string' || !AUDIO_HASH.test(voice.byte_sha256) ||
         digests.get(hash) !== voice.byte_sha256) throw unavailable();
@@ -104,12 +110,35 @@ export function originalListeningVoices(snapshot: LearningBackup, pairs: ReturnT
   return [...required.values()].sort((a,b)=>a.hash.localeCompare(b.hash));
 }
 
+/** Archive claims settle before the final immutable backup snapshot is captured.
+ * Existing historical unscoped voices retain their previous custody path. */
+export async function prepareScopedLongArchives(snapshot:LearningBackup,environment:string,
+  db:LongCustodyDb,uploads:ListeningCustodyBucket|undefined,at:Date){
+  const originals=originalListeningVoices(snapshot,extendedListeningPairs(snapshot));
+  const scoped=originals.filter(voice=>voice.object_key.startsWith('audio/les_')&&!historyOnlyLongVoice(snapshot,voice.hash));
+  if(!scoped.length)return false;
+  if(!uploads)throw unavailable();
+  const identity=listeningExportIdentity(snapshot,environment,await sha256Hex(canonical(snapshot)));
+  const {root}=listeningCustodyPaths(identity);
+  let incomplete=false;
+  for(const voice of scoped){
+    const lessonId=voice.object_key.split('/')[1];
+    try{
+      if(!await ensureScopedLongArchive(db,uploads,voice,lessonId,listeningArchiveVoiceKey(root,voice),at))incomplete=true;
+    }catch{incomplete=true;}
+  }
+  // An uncertain copy cannot approve a complete backup, but it does not
+  // prevent the other exact open voices from acquiring their own copies.
+  if(incomplete)throw unavailable();
+  return true;
+}
+
 /** Called only on snapshots captured in the stored-backup transaction. */
 export async function captureListeningExport(
   snapshot: LearningBackup, environment: string, uploads?: ListeningCustodyBucket,
 ) {
   const pairs = extendedListeningPairs(snapshot);
-  const originals = originalListeningVoices(snapshot,pairs);
+  const originals = originalListeningVoices(snapshot,pairs).filter(voice=>!historyOnlyLongVoice(snapshot,voice.hash));
   if (!originals.length) return null;
   if (!uploads || snapshot.downloadScope) throw unavailable();
   const identity = listeningExportIdentity(snapshot,environment,await sha256Hex(canonical(snapshot)));
@@ -120,10 +149,14 @@ export async function captureListeningExport(
     const bytes = await readVerifiedAudioBytes(uploads,voice.object_key,voice.bytes,voice.byte_sha256,voice.object_version);
     if (!bytes || pcmWavDurationMs(bytes) !== assets.get(voice.hash)?.duration_ms) throw unavailable();
     const archiveKey = listeningArchiveVoiceKey(root,voice);
-    const copy = await createAudioObject(uploads, { kind: 'archiveVoice', key: archiveKey, bytes });
+    const lessonId=voice.object_key.startsWith('audio/les_')?voice.object_key.split('/')[1]:undefined;
+    const custody=lessonId?(snapshot.tables.scoped_long_audio_custody??[]).find(row=>row.hash===voice.hash) as LongCustodyRow|undefined:undefined;
+    if(lessonId&&(!matchesLongCustody(custody??null,voice,lessonId,archiveKey)||!custody?.archive_version||
+      custody.original_delete_dispatched_at||custody.archive_delete_dispatched_at))throw unavailable();
+    const copy = lessonId?null:await createAudioObject(uploads, { kind: 'archiveVoice', key: archiveKey, bytes });
     const object = await uploads.get(archiveKey);
     if (!object || object.key !== archiveKey || !object.version || object.size !== voice.bytes ||
-        (copy && object.version !== copy.version)) throw unavailable();
+        (copy && object.version !== copy.version)||(custody&&object.version!==custody.archive_version)) throw unavailable();
     const stored = await object.arrayBuffer();
     if (stored.byteLength !== voice.bytes || await audioByteDigest(stored) !== voice.byte_sha256) throw unavailable();
     voices.push({...voice,archiveKey,archiveVersion:object.version});

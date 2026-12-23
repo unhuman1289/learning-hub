@@ -233,7 +233,8 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
       ...item.skills,...(item.rubric ?? []).flatMap(criterion=>criterion.skill ? [criterion.skill] : []),
     ])];
     if (refs.some(skill=>!expertise.has(skill))) issue(path+'/lesson','unknown_reference','Bài có kỹ năng ngoài sổ.');
-    const audio = requestedAudio.length ? await resolveLessonAudio(db,validated,context.tts,bucket,job.lease_client_id === openAiLeaseClientId, originals)
+    const readerId = await stableId('les_',job.id,entry.skill);
+    const audio = requestedAudio.length ? await resolveLessonAudio(db,validated,context.tts,bucket,job.lease_client_id === openAiLeaseClientId, originals, context.audioLessonKeys?readerId:undefined)
       .catch(error => {
         if (error instanceof OriginalAudioMissing) return {lesson:validated,assets:new Map<string,LessonAudio>()};
         throw error;
@@ -251,7 +252,6 @@ export async function prepareLanguagePlan(db: EvidenceDb, job: Job, context: Pla
     }
     const managedEngine = managedText || !!revisedListening;
     if (revisedListening) validated = revisedListening;
-    const readerId = await stableId('les_',job.id,entry.skill);
     const itemHashes = await Promise.all(validated.items.map(item=>promptHash(item.prompt)));
     for (const hash of itemHashes) {
       if (promptHashes.has(hash)) issue(path+'/lesson/items','duplicate_item','Các bài trong lượt này có câu giống nhau.');

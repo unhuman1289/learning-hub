@@ -106,7 +106,17 @@ test('backups carry the new tables and older format-3 snapshots still restore', 
     const expected = table === 'subjects' ? rows.map(row => ({
       ...row, opening_title:null, setup_protocol:1, learning_purpose:null, target_language:null,
     })) : rows;
-    assert.deepEqual(restored.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row => ({ ...row })), expected, table);
+    const actual=restored.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row=>({...row}));
+    if(table==='backup_events'){
+      // Restore must create one fresh recovery fence at execution time,
+      // including when the prior snapshot already carries such a marker.
+      const [fence,...preserved]=actual;
+      assert.deepEqual(preserved,expected,'all historical backup events preserved');
+      assert.equal(fence.created_by,'system:fresh-goal-restore-fence');
+      assert.match(fence.id,/^fresh-goal-restore:[a-f0-9]{32}$/);
+      assert(!expected.some(row=>row.id===fence.id),'new distinct recovery fence');
+      assert.equal(new Date(fence.created_at).toISOString(),fence.created_at);
+    }else assert.deepEqual(actual,expected,table);
   }
   copy.close(); restored.close();
 });
