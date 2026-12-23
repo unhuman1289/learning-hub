@@ -1,3 +1,4 @@
+import {reserveFreshGoalAudio,markFreshGoalSpeechAttempt} from '../lib/audio/goal-fresh-admission.ts';
 import {freshGoalRecipe} from '../lib/audio/goal-fresh-versions.ts';
 import {audioByteDigest} from '../lib/audio/content-receipt.ts';
 import { lessonPackageV3 } from '../lib/contracts/lesson-package-v3.ts';
@@ -1688,4 +1689,57 @@ test('Goal fresh applied result never uses old bank bytes; exact future lesson I
     assert.match(buildRestoreSql(snapshot,{goalAudioManifest:env.GOAL_LISTEN_AUDIO_MANIFEST,
       readListeningAudio:key=>objects.get(key)?.bytes}),/scoped_audio_versions/);
   }
+});
+
+
+test('Goal fresh reservation atomically limits three jobs per notebook and preserves every existing speech gate',async t=>{
+  const e=await fixture(t,{fresh:true});
+  const {db,id,env}=e;
+  const {context}=await e.lease();
+  db.setSqlClock(now);
+  const original=db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(id);
+  assert.equal(db.sqlite.prepare("UPDATE ai_jobs SET speech_calls=speech_calls+1 WHERE id=?").run(id).changes,0);
+  const native={enabled:true,providerPermit:true,maxPerJob:12};
+  // This fixture stands in for current verified Goal authority; negative
+  // branches below deny both before and after the atomic ledger charge.
+  const allowed={sql:'1',bindings:[]}, denied={sql:'0',bindings:[]};
+  const source=async (i,fresh=true)=>{
+    const jobId='job_scope_fresh_'+i;
+    const date=new Date(+now-i*86_400_000).toISOString().slice(0,10);
+    const snapshot={...context,jobId,learningDay:date,...(fresh?{goalFreshAudio:1}:{})};
+    snapshot.contextHash=await contextHash({...snapshot,contextHash:undefined});
+    const row={...original,id:jobId,learning_day:date,dedupe_key:'fresh-synthetic-'+i,context_hash:snapshot.contextHash,
+      context_snapshot:JSON.stringify(snapshot),speech_calls:0,
+      expires_at:'2099-01-01T10:00:00.000Z',lease_expires_at:'2099-01-01T10:00:00.000Z'};
+    const keys=Object.keys(row);
+    db.sqlite.prepare(`INSERT INTO ai_jobs(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...keys.map(k=>row[k]));
+    const recipe=await freshGoalRecipe(row,snapshot.goalAssignment.listen,env.GOAL_LISTEN_AUDIO_MANIFEST);
+    assert.ok(recipe);
+    return {row,recipe};
+  };
+  const unmarked=await source(1,false);
+  assert.equal(await reserveFreshGoalAudio(db,native,unmarked.row,unmarked.recipe,allowed,now),false);
+  const jobs=await Promise.all([2,3,4,5].map(i=>source(i)));
+  const one=jobs[0];
+  assert.equal(await reserveFreshGoalAudio(db,{...native,enabled:false},one.row,one.recipe,allowed,now),false);
+  assert.equal(await reserveFreshGoalAudio(db,{...native,providerPermit:false},one.row,one.recipe,allowed,now),false);
+  assert.equal(await reserveFreshGoalAudio(db,{...native,maxPerJob:7},one.row,one.recipe,allowed,now),false);
+  assert.equal(await reserveFreshGoalAudio(db,native,one.row,one.recipe,denied,now),false);
+  assert.equal(db.sqlite.prepare("UPDATE ai_jobs SET speech_calls=speech_calls+8 WHERE id=?").run(one.row.id).changes,0);
+  const admitted=await Promise.all(jobs.map(({row,recipe})=>reserveFreshGoalAudio(db,native,row,recipe,allowed,now)));
+  assert.equal(admitted.filter(Boolean).length,3);
+  assert.equal(admitted[0],true);
+  assert.equal(await reserveFreshGoalAudio(db,native,one.row,one.recipe,allowed,now),false);
+  assert.equal(db.sqlite.prepare("SELECT speech_calls n FROM ai_jobs WHERE id=?").get(one.row.id).n,8);
+  assert.equal(db.sqlite.prepare("UPDATE ai_jobs SET speech_calls=speech_calls+1 WHERE id=?").run(one.row.id).changes,0);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,0,denied,now),false);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,0,allowed,now),true);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,0,allowed,now),false);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,8,allowed,now),false);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,1,allowed,new Date(+now+86400000)),false);
+  db.sqlite.prepare("UPDATE subjects SET source_scope='notebook',revision=revision+1 WHERE id=?").run(one.row.subject_id);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,1,allowed,now),false);
+  db.sqlite.prepare("UPDATE subjects SET source_scope='supplemental',revision=revision+1 WHERE id=?").run(one.row.subject_id);
+  assert.equal(await markFreshGoalSpeechAttempt(db,native,one.row,one.recipe,1,allowed,now),false);
+  assert.equal(db.sqlite.prepare("SELECT count(*) n FROM goal_fresh_audio_attempts").get().n,1);
 });
