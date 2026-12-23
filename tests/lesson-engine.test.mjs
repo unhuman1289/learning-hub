@@ -380,6 +380,7 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   assert.equal((await applyResult(db,client,assessmentId,second.leaseToken,oldSemantics,true,delayed)).status,422);
   const applyGrade = (body,dry=false) => applyResult(db,client,assessmentId,second.leaseToken,body,dry,delayed);
   const grade = engineAssessment(basis,'.');
+  grade.grades[0].errors = [{skillId:basis.attempts[0].skills[0],label:'Không đủ căn cứ',category:'unknown',evidence:'Chia 6 kg'}];
   const assessing = await readJob(db,assessmentId);
   const savedWhilePending = await readLessonV2(db,learner,lessonId);
   db.sqlite.prepare("UPDATE learner_settings SET role='child' WHERE user_id=?").run(learner);
@@ -415,6 +416,7 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   assert.equal(grades().at(-1).result,'ungradable');
   assert.equal(grades().at(-1).engine_revision,2);
   assert.equal(grades().at(-1).rubric_scores,'[]');
+  assert.equal(db.sqlite.prepare('SELECT errors FROM grades WHERE attempt_id=?').get(attempt.id).errors,'[]');
   assert.equal((await applyGrade(grade)).replayed,true);
   assert.equal(evidenceStrength('ungradable','hint1',1),null);
   assert.deepEqual(db.sqlite.prepare('SELECT * FROM learning_lessons WHERE id=?').get(historicalId),historical);
@@ -429,6 +431,10 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   const nextBasis = JSON.parse((await readJob(db,nextId)).context_snapshot);
   const realQuote = engineAssessment(nextBasis,'6/3 kg');
   realQuote.grades[0].rubricScores[1].points = 0;
+  const grounded = {skillId:nextBasis.attempts[0].skills[0],patternId:null,label:'Thiếu giải thích phép chia',
+    category:'application',evidence:'6/3 kg'};
+  realQuote.grades[0].errors = [grounded, {...grounded,evidence:'3 k'}, {...grounded,evidence:'không có'},
+    {...grounded,skillId:'sk_otherFixture01'}, {...grounded,label:'Liên hệ test@example.org'}];
   const gradeHub = {
     context:async()=>nextBasis, heartbeat:async()=>({}), state:async()=>{
       const saved = await readJob(db,nextId);
@@ -442,6 +448,8 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   };
   const reviewed = await processJob(gradeHub,nextLease,{name:'openai',queueVision:true,async run({system,user,modelOverride}) {
     assert.match(system,/Chấm bài bản 2/);
+    assert.match(system,/tiêu chí mất điểm/);
+    assert.deepEqual(JSON.parse(user).attempts[0].skills,nextBasis.attempts[0].skills);
     assert.equal(modelOverride,'gpt-6.2-sol');
     assert.match(user,/6\/3 kg/);
     assert.doesNotMatch(user,/Tiêu chí mới|Bản nháp mới/);
@@ -452,6 +460,9 @@ test('Goal primary writer seals the issue and a delayed worker grades only the s
   assert.equal(assessed.engine_revision,2);
   assert.equal(assessed.result,'partial');
   assert.equal(assessed.score,2/3);
+  assert.deepEqual(JSON.parse(assessed.errors),[grounded]);
+  assert.equal(db.sqlite.prepare('SELECT occurrences FROM error_patterns WHERE skill_id=? AND label=?')
+    .get(grounded.skillId,grounded.label)?.occurrences,1);
   assert.equal(JSON.parse(assessed.rubric_scores)[0].quote,'6/3 kg');
   assert.equal(grades().at(-1).result,'ungradable');
   const managedAttempt = assessed.attempt_id;

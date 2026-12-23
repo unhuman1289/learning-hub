@@ -899,6 +899,19 @@ test('prepared goal result drains on workerd after a local restore with creation
   assert.equal(saved.status,'succeeded',JSON.stringify([saved.error,saved.outcome]));
   const delivered=JSON.parse(saved.outcome).goalAssignment.delivery.lessonId;
   assert.deepEqual((await readGoalDailyPlan(restored,learner,target,context.learningDay)).lessonIds,[delivered]);
+  // The actual journal and alerts embed the same predicate as the readback.
+  // A delayed snapshot can see this already-saved lesson; it is still assigned.
+  const alertAt=new Date('2026-03-30T06:00:00Z');
+  const lateSnapshot=JSON.stringify([{subjectId:target,learnerId:learner,eligible:true,previousPrimaryId:delivered}]);
+  await restored.prepare("INSERT INTO daily_cron_runs(learning_day,scheduled_at,captured_at,status,snapshot) VALUES(?,?,?,'pending',?)")
+    .bind(context.learningDay,next.toISOString(),new Date(Date.parse(saved.finished_at)+1000).toISOString(),lateSnapshot).run();
+  assert.deepEqual((await readGoalDailyPlan(restored,learner,target,context.learningDay)).lessonIds,[delivered]);
+  const {collectAlerts}=await import('../lib/alerts.ts');
+  assert.equal((await collectAlerts(restored,{},alertAt)).some(row=>row.code.startsWith('nightly-')),false);
+  const verified=await restored.prepare('SELECT status,outcome FROM daily_cron_runs WHERE learning_day=?')
+    .bind(context.learningDay).first();
+  assert.equal(verified.status,'verified');
+  assert.deepEqual(JSON.parse(verified.outcome).subjects,[{subjectId:target,status:'assigned',lessonId:delivered}]);
   assert.equal(JSON.parse(saved.outcome).goalAssignment.protocol,1);
   assert.deepEqual(await restored.prepare('SELECT * FROM grades WHERE id=?').bind(originalGrade).first(),gradeBefore);
   assert.equal((await restored.prepare('SELECT status FROM disputes WHERE id=?').bind(disputed.id).first()).status,'open');

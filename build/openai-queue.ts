@@ -185,6 +185,9 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
     }
     let ownedLeaseHash: string | null = null;
     let stage = 'lease';
+    // Observability only. Never feed these codes into timeout or replacement policy.
+    let goalStage = 'unknown';
+    let reportGoalFailure: (() => void) | undefined;
     let assessDiagnostic: string | null = null;
     try {
       const leaseAt = new Date();
@@ -259,6 +262,12 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       const extendedGoal = goalAssignment && active.kind==='plan' && active.purpose==='daily' && active.trigger==='scheduled' &&
         !!await db.prepare(`SELECT 1 FROM ai_jobs j WHERE j.id=? AND ${goalKnowledgeDailySql('j')}
           AND ((${goalDailyParentKeySql('j')}) OR ?=1)`).bind(id,Number(goalTimeoutRetry)).first();
+      if (extendedGoal && !goalTimeoutRetry) {
+        goalStage = 'before_send';
+        reportGoalFailure = () => console.warn(JSON.stringify({
+          component: 'openai-queue', event: 'goal_failure', jobId: id, leaseCount: active.lease_count, stage: goalStage,
+        }));
+      }
       const goalDeadline = (row: typeof active) =>
         Math.min(invocationDeadline, Date.parse(row.lease_expires_at!), Date.parse(row.expires_at)) - goalPersistenceReserveMs;
       let providerDeadline = goalDeadline(active);
@@ -267,9 +276,13 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         if (!(remaining >= goalProviderMinMs)) throw Object.assign(new Error(goalWindowError), { retryable });
         return remaining;
       };
-      const timing = (stage: string, ms: number) => console.info(JSON.stringify({
-        component: 'openai-goal-timing', stage, ms: Math.max(0, ms),
-      }));
+      const timing = (stage: string, ms: number) => {
+        if (stage === 'headers') goalStage = 'request';
+        if (stage === 'body') goalStage = 'response';
+        console.info(JSON.stringify({
+          component: 'openai-goal-timing', stage, ms: Math.max(0, ms),
+        }));
+      };
       if (extendedGoal) timing('lease', leaseReadyAt - leaseAt.getTime());
       const measureGoal = async <T>(stage: string, work: () => Promise<T>) => {
         if (!extendedGoal) return work();
@@ -279,6 +292,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
       };
       const engine = openAiEngine({ apiKey, kind: job.kind, purpose: job.purpose, fetcher, allowVision: true, priceTable: env.AI_PRICE_TABLE,
         ...(extendedGoal ? { requestWindow: { remainingMs, timing } } : {}), beforeFetch: async lane => {
+          goalStage = 'reservation';
         if (!goalRetryAuthorized()) throw new DailyContextChanged();
         const profileGuard = learnProfileAuthorGuard(active, env);
         const transfer = await assertTransferRevisitCurrent(db,active,env,snapshot.errorRevisitTarget);
@@ -389,6 +403,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         heartbeat: async () => heartbeat(db, client, id, token),
         result: async (_lease: unknown, body: unknown, dry: boolean) => {
           stage = dry ? 'validate_result' : 'save_result';
+          goalStage = stage;
           if (!goalRetryAuthorized() || (goalTimeoutRetry || isMarkedDailyReplacement(active) || ordinaryDaily && isDailyReplacement(active)) &&
               env.OPENAI_ENABLED !== 'true') throw new DailyContextChanged();
           const response = await measureGoal(stage, () => applyResult(db, client, id, token, body, dry, new Date(), env.AI_PRICE_TABLE, bucket, ttsSubjectIds, {
@@ -406,10 +421,12 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
         fail: async (_lease: unknown, reason: string, retryable: boolean) => {
           if (checkPlan && reason === dailyContextChangedMessage) return finishStaleDailyLease(db, active);
           const count = await db.prepare('SELECT openai_calls FROM ai_jobs WHERE id=?').bind(id).first<{openai_calls:number}>();
-          return failLeasedJob(db, await leasedJob(db, client, id, token), retryable && (count?.openai_calls ?? 0) === 0,
+          const result = await failLeasedJob(db, await leasedJob(db, client, id, token), retryable && (count?.openai_calls ?? 0) === 0,
             new Date(), reason === 'openai: ' + openAiPlanTimeout + '.' && (ordinaryDaily || extendedGoal)
               ? extendedGoal ? goalTimeoutDiagnostic : openAiPlanTimeout
               : isFixedGoalListenError(reason) ? reason : undefined);
+          if (result.status === 'failed') reportGoalFailure?.();
+          return result;
         },
       }, lease, engine, {
         getPrompt, guidedProfile, ordinaryDaily, ...(timeoutRetry || extendedGoal ? {maxRounds:1} : {}),
@@ -457,6 +474,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
             console.info(JSON.stringify({component:'openai-queue',jobId:id,event:'assess_first_validation',passed:entry.passed}));
           if (job.kind === 'assess' && entry) assessDiagnostic = assessIssue(entry) ?? assessDiagnostic;
           if (job.kind === 'plan' && entry && contentEvents.has(entry.event)) {
+            goalStage = entry.event;
             const details = { stage: 'lesson_validation', issues: contentIssues(entry.errors) };
             if (tts) logAudioFailure(entry.event, details);
             else console.warn(JSON.stringify({ component: 'openai-queue', jobId: id, event: entry.event, ...details }));
@@ -503,6 +521,7 @@ export async function consumeOpenAi(batch: MessageBatch<{ jobId?: string; tutorT
             else message.ack();
           } else if ((count?.openai_calls ?? 0) > 0) {
             await failLeasedJob(db, current, false);
+            reportGoalFailure?.();
             await db.prepare("UPDATE ai_jobs SET error=? WHERE id=? AND status='failed'").bind(assessDiagnostic ?? 'Không hoàn tất được công việc sau khi gọi AI.', id).run();
             message.ack();
           } else message.retry({ delaySeconds: 60 });
