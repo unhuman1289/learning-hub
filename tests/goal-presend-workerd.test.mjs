@@ -33,7 +33,7 @@ test('Goal pre-send migration fences stale Workerd claims',async t=>{
   }
   const parents=async()=> (await db.prepare('SELECT id FROM goal_daily_timeout_parents ORDER BY id').all()).results.map(row=>row.id);
   assert.deepEqual(await parents(),['timeout']);
-  const migration=readFileSync(new URL('../drizzle/0110_goal_presend_retry.sql',import.meta.url),'utf8').replace(/^--[^\n]*\n/gm,'');
+  const migration=readFileSync(new URL('../drizzle/0109_goal_presend_retry.sql',import.meta.url),'utf8').replace(/^--[^\n]*\n/gm,'');
   const statements=migration.trim().split(/(?<=;)\s*(?=CREATE\s|DROP\s)/);
   assert.equal(statements.length,3);
   await db.batch(statements.map(sql=>db.prepare(sql)));

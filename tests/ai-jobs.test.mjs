@@ -3678,7 +3678,7 @@ test('Goal assigned evidence requires a new primary and a single applied receipt
 
 test('Goal pre-send recovery reserves one owner replacement and holds ambiguous failures', async t => {
   const f=await goalTimeoutFixture(t,{queuedOnly:true});
-  const migration=readFileSync(new URL('../drizzle/0110_goal_presend_retry.sql',import.meta.url),'utf8');
+  const migration=readFileSync(new URL('../drizzle/0109_goal_presend_retry.sql',import.meta.url),'utf8');
   f.db.sqlite.exec(migration);
   const proof='Goal daily: verified before provider send';
   const readParent=()=>f.db.sqlite.prepare('SELECT * FROM ai_jobs WHERE id=?').get(f.id);
@@ -3725,7 +3725,7 @@ test('Goal pre-send recovery reserves one owner replacement and holds ambiguous 
 
 test('Goal pre-send recovery never relabels a reserved generic failure', async t => {
   const f=await goalTimeoutFixture(t);
-  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0110_goal_presend_retry.sql',import.meta.url),'utf8'));
+  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0109_goal_presend_retry.sql',import.meta.url),'utf8'));
   for(const reason of ['Runner báo thất bại','Goal daily: verified before provider send']) {
     f.db.sqlite.prepare('UPDATE ai_jobs SET error=? WHERE id=?').run(reason,f.id);
     assert.equal((await f.read()).retryUnavailable,true);
@@ -3738,7 +3738,7 @@ test('Goal pre-send recovery never relabels a reserved generic failure', async t
 
 test('Goal pre-send recovery preserves the existing zero-call automatic Cron route', async t => {
   const f=await goalTimeoutFixture(t,{queuedOnly:true});
-  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0110_goal_presend_retry.sql',import.meta.url),'utf8'));
+  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0109_goal_presend_retry.sql',import.meta.url),'utf8'));
   const prepare=f.db.prepare;
   f.db.prepare=sql=>{
     const statement=prepare(sql);
@@ -3761,7 +3761,7 @@ test('Goal pre-send recovery preserves the existing zero-call automatic Cron rou
 
 test('Goal pre-send recovery proves zero counters in the leased terminal update', async t => {
   const f=await goalTimeoutFixture(t,{queuedOnly:true});
-  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0110_goal_presend_retry.sql',import.meta.url),'utf8'));
+  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0109_goal_presend_retry.sql',import.meta.url),'utf8'));
   const prepare=f.db.prepare;
   f.db.prepare=sql=>{
     const statement=prepare(sql);
@@ -3788,7 +3788,7 @@ test('Goal pre-send recovery proves zero counters in the leased terminal update'
 
 test('Goal pre-send recovery does not block the next Berlin day after ambiguous failure', async t => {
   const f=await goalTimeoutFixture(t);
-  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0110_goal_presend_retry.sql',import.meta.url),'utf8'));
+  f.db.sqlite.exec(readFileSync(new URL('../drizzle/0109_goal_presend_retry.sql',import.meta.url),'utf8'));
   f.db.sqlite.prepare("UPDATE ai_jobs SET error='Runner báo thất bại' WHERE id=?").run(f.id);
   assert.equal((await f.read()).retryUnavailable,true);
   const next=new Date(+f.midnight+86_400_000);
