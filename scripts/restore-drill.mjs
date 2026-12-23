@@ -35,7 +35,20 @@ try {
     const sourceRows = snapshotRowsForTarget(snapshot, table) ?? expected;
     const canonical = (row) => JSON.stringify(columns.map((column) => snapshotCell(table, row, column, legacyOwnerId) ?? null));
     const expectedRows = sourceRows.map(canonical).sort();
-    const actualRows = actual.map(canonical).sort();
+    let comparable = actual;
+    if(table==='backup_events'){
+      // The first generated statement records this recovery. Require exactly
+      // one new, canonical marker, while comparing every prior event verbatim.
+      const priorIds=new Set(sourceRows.map(row=>row.id));
+      const extra=actual.filter(row=>!priorIds.has(row.id));
+      const fence=extra[0];
+      if(extra.length!==1||fence.created_by!=='system:fresh-goal-restore-fence'||
+         !/^fresh-goal-restore:[a-f0-9]{32}$/.test(fence.id)||
+         !Number.isFinite(Date.parse(fence.created_at))||new Date(fence.created_at).toISOString()!==fence.created_at)
+        throw new Error('Restore verification failed for new Goal audio recovery fence.');
+      comparable=actual.filter(row=>row.id!==fence.id);
+    }
+    const actualRows = comparable.map(canonical).sort();
     if (JSON.stringify(expectedRows) !== JSON.stringify(actualRows)) {
       throw new Error(`Restore verification failed for ${table} (expected ${expected.length}; restored ${actual.length}).`);
     }
