@@ -1,7 +1,7 @@
 "use client";
 import { renderEmphasis } from "../inline-emphasis";
 import { Camera } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ItemView } from "../../../lib/lesson-v2/store";
 import type { DraftAnswers } from "../../../lib/lesson-v2/actions";
 import { RevealedSolution } from "../lesson-v2/hints";
@@ -20,6 +20,7 @@ export function LessonItem({
   germanInput = false,
   feedback,
   feedbackPreview,
+  mark,
   feedbackResult,
   feedbackSupported,
   feedbackFromEarlier,
@@ -41,6 +42,7 @@ export function LessonItem({
   germanInput?: boolean;
   feedback?: (onCodeLine?: (line: number) => void) => ReactNode;
   feedbackPreview?: string;
+  mark?: { key: string; state?: string; seen: RefObject<Set<string>> };
   feedbackResult?: string | null;
   feedbackSupported?: boolean;
   feedbackFromEarlier?: boolean;
@@ -68,6 +70,36 @@ export function LessonItem({
       result.current?.closest("[data-active]")?.contains(document.activeElement);
     if (!editing) result.current?.scrollIntoView({ block: "nearest" });
   }, [active, feedbackResult]);
+
+  const { key: markKey, state: markState, seen } = mark ?? {};
+  const waitingMark = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const previous = waitingMark.current;
+    waitingMark.current = null;
+    if (!active || !markKey || !seen || document.hidden || !navigator.onLine || seen.current.has(markKey)) return;
+    if (!feedbackResult && (markState === "grading" || markState === "handoff")) {
+      waitingMark.current = markKey;
+      return;
+    }
+    if (previous !== markKey || markState !== "ready" || !feedbackResult ||
+      !["correct", "partial", "incorrect"].includes(feedbackResult) ||
+      document.documentElement.hasAttribute("data-lesson-turn") || document.querySelector('[aria-modal="true"]')) return;
+    const stamp = result.current?.firstElementChild;
+    if (!stamp?.animate || !stamp.closest("[data-active]")) return;
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    if (motion.matches) return;
+    const rect = stamp.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    if (!hit || !stamp.contains(hit)) return;
+    const animation = stamp.animate([{ transform: "scale(1.08)", opacity: 0.45 }, {}],
+      { duration: 220, easing: "ease-out" });
+    const cancel = () => animation.cancel();
+    motion.addEventListener("change", cancel);
+    return () => {
+      motion.removeEventListener("change", cancel);
+      cancel();
+    };
+  }, [active, feedbackResult, markKey, markState, seen]);
 
   function jumpToLine(line: number) {
     setShowFeedback(false);

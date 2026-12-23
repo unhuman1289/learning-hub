@@ -7,6 +7,8 @@
 .tutor-pet { display:inline-grid; place-items:center; flex:none; width:var(--pet-width); height:var(--pet-height); }
 .tutor-pet-window { display:block; width:var(--pet-width); height:var(--pet-height); overflow:hidden; }
 .tutor-pet-strip { display:block; max-width:none; width:calc(var(--frames) * var(--pet-width)); height:var(--pet-height); animation:tutor-frames var(--duration) steps(var(--frames)) infinite; }
+/* Let the strip reset to frame one after two cycles. */
+.tutor-pet-corner:is([data-pet-state="idle"], [data-pet-state="listen"]) .tutor-pet-strip { animation-iteration-count: 2; }
 .tutor-pet-once { animation-name:tutor-frames-once; animation-timing-function:steps(calc(var(--frames) - 1)); animation-iteration-count:1; animation-fill-mode:forwards; }
 .tutor-pet-offline { animation:tutor-umbrella-intro 360ms steps(3) 1 forwards, tutor-umbrella-loop 360ms steps(3) 360ms infinite; }
 .tutor-pet-fallback { width:var(--pet-width); height:var(--pet-width); border:2px solid #765342; border-radius:50%; background:#f8e4bf; color:#493026; font-size:24px; display:grid; place-items:center; }

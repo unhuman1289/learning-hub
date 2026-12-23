@@ -20,7 +20,7 @@ function PetImage({state, size}: {state:TutorPetState; size:"panel" | "corner" |
   useEffect(() => {
     if (state === 'blocked') { const timer = setTimeout(() => setCovered(true), 720); return () => clearTimeout(timer); }
     if (state === 'talk') { const timer = setInterval(() => setAlternate(value => !value), 4000); return () => clearInterval(timer); }
-    if (state !== 'idle' || size === 'desk') return;
+    if (state !== 'idle' || size === 'desk' || size === 'corner') return;
     let timer: ReturnType<typeof setTimeout>;
     const schedule = () => { clearTimeout(timer); setAlternate(false); timer = setTimeout(() => setAlternate(true), 20_000); };
     schedule();
