@@ -465,7 +465,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
         assignedPrompts.add(hash);
         if (previousHashes.has(hash)) issue(itemPath, 'duplicate_item', 'Câu đã dùng trong 90 ngày. Đổi tình huống hoặc dạng bài, giữ kỹ năng cần luyện.');
       }
-      const id = scopedId??newLessonId();
+      const id = lessonListen?.lessonId??scopedId??newLessonId();
       lessonIds.push(id);
       savedIds.push(id);
       const resolved = {

@@ -3,6 +3,7 @@ import { ApiError } from '../api-error.ts';
 import type { Db } from '../subjects/service.ts';
 import { AUDIO_HASH } from './hash.mjs';
 import { matchesScopedAudioObject } from './lesson-key.mjs';
+import {readScopedAudioVersion} from './scoped-version.ts';
 import { exceedsLegacyListeningLimit } from '../contracts/lesson-package-v3.ts';
 
 function byteRange(header: string, size: number) {
@@ -42,13 +43,19 @@ export async function playAudio(
   if (!asset || !matchesScopedAudioObject(hash,asset.r2_key,asset.lesson_id)) throw missing();
   const audio = JSON.parse(asset.payload).audio;
   const extended = Array.isArray(audio?.lines) && exceedsLegacyListeningLimit(audio);
+  const scoped=asset.r2_key.startsWith('audio/les_');
+  const role=asset.audio_hash_f===hash?'f':'m';
+  const scopedReceipt=scoped?await readScopedAudioVersion(db,hash,asset.lesson_id,role):null;
+  if(scoped&&(!scopedReceipt||scopedReceipt.object_key!==asset.r2_key||scopedReceipt.bytes!==asset.bytes))throw missing();
   const original = extended && await db.prepare(`SELECT v.object_version FROM listening_original_voices v
     JOIN audio_asset_digests d ON d.hash=v.hash AND d.byte_sha256=v.byte_sha256
-    WHERE v.hash=? AND v.object_key=? AND v.bytes=? AND v.voice_role=?`).bind(hash,asset.r2_key,asset.bytes,asset.audio_hash_f===hash ? 'f' : 'm').first<{object_version:string}>();
+    WHERE v.hash=? AND v.object_key=? AND v.bytes=? AND v.voice_role=?`).bind(hash,asset.r2_key,asset.bytes,role).first<{object_version:string}>();
   if (extended && !original) throw missing();
+  if (scopedReceipt && original && scopedReceipt.object_version!==original.object_version) throw missing();
+  const expectedVersion=scopedReceipt?.object_version||(original ? original.object_version : undefined);
   const etag = '"' + hash + '"';
   const headers = new Headers({
-    'Cache-Control': extended ? 'private, no-store' : 'private, max-age=31536000, immutable',
+    'Cache-Control': extended || scoped ? 'private, no-store' : 'private, max-age=31536000, immutable',
     'Content-Type': asset.r2_key.endsWith('.wav') ? 'audio/wav' : asset.r2_key.endsWith('.aac') ? 'audio/aac' : 'audio/mp4',
     'X-Content-Type-Options': 'nosniff',
     'Accept-Ranges': 'bytes',
@@ -56,7 +63,7 @@ export async function playAudio(
     Vary: 'Cookie',
   });
   const noneMatch = req.headers.get('If-None-Match');
-  const cached = !extended && noneMatch?.split(',').some(value => ['*', etag, 'W/' + etag].includes(value.trim()));
+  const cached = !extended && !scoped && noneMatch?.split(',').some(value => ['*', etag, 'W/' + etag].includes(value.trim()));
   if (cached) return new Response(null, { status: 304, headers });
   const ifRange = req.headers.get('If-Range');
   const requested = !ifRange || ifRange === etag ? req.headers.get('Range') : null;
@@ -68,7 +75,7 @@ export async function playAudio(
   }
   const object = await bucket.get(asset.r2_key, !cached && range ? { range } : undefined);
   if (!object) throw missing();
-  if (original && (object.key!==asset.r2_key || object.size!==asset.bytes || object.version!==original.object_version)) {
+  if (expectedVersion && (object.key!==asset.r2_key || object.size!==asset.bytes || object.version!==expectedVersion)) {
     await object.body?.cancel();
     throw missing();
   }

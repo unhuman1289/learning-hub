@@ -941,7 +941,7 @@ test('existing ordinary listening extra uses the same quota and cached pair when
 
 
 test('scoped native long Listening preserves exact Goal-independent versioned backup and restoration',async t=>{
-  const e=await extendedFixture(t,false);
+  const e=await extendedFixture(t,false,{through:'0109'});
   const {db,env,job,objects}=e;
   env.LH_AUDIO_LESSON_KEYS='1';
   await e.run();
@@ -954,6 +954,8 @@ test('scoped native long Listening preserves exact Goal-independent versioned ba
   assert([...objects.keys()].every(key=>key.startsWith('audio/'+id+'/')));
   const {snapshot,receipt,options}=await archiveExtendedFixture(e);
   assert.equal(receipt.voices.length,2);
+  assert.equal(snapshot.tables.scoped_audio_versions.length,4);
+  assert(snapshot.tables.scoped_audio_versions.every(voice=>voice.lesson_id===id&&voice.object_version));
   assert(receipt.voices.every(voice=>voice.object_key.startsWith('audio/'+id+'/')));
   assert.match(buildRestoreSql(snapshot,options),/INSERT/);
 });

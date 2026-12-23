@@ -37,14 +37,14 @@ const privateSubjectColumns=new Set(['profile_text','profile_private_layout','pr
 
 export function backupForUiDownload(snapshot:LearningBackup):LearningBackup {
   let redacted=snapshot.downloadScope==='redacted-ui-download' ||
-    !!snapshot.tables.listening_original_voices?.length || extendedListeningPairs(snapshot).length > 0;
+    !!snapshot.tables.listening_original_voices?.length || !!snapshot.tables.scoped_audio_versions?.length || extendedListeningPairs(snapshot).length > 0;
   const subjects=(snapshot.tables.subjects??[]).map(row=>Object.fromEntries(Object.entries(row)
     .filter(([key,value])=>{
       if(!privateSubjectColumns.has(key))return true;
       if(value!=null && (key!=='profile_private_layout'||Number(value)!==0))redacted=true;
       return false;
     })));
-  return {...snapshot,tables:{...withoutLocalConsent(snapshot.tables),subjects,listening_original_voices:[]},
+  return {...snapshot,tables:{...withoutLocalConsent(snapshot.tables),subjects,listening_original_voices:[],scoped_audio_versions:[]},
     ...(redacted&&{downloadScope:'redacted-ui-download' as const})};
 }
 
@@ -54,7 +54,7 @@ async function snapshotQueries(db: BackupDb) {
   const catalog = await db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all<{ name: string }>();
   const present = new Set((catalog.results ?? []).map(row => row.name));
   const retired = new Set([
-    'listening_original_voices',
+    'listening_original_voices','scoped_audio_versions',
     'audio_asset_digests', 'lesson_engine_seals', 'lesson_error_revisits', 'study_batches', 'reviewed_public_source_grants', 'reviewed_public_source_control', 'public_reference_editions', 'knowledge_weekly_runs', 'notebook_public_source_pools', 'notebook_public_source_rotations', 'public_rotation_lookup_runs', 'goal_assignments', 'notebook_reference_exercise_provenance', 'language_journeys', 'language_journey_steps', 'speaking_history', 'daily_manual_requests', 'language_assignments', 'daily_cron_runs', 'assessment_work', 'assessment_admission', 'submission_skill_work', 'submission_skill_scan', 'assessment_rollback_fence', // Additive tables may be absent on the previous schema.
     'learning_workspace', 'learning_slots', 'learning_runs', 'runs', 'legacy_run_items',
     'automation_runs', 'run_targets', 'run_items', 'run_events',

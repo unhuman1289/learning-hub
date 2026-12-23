@@ -215,7 +215,7 @@ export async function prepareExplorations(
           )
           .bind(sk.id, targetId, job.learner_id, sk.key, sk.key.replaceAll('-', ' '), stamp, stamp, ...args),
       );
-    const id = scopedId??newLessonId(),
+    const id = lessonListen?.lessonId??scopedId??newLessonId(),
       resolve = (ref: string) => skillIds.get(ref) ?? ref;
     const resolved = {
       ...lesson,

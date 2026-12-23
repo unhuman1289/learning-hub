@@ -147,7 +147,7 @@ test('preview and Goal operations preserve marker bodies, digests and metadata',
 
 
 test('scoped create-only bytes are distinct across exact lesson IDs; playback rejects an unrelated pointer',async t=>{
-  const db=memoryDb({through:'0108'}), bucket=memory();
+  const db=memoryDb({through:'0109'}), bucket=memory();
   t.after(()=>db.sqlite.close());
   const audio={lang:'de-DE',lines:[{speaker:'a',text:'Heute ist Montag.'}],rate:0.8,maxPlays:3,transcript:'never'};
   const pair=openAiRealtimeLanguageVoices[audio.lang], bytes=sample(1);
@@ -178,10 +178,18 @@ test('scoped create-only bytes are distinct across exact lesson IDs; playback re
       .run(ids[i],JSON.stringify({audio}),hashes[i]);
     db.sqlite.prepare(`INSERT INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
       VALUES(?,'de-DE',0.8,'[]',100,?,?,'fixture','now')`).run(hashes[i],bytes.byteLength,i?second.key:first.key);
+    const digest=await audioByteDigest(bytes);
+    db.sqlite.prepare('INSERT INTO audio_asset_digests(hash,byte_sha256) VALUES(?,?)').run(hashes[i],digest);
+    db.sqlite.prepare(`INSERT INTO scoped_audio_versions VALUES(?,?,?,?,?,?,'f','fixture')`)
+      .run(hashes[i],ids[i],i?second.key:first.key,i?second.version:first.version,digest,bytes.byteLength);
   }
   const viewer={id:'demo'}, req=new Request('https://demo.invalid/?learner=demo');
   const played=await playAudio(db,bucket,viewer,req,hashes[0]);
   assert.deepEqual(await played.arrayBuffer(),bytes);
+  assert.equal(played.headers.get('Cache-Control'),'private, no-store');
+  bucket.objects.set(first.key,{...first,version:'other-with-exact-same-bytes',body:new Response(bytes).body});
+  await assert.rejects(playAudio(db,bucket,viewer,req,hashes[0]),{status:404});
+  bucket.objects.set(first.key,first);
   db.sqlite.prepare(`UPDATE lesson_items SET audio_hash_f=NULL WHERE lesson_id=?`).run(ids[0]);
   db.sqlite.prepare(`UPDATE lesson_items SET audio_hash_f=? WHERE lesson_id=?`).run(hashes[0],ids[1]);
   await assert.rejects(playAudio(db,bucket,viewer,req,hashes[0]),{status:404});

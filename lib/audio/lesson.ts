@@ -1,4 +1,5 @@
-import {lessonAudioVariant,matchesScopedAudioObject} from './lesson-key.mjs';
+import {lessonAudioVariant} from './lesson-key.mjs';
+import {verifiedScopedAudioVersion} from './scoped-version.ts';
 import type { PlanContext } from '../contracts/ai-common.ts';
 import { exceedsLegacyListeningLimit, type LessonPackage } from '../contracts/lesson-package-v3.ts';
 import type { EvidenceDb } from '../evidence/submit.ts';
@@ -15,18 +16,13 @@ export class OriginalAudioMissing extends ApiError {
 export type LessonAudio = { hashF: string; hashM: string; durationMs: number };
 
 export async function confirmedAudioAsset(db: EvidenceDb, bucket: AudioReadBucket, hash: string, lessonId?:string) {
-  type Row={duration_ms:number;bytes:number;r2_key:string;byte_sha256?:string};
-  const row=await db.prepare(lessonId?
-    `SELECT a.duration_ms,a.bytes,a.r2_key,d.byte_sha256 FROM audio_assets a
-     JOIN audio_asset_digests d ON d.hash=a.hash WHERE a.hash=?`:
-    'SELECT duration_ms,bytes,r2_key FROM audio_assets WHERE hash=?').bind(hash).first<Row>();
-  if(!row)return null;
   if(lessonId){
-    if(!row.byte_sha256||!row.r2_key.startsWith('audio/'+lessonId+'/')||
-      !matchesScopedAudioObject(hash,row.r2_key,lessonId)||
-      !await verifyAudioBytes(bucket,row.r2_key,row.bytes,row.byte_sha256))return null;
-  }else if((await bucket.head(row.r2_key))?.size!==row.bytes)return null;
-  return {hash,durationMs:row.duration_ms};
+    const row=await verifiedScopedAudioVersion(db,bucket,hash,lessonId);
+    return row?{hash,durationMs:row.duration_ms}:null;
+  }
+  const row=await db.prepare('SELECT duration_ms,bytes,r2_key FROM audio_assets WHERE hash=?')
+    .bind(hash).first<{duration_ms:number;bytes:number;r2_key:string}>();
+  return row&&(await bucket.head(row.r2_key))?.size===row.bytes?{hash,durationMs:row.duration_ms}:null;
 }
 
 /** A new managed seal may only bind the exact variants whose bytes were read back. */

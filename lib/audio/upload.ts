@@ -1,3 +1,4 @@
+import {insertScopedAudioVersion,verifiedScopedAudioVersion} from './scoped-version.ts';
 import {audioObjectKey,lessonAudioVariant,plannedAudioLessonId} from './lesson-key.mjs';
 import {allowedAudioTarget,audioTarget} from './lesson-destination.ts';
 import { createAudioObject } from './create.ts';
@@ -108,18 +109,20 @@ export async function uploadAudio(
     return {hash,durationMs:saved.durationMs};
   };
   const readScoped = async () => {
-    const saved=await db.prepare(`SELECT a.r2_key AS key,a.duration_ms AS durationMs,a.bytes,d.byte_sha256 AS digest
-      FROM audio_assets a LEFT JOIN audio_asset_digests d ON d.hash=a.hash WHERE a.hash=?`)
-      .bind(hash).first<{key:string;durationMs:number;bytes:number;digest:string|null}>();
-    if(!saved)return null;
-    if(saved.key!==key||saved.durationMs!==durationMs||saved.bytes!==bytes.byteLength||!digest||
-       saved.digest!==digest||!await verifyAudioBytes(bucket,key,saved.bytes,digest))
+    const saved=await verifiedScopedAudioVersion(db,bucket,hash,lessonId!,variant);
+    if(!saved){
+      if(await db.prepare('SELECT 1 FROM audio_assets WHERE hash=?').bind(hash).first())
+        throw new AudioStorageError('r2_object_unconfirmed');
+      return null;
+    }
+    if(saved.object_key!==key||saved.duration_ms!==durationMs||saved.bytes!==bytes.byteLength||
+        saved.byte_sha256!==digest||saved.origin_job_id!==job.id)
       throw new AudioStorageError('r2_object_unconfirmed');
-    return {hash,durationMs:saved.durationMs};
+    return {hash,durationMs:saved.duration_ms};
   };
-  if(lessonId&&!extended){
+  if(lessonId){
     const prior=await readScoped();
-    if(prior)return prior;
+    if(prior)return extended?readOriginal():prior;
   }
   // A missing generation can still have saved readers. Never replace that
   // key during synthesis or treat the replacement as the original.
@@ -134,9 +137,9 @@ export async function uploadAudio(
   }
   const wroteObject = !!object;
   if (!object) {
-    if(lessonId&&!extended){
+    if(lessonId){
       const prior=await readScoped();
-      if(prior)return prior;
+      if(prior)return extended?readOriginal():prior;
       throw new AudioStorageError('r2_object_unconfirmed');
     }
     try {
@@ -173,6 +176,9 @@ export async function uploadAudio(
         WHERE a.hash=?1 AND a.r2_key=?3 AND d.byte_sha256=?4 AND a.bytes=?7 AND a.duration_ms=?8
         ON CONFLICT(hash) DO NOTHING`)
         .bind(hash,object.version,key,digest,variant,extendedListeningScope,object.size,storedDuration)] : [];
+      const scopedVersion = lessonId ? [insertScopedAudioVersion(db,{hash,lesson_id:lessonId,
+        object_key:key,object_version:object.version,byte_sha256:digest,bytes:object.size,
+        voice_role:variant,origin_job_id:job.id})] : [];
       if (extended) {
         const guard = crypto.randomUUID();
         const stamp = new Date().toISOString();
@@ -182,19 +188,19 @@ export async function uploadAudio(
             AND apply_token IS NULL AND (${extendedListeningWriteSql})
             AND lease_expires_at>? AND expires_at>?)`)
             .bind(guard,job.id,job.lease_client_id,job.lease_token_sha256,job.context_hash,stamp,stamp),
-          asset,receipt,...originalVoice,
+          asset,receipt,...originalVoice,...scopedVersion,
           db.prepare('DELETE FROM ai_apply_guards WHERE token=?').bind(guard),
         ]);
-      } else await db.batch([asset,receipt]);
+      } else await db.batch([asset,receipt,...scopedVersion]);
     } else await asset.run();
   } catch {
     throw new AudioStorageError('audio_asset_write_failed');
   }
-  if (extended) return readOriginal();
   if (lessonId) {
     const saved=await readScoped();
     if(!saved)throw new AudioStorageError('r2_object_unconfirmed');
-    return saved;
+    return extended?readOriginal():saved;
   }
+  if (extended) return readOriginal();
   return { hash, durationMs: storedDuration };
 }

@@ -29,7 +29,7 @@ const lesson = JSON.parse(readFileSync(new URL('../fixtures/lessons/deutsch-moda
 const client = { id: 'test-tts', scopes: ['jobs:plan'], purposes: ['daily'], triggers: ['scheduled'], learnerIds: [learnerId] };
 
 async function setup(t, voices = pair, managed = false, scoped=false) {
-  const db = memoryDb(managed || scoped ? {through:'0102'} : undefined);
+  const db = memoryDb(scoped ? {through:'0109'} : managed ? {through:'0102'} : undefined);
   t.after(() => db.sqlite.close());
   db.sqlite.exec(`INSERT INTO user(id,name,email,email_verified,created_at,updated_at,role,status)
     VALUES ('${learnerId}','Demo','a@test.invalid',1,1,1,'learner','active'),

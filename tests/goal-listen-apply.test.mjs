@@ -1,3 +1,5 @@
+import {freshGoalRecipe} from '../lib/audio/goal-fresh-versions.ts';
+import {audioByteDigest} from '../lib/audio/content-receipt.ts';
 import { lessonPackageV3 } from '../lib/contracts/lesson-package-v3.ts';
 import { recoverAssessmentHandoff } from '../lib/ai-jobs/assessment-recovery.ts';
 import { engineAssessment } from './fixtures/lesson-engine.mjs';
@@ -46,8 +48,8 @@ const client = { id: openAiLeaseClientId, scopes: ['jobs:plan'], purposes: ['dai
 const runner = { name: 'local-fixture', version: '1', model: 'fixture' };
 const capabilities = ['lesson-v3', 'roadmap-v2', 'adaptive-plan', 'goal-assignment-v1', goalListenCapability];
 
-async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false, durable = false, seeded = false, firstSkill = false, managed = false } = {}) {
-  const db = memoryDb(managed ? {through:'0101'} : durable || seeded ? {through:'0055'} : {});
+async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = false, mixed = false, fixed = false, durable = false, seeded = false, firstSkill = false, managed = false, fresh = false } = {}) {
+  const db = memoryDb(fresh ? {through:'0109'} : managed ? {through:'0101'} : durable || seeded ? {through:'0055'} : {});
   t.after(() => db.sqlite.close());
   seedHistorical(db);
   // A default book keeps its existing, non-listening goal and curriculum.
@@ -84,7 +86,8 @@ async function fixture(t, { locale = 'de-DE', purpose = 'daily', prepared = fals
       if (!object) return null;
       if (options?.onlyIf) assert.deepEqual(options.onlyIf,{ etagMatches: object.etag });
       const { offset, length } = options?.range ?? { offset: 0, length: object.size };
-      return { ...object, body: new Blob([object.bytes.slice(offset,offset+length)]).stream() };
+      return { ...object, body: new Blob([object.bytes.slice(offset,offset+length)]).stream(),
+        arrayBuffer: async()=>object.bytes.slice(offset,offset+length).buffer };
     },
     async put() { assert.fail('Goal must make zero R2 writes'); },
   };
@@ -1638,5 +1641,51 @@ test('listening extras require self-request before authoring, at result intake, 
     }
     assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals').get().n,0);
     assert.equal(db.sqlite.prepare('SELECT result_lesson_id FROM learner_requests WHERE id=?').get(refId).result_lesson_id,null);
+  }
+});
+
+
+test('Goal fresh applied result never uses old bank bytes; exact future lesson ID, receipt and restore work on both locales',async t=>{
+  for(const locale of ['de-DE','zh-CN']){
+    const e=await fixture(t,{locale,fresh:true});
+    const {db,id,env,hashes,objects}=e;
+    const {context,apply,body}=await e.lease();
+    context.goalFreshAudio=1;
+    body.contextHash=context.contextHash=await contextHash({...context,contextHash:undefined});
+    db.sqlite.prepare('UPDATE ai_jobs SET context_snapshot=?,context_hash=? WHERE id=?')
+      .run(JSON.stringify(context),context.contextHash,id);
+    env.OPENAI_GOAL_LISTEN_FRESH='1';
+    const job=await readJob(db,id);
+    const recipe=await freshGoalRecipe(job,context.goalAssignment.listen,env.GOAL_LISTEN_AUDIO_MANIFEST);
+    assert.ok(recipe);
+    const withoutFresh=await apply(body);
+    assert.equal(withoutFresh.status,422);
+    assert(withoutFresh.errors.some(issue=>issue.code==='goal_audio_missing'));
+    const upsertAsset=db.sqlite.prepare(`INSERT INTO audio_assets(hash,r2_key,lang,rate,voices,bytes,duration_ms,created_job_id,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?)`);
+    for(const variant of recipe.variants){
+      const dur=variant.role==='f'?210:310, version='fresh-'+locale+'-'+variant.role;
+      const bytes=new Uint8Array(pcmWav([new Uint8Array(48*dur).fill(variant.role==='f'?3:4)]));
+      const digest=await audioByteDigest(bytes.buffer);
+      assert.notEqual(variant.hash,hashes[variant.role]);
+      objects.set(variant.key,{key:variant.key,size:bytes.length,bytes,version,httpMetadata:{contentType:'audio/wav'}});
+      upsertAsset.run(variant.hash,variant.key,locale,recipe.audio.rate,JSON.stringify(variant.voices),bytes.length,dur,id,'t');
+      db.sqlite.prepare('INSERT INTO audio_asset_digests VALUES(?,?)').run(variant.hash,digest);
+      db.sqlite.prepare('INSERT INTO scoped_audio_versions VALUES(?,?,?,?,?,?,?,?)')
+        .run(variant.hash,recipe.lessonId,variant.key,version,digest,bytes.length,variant.role,id);
+    }
+    const blocked=await apply(body,true,{...env,OPENAI_GOAL_LISTEN_FRESH:undefined});
+    assert.equal(blocked.status,422);
+    const m=recipe.variants[1], original=objects.get(m.key);
+    objects.set(m.key,{...original,version:'other-same-bytes'});
+    assert.equal((await apply(body)).status,422);
+    objects.set(m.key,original);
+    const saved=await apply(body,false);
+    assert.equal(saved.status,200,JSON.stringify(saved));
+    assert.deepEqual(saved.outcome.goalAssignment.delivery.audioRefs.map(item=>item.slice(1)),[recipe.variants.map(item=>item.hash)]);
+    assert.equal(saved.outcome.goalAssignment.delivery.lessonId,recipe.lessonId);
+    const snapshot=await createBackup(db,'staging');
+    assert.match(buildRestoreSql(snapshot,{goalAudioManifest:env.GOAL_LISTEN_AUDIO_MANIFEST,
+      readListeningAudio:key=>objects.get(key)?.bytes}),/scoped_audio_versions/);
   }
 });
