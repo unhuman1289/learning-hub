@@ -45,7 +45,7 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
   if (managed) {
     // Assessment uses the immutable answer and criteria. No model-authored changes to the lesson.
     result = {
-      ...result, grades: result.grades.map(g => ({...g, errors:[], checkItem:null})),
+      ...result, grades: result.grades.map(g => ({...g, checkItem:null})),
       diagnosis:[], masteryProposals:[], reviewProposals:[], errorPatternUpdates:[],
     };
   }
@@ -115,8 +115,23 @@ export async function prepareAssess(db: EvidenceDb, job: Job, context: AssessCon
       if (g.result === 'ungradable' || matches?.some(({score}) =>
         !hasRevision2Evidence(score.quote, a.answer) || !hasRevision2Evidence(score.quote, answer))) {
         g = {...g, result:'ungradable', score:0, rubricScores:[], feedback:'Chưa đủ bằng chứng trong câu trả lời để chấm.', correction:''};
-        result.grades[index] = g;
       }
+      // Use the server-derived result. Optional diagnoses cannot invalidate a sound grade.
+      const missed = matches?.filter(({score,max}) => score.points < max) ?? [];
+      g.errors = !listening && (g.result === 'partial' || g.result === 'incorrect')
+        ? g.errors.map(e => ({...e, evidence:e.evidence.trim()})).filter(e =>
+            e.category !== 'extra' && a.skills.includes(e.skillId) &&
+            missed.some(({score}) => {
+              const skill = a.rubric?.find(r => r.criterion === score.criterion)?.skill;
+              const linked = skill ? skill === e.skillId : a.skills.length === 1;
+              return linked && !!score.quote && hasRevision2Evidence(e.evidence, score.quote);
+            }) &&
+            (!e.patternId || context.openErrorPatterns.some(p => p.patternId === e.patternId && p.skillId === e.skillId)) &&
+            hasRevision2Evidence(e.evidence, a.answer) && hasRevision2Evidence(e.evidence, answer) &&
+            !containsContactDetails(e.label + e.evidence) &&
+            !containsPossibleClinicalIdentifier(e.label + e.evidence, context.subject.sensitivity))
+        : [];
+      result.grades[index] = g;
     }
     const rubricErrors = rubricIssues(g, a, path);
     if (rubricErrors.length) {

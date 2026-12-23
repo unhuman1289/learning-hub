@@ -3605,6 +3605,67 @@ async function goalTimeoutFixture(t, { prewarm = false, staleInitial = false, pa
   return {...setup, parent, parentCalls, originalWire};
 }
 
+for (const failure of ['request','response','contract_error','save_result','reservation']) {
+  test('Goal stage evidence '+failure,async t=>{
+    const f=await goalTimeoutFixture(t,{queuedOnly:true});
+    const warnings=t.mock.method(console,'warn',()=>{});
+    const {goalTimeoutReply}=await import('./fixtures/goal-timeout.mjs');
+    const batch=f.db.batch, prepare=f.db.prepare;
+    if(failure==='save_result') f.db.batch=async statements=>{
+      if(statements.some(s=>s.sql.includes('cost_usd='))) throw Error('private-example');
+      return batch(statements);
+    };
+    if(failure==='reservation') f.db.prepare=sql=>{
+      const statement=prepare(sql);
+      if(sql.includes('UPDATE ai_jobs SET openai_calls=openai_calls+1')){
+        const run=statement.run;
+        statement.run=async()=>{await run();throw Error('private-example');};
+      }
+      return statement;
+    };
+    let calls=0;
+    await f.consume(f.id,async()=>{
+      calls++;
+      if(failure==='request') throw Error('private-example');
+      if(failure==='response') return Response.json({error:{message:'private-example'}},{status:503});
+      if(failure==='contract_error') return Response.json({...solReceipt,output:[{type:'message',content:[{type:'output_text',text:'{}'}]}]});
+      return goalTimeoutReply(JSON.parse((await readJob(f.db,f.id)).context_snapshot));
+    });
+    const job=await readJob(f.db,f.id);
+    assert.deepEqual([job.status,job.openai_calls,calls,(await f.read()).retryableTimeout],
+      ['failed',1,failure==='reservation'?0:1,undefined]);
+    const events=warnings.mock.calls.flatMap(({arguments:[line]})=>
+      typeof line==='string' && line.includes('"goal_failure"')?[JSON.parse(line)]:[]);
+    assert.deepEqual(events,[{component:'openai-queue',event:'goal_failure',jobId:f.id,leaseCount:1,stage:failure}]);
+  });
+}
+
+test('Goal assigned evidence requires a new primary and a single applied receipt',async t=>{
+  const f=await goalTimeoutFixture(t,{queuedOnly:true});
+  const {goalTimeoutReply}=await import('./fixtures/goal-timeout.mjs');
+  await beginDailyCron(f.db,f.env,f.midnight);
+  await f.consume(f.id,async()=>goalTimeoutReply(JSON.parse((await readJob(f.db,f.id)).context_snapshot)));
+  await finishDailyCron(f.db,f.midnight,false);
+  const [id]=(await f.read()).lessonIds;
+  assert.ok(id);
+  const journal=async()=>{
+    await reconcileDailyCron(f.db,f.midnight);
+    return JSON.parse(f.db.sqlite.prepare('SELECT outcome FROM daily_cron_runs WHERE learning_day=?').get(f.day).outcome)
+      .subjects.find(row=>row.subjectId===subject).status;
+  };
+  assert.equal(await journal(),'assigned');
+  const results=[];
+  for(const [path,value] of [['status','stale'],['lessonIds',[]],['lessonIds',[id,id]],['lessonIds',JSON.stringify([id])],['subjectId','wrong'],['previous',id],['hash','wrong']]){
+    f.db.sqlite.exec('SAVEPOINT mismatch');
+    if(path==='previous') f.db.sqlite.prepare("UPDATE daily_cron_runs SET snapshot=json_set(snapshot,'$[0].previousPrimaryId',?) WHERE learning_day=?").run(id,f.day);
+    else f.db.sqlite.prepare('UPDATE ai_jobs SET outcome=json_set(outcome,?,json(?)) WHERE id=?')
+      .run(path==='hash'?'$.goalAssignment.delivery.metadataHash':'$.subjects[0].'+path,JSON.stringify(value),f.id);
+    results.push([(await f.read()).status,await journal()]);
+    f.db.sqlite.exec('ROLLBACK TO mismatch; RELEASE mismatch');
+  }
+  assert.deepEqual(results,Array(7).fill(['failed','missing']));
+});
+
 test('native Goal timeout offers its owner a same-Berlin-day explicit retry', async t => {
   const f = await goalTimeoutFixture(t);
   assert.equal((await f.read()).retryableTimeout, true);
@@ -4106,3 +4167,37 @@ for (const mode of ['non-timeout','foreign engine','preparation','delivery draft
     assert.equal(await f.retry(receipt).catch(error=>error.status),409);
     assert.deepEqual(f.outbox,[f.parent.id]);
   });
+
+test('Goal queued diagnostic excludes a job returned to the queue', async t=>{
+  const f=await goalTimeoutFixture(t,{queuedOnly:true});
+  const warnings=t.mock.method(console,'warn',()=>{});
+  f.db.sqlite.prepare('UPDATE ai_jobs SET expires_at=? WHERE id=?')
+    .run(new Date(+f.midnight+119_000).toISOString(),f.id);
+  let calls=0;
+  await f.consume(f.id,()=>{calls++;throw Error('unexpected');},()=>{});
+  const row=await readJob(f.db,f.id);
+  assert.deepEqual([row.status,row.openai_calls,calls],['queued',0,0]);
+  assert.deepEqual([row.lease_count,row.error,row.finished_at],[1,'Runner báo thất bại',null]);
+  assert.equal(warnings.mock.calls.some(c=>String(c.arguments[0]).includes('"goal_failure"')),false);
+});
+
+test('Goal receipt types require an item list and an explicit reference list',async t=>{
+  const f=await goalTimeoutFixture(t,{queuedOnly:true});
+  const {goalTimeoutReply}=await import('./fixtures/goal-timeout.mjs');
+  await beginDailyCron(f.db,f.env,f.midnight);
+  await f.consume(f.id,async()=>goalTimeoutReply(JSON.parse((await readJob(f.db,f.id)).context_snapshot)));
+  await finishDailyCron(f.db,f.midnight,false);
+  const original=JSON.parse((await readJob(f.db,f.id)).outcome);
+  const observed=[];
+  for(const key of ['itemIds','audioRefs','missing']){
+    const copy=structuredClone(original);
+    const delivery=copy.goalAssignment.delivery;
+    if(key==='missing') delete delivery.audioRefs;
+    else delivery[key]=JSON.stringify(delivery[key]);
+    f.db.sqlite.prepare('UPDATE ai_jobs SET outcome=? WHERE id=?').run(JSON.stringify(copy),f.id);
+    await reconcileDailyCron(f.db,f.midnight);
+    const journal=JSON.parse(f.db.sqlite.prepare('SELECT outcome FROM daily_cron_runs WHERE learning_day=?').get(f.day).outcome);
+    observed.push([(await f.read()).status,journal.subjects.find(row=>row.subjectId===subject).status]);
+  }
+  assert.deepEqual(observed,Array(3).fill(['failed','missing']));
+});
