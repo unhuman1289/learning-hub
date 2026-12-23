@@ -1,3 +1,4 @@
+import {runScopedR2Retirement} from '../lib/audio/scoped-retirement-r2.ts';
 import tutorPrompt from '../integrations/runner-prompts/tutor.md?raw';
 export { SpeakingCallRoom } from './speaking-call';
 import planPrompt from '../integrations/runner-prompts/plan-request.md?raw';
@@ -195,6 +196,10 @@ export default {
       now: scheduledAt,
       backupId: `daily-${day}`,
       audioUploads: env.UPLOADS,
+    }).then(async verified=>{
+      if(env.LEARN_SCOPED_AUDIO_RETIREMENT!=='1'||verified.retentionWarning)return;
+      const result=await runScopedR2Retirement(env);
+      console.info({event:'scoped_audio_retirement',...result});
     }));
   },
 };

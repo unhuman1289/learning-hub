@@ -1,14 +1,14 @@
 import type {EvidenceDb} from '../evidence/submit.ts';
 import {sha256Hex} from '../hash.ts';
 
-type ReadDb=Pick<EvidenceDb,'prepare'>;
-type Row={hash:string;lesson_id:string;object_key:string;object_version:string;byte_sha256:string;bytes:number;
+export type ScopedRetirementDb=Pick<EvidenceDb,'prepare'>;
+export type ScopedRetirementRow={hash:string;lesson_id:string;object_key:string;object_version:string;byte_sha256:string;bytes:number;
   evidence_hash?:string;last_accepted_at:string;prepared_at?:string;dispatched_at?:string|null;removed_at?:string|null};
-type Proof=Readonly<{exactStoreVerified:boolean;effectiveWriterExclusive:boolean;custodyCopiesAbsent:boolean;historyRestoreVerified:boolean}>;
+export type ScopedRetirementProof=Readonly<{exactStoreVerified:boolean;effectiveWriterExclusive:boolean;custodyCopiesAbsent:boolean;historyRestoreVerified:boolean}>;
 
 const elapsed=168*60*60*1000;
 const canonical=(column:string)=>`strftime('%Y-%m-%dT%H:%M:%fZ',${column},'+0 seconds') IS ${column} AND ${column} IS NOT NULL`;
-const eligible=`
+const eligibility=`
   SELECT v.hash,v.lesson_id,v.object_key,v.object_version,v.byte_sha256,v.bytes,
     (SELECT max(s.created_at) FROM submissions s WHERE s.lesson_id=v.lesson_id) AS last_accepted_at
   FROM scoped_audio_versions v JOIN scoped_audio_write_claims c
@@ -16,7 +16,7 @@ const eligible=`
   JOIN audio_asset_digests d ON d.hash=v.hash AND d.byte_sha256=v.byte_sha256
   JOIN audio_assets a ON a.hash=v.hash AND a.r2_key=v.object_key AND a.bytes=v.bytes AND a.created_job_id=v.origin_job_id
   JOIN learning_lessons l ON l.id=v.lesson_id AND l.origin_job_id=v.origin_job_id
-  WHERE v.hash=?1 AND ${canonical('l.completed_at')} AND l.completed_at<=?3
+  WHERE ${"/*exact-hash*/"} AND ${canonical('l.completed_at')} AND l.completed_at<=?3
    AND NOT EXISTS(SELECT 1 FROM listening_original_voices o WHERE o.hash=v.hash)
    AND NOT EXISTS(SELECT 1 FROM goal_assignments g WHERE g.lesson_id=v.lesson_id)
    AND NOT EXISTS(SELECT 1 FROM lesson_engine_seals e WHERE e.lesson_id=v.lesson_id)
@@ -44,51 +44,66 @@ const eligible=`
       OR EXISTS(SELECT 1 FROM json_tree(p.result) WHERE key='audio' AND type='object'))
 `;
 
+const eligible=eligibility.replace('/*exact-hash*/','v.hash=?1');
+export async function selectScopedRetirementCohort(db:ScopedRetirementDb,at:Date) {
+  const [cutoff,stamp]=clock('',at).slice(1);
+  const retry=await db.prepare(`SELECT hash FROM scoped_audio_retirements
+    WHERE dispatched_at IS NOT NULL AND removed_at IS NULL ORDER BY dispatched_at,hash LIMIT 1`).first<{hash:string}>();
+  const gathered=await db.prepare(`SELECT candidate.hash FROM (
+    ${eligibility.replace('/*exact-hash*/','1=1').replaceAll('?2','?1').replaceAll('?3','?2')}) candidate
+    WHERE NOT EXISTS(SELECT 1 FROM scoped_audio_retirements t WHERE t.hash=candidate.hash AND t.dispatched_at IS NOT NULL)
+    ORDER BY candidate.last_accepted_at,candidate.hash LIMIT 4`).bind(cutoff,stamp).all<{hash:string}>();
+  return [...(retry?[retry.hash]:[]),...(gathered.results??[]).map(row=>row.hash)];
+}
+
 function clock(hash:string,at:Date){
   return [hash,new Date(+at-elapsed).toISOString(),at.toISOString()] as const;
 }
 
-export async function inspectScopedRetirement(db:ReadDb,hash:string,at:Date) {
+export async function inspectScopedRetirement(db:ScopedRetirementDb,hash:string,at:Date) {
   if(!/^[a-f0-9]{64}$/.test(hash)||!Number.isFinite(+at))return null;
-  return db.prepare(eligible).bind(...clock(hash,at)).first<Row>();
+  return db.prepare(eligible).bind(...clock(hash,at)).first<ScopedRetirementRow>();
 }
 
-function isVerified(proof:Proof) {
+function isVerified(proof:ScopedRetirementProof) {
   return proof.exactStoreVerified===true&&proof.effectiveWriterExclusive===true&&
     proof.custodyCopiesAbsent===true&&proof.historyRestoreVerified===true;
 }
 
-function read(db:ReadDb,hash:string) {
-  return db.prepare('SELECT * FROM scoped_audio_retirements WHERE hash=?').bind(hash).first<Row>();
+function read(db:ScopedRetirementDb,hash:string) {
+  return db.prepare('SELECT * FROM scoped_audio_retirements WHERE hash=?').bind(hash).first<ScopedRetirementRow>();
 }
 
-function match(row:Row,object:{key:string;version:string;size:number}|null) {
+function match(row:ScopedRetirementRow,object:{key:string;version:string;size:number}|null) {
   return object?.key===row.object_key&&object.version===row.object_version&&object.size===row.bytes;
 }
 
-type ProtectedCheckpoint={snapshotSha256:string;hash:string;objectVersion:string;evidenceHash:string;dispatchedAt:string};
-type AbsenceReceipt=ProtectedCheckpoint & {lessonId:string;objectKey:string;observedAt:string};
-type SimulatedKeyOnlyPort=Readonly<{
-  mode:'synthetic-only'; head(key:string):Promise<{key:string;version:string;size:number}|null>;
+export type ProtectedCheckpoint={snapshotSha256:string;hash:string;objectVersion:string;evidenceHash:string;dispatchedAt:string};
+export type AbsenceReceipt=ProtectedCheckpoint & {lessonId:string;objectKey:string;observedAt:string};
+export type ScopedRetirementPort=Readonly<{
+  mode:'synthetic-only'|'native-scoped-reviewed'; head(key:string):Promise<{key:string;version:string;size:number}|null>;
   delete(key:string):Promise<void>;
   exclusive<T>(op:()=>Promise<T>):Promise<T>;
-  protectBeforeDelete(row:Row):Promise<ProtectedCheckpoint|null>;
-  readProtectedCheckpoint(row:Row):Promise<ProtectedCheckpoint|null>;
-  recordConfirmedAbsence(receipt:AbsenceReceipt):Promise<boolean>;
+  protectBeforeDelete(row:ScopedRetirementRow):Promise<ProtectedCheckpoint|null>;
+  readProtectedCheckpoint(row:ScopedRetirementRow):Promise<ProtectedCheckpoint|null>;
+  recordConfirmedAbsence(receipt:AbsenceReceipt):Promise<string|boolean>;
 }>;
 
-function verifiedCheckpoint(row:Row,c:ProtectedCheckpoint|null):c is ProtectedCheckpoint {
+function verifiedCheckpoint(row:ScopedRetirementRow,c:ProtectedCheckpoint|null):c is ProtectedCheckpoint {
   return !!c&&/^[a-f0-9]{64}$/.test(c.snapshotSha256)&&c.hash===row.hash&&c.objectVersion===row.object_version&&
     c.evidenceHash===row.evidence_hash&&c.dispatchedAt===row.dispatched_at;
 }
 
-async function settle(db:ReadDb,port:SimulatedKeyOnlyPort,row:Row,at:Date,checkpoint:ProtectedCheckpoint|null) {
+async function settle(db:ScopedRetirementDb,port:ScopedRetirementPort,row:ScopedRetirementRow,at:Date,checkpoint:ProtectedCheckpoint|null) {
   if(!verifiedCheckpoint(row,checkpoint)||!row.dispatched_at||at.toISOString()<row.dispatched_at||
       await port.head(row.object_key)!==null)return 'uncertain';
-  if(!await port.recordConfirmedAbsence({...checkpoint,lessonId:row.lesson_id,objectKey:row.object_key,
-      observedAt:at.toISOString()}))return 'uncertain';
+  const recorded=await port.recordConfirmedAbsence({...checkpoint,lessonId:row.lesson_id,objectKey:row.object_key,
+      observedAt:at.toISOString()});
+  if(!recorded)return 'uncertain';
+  const observed=typeof recorded==='string'?new Date(recorded):at;
+  if(!Number.isFinite(+observed)||observed.toISOString()<row.dispatched_at||observed>at)return 'uncertain';
   await db.prepare(`UPDATE scoped_audio_retirements SET removed_at=? WHERE hash=? AND removed_at IS NULL
-    AND dispatched_at IS NOT NULL AND evidence_hash=?`).bind(at.toISOString(),row.hash,row.evidence_hash).run();
+    AND dispatched_at IS NOT NULL AND evidence_hash=?`).bind(observed.toISOString(),row.hash,row.evidence_hash).run();
   return 'removed';
 }
 
@@ -96,8 +111,16 @@ async function settle(db:ReadDb,port:SimulatedKeyOnlyPort,row:Row,at:Date,checkp
  * port. A deletion is dispatched once, only under actual exclusive custody
  * and independently verified history restoration. This function never
  * touches lessons, submissions, attempts, scores or error history. */
-export async function rehearseScopedRetirement(db:ReadDb,port:SimulatedKeyOnlyPort,proof:Proof,hash:string,at:Date){
-  if(port.mode!=='synthetic-only'||!isVerified(proof)||!Number.isFinite(+at))return 'held';
+export function rehearseScopedRetirement(db:ScopedRetirementDb,port:ScopedRetirementPort,proof:ScopedRetirementProof,hash:string,at:Date){
+  return port.mode==='synthetic-only'?executeScopedRetirement(db,port,proof,hash,at):Promise.resolve('held');
+}
+
+/** Internal managed writer only. Native authorization is supplied by the
+ * non-public, default-off Worker adapter, not request payloads. */
+export async function executeScopedRetirement(db:ScopedRetirementDb,port:ScopedRetirementPort,
+  proof:ScopedRetirementProof,hash:string,at:Date){
+  if(!['synthetic-only','native-scoped-reviewed'].includes(port.mode)||!isVerified(proof)||
+     !/^[a-f0-9]{64}$/.test(hash)||!Number.isFinite(+at))return 'held';
   return port.exclusive(async()=>{
     let row=await read(db,hash);
     if(row?.removed_at)return 'removed';
@@ -131,6 +154,9 @@ export async function rehearseScopedRetirement(db:ReadDb,port:SimulatedKeyOnlyPo
     // DELETE. Neither a stale snapshot nor a lost checkpoint ACK authorizes it.
     const checkpoint=await port.protectBeforeDelete(dispatched);
     if(!verifiedCheckpoint(dispatched,checkpoint)||!match(dispatched,await port.head(dispatched.object_key)))return 'uncertain';
+    const final=await inspectScopedRetirement(db,hash,at);
+    if(!final||final.object_version!==dispatched.object_version||final.last_accepted_at!==dispatched.last_accepted_at)
+      return 'uncertain';
     try{await port.delete(dispatched.object_key);}catch{}
     return settle(db,port,dispatched,at,checkpoint);
 
