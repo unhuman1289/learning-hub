@@ -5,6 +5,7 @@ import {memoryDb} from './d1-adapter.mjs';
 import {inspectScopedRetirement} from '../lib/audio/scoped-retirement.ts';
 import {runScopedR2Retirement} from '../lib/audio/scoped-retirement-r2.ts';
 import {buildRestoreSql} from '../lib/backup-contract.mjs';
+import {completeLesson} from '../lib/lesson-v2/actions.ts';
 import {claimScopedAudioWrite} from '../lib/audio/scoped-write-claim.ts';
 
 test('default-off real local Workerd D1/R2 adapter: exact custody, one deletion, protected history restore and old/shared/open/unfinished holds',async t=>{
@@ -83,6 +84,16 @@ test('default-off real local Workerd D1/R2 adapter: exact custody, one deletion,
       assert.equal(key,exact.key,'key-only deletion may not touch held files');
       observedCheckpoint=!!await backups.head(prefix+'checkpoint.json')&&!!await backups.head(prefix+'snapshot.json');
       assert.equal(observedCheckpoint,true);
+      // Actual D1 writes during the awaited R2 deletion interval, after
+      // the final application eligibility check. Neither the old direct
+      // write path nor the normal completion action can reopen this lesson.
+      const lesson=exact.input.lessonId;
+      await assert.rejects(completeLesson(db,'fictional',lesson,false,graded,after),/audio_retirement_(inflight|expired)/);
+      await assert.rejects(exec("UPDATE submissions SET status='grading' WHERE id=?",'1s'),/audio_retirement_inflight/);
+      await assert.rejects(exec('UPDATE grades SET score=.75 WHERE id=?','1g'),/audio_retirement_inflight/);
+      await assert.rejects(exec("INSERT INTO disputes(id,attempt_id,grade_id,learner_id,raised_by,reason,message,created_at) VALUES('race','1a','1g','fictional','fictional','other','fixture',?)",graded),/audio_retirement_inflight/);
+      assert.equal(await exec('UPDATE grades SET feedback=? WHERE id=?','other lesson remains editable','5g'),1);
+      assert.equal((await db.prepare("SELECT score FROM grades WHERE id='1g'").first()).score,.5);
       localDeletes++;
       await uploads.delete(key);
       throw Error('artificial lost ack after local Workerd deletion');
@@ -108,6 +119,9 @@ test('default-off real local Workerd D1/R2 adapter: exact custody, one deletion,
   assert.equal(await uploads.head(exact.key),null);
   assert.equal(await claimScopedAudioWrite(db,exact.input),false);
   assert.equal((await db.prepare('SELECT removed_at FROM scoped_audio_retirements WHERE hash=?').bind(exact.hash).first()).removed_at,null);
+  // No timeout release on an uncertain absence receipt; normal completion
+  // is still fenced in the exact lesson until reconciliation.
+  await assert.rejects(completeLesson(db,'fictional',exact.input.lessonId,false,graded,after),/audio_retirement_(inflight|expired)/);
   const second=await runScopedR2Retirement(env,after,()=>after);
   assert.deepEqual(second,{status:'checked',examined:2,removed:1,held:1,uncertain:0});
   assert.equal(localDeletes,1);
@@ -123,5 +137,16 @@ test('default-off real local Workerd D1/R2 adapter: exact custody, one deletion,
   assert.equal(restored.sqlite.prepare("SELECT label FROM error_patterns WHERE id='fixture-pattern'").get().label,'Fixtured');
   assert.equal(restored.sqlite.prepare('SELECT removed_at FROM scoped_audio_retirements WHERE hash=?').get(exact.hash).removed_at,
     effect.observedAt);
+  // Existing grade corrections and disputes are allowed after confirmed
+  // removal, while replay/new work cannot be reopened.
+  await assert.rejects(completeLesson(db,'fictional',exact.input.lessonId,false,graded,after),/audio_retirement_expired/);
+  assert.equal(await exec("UPDATE grades SET feedback='reviewed after removal' WHERE id='1g'"),1);
+  assert.equal(await exec("INSERT INTO disputes(id,attempt_id,grade_id,learner_id,raised_by,reason,message,created_at) VALUES('after','1a','1g','fictional','fictional','other','review',?)",graded),1);
+  const pending=memoryDb({through:'0111'});t.after(()=>pending.sqlite.close());
+  pending.sqlite.exec(buildRestoreSql(snapshot,{trustedHistorySnapshotSha256:effect.snapshotSha256}));
+  assert.throws(()=>pending.sqlite.prepare("UPDATE grades SET score=.75 WHERE id='1g'").run(),/audio_retirement_inflight/);
+  assert.equal(pending.sqlite.prepare("SELECT score FROM grades WHERE id='1g'").get().score,.5);
+  assert.equal(restored.sqlite.prepare("UPDATE grades SET feedback='restored review' WHERE id='1g'").run().changes,1);
+  assert.throws(()=>restored.sqlite.prepare("UPDATE learning_lessons SET completed_at=NULL WHERE id=?").run(exact.input.lessonId),/audio_retirement_expired/);
   assert.equal((await db.prepare('PRAGMA foreign_key_check').all()).results.length,0);
 });

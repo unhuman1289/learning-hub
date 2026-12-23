@@ -83,7 +83,7 @@ export type AbsenceReceipt=ProtectedCheckpoint & {lessonId:string;objectKey:stri
 export type ScopedRetirementPort=Readonly<{
   mode:'synthetic-only'|'native-scoped-reviewed'; head(key:string):Promise<{key:string;version:string;size:number}|null>;
   delete(key:string):Promise<void>;
-  exclusive<T>(op:()=>Promise<T>):Promise<T>;
+  exclusive?<T>(op:()=>Promise<T>):Promise<T>;
   protectBeforeDelete(row:ScopedRetirementRow):Promise<ProtectedCheckpoint|null>;
   readProtectedCheckpoint(row:ScopedRetirementRow):Promise<ProtectedCheckpoint|null>;
   recordConfirmedAbsence(receipt:AbsenceReceipt):Promise<string|boolean>;
@@ -121,7 +121,7 @@ export async function executeScopedRetirement(db:ScopedRetirementDb,port:ScopedR
   proof:ScopedRetirementProof,hash:string,at:Date){
   if(!['synthetic-only','native-scoped-reviewed'].includes(port.mode)||!isVerified(proof)||
      !/^[a-f0-9]{64}$/.test(hash)||!Number.isFinite(+at))return 'held';
-  return port.exclusive(async()=>{
+  const retire=async()=>{
     let row=await read(db,hash);
     if(row?.removed_at)return 'removed';
     if(row?.dispatched_at){
@@ -143,7 +143,9 @@ export async function executeScopedRetirement(db:ScopedRetirementDb,port:ScopedR
     }
     if(!row||row.evidence_hash!==evidenceHash||!match(row,await port.head(row.object_key)))return 'held';
     const dispatch=await db.prepare(`UPDATE scoped_audio_retirements SET dispatched_at=?3 WHERE hash=?1
-      AND dispatched_at IS NULL AND evidence_hash=?4 AND EXISTS(SELECT 1 FROM (${eligible}) candidate
+      AND dispatched_at IS NULL AND evidence_hash=?4
+      AND NOT EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=scoped_audio_retirements.lesson_id)
+      AND EXISTS(SELECT 1 FROM (${eligible}) candidate
         WHERE candidate.object_version=scoped_audio_retirements.object_version
          AND candidate.last_accepted_at=scoped_audio_retirements.last_accepted_at)`)
       .bind(...clock(hash,at),evidenceHash).run();
@@ -160,5 +162,6 @@ export async function executeScopedRetirement(db:ScopedRetirementDb,port:ScopedR
     try{await port.delete(dispatched.object_key);}catch{}
     return settle(db,port,dispatched,at,checkpoint);
 
-  });
+  };
+  return port.mode==='synthetic-only'&&port.exclusive?port.exclusive(retire):retire();
 }

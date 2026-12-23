@@ -72,3 +72,234 @@ CREATE TRIGGER goal_fresh_audio_after_recovery_hold BEFORE INSERT ON goal_fresh_
 WHEN EXISTS(SELECT 1 FROM backup_events b WHERE b.created_by='system:fresh-goal-restore-fence'
   AND b.created_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-26 hours'))
 BEGIN SELECT RAISE(IGNORE); END;
+
+--> statement-breakpoint
+-- The atomic dispatch UPDATE also enters a durable per-lesson mutation
+-- exclusion window. There is deliberately no time-based release: a lost
+-- storage ACK cannot prove that the recording still exists. Other lessons
+-- are unaffected. Once absence is confirmed, historical grading may resume.
+CREATE INDEX scoped_audio_retirement_lesson ON scoped_audio_retirements(lesson_id,dispatched_at,removed_at);
+--> statement-breakpoint
+CREATE VIEW scoped_audio_retirement_inflight AS SELECT DISTINCT lesson_id FROM scoped_audio_retirements WHERE dispatched_at IS NOT NULL AND removed_at IS NULL;
+--> statement-breakpoint
+CREATE VIEW scoped_audio_expired_lesson AS SELECT DISTINCT lesson_id FROM scoped_audio_retirements WHERE dispatched_at IS NOT NULL;
+--> statement-breakpoint
+CREATE TRIGGER retirement_learning_lessons_insert_inflight
+BEFORE INSERT ON learning_lessons
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_learning_lessons_update_inflight
+BEFORE UPDATE ON learning_lessons
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.id OR f.lesson_id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_learning_lessons_delete_inflight
+BEFORE DELETE ON learning_lessons
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_lesson_items_insert_inflight
+BEFORE INSERT ON lesson_items
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_lesson_items_update_inflight
+BEFORE UPDATE ON lesson_items
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id OR f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_lesson_items_delete_inflight
+BEFORE DELETE ON lesson_items
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_submissions_insert_inflight
+BEFORE INSERT ON submissions
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_submissions_update_inflight
+BEFORE UPDATE ON submissions
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id OR f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_submissions_delete_inflight
+BEFORE DELETE ON submissions
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_attempts_insert_inflight
+BEFORE INSERT ON attempts
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_attempts_update_inflight
+BEFORE UPDATE ON attempts
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id OR f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_attempts_delete_inflight
+BEFORE DELETE ON attempts
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_assessment_work_insert_inflight
+BEFORE INSERT ON assessment_work
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_assessment_work_update_inflight
+BEFORE UPDATE ON assessment_work
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id OR f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_assessment_work_delete_inflight
+BEFORE DELETE ON assessment_work
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_goal_assignments_insert_inflight
+BEFORE INSERT ON goal_assignments
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_goal_assignments_update_inflight
+BEFORE UPDATE ON goal_assignments
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id OR f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_goal_assignments_delete_inflight
+BEFORE DELETE ON goal_assignments
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_lesson_engine_seals_insert_inflight
+BEFORE INSERT ON lesson_engine_seals
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_lesson_engine_seals_update_inflight
+BEFORE UPDATE ON lesson_engine_seals
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id OR f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_lesson_engine_seals_delete_inflight
+BEFORE DELETE ON lesson_engine_seals
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f WHERE f.lesson_id=OLD.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_grades_insert_inflight
+BEFORE INSERT ON grades
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f JOIN attempts a ON a.lesson_id=f.lesson_id WHERE a.id=NEW.attempt_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_grades_update_inflight
+BEFORE UPDATE ON grades
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f JOIN attempts a ON a.lesson_id=f.lesson_id WHERE a.id=OLD.attempt_id OR a.id=NEW.attempt_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_grades_delete_inflight
+BEFORE DELETE ON grades
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f JOIN attempts a ON a.lesson_id=f.lesson_id WHERE a.id=OLD.attempt_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_disputes_insert_inflight
+BEFORE INSERT ON disputes
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f JOIN attempts a ON a.lesson_id=f.lesson_id WHERE a.id=NEW.attempt_id OR a.id=(SELECT g.attempt_id FROM grades g WHERE g.id=NEW.grade_id))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_disputes_update_inflight
+BEFORE UPDATE ON disputes
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f JOIN attempts a ON a.lesson_id=f.lesson_id WHERE a.id=OLD.attempt_id OR a.id=(SELECT g.attempt_id FROM grades g WHERE g.id=OLD.grade_id) OR a.id=NEW.attempt_id OR a.id=(SELECT g.attempt_id FROM grades g WHERE g.id=NEW.grade_id))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_disputes_delete_inflight
+BEFORE DELETE ON disputes
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f JOIN attempts a ON a.lesson_id=f.lesson_id WHERE a.id=OLD.attempt_id OR a.id=(SELECT g.attempt_id FROM grades g WHERE g.id=OLD.grade_id))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_ai_jobs_insert_inflight
+BEFORE INSERT ON ai_jobs
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f JOIN submissions s ON s.lesson_id=f.lesson_id WHERE (NEW.kind='assess' AND s.id=NEW.ref_id))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_ai_jobs_update_inflight
+BEFORE UPDATE ON ai_jobs
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f JOIN submissions s ON s.lesson_id=f.lesson_id WHERE (OLD.kind='assess' AND s.id=OLD.ref_id) OR (NEW.kind='assess' AND s.id=NEW.ref_id))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_ai_jobs_delete_inflight
+BEFORE DELETE ON ai_jobs
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirement_inflight f JOIN submissions s ON s.lesson_id=f.lesson_id WHERE (OLD.kind='assess' AND s.id=OLD.ref_id))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_audio_assets_insert_inflight
+BEFORE INSERT ON audio_assets
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirements r WHERE r.dispatched_at IS NOT NULL AND r.removed_at IS NULL AND (r.hash=NEW.hash OR r.object_key=NEW.r2_key))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_audio_assets_update_inflight
+BEFORE UPDATE ON audio_assets
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirements r WHERE r.dispatched_at IS NOT NULL AND r.removed_at IS NULL AND (r.hash=OLD.hash OR r.object_key=OLD.r2_key OR r.hash=NEW.hash OR r.object_key=NEW.r2_key))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_audio_assets_delete_inflight
+BEFORE DELETE ON audio_assets
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirements r WHERE r.dispatched_at IS NOT NULL AND r.removed_at IS NULL AND (r.hash=OLD.hash OR r.object_key=OLD.r2_key))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_audio_asset_digests_insert_inflight
+BEFORE INSERT ON audio_asset_digests
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirements r WHERE r.dispatched_at IS NOT NULL AND r.removed_at IS NULL AND (r.hash=NEW.hash))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_audio_asset_digests_update_inflight
+BEFORE UPDATE ON audio_asset_digests
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirements r WHERE r.dispatched_at IS NOT NULL AND r.removed_at IS NULL AND (r.hash=OLD.hash OR r.hash=NEW.hash))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_audio_asset_digests_delete_inflight
+BEFORE DELETE ON audio_asset_digests
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirements r WHERE r.dispatched_at IS NOT NULL AND r.removed_at IS NULL AND (r.hash=OLD.hash))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_listening_original_voices_insert_inflight
+BEFORE INSERT ON listening_original_voices
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirements r WHERE r.dispatched_at IS NOT NULL AND r.removed_at IS NULL AND (r.hash=NEW.hash))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_listening_original_voices_update_inflight
+BEFORE UPDATE ON listening_original_voices
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirements r WHERE r.dispatched_at IS NOT NULL AND r.removed_at IS NULL AND (r.hash=OLD.hash OR r.hash=NEW.hash))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_listening_original_voices_delete_inflight
+BEFORE DELETE ON listening_original_voices
+WHEN EXISTS(SELECT 1 FROM scoped_audio_retirements r WHERE r.dispatched_at IS NOT NULL AND r.removed_at IS NULL AND (r.hash=OLD.hash))
+BEGIN SELECT RAISE(ABORT,'audio_retirement_inflight'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_learning_lessons_update_expired
+BEFORE UPDATE ON learning_lessons
+WHEN NEW.completed_at IS NULL AND EXISTS(SELECT 1 FROM scoped_audio_expired_lesson f WHERE f.lesson_id=OLD.id OR f.lesson_id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_expired'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_learning_lessons_insert_expired
+BEFORE INSERT ON learning_lessons
+WHEN EXISTS(SELECT 1 FROM scoped_audio_expired_lesson f WHERE f.lesson_id=NEW.id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_expired'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_submissions_insert_expired
+BEFORE INSERT ON submissions
+WHEN EXISTS(SELECT 1 FROM scoped_audio_expired_lesson f WHERE f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_expired'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_attempts_insert_expired
+BEFORE INSERT ON attempts
+WHEN EXISTS(SELECT 1 FROM scoped_audio_expired_lesson f WHERE f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_expired'); END;
+--> statement-breakpoint
+CREATE TRIGGER retirement_lesson_items_insert_expired
+BEFORE INSERT ON lesson_items
+WHEN EXISTS(SELECT 1 FROM scoped_audio_expired_lesson f WHERE f.lesson_id=NEW.lesson_id)
+BEGIN SELECT RAISE(ABORT,'audio_retirement_expired'); END;

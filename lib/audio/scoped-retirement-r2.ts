@@ -68,10 +68,9 @@ function port(db:D1Database,bucket:Uploads,backups:PrivateBackup,g:Gate,at:Date,
   }
   return {
     mode:'native-scoped-reviewed',
-    // D1 dispatch UPDATE plus the sticky one-use writer claim serialize all
-    // cooperating invocations across Workers. Verified effective custody is
-    // a release prerequisite, not inferred from a version/HEAD check.
-    exclusive:op=>op(),
+    // The D1 dispatch transition and schema triggers enforce the per-lesson
+    // mutation barrier across Worker instances until confirmed absence.
+    // R2 writer custody must still be verified independently.
     head:key=>bucket.head(key),
     delete(key){
       if(!canAct()||!/^audio\/les_[a-f0-9]{20}\/[a-f0-9]{64}\.(wav|aac|m4a)$/.test(key))
