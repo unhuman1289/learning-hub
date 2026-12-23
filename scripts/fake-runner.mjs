@@ -152,7 +152,7 @@ export async function runFake({ baseUrl, credentials, fixture, openingFixture, m
         kinds: ['assess', 'plan'],
         max: 1,
         ...(url.hostname === 'localhost' || tts || openingFixture
-          ? { capabilities: ['lesson-v3', 'adaptive-plan', 'local-grading', ...(openingFixture ? ['roadmap-v2', notebookIntentCapability] : []), ...(tts ? ['tts'] : [])] } : {}),
+          ? { capabilities: ['lesson-v3', 'adaptive-plan', 'local-grading', ...(openingFixture ? ['roadmap-v2', notebookIntentCapability] : []), ...(tts ? ['tts','lesson-audio-key-v1'] : [])] } : {}),
         ...(tts ? { ttsVoices } : {}),
         runner: { name: 'h5-fake-runner', version: '1', model: 'none' },
       }),

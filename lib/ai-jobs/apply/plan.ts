@@ -1,3 +1,4 @@
+import {plannedAudioLessonId} from '../../audio/lesson-key.mjs';
 import type { OriginalSet } from '../../audio/listening-original-voices.ts';
 import type { AudioReadBucket } from '../../audio/content-receipt.ts';
 import { sealListeningPackage } from '../managed-listening.ts';
@@ -407,9 +408,11 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
       const draftIssues = listeningIssues(packageInput.items, listening, validationFramework, lessonListen?.locale);
       for (const problem of draftIssues) issue(path + '/' + field + problem.path, problem.code, problem.message);
       if (draftIssues.length) continue;
+      const scopedId = context.audioLessonKeys&&!goalAssignment ? await plannedAudioLessonId(job.id,{
+        kind:'subject',subjectId:s.subjectId,slot:field==='primaryLesson'?'primary':'review'}) : undefined;
       const audio = goalAssignment
         ? goalListenLessonAudio(preparedInput, lessonListen)
-        : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId, originals);
+        : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId, originals, scopedId);
       const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale, maxDifficulty: context.adaptive?.difficulty?.max ?? c.limits.maxDifficulty, minDifficulty: context.adaptive?.difficulty?.min, sensitivity: c.sensitivity, subjectTitle:c.title, frameworkKey:validationFramework, itemKinds, managedEngine:managedText, aiSizes: true, adaptive: !!context.adaptive });
       for (const e of checked.issues) issue(path + '/' + field + e.path, e.code, e.message);
       if (!checked.lesson) continue;
@@ -462,7 +465,7 @@ export async function preparePlan(db: EvidenceDb, job: Job, context: PlanContext
         assignedPrompts.add(hash);
         if (previousHashes.has(hash)) issue(itemPath, 'duplicate_item', 'Câu đã dùng trong 90 ngày. Đổi tình huống hoặc dạng bài, giữ kỹ năng cần luyện.');
       }
-      const id = newLessonId();
+      const id = scopedId??newLessonId();
       lessonIds.push(id);
       savedIds.push(id);
       const resolved = {

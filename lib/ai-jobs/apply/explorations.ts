@@ -1,3 +1,4 @@
+import {plannedAudioLessonId} from '../../audio/lesson-key.mjs';
 import type { OriginalSet } from '../../audio/listening-original-voices.ts';
 import type { AudioReadBucket } from '../../audio/content-receipt.ts';
 import { sealListeningPackage } from '../managed-listening.ts';
@@ -113,9 +114,11 @@ export async function prepareExplorations(
     const draftIssues = listeningIssues(e.lesson.items, listening, known?.framework?.key, lessonListen?.locale);
     for (const problem of draftIssues) issue(path + '/lesson' + problem.path, problem.code, problem.message);
     if (draftIssues.length) continue;
+    const scopedId=context.audioLessonKeys&&!context.goalAssignment ? await plannedAudioLessonId(job.id,{
+      kind:'request',requestId:e.requestId}) : undefined;
     const audio = context.goalAssignment
       ? goalListenLessonAudio(preparedInput, lessonListen)
-      : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId, originals);
+      : await resolveLessonAudio(db, preparedInput, context.tts, audioBucket, job.lease_client_id === openAiLeaseClientId, originals, scopedId);
     const checked = validateLessonPackage(audio.lesson, { listening, listeningLocale: lessonListen?.locale,
       maxDifficulty: context.adaptive?.difficulty?.max ?? known?.limits.maxDifficulty ?? DEFAULT_LIMITS.maxDifficulty,
       minDifficulty:context.adaptive?.difficulty?.min,
@@ -212,7 +215,7 @@ export async function prepareExplorations(
           )
           .bind(sk.id, targetId, job.learner_id, sk.key, sk.key.replaceAll('-', ' '), stamp, stamp, ...args),
       );
-    const id = newLessonId(),
+    const id = scopedId??newLessonId(),
       resolve = (ref: string) => skillIds.get(ref) ?? ref;
     const resolved = {
       ...lesson,

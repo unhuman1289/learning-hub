@@ -370,6 +370,7 @@ export const planContext = z
     errorRevisitTarget: errorRevisitTarget.optional(),
     goalAssignment: goalAssignmentContext.optional(),
     speechSourceVersion: z.number().int().positive().nullable().optional(),
+    audioLessonKeys: z.literal(1).optional(),
     tts: z.object({ languages: z.array(audioLanguage).min(1).max(4), voices: ttsVoices }).strict().optional(),
     frameworks: z.array(z.object({key:z.string(),label:z.string(),levels:z.array(z.string())}).strict()).optional(),
     subjects: z.array(subject).max(30),

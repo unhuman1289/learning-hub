@@ -55,6 +55,7 @@ declare namespace Cloudflare {
     OPENAI_SPEECH_MAX_PER_JOB?: string;
     OPENAI_REALTIME_TTS_SUBJECT_IDS?: string;
     HOUSEHOLD_LIMITER?: RateLimit;
+    LH_AUDIO_LESSON_KEYS?: string;
     OPENAI_ENABLED?: string;
     GOAL_ASSIGNMENT_WRITER?: string;
     GOAL_ASSIGNMENT_DAILY_FROM_DAY?: string;

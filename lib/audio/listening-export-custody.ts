@@ -1,3 +1,4 @@
+import {audioObjectKey,LESSON_AUDIO_ID} from './lesson-key.mjs';
 import { createAudioObject } from './create.ts';
 import { canonical } from '../ai-jobs/context/common.ts';
 import type { LearningBackup } from '../backup-store.ts';
@@ -89,9 +90,13 @@ export function originalListeningVoices(snapshot: LearningBackup, pairs: ReturnT
   const required = new Map<string,OriginalListeningVoice>();
   for (const [hash,voice] of voices) {
     const asset = assets.get(hash);
+    const scope = typeof voice.object_key==='string' && voice.object_key.startsWith('audio/les_') ? voice.object_key.split('/')[1] : undefined;
+    if (scope!==undefined && (!LESSON_AUDIO_ID.test(scope) ||
+        (snapshot.tables.lesson_items??[]).some(item=>
+          (item.audio_hash_f===hash||item.audio_hash_m===hash)&&item.lesson_id!==scope))) throw unavailable();
     if (typeof hash !== 'string' || !AUDIO_HASH.test(hash) || !asset || voice.scope !== extendedListeningScope ||
         (voice.voice_role !== 'f' && voice.voice_role !== 'm') ||
-        voice.object_key !== `audio/${hash}.wav` || asset.r2_key !== voice.object_key || asset.bytes !== voice.bytes ||
+        voice.object_key !== audioObjectKey(hash,'audio/wav',scope) || asset.r2_key !== voice.object_key || asset.bytes !== voice.bytes ||
         typeof voice.object_version !== 'string' || !voice.object_version ||
         typeof voice.byte_sha256 !== 'string' || !AUDIO_HASH.test(voice.byte_sha256) ||
         digests.get(hash) !== voice.byte_sha256) throw unavailable();

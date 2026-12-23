@@ -1,3 +1,4 @@
+import {plannedAudioLessonId} from '../lib/audio/lesson-key.mjs';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -936,4 +937,23 @@ test('existing ordinary listening extra uses the same quota and cached pair when
   assert.equal(payload.listeningRevision,1);
   assert.deepEqual(payload.items.filter(item=>item.audio).map(item=>item.audio.lines),
     raw.explorations[0].lesson.items.filter(item=>item.audio).map(item=>item.audio.lines));
+});
+
+
+test('scoped native long Listening preserves exact Goal-independent versioned backup and restoration',async t=>{
+  const e=await extendedFixture(t,false);
+  const {db,env,job,objects}=e;
+  env.LH_AUDIO_LESSON_KEYS='1';
+  await e.run();
+  const saved=await readJob(db,job.job_id);
+  assert.equal(saved.status,'succeeded',saved.error);
+  assert.equal(JSON.parse(saved.context_snapshot).audioLessonKeys,1);
+  const id=db.sqlite.prepare('SELECT id FROM learning_lessons WHERE origin_job_id=?').get(job.job_id).id;
+  assert.equal(id,await plannedAudioLessonId(job.job_id,{kind:'request',requestId:saved.ref_id}));
+  assert.equal(objects.size,4);
+  assert([...objects.keys()].every(key=>key.startsWith('audio/'+id+'/')));
+  const {snapshot,receipt,options}=await archiveExtendedFixture(e);
+  assert.equal(receipt.voices.length,2);
+  assert(receipt.voices.every(voice=>voice.object_key.startsWith('audio/'+id+'/')));
+  assert.match(buildRestoreSql(snapshot,options),/INSERT/);
 });

@@ -1,3 +1,5 @@
+import {audioObjectKey,lessonAudioVariant,plannedAudioLessonId} from './lesson-key.mjs';
+import {allowedAudioTarget,audioTarget} from './lesson-destination.ts';
 import { createAudioObject } from './create.ts';
 import { z } from 'zod/v4';
 import { ApiError } from '../api-error.ts';
@@ -25,7 +27,7 @@ export class AudioStorageError extends ApiError {
   }
 }
 
-const metadata = z.object({ audio: audioSpec, variant: z.enum(['f', 'm']) }).strict();
+const metadata = z.object({ audio: audioSpec, variant: z.enum(['f', 'm']),target:audioTarget.optional() }).strict();
 
 function readMetadata(req: Request) {
   const header = req.headers.get('X-Audio-Spec') ?? '';
@@ -71,7 +73,7 @@ export async function uploadAudio(
   const mime = req.headers.get('Content-Type')?.toLowerCase();
   if (mime !== 'audio/mp4' && mime !== 'audio/aac' && !(allowInternalWav && mime==='audio/wav'))
     throw new ApiError(415, 'Định dạng âm thanh không được hỗ trợ.');
-  const { audio, variant } = readMetadata(req);
+  const { audio, variant,target } = readMetadata(req);
   const context = JSON.parse(job.context_snapshot!) as PlanContext;
   const extended = exceedsLegacyListeningLimit(audio);
   if (extended && (!allowInternalWav || mime !== 'audio/wav' || !isMeasuredListeningLease(job) || job.lease_client_id!==openAiLeaseClientId ||
@@ -87,21 +89,38 @@ export async function uploadAudio(
   const dialogue = audio.lines.map(line => line.text).join('\n');
   if (containsContactDetails(dialogue) || context.subjects.some(subject => containsPossibleClinicalIdentifier(dialogue, subject.sensitivity)))
     throw new ApiError(400, 'Lời thoại có thể chứa định danh.');
-  const expected = await audioVariant(audio, pair, variant);
+  if(Boolean(context.audioLessonKeys)!==Boolean(target)||target&&!allowedAudioTarget(context,target))
+    throw new ApiError(409,'Lượt âm thanh không thuộc đúng bài học.');
+  const lessonId=target&&await plannedAudioLessonId(job.id,target);
+  const expected = lessonId?await lessonAudioVariant(lessonId,audio,pair,variant):await audioVariant(audio,pair,variant);
   if (expected.hash !== hash) throw new ApiError(400, 'Mã âm thanh không khớp lời thoại và giọng.');
   const bytes = await readAudio(req, realtime);
   const durationMs = realtime ? pcmWavDurationMs(bytes) : openai ? aacDurationMs(bytes) : m4aDurationMs(bytes);
   if (!durationMs) throw new ApiError(415, 'Tệp âm thanh không hợp lệ.');
   await recheckLease();
-  const key = 'audio/' + hash + (realtime ? '.wav' : openai ? '.aac' : '.m4a');
+  const key = audioObjectKey(hash,mime,lessonId);
   const managed = context.managedEngineListening && !context.goalAssignment;
-  const digest = managed || extended ? await audioByteDigest(bytes) : null;
+  const digest = lessonId || managed || extended ? await audioByteDigest(bytes) : null;
   const readOriginal = async () => {
-    const saved = await confirmedOriginalListeningVoice(db,bucket,hash,variant);
+    const saved = await confirmedOriginalListeningVoice(db,bucket,hash,variant,lessonId);
     if (!saved || saved.byteDigest !== digest || saved.durationMs !== durationMs)
       throw new AudioStorageError('r2_object_unconfirmed');
     return {hash,durationMs:saved.durationMs};
   };
+  const readScoped = async () => {
+    const saved=await db.prepare(`SELECT a.r2_key AS key,a.duration_ms AS durationMs,a.bytes,d.byte_sha256 AS digest
+      FROM audio_assets a LEFT JOIN audio_asset_digests d ON d.hash=a.hash WHERE a.hash=?`)
+      .bind(hash).first<{key:string;durationMs:number;bytes:number;digest:string|null}>();
+    if(!saved)return null;
+    if(saved.key!==key||saved.durationMs!==durationMs||saved.bytes!==bytes.byteLength||!digest||
+       saved.digest!==digest||!await verifyAudioBytes(bucket,key,saved.bytes,digest))
+      throw new AudioStorageError('r2_object_unconfirmed');
+    return {hash,durationMs:saved.durationMs};
+  };
+  if(lessonId&&!extended){
+    const prior=await readScoped();
+    if(prior)return prior;
+  }
   // A missing generation can still have saved readers. Never replace that
   // key during synthesis or treat the replacement as the original.
   if (extended && await db.prepare('SELECT 1 FROM audio_assets WHERE hash=?').bind(hash).first())
@@ -109,12 +128,17 @@ export async function uploadAudio(
   // R2's precondition also covers concurrent uploads from separate leases.
   let object;
   try {
-    object = await createAudioObject(bucket, { kind: 'lesson', hash, mime, bytes, durationMs });
+    object = await createAudioObject(bucket, { kind: 'lesson', hash, mime, bytes, durationMs, lessonId });
   } catch {
     throw new AudioStorageError('r2_put_failed');
   }
   const wroteObject = !!object;
   if (!object) {
+    if(lessonId&&!extended){
+      const prior=await readScoped();
+      if(prior)return prior;
+      throw new AudioStorageError('r2_object_unconfirmed');
+    }
     try {
       object = await bucket.head(key);
     } catch {
@@ -127,15 +151,15 @@ export async function uploadAudio(
   if (digest && (object.size !== bytes.byteLength || storedDuration !== durationMs ||
       (!extended && !wroteObject && !await verifyAudioBytes(bucket,key,bytes.byteLength,digest))))
     throw new AudioStorageError('r2_object_unconfirmed');
-  if (extended && (!object.version || object.key !== key)) throw new AudioStorageError('r2_object_unconfirmed');
+  if ((extended || lessonId) && (!object.version || object.key !== key)) throw new AudioStorageError('r2_object_unconfirmed');
   if (extended && !wroteObject) return readOriginal();
-  if (extended && !await readVerifiedAudioBytes(bucket,key,bytes.byteLength,digest!,object.version))
+  if ((extended || lessonId) && !await readVerifiedAudioBytes(bucket,key,bytes.byteLength,digest!,object.version))
     throw new AudioStorageError('r2_object_unconfirmed');
   try {
     const asset = db.prepare(`INSERT INTO audio_assets(hash,lang,rate,voices,duration_ms,bytes,r2_key,created_job_id,created_at)
       SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9
       WHERE NOT EXISTS(SELECT 1 FROM audio_assets WHERE hash=?1 AND duration_ms=?5 AND bytes=?6)
-      ON CONFLICT(hash) DO ${extended ? 'NOTHING' : `UPDATE SET duration_ms=excluded.duration_ms,bytes=excluded.bytes
+      ON CONFLICT(hash) DO ${extended || lessonId ? 'NOTHING' : `UPDATE SET duration_ms=excluded.duration_ms,bytes=excluded.bytes
       WHERE audio_assets.duration_ms<>excluded.duration_ms OR audio_assets.bytes<>excluded.bytes`}`)
       .bind(hash, audio.lang, audio.rate, JSON.stringify(expected.voices), storedDuration, object.size, key, job.id, now.toISOString());
     if (digest) {
@@ -167,5 +191,10 @@ export async function uploadAudio(
     throw new AudioStorageError('audio_asset_write_failed');
   }
   if (extended) return readOriginal();
+  if (lessonId) {
+    const saved=await readScoped();
+    if(!saved)throw new AudioStorageError('r2_object_unconfirmed');
+    return saved;
+  }
   return { hash, durationMs: storedDuration };
 }

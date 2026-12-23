@@ -1,3 +1,5 @@
+import {uploadPlanAudio} from '../lib/ai/upload-plan-audio.mjs';
+import {audioObjectKey,lessonAudioVariant,plannedAudioLessonId} from '../lib/audio/lesson-key.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -26,8 +28,8 @@ const fixture = variant => readFileSync(new URL('./fixtures/audio/de-DE-' + vari
 const lesson = JSON.parse(readFileSync(new URL('../fixtures/lessons/deutsch-modalverb.json', import.meta.url)));
 const client = { id: 'test-tts', scopes: ['jobs:plan'], purposes: ['daily'], triggers: ['scheduled'], learnerIds: [learnerId] };
 
-async function setup(t, voices = pair, managed = false) {
-  const db = memoryDb(managed ? {through:'0102'} : undefined);
+async function setup(t, voices = pair, managed = false, scoped=false) {
+  const db = memoryDb(managed || scoped ? {through:'0102'} : undefined);
   t.after(() => db.sqlite.close());
   db.sqlite.exec(`INSERT INTO user(id,name,email,email_verified,created_at,updated_at,role,status)
     VALUES ('${learnerId}','Demo','a@test.invalid',1,1,1,'learner','active'),
@@ -37,9 +39,9 @@ async function setup(t, voices = pair, managed = false) {
     VALUES ('${subject}','${learnerId}','Deutsch','skill','active',1,'Modalverben','A2','${learnerId}','now','now','Deutsch');`);
   await enqueue(db, {}, { learnerId, kind: 'plan', purpose: 'daily' }, now);
   const [lease] = await leaseJobs(db, client, {
-    kinds: ['plan'], max: 1, capabilities: ['lesson-v3', 'tts'], ttsVoices: { [lang]: voices },
+    kinds: ['plan'], max: 1, capabilities: ['lesson-v3', 'tts',...(scoped?['lesson-audio-key-v1']:[])], ttsVoices: { [lang]: voices },
     runner: { name: 'test', version: '1', model: 'none' },
-  }, 'test', now);
+  }, 'test', now,scoped?{LH_AUDIO_LESSON_KEYS:'1'}:{});
   const verify = (token = lease.leaseToken) => leasedJob(db, client, lease.jobId, token, now);
   const job = await verify();
   const context = JSON.parse(job.context_snapshot);
@@ -70,7 +72,7 @@ async function setup(t, voices = pair, managed = false) {
     if (managed) activeJob.context_snapshot = JSON.stringify({...context,managedEngineListening:true});
     return uploadAudio(db, bucket, req, activeJob, hash ?? expected, verify, now, internal);
   }
-  return { db, lease, context, bucket, objects, put };
+  return { db, lease, context, bucket, objects, put, verify };
 }
 
 test('managed uploads receipt admitted bytes and reject a same-size destination collision',async t=>{
@@ -192,4 +194,47 @@ test('plan drops audio items without both objects, then enforces the original it
   assert.equal(legacy.status, 206);
   assert.equal(legacy.headers.get('Content-Type'), 'audio/wav');
   assert.equal(Buffer.from(await legacy.arrayBuffer()).toString(), 'RIFF');
+});
+
+
+test('scoped runner uses the genuine frozen lease, playback, and no recreation of an already saved scoped version',async t=>{
+  const {db,lease,context,bucket,objects,put,verify}=await setup(t,pair,false,true);
+  assert.equal(context.audioLessonKeys,1);
+  await assert.rejects(put('f'),{status:409});
+  const draft=structuredClone(lesson);
+  draft.items[0].audio=audio;
+  const result=fakeResult(context,draft);
+  const target={kind:'subject',subjectId:subject,slot:'primary'};
+  const lessonId=await plannedAudioLessonId(lease.jobId,target);
+  const hub={putBinary:async(_lease,hash,encodedBytes,spec)=>{
+    const req=new Request('http://synthetic.test/audio',{method:'PUT',body:encodedBytes,headers:{
+      'Content-Type':'audio/mp4','X-Audio-Spec':spec}});
+    return uploadAudio(db,bucket,req,await verify(),hash,verify,now);
+  }};
+  let sent=0;
+  const fetched=new Set();
+  const render=async(_spec,voices)=>{sent++;return fixture(voices[0]===pair.f?'f':'m');};
+  await uploadPlanAudio(hub,lease,context,result,render,fetched);
+  await uploadPlanAudio(hub,lease,context,result,render,fetched);
+  assert.equal(sent,2);
+  assert.equal(objects.size,2);
+  const f=(await lessonAudioVariant(lessonId,audio,pair,'f')).hash;
+  assert.notEqual(f,(await audioVariant(audio,pair,'f')).hash);
+  const key=audioObjectKey(f,'audio/mp4',lessonId);
+  const object=objects.get(key);
+  assert.ok(object);
+  const encoded = Buffer.from(JSON.stringify({ audio, variant:'f',target })).toString('base64');
+  assert.equal((await hub.putBinary(lease,f,fixture('f'),encoded)).hash,f);
+  const outsider=Buffer.from(JSON.stringify({audio,variant:'f',target:{...target,subjectId:'outside'}})).toString('base64');
+  await assert.rejects(hub.putBinary(lease,f,fixture('f'),outsider),{status:409});
+  objects.delete(key);
+  await assert.rejects(hub.putBinary(lease,f,fixture('f'),encoded),{code:'r2_object_unconfirmed'});
+  assert.equal(objects.has(key),false);
+  objects.set(key,object);
+  const saved=await applyResult(db,client,lease.jobId,lease.leaseToken,result,false,now,undefined,bucket);
+  assert.equal(saved.status,200,JSON.stringify(saved));
+  assert.equal(saved.outcome.subjects[0].lessonIds[0],lessonId);
+  assert.equal(db.sqlite.prepare("SELECT audio_hash_f FROM lesson_items WHERE lesson_id=? AND stimulus='audio'").get(lessonId).audio_hash_f,f);
+  const response=await playAudio(db,bucket,{id:learnerId},new Request('http://synthetic.test/audio',{headers:{Range:'bytes=0-3'}}),f);
+  assert.equal(response.status,206);
 });
