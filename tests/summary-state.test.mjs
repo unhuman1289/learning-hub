@@ -17,3 +17,9 @@ test('partial scores do not count blank questions as wrong', () => {
  assert.equal(summaryScore(0,1,5,4), '0/1 câu đã làm đúng · 4 câu chưa làm');
  assert.equal(summaryScore(4,5,5,0), '4/5 câu đúng');
 });
+
+test('a summary retains partial credit separately from fully correct, incorrect and omitted work', () => {
+ assert.equal(summaryScore(0,2,2,0,0,2), '2 câu đúng một phần');
+ assert.equal(summaryScore(1,3,5,1,1,1),
+   '1 câu đúng hoàn toàn · 1 câu đúng một phần · 1 câu chưa đúng · 1 câu chưa đủ điều kiện chấm · 1 câu chưa làm');
+});

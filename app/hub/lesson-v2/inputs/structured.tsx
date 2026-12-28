@@ -11,7 +11,7 @@ type StructuredItem = Extract<ItemView, { input: "cloze" | "match" | "order" | "
 type Props = { value: string; onChange: (value: string) => void; disabled: boolean };
 type InputProps<T extends StructuredItem["input"]> = Props & { item: Extract<StructuredItem, { input: T }> };
 const field = "min-h-11 min-w-0 border-b border-rule bg-transparent px-2 text-ink-paper outline-none focus:border-accent focus:ring-2 focus:ring-accent-paper/50 disabled:opacity-70";
-const choice = "notebook-button notebook-choice min-w-0 flex-col items-start text-left";
+const choice = "notebook-button min-w-0 flex-col items-start gap-0 border-b border-rule px-1 text-left [overflow-wrap:anywhere] aria-pressed:border-accent-paper aria-pressed:text-accent-paper";
 
 function cells(value: string, count: number) {
   const saved = parseStructuredAnswer(value);
@@ -36,7 +36,13 @@ function ClozeInput(props: InputProps<"cloze">) {
 function MatchInput({ item, value, onChange, disabled }: InputProps<"match">) {
   const [left, setLeft] = useState<string | null>(null);
   const saved = parseStructuredAnswer(value);
-  const pairs = new Map(saved && typeof saved === "object" && !Array.isArray(saved) ? Object.entries(saved) : []);
+  const pairs = new Map<string, string>();
+  if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+    for (const [from, to] of Object.entries(saved)) {
+      if (item.left.some(entry => entry.id === from) && item.right.some(entry => entry.id === to) &&
+          !Array.from(pairs.values()).includes(to)) pairs.set(from, to);
+    }
+  }
   function moveFocus(event: KeyboardEvent<HTMLButtonElement>) {
     if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
     const group = Array.from(event.currentTarget.parentElement!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
@@ -47,7 +53,9 @@ function MatchInput({ item, value, onChange, disabled }: InputProps<"match">) {
     group[next].focus();
   }
   return <fieldset className="grid grid-cols-2 gap-2 text-sm">
-    <legend className="font-hand text-lg text-muted-paper">Chọn một vế ở mỗi bên.</legend>
+    <legend className="font-hand text-lg text-muted-paper">
+      <span role="status">Đã nối {pairs.size}/{item.left.length} cặp.</span> Chọn trái rồi phải.
+    </legend>
     <div className="grid content-start gap-1" aria-label="Vế trái">
       {item.left.map((option, i) => <button type="button" key={option.id} disabled={disabled} aria-pressed={left === option.id} className={choice}
         onKeyDown={moveFocus} onClick={event => {
@@ -55,7 +63,10 @@ function MatchInput({ item, value, onChange, disabled }: InputProps<"match">) {
           if (event.detail === 0) requestAnimationFrame(() => document.getElementById(item.id + "-right-0")?.focus());
         }}>
         <span>{i + 1}. {option.text}</span>
-        {pairs.get(option.id) && <span className="block text-accent">Nối với {item.right.find(right => right.id === pairs.get(option.id))?.text}</span>}
+        {pairs.get(option.id) && <span className="block font-sans text-sm leading-5 text-accent-paper">
+          <span aria-hidden="true">→ </span><span className="sr-only">Nối với </span>
+          {item.right.find(right => right.id === pairs.get(option.id))?.text}
+        </span>}
       </button>)}
     </div>
     <div className="grid content-start gap-1" aria-label="Vế phải">
@@ -72,8 +83,19 @@ function MatchInput({ item, value, onChange, disabled }: InputProps<"match">) {
 
 function OrderInput({ item, value, onChange, disabled }: InputProps<"order">) {
   const saved = parseStructuredAnswer(value);
-  const order = Array.isArray(saved) && saved.length === item.steps.length && new Set(saved).size === saved.length
-    && saved.every(id => item.steps.some(step => step.id === id)) ? saved as string[] : item.steps.map(step => step.id);
+  const ids = item.steps.map(step => step.id);
+  const placed = new Set<string>();
+  const slots = ids.map((_, index) => {
+    const id = Array.isArray(saved) ? saved[index] : undefined;
+    if (typeof id !== "string" || !ids.includes(id) || placed.has(id)) return;
+    placed.add(id);
+    return id;
+  });
+  // Keep the positions in historical partial answers. Filling gaps for the
+  // controls is a presentation step only, never a draft write.
+  const remaining = ids.filter(id => !placed.has(id));
+  const order = slots.map(id => id ?? remaining.shift()!);
+  const partial = placed.size > 0 && placed.size < ids.length;
   function move(index: number, offset: number) {
     const other = index + offset;
     if (disabled || other < 0 || other >= order.length) return;
@@ -82,7 +104,8 @@ function OrderInput({ item, value, onChange, disabled }: InputProps<"order">) {
     onChange(JSON.stringify(next));
   }
   return <fieldset>
-    <legend className="font-hand text-lg text-muted-paper">Đưa các bước về đúng thứ tự.</legend>
+    <legend className="font-hand text-lg text-muted-paper">Xếp {ids.length} bước bằng mũi tên.</legend>
+    {partial && <p role="status" className="text-sm text-muted-paper">Đã xếp {placed.size}/{ids.length} bước.</p>}
     <ol className="grid gap-1">
       {order.map((id, index) => <li key={id} tabIndex={disabled ? undefined : 0}
         className="flex min-h-11 items-center gap-1 border-b border-rule text-sm"
@@ -93,7 +116,9 @@ function OrderInput({ item, value, onChange, disabled }: InputProps<"order">) {
           move(index, event.key === "ArrowUp" ? -1 : 1);
         }}>
         <span className="w-6 shrink-0 text-center text-accent">{index + 1}.</span>
-        <span className="min-w-0 flex-1">{item.steps.find(step => step.id === id)?.text}</span>
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{item.steps.find(step => step.id === id)?.text}
+          {partial && !slots[index] && <span className="block text-muted-paper">Chưa chọn</span>}
+        </span>
         {[-1, 1].map(offset => <button type="button" key={offset} aria-label={offset < 0 ? "Đưa bước lên" : "Đưa bước xuống"}
           className="notebook-button size-11 shrink-0 px-0 text-accent" disabled={disabled || !order[index + offset]}
           onClick={() => move(index, offset)}><SketchIcon name="chevron" size={17} className={offset < 0 ? "rotate-180" : undefined} /></button>)}

@@ -1,3 +1,4 @@
+import {assertPlaybackWindow,assertHistoryOnly} from './fixtures/verify-playback-window.mjs';
 import {ensureScopedLongArchive} from '../lib/audio/scoped-long-custody.ts';
 import {canonical} from '../lib/ai-jobs/context/common.ts';
 import {runScopedR2Retirement} from '../lib/audio/scoped-retirement-r2.ts';
@@ -428,7 +429,7 @@ for (const managed of [true,false]) test(`extended Listening issues two original
   assert.equal(new Set(original.map(row=>row.byte_sha256)).size,2);
   for (const row of original) assert.equal(row.object_version,(await env.UPLOADS.get(row.object_key)).version);
   const view=await readLessonV2(db,learner,lessonId);
-  assert.match(view.items[0].audio.src.f,/\?original=1$/);
+  assert(view.items[0].audio.src.f.endsWith('?original=1&lesson='+lessonId));
   const at=new Date();
   const answers=Object.fromEntries(payload.items.map(item=>[item.id,{answer:item.solution}]));
   await saveDraft(db,learner,lessonId,{revision:0,answers},at);
@@ -619,7 +620,7 @@ test('Terra API fixture and Queue delivery replay save a Deutsch lesson with fou
   for (const item of listening) {
     assert.notEqual(item.audio.src.f, item.audio.src.m);
     for (const src of Object.values(item.audio.src)) {
-      const hash = src.split('/').at(-1);
+      const hash = new URL(src,'http://local.test').pathname.split('/').at(-1);
       assert(pcmWavDurationMs(objects.get('audio/' + hash + '.wav').bytes) > 0);
       const response = await playAudio(db, env.UPLOADS, { id: learner },
         new Request('http://local.test' + src, { headers: { Range: 'bytes=0-1' } }), hash);
@@ -1027,6 +1028,9 @@ for(const managed of [false,true])test('future scoped long archive is one-use an
     const keys=Object.keys(user);await workerd.prepare(`INSERT INTO user(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).bind(...keys.map(k=>user[k])).run();
   }
   await workerd.batch(sql.trim().split('\n').map(statement=>workerd.prepare(statement)));
+  const allVoices=sourceUploadRows.map(row=>row.hash);
+  assert.equal(allVoices.length,4,'a long dialogue and the accompanying short prompt, two voices each');
+  await assertPlaybackWindow(workerd,uploads,learner,lessonId,allVoices,new Date(+at+168*60*60*1000));
   const witness=snapshot.tables.scoped_long_audio_custody;
   assert.equal(witness.length,2);
   assert.equal(await inspectScopedRetirement(workerd,witness[0].hash,after,false,false),null);
@@ -1103,6 +1107,10 @@ for(const managed of [false,true])test('future scoped long archive is one-use an
   const restored=memoryDb({through:'0113'});t.after(()=>restored.sqlite.close());
   for(const user of users){const keys=Object.keys(user);restored.sqlite.prepare(`INSERT INTO user(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...keys.map(k=>user[k]));}
   restored.sqlite.exec(restore);
+  // A restored dispatch remains terminal even if the reader clock is back
+  // before the synthetic completion. No original or archive can reappear.
+  await assertHistoryOnly(restored,learner,lessonId,allVoices,at);
+  await assertHistoryOnly(restored,learner,lessonId,allVoices,after,managed?{kind:'managed-long',sql:restore}:undefined);
   assert.deepEqual(restored.sqlite.prepare('SELECT score,result FROM grades ORDER BY id').all(),gradeRows);
   assert.equal(restored.sqlite.prepare("SELECT label FROM error_patterns WHERE id='retirement-error'").get().label,'Fixture error');
   assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM scoped_long_audio_custody WHERE original_absent_at IS NOT NULL AND archive_absent_at IS NOT NULL').get().n,2);

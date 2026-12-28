@@ -1,3 +1,4 @@
+import { playbackWindow } from '../audio/playback-window.ts';
 import { pendingRevisitItem } from './revisit-help.ts';
 import type {EvidenceDb} from '../evidence/submit.ts';
 import {roadmapProgressWrite} from '../roadmap/progress.ts';
@@ -97,9 +98,12 @@ function raiseSupport(support: Support, itemId: string, wanted: RevealLevel) {
   return next;
 }
 
-async function writeSupport(db: Db, learnerId: string, lessonId: string, itemId: string, wanted: RevealLevel, { beforeAnswer = false, openItem = false } = {}) {
+async function writeSupport(db: Db, learnerId: string, lessonId: string, itemId: string, wanted: RevealLevel, {
+  beforeAnswer = false, openItem = false, playbackAt,
+}: { beforeAnswer?: boolean; openItem?: boolean; playbackAt?: Date } = {}) {
   for (let retry = 0; retry < 3; retry++) {
     const row = await lessonRow(db, learnerId, lessonId);
+    if (playbackAt) await requirePlayback(db, learnerId, lessonId, playbackAt);
     if (openItem && row.completed_at) throw new ApiError(409, 'Bài đã xong.', 'lesson_completed');
     const support = JSON.parse(row.support) as Support;
     const current = support[itemId];
@@ -114,8 +118,10 @@ async function writeSupport(db: Db, learnerId: string, lessonId: string, itemId:
     const eligible = openItem ? `AND completed_at IS NULL AND EXISTS (SELECT 1 FROM lesson_items
       WHERE lesson_id=? AND item_id=? AND learner_id=? AND flag IS NOT 'item_void')` : '';
     const scope = [lessonId, itemId, learnerId];
-    const result = await db.prepare(`UPDATE learning_lessons SET support=? WHERE id=? AND user_id=? AND support=? ${unanswered} ${eligible}`)
-      .bind(JSON.stringify(support), lessonId, learnerId, row.support, ...(beforeAnswer ? scope : []), ...(openItem ? scope : [])).run();
+    const result = await db.prepare(`UPDATE learning_lessons SET support=? WHERE id=? AND user_id=? AND support=? ${unanswered} ${eligible}
+      ${playbackAt ? 'AND completed_at IS ?' : ''}`)
+      .bind(JSON.stringify(support), lessonId, learnerId, row.support, ...(beforeAnswer ? scope : []), ...(openItem ? scope : []),
+        ...(playbackAt ? [row.completed_at] : [])).run();
     if (result.meta.changes) return next;
   }
   throw new ApiError(409, 'Gợi ý vừa thay đổi. Thử lại.');
@@ -127,10 +133,19 @@ export async function recordSupport(db: Db, learnerId: string, lessonId: string,
   return writeSupport(db, learnerId, lessonId, itemId, level, { beforeAnswer });
 }
 
-export async function revealListening(db: Db, learnerId: string, lessonId: string, itemId: string, level: 'slow' | 'extra' | 'transcript') {
+async function requirePlayback(db: Db, learnerId: string, lessonId: string, at: Date) {
+  const window = await playbackWindow(db, learnerId, lessonId, at);
+  if (window.unavailable) throw new ApiError(409,
+    window.unavailable === 'expired' ? 'Đã hết hạn nghe lại. Bài làm và điểm vẫn được giữ.' : 'Chưa xác nhận được thời hạn nghe lại.',
+    window.unavailable === 'expired' ? 'audio_retirement_expired' : 'audio_unverified');
+}
+
+export async function revealListening(db: Db, learnerId: string, lessonId: string, itemId: string, level: 'slow' | 'extra' | 'transcript', at = new Date()) {
   const { audio } = await readItem(db, learnerId, lessonId, itemId);
   if (!audio) throw bad('Câu này không có âm thanh.');
-  if (level !== 'transcript') return { support: await writeSupport(db, learnerId, lessonId, itemId, 'hint1') };
+  if (level !== 'transcript') {
+    return { support: await writeSupport(db, learnerId, lessonId, itemId, 'hint1', { playbackAt: at }) };
+  }
   const lesson = await lessonRow(db, learnerId, lessonId);
   if (lesson.listening_revision === 1) {
     const access = await db.prepare(`SELECT
@@ -152,18 +167,19 @@ export async function revealListening(db: Db, learnerId: string, lessonId: strin
   return { transcript: audio.lines.map(line => line.text).join('\n'), support };
 }
 
-export async function recordListeningPlay(db: Db, learnerId: string, lessonId: string, itemId: string, slow = false) {
+export async function recordListeningPlay(db: Db, learnerId: string, lessonId: string, itemId: string, slow = false, at = new Date()) {
   const { audio } = await readItem(db, learnerId, lessonId, itemId);
   if (!audio) throw bad('Câu này không có âm thanh.');
   for (let retry = 0; retry < 3; retry++) {
     const row = await lessonRow(db, learnerId, lessonId);
+    await requirePlayback(db, learnerId, lessonId, at);
     const log = JSON.parse(row.listen_log) as Record<string, number>;
     const plays = log[itemId] = (log[itemId] ?? 0) + 1;
     const support = JSON.parse(row.support) as Support;
     if (slow || plays > audio.maxPlays) raiseSupport(support, itemId, 'hint1');
     const result = await db.prepare(`UPDATE learning_lessons SET listen_log=?, support=?
-      WHERE id=? AND user_id=? AND listen_log=? AND support=?`)
-      .bind(JSON.stringify(log), JSON.stringify(support), lessonId, learnerId, row.listen_log, row.support).run();
+      WHERE id=? AND user_id=? AND listen_log=? AND support=? AND completed_at IS ?`)
+      .bind(JSON.stringify(log), JSON.stringify(support), lessonId, learnerId, row.listen_log, row.support, row.completed_at).run();
     if (result.meta.changes) return { plays, support: support[itemId] };
   }
   throw new ApiError(409, 'Lượt nghe vừa thay đổi. Tải lại bài.');
@@ -179,6 +195,13 @@ export async function snooze(db: Db, learnerId: string, lessonId: string, now = 
 
 /** Completion is a learner action, independent of grades; uses the current server timestamp. */
 export async function completeLesson(db:EvidenceDb,learnerId:string,id:string,completed:boolean,expectedUpdated:string,now=new Date()){
+ if (!completed && await db.prepare("SELECT 1 FROM lesson_items WHERE lesson_id=? AND learner_id=? AND stimulus='audio' LIMIT 1")
+    .bind(id,learnerId).first()) {
+   const window = await playbackWindow(db,learnerId,id,now);
+   // Match the database fence's error contract, including on legacy keys.
+   if (window.unavailable === 'expired') throw Error('audio_retirement_expired');
+   if (window.unavailable) throw new ApiError(409,'Chưa xác nhận được thời hạn nghe lại.','audio_unverified');
+ }
  const stamp=now.toISOString();
  const write=db.prepare(`UPDATE learning_lessons AS l SET completed_at=CASE WHEN ?1=1 THEN COALESCE(completed_at,?2) ELSE NULL END,
    updated=?2 WHERE l.id=?3 AND l.user_id=?4 AND l.package_version IN ('2','3') AND l.updated=?5

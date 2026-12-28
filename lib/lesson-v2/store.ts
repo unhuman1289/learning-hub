@@ -1,3 +1,4 @@
+import { playbackWindow, type PlaybackWindow } from '../audio/playback-window.ts';
 import { pendingRevisitItem } from './revisit-help.ts';
 import { isReviewedRevisitPrompt } from '../ai-jobs/error-revisit-cases.ts';
 import { isTransferPilot } from '../ai-jobs/transfer-pilot-cases.ts';
@@ -69,7 +70,7 @@ export async function insertLessonV2(db: Db & { batch(statements: unknown[]): Pr
 }
 
 /** What a learner may see of an item before revealing hints or the solution, or before it is graded. */
-type PublicAudio = Omit<AudioSpec, 'lines'> & {
+type PublicAudio = Omit<AudioSpec, 'lines'> & PlaybackWindow & {
   afterSubmission?: boolean;
   src?: { f: string; m: string }; durationMs?: number; bakedRate?: Partial<Record<'f' | 'm', true>>;
 };
@@ -109,7 +110,7 @@ type LessonRow = {
 };
 type ItemRow = {
   item_id: string; stage: string; payload: string; flag: string | null;
-  baked_hash_f: string | null; baked_hash_m: string | null;
+  baked_hash_f: string | null; baked_hash_m: string | null; scoped: number;
 };
 
 // Uploads use hash-addressed AAC/WAV keys only for OpenAI. Also accept the stored
@@ -121,7 +122,7 @@ const bakedRateHash = (asset: 'f' | 'm') => `CASE WHEN
   THEN ${asset}.hash END`;
 
 /** The learner-facing lesson strips answer keys and unrevealed help. */
-export async function readLessonV2(db: Db, learnerId: string, lessonId: string, gradedItemIds: ReadonlySet<string> = new Set(), includeAssignment = false) {
+export async function readLessonV2(db: Db, learnerId: string, lessonId: string, gradedItemIds: ReadonlySet<string> = new Set(), includeAssignment = false, at = new Date()) {
   const row = await db.prepare(`SELECT l.*,s.title AS subject_title,
       EXISTS(SELECT 1 FROM ai_jobs j JOIN json_each(j.context_snapshot,'$.subjects') c
         WHERE j.id=l.origin_job_id AND j.learner_id=l.user_id
@@ -132,12 +133,18 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
     .bind(lessonId, learnerId).first<LessonRow>();
   if (!row) throw new ApiError(404, 'Không tìm thấy bài.');
   const { results: items = [] } = await db.prepare(`SELECT i.item_id, i.stage, i.payload, i.flag,
-      ${bakedRateHash('f')} AS baked_hash_f, ${bakedRateHash('m')} AS baked_hash_m
+      ${bakedRateHash('f')} AS baked_hash_f, ${bakedRateHash('m')} AS baked_hash_m,
+      (substr(f.r2_key,1,10)='audio/les_' OR substr(m.r2_key,1,10)='audio/les_') AS scoped
     FROM lesson_items i
     LEFT JOIN audio_assets f ON f.hash=i.audio_hash_f
     LEFT JOIN audio_assets m ON m.hash=i.audio_hash_m
     WHERE i.lesson_id=? ORDER BY i.rowid`).bind(lessonId).all<ItemRow>();
   const lesson = JSON.parse(row.payload) as LessonPackage;
+  const parsed = items.map(item => ({
+    ...item, payload: JSON.parse(item.payload) as LessonItemAny & { audio?: AudioSpec & Partial<LessonAudio> },
+  }));
+  const window = parsed.some(item => item.payload.audio)
+    ? await playbackWindow(db, learnerId, lessonId, at, items.some(item => !!item.scoped)) : undefined;
   // Only reviewed prompts can have receipts. Ordinary and historical lessons
   // keep their existing read path, including packages from earlier schemas.
   const revisit = lesson.items.some(item => isReviewedRevisitPrompt(item.prompt))
@@ -163,8 +170,8 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
       steps:scenario.steps.map(step=>({id:step.id,label:step.label,itemIds:step.items.map(item=>item.id)}))}} : {}),
     ...(revisit?.locked_item ? {tutorLocked:true as const} : {}),
     stages: lesson.stages.map((stage) => ({ stage: stage.stage, title: stage.title, itemIds: stage.itemIds })),
-    items: items.map((item) => {
-      const payload = JSON.parse(item.payload) as LessonItemAny & { audio?: AudioSpec & Partial<LessonAudio> };
+    items: parsed.map((item) => {
+      const { payload } = item;
       const f = item.baked_hash_f && item.baked_hash_f === payload.audio?.hashF;
       const m = item.baked_hash_m && item.baked_hash_m === payload.audio?.hashM;
       const bakedRate = f || m ? { ...(f && { f: true as const }), ...(m && { m: true as const }) } : undefined;
@@ -174,6 +181,16 @@ export async function readLessonV2(db: Db, learnerId: string, lessonId: string, 
       const witness = family && witnessFields(family, payload.prompt);
       const view = itemView(payload, item.stage, locked ? undefined : support[item.item_id],
         !locked && gradedItemIds.has(item.item_id), item.flag, bakedRate);
+      if (view.audio && window) {
+        Object.assign(view.audio, window);
+        if (window.unavailable) delete view.audio.src;
+        else if (view.audio.src) {
+          for (const voice of ['f', 'm'] as const) {
+            const url = view.audio.src[voice];
+            view.audio.src[voice] = url + (url.includes('?') ? '&' : '?') + 'lesson=' + encodeURIComponent(lessonId);
+          }
+        }
+      }
       if (lesson.contract === 'lesson-package/3' && lesson.engineRevision === 2) {
         if ('rubric' in view) delete view.rubric;
         if (lesson.listeningRevision && view.audio) view.audio.afterSubmission = true;

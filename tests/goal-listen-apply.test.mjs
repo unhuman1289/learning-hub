@@ -1,3 +1,4 @@
+import {assertPlaybackWindow,assertHistoryOnly} from './fixtures/verify-playback-window.mjs';
 import {reserveFreshGoalAudio,markFreshGoalSpeechAttempt} from '../lib/audio/goal-fresh-admission.ts';
 import {claimScopedAudioWrite} from '../lib/audio/scoped-write-claim.ts';
 import {inspectScopedRetirement} from '../lib/audio/scoped-retirement.ts';
@@ -795,7 +796,7 @@ test('explicit German bakery request saves one extra with two playable URLs and 
   const [item] = view.items;
   assert.equal(item.audio.lang,'de-DE');
   assert.equal(item.audio.lines,undefined);
-  assert.deepEqual(item.audio.src,{f:'/api/audio/'+hashes.f,m:'/api/audio/'+hashes.m});
+  assert.deepEqual(item.audio.src,{f:'/api/audio/'+hashes.f+'?lesson='+lessonId,m:'/api/audio/'+hashes.m+'?lesson='+lessonId});
   const stored = JSON.parse(db.sqlite.prepare('SELECT payload FROM lesson_items WHERE lesson_id=?').get(lessonId).payload);
   assert.deepEqual(stored.audio.lines,entry.audio.lines);
   assert.deepEqual(stored.rubric.map(criterion=>criterion.skill),[skill,skill]);
@@ -900,7 +901,7 @@ test('first German fixed request seeds one canonical competency and saves the ex
   assert.deepEqual(outcome.goalAssignment.delivery.audioRefs,[['i1',hashes.f,hashes.m]]);
   const view = await readLessonV2(db,learner,lessonId,new Set(),true);
   assert.equal(view.slot,'extra');
-  assert.deepEqual(view.items[0].audio.src,{f:'/api/audio/'+hashes.f,m:'/api/audio/'+hashes.m});
+  assert.deepEqual(view.items[0].audio.src,{f:'/api/audio/'+hashes.f+'?lesson='+lessonId,m:'/api/audio/'+hashes.m+'?lesson='+lessonId});
   const canonicalId = await skillIdForKey(target,canonicalGermanKey);
   assert.deepEqual(view.items[0].skills,[canonicalId]);
   assert.deepEqual(db.sqlite.prepare("SELECT id,status FROM skills WHERE key=?").all(canonicalGermanKey)
@@ -1429,7 +1430,7 @@ test('default listening never enables Gọi Bột: the production config keeps l
 
 for (const [purpose, mode] of [['daily','audio'],['request','transcript'],['daily','help'],['request','no-play']]) {
   test(`sealed Goal ${purpose} grades ${mode} against the original item and records only independent hearing`, async t => {
-    const { db,id,env,lease,hashes,entry,objects } = await fixture(t,{purpose,managed:true,locale:'de-DE'});
+    const { db,id,env,lease,hashes,entry,objects,bucket } = await fixture(t,{purpose,managed:true,locale:'de-DE'});
     const { context,apply,body } = await lease();
     assert.equal(context.managedEngineListening?.scope,purpose === 'daily' ? 'goal_primary' : 'goal_extra');
     const off = {...env, LEARN_ENGINE_REV2_LISTEN_ENABLED:undefined};
@@ -1451,7 +1452,7 @@ for (const [purpose, mode] of [['daily','audio'],['request','transcript'],['dail
     assert.throws(()=>db.sqlite.prepare('UPDATE audio_assets SET lang=? WHERE hash=?').run('zh-CN',hashes.f),/audio_frozen/);
     assert.throws(()=>db.sqlite.prepare('UPDATE lesson_items SET audio_hash_f=? WHERE lesson_id=?').run(hashes.m,lesson),/engine_frozen/);
     const reader = await readLessonV2(db,learner,lesson);
-    assert.deepEqual(reader.items[0].audio.src,{f:'/api/audio/'+hashes.f,m:'/api/audio/'+hashes.m});
+    assert.deepEqual(reader.items[0].audio.src,{f:'/api/audio/'+hashes.f+'?lesson='+lesson,m:'/api/audio/'+hashes.m+'?lesson='+lesson});
     assert.equal(reader.items[0].audio.lines,undefined);
     assert.equal(reader.items[0].rubric,undefined);
     await assert.rejects(readLessonV2(db,otherLearner,lesson),{status:404});
@@ -1544,6 +1545,9 @@ for (const [purpose, mode] of [['daily','audio'],['request','transcript'],['dail
     assert.equal(recent?.items.find(item=>item.itemId==='i1')?.attemptId,mode==='audio'?attempt.id:null);
     assert.equal(db.sqlite.prepare('SELECT speech_calls FROM ai_jobs WHERE id=?').get(id).speech_calls,0);
     if (mode === 'audio') {
+      await completeLesson(db,learner,lesson,true,(await readLessonV2(db,learner,lesson)).updated,next);
+      const cutoff = new Date(+now+168*60*60*1000);
+      await assertPlaybackWindow(db,bucket,learner,lesson,[hashes.f,hashes.m],cutoff);
       const backup = await createBackup(db,learner,next);
       const proof={goalAudioManifest:env.GOAL_LISTEN_AUDIO_MANIFEST,readGoalAudio:key=>objects.get(key)?.bytes};
       assert.throws(()=>buildRestoreSql(backup),/trusted audio manifest/);
@@ -1579,7 +1583,9 @@ for (const [purpose, mode] of [['daily','audio'],['request','transcript'],['dail
       }
       const restored = memoryDb({through:'0101'});
       t.after(()=>restored.sqlite.close());
-      restored.sqlite.exec(buildRestoreSql(backup,proof));
+      const sql=buildRestoreSql(backup,proof);
+      restored.sqlite.exec(sql);
+      await assertHistoryOnly(restored,learner,lesson,[hashes.f,hashes.m],cutoff,{kind:'goal-bank',sql,objects});
       assert.deepEqual(restored.sqlite.prepare('SELECT * FROM grades WHERE id=?').get(grade.id),grade);
       assert.deepEqual(await readLessonV2(restored,learner,lesson),await readLessonV2(db,learner,lesson));
       assert.deepEqual(restored.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
@@ -1751,6 +1757,8 @@ test('Goal fresh applied result never uses old bank bytes; exact future lesson I
     }
     await workerd.batch(restore.trim().split('\n').map(sql=>workerd.prepare(sql)));
     const [freshF,freshM]=recipe.variants;
+    const voices=[freshF.hash,freshM.hash];
+    await assertPlaybackWindow(workerd,localR2,learner,recipe.lessonId,voices,after);
     assert.equal(await inspectScopedRetirement(workerd,freshF.hash,after),null,'legacy attestation cannot select Goal');
     assert.equal(await inspectScopedRetirement(workerd,freshF.hash,new Date(+after-1),true),null);
     assert(await inspectScopedRetirement(workerd,freshF.hash,after,true),'exact Goal delivery and final grades admit fresh audio: '+JSON.stringify({
@@ -1783,7 +1791,9 @@ test('Goal fresh applied result never uses old bank bytes; exact future lesson I
     }
     const afterProof={goalAudioManifest:env.GOAL_LISTEN_AUDIO_MANIFEST,trustedHistorySnapshotSha256:digest};
     assert.throws(()=>buildRestoreSql(historical,{...afterProof,goalAudioManifest:undefined}),/manifest/);
-    restored.sqlite.exec(buildRestoreSql(historical,afterProof));
+    const sql=buildRestoreSql(historical,afterProof);
+    restored.sqlite.exec(sql);
+    await assertHistoryOnly(restored,learner,recipe.lessonId,voices,after,managed?{kind:'fresh-goal',sql}:undefined);
     assert.deepEqual(restored.sqlite.prepare('SELECT score,result FROM grades ORDER BY id').all(),db.sqlite.prepare('SELECT score,result FROM grades ORDER BY id').all());
     assert.equal(restored.sqlite.prepare('SELECT count(*) n FROM scoped_audio_retirements WHERE removed_at IS NOT NULL').get().n,2);
   }

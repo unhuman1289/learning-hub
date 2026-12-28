@@ -4,6 +4,10 @@ import { openLessonSummary } from './lesson-summary.mjs';
 
 test.use({ serviceWorkers: 'block', reducedMotion: 'reduce' });
 
+test.beforeEach(async ({ context }) => {
+  await context.route('**/api/ambient*', route => route.fulfill({ json: { weather: null, moon: null } }));
+});
+
 const activePage = page => page.locator('.lesson-flow-window-page[data-active]');
 
 async function openDemoDesk(page) {
@@ -127,7 +131,7 @@ test('cảnh báo khi cả nháp trên máy và autosave đều thất bại', a
 test('rà bài trống, giữ nháp và sửa sau khi nộp thiếu bằng đúng mã', async ({ page }) => {
   await page.context().route('**/*', route => {
     const url = new URL(route.request().url());
-    return url.hostname === '127.0.0.1' ? route.continue() : route.abort();
+    return url.hostname === '127.0.0.1' ? route.fallback() : route.abort();
   });
   await openDemoDesk(page);
   const id = 'les_00000000000000000004';
@@ -146,7 +150,14 @@ test('rà bài trống, giữ nháp và sửa sau khi nộp thiếu bằng đún
   await page.goto('/?bai2=' + id);
   await page.getByRole('button', { name: 'Bắt đầu bài', exact: true }).press('Enter');
   const review = page.getByRole('region', { name: 'Tổng kết bài' });
-  await activePage(page).getByRole('button', { name: 'Xem tổng kết', exact: true }).press('Enter');
+  // Wait for the first page turn before switching tabs. The next-page
+  // button here advances to question two, not the summary.
+  await expect(activePage(page).locator('[data-question-number="1"]')).toBeFocused();
+  await expect(page.locator('html')).not.toHaveAttribute('data-lesson-turn');
+  await page.getByRole('navigation', { name: 'Điều hướng bài học' })
+    .getByRole('button', { name: 'Tổng kết', exact: true }).press('Enter');
+  await expect(review).toBeVisible();
+  await expect(page.locator('html')).not.toHaveAttribute('data-lesson-turn');
   await expect(review.getByText('Đã trả lời 0/' + total + ' câu.')).toBeVisible();
   await expect(review.getByRole('button', { name: /^Nộp bài/ })).toHaveCount(0);
   await review.getByRole('button', { name: 'Làm bài' }).press('Enter');
@@ -187,9 +198,12 @@ test('rà bài trống, giữ nháp và sửa sau khi nộp thiếu bằng đún
   await field.fill('Lena kann heute Suppe kochen.');
   await expect(activePage(page).getByText('Lời phê lần nộp trước')).toBeVisible();
   await page.getByRole('navigation', { name: 'Điều hướng bài học' }).getByRole('button', { name: 'Tổng kết', exact: true }).tap();
-  await expect(review.getByText('Có bản sửa chưa nộp', { exact: true })).toBeVisible();
+  const correctedRow = review.getByRole('button', { name: /^Câu 2 ·/ });
+  await expect(correctedRow).toBeVisible();
+  await expect(correctedRow).toHaveAccessibleName(/^Câu 2 · .*SỬA LẠI · Có bản sửa chưa nộp$/);
   await partial.tap();
-  await expect(review.getByText('ĐÚNG', { exact: true })).toBeVisible();
+  await expect(correctedRow).toBeVisible();
+  await expect(correctedRow.locator('strong')).toHaveText('ĐÚNG ·');
   expect(requests).toHaveLength(3);
   expect(requests[2].clientSubmissionId).not.toBe(requests[0].clientSubmissionId);
   const final = (await (await page.request.get(api + '/feedback')).json()).submissions;

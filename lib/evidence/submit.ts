@@ -8,7 +8,7 @@ import type { DraftAnswers, RevealLevel } from '../lesson-v2/actions.ts';
 import { berlinDay } from '../daily-policy.ts';
 import { containsContactDetails, containsPossibleClinicalIdentifier } from '../automation/privacy.ts';
 import { gradeExactRevision2 } from './engine-revision-2.ts';
-import { autoGrade, autoGradeStructured, dictationDetailIntro } from './autograde.ts';
+import { autoGrade, autoGradeStructured, dictationDetailIntro, validResponseIds } from './autograde.ts';
 import { hasLessonAnswer, parseStructuredAnswer } from '../lesson-v2/answer.ts';
 import { evidenceStrength } from './strength.ts';
 import { assessmentJoins, assessmentActiveSql, assessmentJobActiveSql, assessmentJobStatusSql, attemptAssessmentSql, missingAssessmentGradeSql, type AssessmentState } from '../ai-jobs/assessment-status.ts';
@@ -334,6 +334,14 @@ export async function submitLesson(db: EvidenceDb, learnerId: string, lessonId: 
     const item = JSON.parse(row.payload) as LessonItemAny,
       answer = draft[row.item_id]?.answer ?? '',
       photos = draft[row.item_id]?.attachmentIds ?? [];
+    // Existing receipts have already returned above. Check only newly submitted
+    // answers, before writing any part of the batch. Drafts remain editable.
+    if (answer.trim() && (item.key?.type === 'match' || item.key?.type === 'order') &&
+        !validResponseIds(item.key, answer, parseStructuredAnswer(answer))) {
+      throw new ApiError(400, item.key.type === 'match'
+        ? 'Kiểm tra lại các cặp. Mỗi mục chỉ dùng một lần.'
+        : 'Kiểm tra lại thứ tự. Mỗi bước chỉ dùng một lần.', 'invalid_response_ids');
+    }
     const answered = hasLessonAnswer(item.input, answer, item.input === 'code' ? item.starter : undefined);
     const skip = wholeLesson && support[row.item_id] === 'solution' && (item.input === 'short' || !answered);
     // Blank questions stay unanswered; their omission must not prevent submitting the rest.

@@ -1,5 +1,5 @@
 import {devices} from '@playwright/test';
-import base from './playwright.speaking.config.mjs';
+import {speakingBase as base} from './playwright.speaking.config.mjs';
 
 const config = {
   ...base,

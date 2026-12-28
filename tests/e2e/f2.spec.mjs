@@ -379,9 +379,10 @@ test('bàn học offline và đổi hồ sơ trên hai tab', async ({ page, cont
   await expect(page.locator('.lesson-flow')).toBeVisible();
   const firstPage = page.getByRole('button', { name: 'Bắt đầu bài' });
   if (await firstPage.isVisible()) await firstPage.tap();
-  const choice = page.locator('.lesson-flow-window-page[data-active]').getByRole('checkbox').first();
+  const choice = page.locator('.lesson-flow-window-page[data-active]').getByRole('radio', { name: 'Ich kann heute kochen.' });
   await expect(choice).toBeEnabled();
   await choice.press('Space');
+  await expect(choice).toBeChecked();
   const summary = await openLessonSummary(page);
   const request = page.waitForResponse(r => r.url().endsWith('/submissions') && r.request().method() === 'POST');
   await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();

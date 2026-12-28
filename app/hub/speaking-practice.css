@@ -165,7 +165,7 @@
 .speaking-reading:has(.speaking-hints) { height: 13.5rem; }
 .speaking-reading:has(.speaking-captions + .speaking-hints) {
   display: grid;
-  grid-template-rows: minmax(46px, 3fr) minmax(46px, 5fr);
+  grid-template-rows: minmax(calc(47px + 1.75rem), 3fr) minmax(90px, 5fr);
   height: 18.5rem;
 }
 .speaking-reading:has(.speaking-captions + .speaking-hints) :is(.speaking-hints, .speaking-captions) {
@@ -174,7 +174,6 @@
 }
 /* Keep live text readable when the reading area has to scroll to the hints. */
 .speaking-captions ol:not(:empty) { min-height: calc(1lh + 1px); }
-.speaking-reading:has(.speaking-captions + .speaking-hints) .speaking-captions ol { min-height: 0; }
 .speaking-captions ol { max-height: 4.4em; padding-inline: .75rem; margin-bottom: .4rem; }
 .speaking-captions strong { margin-right: .35rem; color: var(--call-honey); }
 .speaking-captions p { padding: 0 .75rem .5rem; }
@@ -406,7 +405,7 @@
 }
 @media (max-height: 38rem) and (orientation: portrait) {
   .speaking-screen-heading p { display: block; white-space: nowrap; text-overflow: ellipsis; }
-  .speaking-reading:has(.speaking-captions + .speaking-hints) { grid-template-rows: repeat(2, minmax(46px, 1fr)); }
+  .speaking-reading:has(.speaking-captions + .speaking-hints) { grid-template-rows: minmax(calc(47px + 1.75rem), 1fr) minmax(90px, 1fr); }
 }
 @media (prefers-reduced-transparency: reduce) {
   .speaking-controls { background: #fcf6eb; }

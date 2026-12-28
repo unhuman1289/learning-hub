@@ -6,7 +6,13 @@ import { routeMetrics } from './route-metrics.mjs';
 
 const lessonUrl = '/api/lessons/' + LISTENING_LESSON;
 const itemUrl = lessonUrl + '/items/i1';
-const voiceSrc = { f: '/api/audio/' + VOICE_HASHES.f, m: '/api/audio/' + VOICE_HASHES.m };
+const source = (hash, lesson = LISTENING_LESSON) => '/api/audio/' + hash + '?lesson=' + lesson;
+const voiceSrc = { f: source(VOICE_HASHES.f), m: source(VOICE_HASHES.m) };
+
+// The desk's decorative weather widget is independent from listening.
+test.beforeEach(async ({ context }) => {
+  await context.route('**/api/ambient*', route => route.fulfill({ json: { weather: null, moon: null } }));
+});
 
 test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, context, browserName }, info) => {
   await page.goto('/');
@@ -27,7 +33,7 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   page.on('response', response => {
     const path = new URL(response.url()).pathname;
     if (path.startsWith('/api/audio/')) heardRequests.push({
-      url: path, status: response.status(), range: response.request().headers().range,
+      url: path + new URL(response.url()).search, status: response.status(), range: response.request().headers().range,
     });
     if (path === itemUrl + '/plays' && response.ok()) plays.push(response.request().postDataJSON().slow);
   });
@@ -55,7 +61,7 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   await expect(media).toHaveAttribute('preload', 'none');
   await expect.poll(() => heardRequests).toEqual(expect.arrayContaining([
     { url: voiceSrc.f, status: 206, range: 'bytes=0-65535' },
-    { url: '/api/audio/' + VOICE_HASHES.next, status: 206, range: 'bytes=0-65535' },
+    { url: source(VOICE_HASHES.next), status: 206, range: 'bytes=0-65535' },
   ]));
   await expect(article.getByText('Còn 2 lượt nghe')).toBeVisible();
   const screenshot = async (name) => {
@@ -201,11 +207,11 @@ for (const { id, hash, rate } of WAV_LESSONS) {
     expect(reset.status(), await reset.text()).toBe(200);
     await page.goto('/?bai2=' + id);
     const url = '/api/lessons/' + id;
-    const src = '/api/audio/' + hash;
+    const src = source(hash, id);
     const readLesson = async () => (await (await context.request.get(url)).json()).lesson;
     const { audio } = (await readLesson()).items[0];
     expect(audio).toEqual({ lang: 'de-DE', rate, maxPlays: 2, transcript: 'after_answer',
-      durationMs: WAV_SECONDS * 1000, src: { f: src, m: voiceSrc.m }, bakedRate: { f: true } });
+      durationMs: WAV_SECONDS * 1000, src: { f: src, m: source(VOICE_HASHES.m, id) }, bakedRate: { f: true } });
 
     const range = value => context.request.get(src, { headers: { Range: value } });
     const probe = await range('bytes=0-1');

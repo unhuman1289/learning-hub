@@ -1,5 +1,5 @@
 import {devices} from '@playwright/test';
-import base from './playwright.speaking.config.mjs';
+import {speakingBase as base} from './playwright.speaking.config.mjs';
 
 // WebRTC link-state regressions on a phone (WebKit) and a desktop (Chromium) viewport, with a fake peer only.
 const config={

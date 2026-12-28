@@ -46,7 +46,8 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
   const book = data?.book;
   const [submitted, setSubmitted] = useState<PlanStatus | null>(null);
   const [expiredDay, setExpiredDay] = useState("");
-  const [slow, setSlow] = useState(false);
+  const [slowFor, setSlowFor] = useState("");
+  const wait = useRef<{key:string; started:number} | null>(null);
   const learningDay = data?.learningDay;
   const nextCutoff = data?.nextCutoff;
   const plan = learningDay && learningDay !== expiredDay
@@ -134,11 +135,17 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
 
   const pending = isPending(plan?.status);
   const polling = canPoll && pending;
+  const waitKey = polling ? JSON.stringify([learningDay, isLanguage, plan?.id]) : "";
   useEffect(() => {
     const revalidate = () => {
-      if (!document.hidden) flushSync(() => {
-        clear(false);
-        void refresh();
+      if (document.hidden) return;
+      // Hide stale content synchronously. Coalesce only signals in the same
+      // turn. Revocation, profile change and unmount must cancel this read.
+      flushSync(() => clear(false));
+      const queued = new AbortController();
+      inFlight.current = queued;
+      queueMicrotask(() => {
+        if (!queued.signal.aborted && !document.hidden) void refresh();
       });
     };
     const restore = (event: PageTransitionEvent) => { if (event.persisted) revalidate(); };
@@ -160,7 +167,7 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
       if (Date.now() < cutoff) return;
       setExpiredDay(learningDay);
       setSubmitted(null);
-      setSlow(false);
+      setSlowFor("");
       if (!document.hidden) void refresh();
     };
     const timer = window.setTimeout(check, Math.max(0,cutoff-Date.now()));
@@ -170,7 +177,9 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
   useEffect(() => {
     if (!polling) return;
     const abort = new AbortController();
-    const started = Date.now();
+    // Only the clock survives a book recheck, never its readable content.
+    const started = wait.current?.key === waitKey ? wait.current.started : Date.now();
+    wait.current = {key:waitKey,started};
     let timer: number | undefined, delay = 5000;
     let checking = false, settled = false, lastCheck = -Infinity;
     const check = async (onReturn = false) => {
@@ -178,7 +187,7 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
       const current = Date.now();
       const slow = current - started >= 600_000;
       if (slow) {
-        setSlow(true);
+        setSlowFor(waitKey);
         if (!onReturn) return;
       }
       if (onReturn && current - lastCheck < 1000) {
@@ -213,7 +222,10 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
       if (document.hidden) window.clearTimeout(timer);
       else void check(true);
     };
-    if (!document.hidden) timer = window.setTimeout(() => void check(),delay);
+    if (!document.hidden) {
+      if (Date.now() - started >= 600_000) void check(true);
+      else timer = window.setTimeout(() => void check(),delay);
+    }
     document.addEventListener("visibilitychange",onReturn);
     window.addEventListener("focus",onReturn);
     window.addEventListener("online",onReturn);
@@ -224,7 +236,7 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
       window.removeEventListener("focus",onReturn);
       window.removeEventListener("online",onReturn);
     };
-  },[polling,isLanguage,learningDay,nextCutoff,subjectUrl,refresh]);
+  },[polling,waitKey,isLanguage,learningDay,nextCutoff,subjectUrl,refresh]);
 
   useLiveRefresh(async () => {
     const status = await apiJson<Pick<BookLessons, "initial" | "nightly" | "setup" | "setupState" | "sourceHold">>(subjectUrl + "/lessons?view=status" + params);
@@ -234,10 +246,10 @@ export function useBook(subjectId: string, learner: string | null, ownerId: stri
 
   const acceptPlan = useCallback((status: PlanStatus) => {
     setSubmitted(status);
-    setSlow(false);
+    setSlowFor("");
     if (!isPending(status.plan?.status)) void refresh();
   },[refresh]);
-  return { data, error, refresh, plan, acceptPlan, acceptSubject, slow: slow && pending };
+  return { data, error, refresh, plan, acceptPlan, acceptSubject, slow: !!waitKey && slowFor === waitKey };
 }
 
 /** Both notebook entry points require the same viewer and a fresh, authorized book response. */

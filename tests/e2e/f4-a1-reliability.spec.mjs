@@ -407,7 +407,7 @@ test.describe('A1 service worker navigation fallback', () => {
     await page.bringToFront();
     const reconnect = page.getByRole('button', { name: 'Thử kết nối lại', exact: true });
     await expect(reconnect).toBeVisible();
-    const reader = page.getByRole('heading', { name: 'Tổng kết bài' });
+    const reader = page.getByRole('region', { name: 'Tổng kết bài', exact: true });
     await context.setOffline(false);
     if (mode === 'automatic online event') await page.evaluate(() => setTimeout(() => dispatchEvent(new Event('online')),0));
     else await reconnect.tap();
@@ -416,7 +416,8 @@ test.describe('A1 service worker navigation fallback', () => {
       const result = await page.request.get(submissionPath);
       return result.ok() ? (await result.json()).submission?.attempts?.find(attempt => attempt.item_id === item.id)?.answer : null;
     }).toBe(saved.answers[item.id].answer);
-    await expect(reader).toBeVisible();
+    await expect(reader.getByRole('heading', { name: 'Kết quả bài làm', exact: true })).toBeVisible();
+    await expect(reader.getByText('Đã có kết quả bài làm.', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => sessionStorage.getItem('test-used-reconnect'))).toBe(mode === 'manual retry button' ? 'yes' : null);
     expect(await retryOfflineNavigation(page)).toBe('already-online');
     const submission = (await (await page.request.get(submissionPath)).json()).submission;

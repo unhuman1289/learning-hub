@@ -174,6 +174,31 @@ if (process.env.E2E_SPEAKING === '1') {
         '${JSON.stringify(practiceTopic('zh-CN'))}',5,'t');
   `]);
 }
+if (process.env.E2E_SPEAKING_PRACTICE === '1') {
+  if (process.env.E2E_SPEAKING_OWNER !== '1' || process.env.E2E_SPEAKING !== '1') throw Error('Speaking fixture required');
+  const {practiceAccount}=await import('./speaking-practice-fixture.mjs');
+  const day=berlinDay();
+  // Same verified-address setup as captions. UI sign-in and consent remain mandatory.
+  runLocalD1(['execute','learning-hub','--command',Array.from({length:11},(_,index)=>{
+    const {id,label,subjectId,assignmentId,locale}=practiceAccount(index);
+    const job=assignmentId.replace('la_','job_');
+    const scenario=JSON.stringify(practiceTopic(locale)).replaceAll("'","''");
+    const account='demo-mail-'+index;
+    return `
+      INSERT INTO user(id,name,email,email_verified,created_at,updated_at,role,status)
+        VALUES('${id}','${label}','profile+${id}@local.invalid',0,1000,1000,'learner','active'),
+              ('${account}','Demo','${account}@example.test',1,1000,1000,'learner','active');
+      INSERT INTO learner_settings(user_id,daily_target_minutes,updated,role,display_name) VALUES('${id}',45,'t','adult','${label}');
+      INSERT INTO speaking_profile_verifications(learner_id,account_id,verified_at) VALUES('${id}','${account}',1000);
+      INSERT INTO subjects(id,learner_id,title,template,status,learning_purpose,target_language,created_by,created_at,updated_at)
+        VALUES('${subjectId}','${id}','${label}','skill','active','language','${locale}','${id}','t','t');
+      INSERT INTO ai_jobs(id,kind,purpose,trigger,learner_id,subject_id,learning_day,priority,status,dedupe_key,created_at,updated_at,expires_at,language_plan)
+        VALUES('${job}','plan','daily','scheduled','${id}','${subjectId}','${day}',40,'succeeded','${job}','t','t','2099',1);
+      INSERT INTO language_assignments(id,learner_id,subject_id,learning_day,skill,job_id,scenario,est_minutes,created_at)
+        VALUES('${assignmentId}','${id}','${subjectId}','${day}','speak','${job}','${scenario}',5,'t');
+    `;
+  }).join('\n')]);
+}
 if (process.env.E2E_LH007 === '1') {
   const day=berlinDay();
   runLocalD1(['execute','learning-hub','--command',`
