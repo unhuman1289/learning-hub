@@ -108,7 +108,7 @@ export function useRoute(viewingLearner: boolean) {
   const current = useRef(route);
   const origin = useRef<StudyOrigin | null>(null);
   const bookOrigin = useRef<StudyOrigin | null>(null);
-  const restore = useRef<StudyOrigin | null>(null);
+  const restore = useRef<(StudyOrigin & { priorFocus?: Element | null }) | null>(null);
   const transition = useRef<RouteTransition | null>(null);
   const navigation = useRef(0);
   useLayoutEffect(() => {
@@ -137,6 +137,8 @@ export function useRoute(viewingLearner: boolean) {
         origin.current = event.state?.lhStudyOrigin ?? null;
         setStudyOrigin(origin.current?.route);
       }
+      // Only the pending restore remembers this node. Keep DOM references out of history.
+      if (event && restore.current) restore.current = { ...restore.current, priorFocus: document.activeElement };
       setBookReturnTo(bookOrigin.current?.route);
       setRoute(next);
     };
@@ -221,6 +223,19 @@ export function useRoute(viewingLearner: boolean) {
     if (!saved) return;
     restore.current=null;
     let restored=false;
+    // A header button may stay focused across Back. Activating it again need not fire focusin.
+    let inherited = saved.priorFocus;
+    const input = new AbortController();
+    if (inherited && inherited === document.activeElement && inherited !== document.body) {
+      const interacted = () => { inherited = null; };
+      for (const type of ["pointerdown", "keydown", "click", "blur"]) {
+        inherited.addEventListener(type, interacted, { capture: true, signal: input.signal });
+      }
+    }
+    const hasNewFocus = (target?: Element | null) => {
+      const active = document.activeElement;
+      return active && active !== inherited && active !== document.body && active !== document.documentElement && active !== target;
+    };
     const apply = () => {
       if (restored) return;
       const link = saved.href ? document.querySelector<HTMLAnchorElement>("main a[href="+CSS.escape(saved.href)+"]") : null;
@@ -228,20 +243,20 @@ export function useRoute(viewingLearner: boolean) {
       const target = closedMenu ? closedMenu.querySelector("summary") : link;
       if (saved.href && !target?.getClientRects().length) return;
       restored=true;
-      observer.disconnect();
-      const active = document.activeElement;
-      if (active && active!==target && document.querySelector("main")?.contains(active)) return;
+      stopWatching();
+      if (hasNewFocus(target)) return;
       window.scrollTo({top:saved.scroll});
       if (target) target.focus({preventScroll:true});
     };
     const observer = new MutationObserver(apply);
+    const stopWatching = () => { observer.disconnect(); input.abort(); };
     observer.observe(document.querySelector("main") ?? document.body,{childList:true,subtree:true,attributes:true,attributeFilter:["open"]});
     const frame = requestAnimationFrame(apply);
     const timer = window.setTimeout(()=>{
-      if (!restored) window.scrollTo({top:saved.scroll});
-      observer.disconnect();
+      if (!restored && !hasNewFocus()) window.scrollTo({top:saved.scroll});
+      stopWatching();
     },3000);
-    return ()=>{ cancelAnimationFrame(frame); clearTimeout(timer); observer.disconnect(); };
+    return ()=>{ cancelAnimationFrame(frame); clearTimeout(timer); stopWatching(); };
   },[route]);
 
   return { route, go, replace, ready: matched !== null, studyOrigin, bookReturnTo };
