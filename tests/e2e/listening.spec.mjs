@@ -193,6 +193,114 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   ]);
 });
 
+// Failure-only diagnostics for the WebKit slow restart. Neither clock uses wall time.
+async function observeWav(page, src, reveal) {
+  const started = performance.now();
+  const elapsed = () => Math.round(performance.now() - started);
+  const handle = await page.evaluateHandle(path => {
+    const zero = performance.now();
+    const events = [], phases = {};
+    const controller = new AbortController();
+    const options = { capture: true, passive: true, signal: controller.signal };
+    const matches = node => node instanceof HTMLAudioElement && node.getAttribute('src') === path;
+    const numeric = value => Number.isFinite(value) ? value : null;
+    const ms = seconds => Number.isFinite(seconds) ? Math.round(seconds * 1000) : null;
+    const ranges = r => [numeric(r.length), ...Array.from({ length: Math.min(r.length, 2) },
+      (_, i) => [ms(r.start(i)), ms(r.end(i))])];
+    let first, last, generation = 0, seq = 0, slow = false;
+
+    function sample(node, event) {
+      if (!matches(node)) return;
+      first ??= node;
+      if (node !== last) { last = node; generation++; }
+      const time = Math.round(performance.now() - zero);
+      // Preserve the first transition of each phase even if timeupdates fill the buffer.
+      if (event.endsWith('-tap')) phases[event] ??= time;
+      if (['seeking', 'seeked', 'playing', 'pause'].includes(event)) phases[(slow ? 'slow-' : '') + event] ??= time;
+      if (events.length === 24) events.shift();
+      events.push({
+        seq: ++seq, ms: time, event, generation,
+        positionMs: ms(node.currentTime), rate: numeric(node.playbackRate), connected: !!node.isConnected,
+        ready: numeric(node.readyState), network: numeric(node.networkState), error: numeric(node.error?.code ?? 0),
+        seeking: !!node.seeking, paused: !!node.paused, ended: !!node.ended,
+        buffered: ranges(node.buffered), seekable: ranges(node.seekable),
+      });
+    }
+    for (const name of ['loadstart', 'loadedmetadata', 'play', 'playing', 'pause', 'ratechange', 'seeking',
+      'seeked', 'timeupdate', 'waiting', 'stalled', 'emptied', 'abort', 'error', 'ended']) {
+      document.addEventListener(name, e => sample(e.target, name), options);
+    }
+    document.addEventListener('click', e => {
+      const button = e.target.closest?.('button');
+      const node = button?.closest('article.lesson-item')?.querySelector('audio');
+      if (!matches(node)) return;
+      const label = button.getAttribute('aria-label');
+      if (label === 'Nghe chậm') { slow = true; sample(node, 'slow-tap'); }
+      if (label === 'Tạm dừng') sample(node, 'pause-tap');
+      if (label === 'Phát âm thanh' || label === 'Nghe tiếp') sample(node, slow ? 'resume-tap' : 'play-tap');
+    }, options);
+    return failed => {
+      controller.abort();
+      if (!failed) return;
+      const current = Array.from(document.querySelectorAll('article.lesson-item audio'))
+        .find(node => matches(node) && !node.closest('[hidden], [inert]'));
+      sample(current, 'final');
+      return { phases, events, dropped: seq - events.length, firstConnected: first ? !!first.isConnected : null, present: !!current };
+    };
+  }, src).catch(() => null);
+  // Browser zero falls between 0 and setupMs on the request clock.
+  const setupMs = elapsed();
+  const wav = new URL(src, page.url()).href;
+  const support = new URL(reveal, page.url()).href;
+  const http = [], pending = new WeakMap();
+  let dropped = 0, mediaSeen = false;
+  function request(req) {
+    const audio = req.url() === wav && req.method() === 'GET';
+    if (!audio && !(req.url() === support && req.method() === 'POST')) return;
+    const kind = !audio ? 'support' : req.resourceType() === 'media' ? 'media' : 'audio';
+    if (kind === 'media') mediaSeen = true;
+    if (http.length === 16) { dropped++; return; }
+    const match = audio && /^bytes=(\d{1,10})-(\d{0,10})$/.exec(req.headers().range ?? '');
+    const row = { ms: elapsed(), kind, bytes: match ? [Number(match[1]), match[2] ? Number(match[2]) : null] : null };
+    http.push(row);
+    pending.set(req, row);
+  }
+  function response(res) {
+    const row = pending.get(res.request());
+    if (!row) return;
+    const status = res.status();
+    row.status = Number.isInteger(status) ? status : null;
+    row.responseMs = elapsed();
+  }
+  function finishedRequest(req) {
+    const row = pending.get(req);
+    if (row) row.finishedMs = elapsed();
+  }
+  function failedRequest(req) {
+    const row = pending.get(req);
+    if (row) row.failedMs = elapsed();
+  }
+  const listeners = Object.entries({ request, response, requestfinished: finishedRequest, requestfailed: failedRequest });
+  for (const [event, fn] of listeners) page.on(event, fn);
+  return async failed => {
+    for (const [event, fn] of listeners) {
+      try { page.off(event, fn); } catch { /* Keep cleaning up if the page closed. */ }
+    }
+    const media = await handle?.evaluate((stop, failure) => stop(failure), failed).catch(() => null);
+    await handle?.dispose().catch(() => {});
+    if (failed) {
+      const wav09 = { setupMs, media: media ?? null, http, dropped, nativeRequests: mediaSeen ? 'observed' : 'unknown' };
+      let line = JSON.stringify({ wav09 });
+      while (line.length > 8192 && media?.events.length) {
+        media.events.shift();
+        media.dropped++;
+        line = JSON.stringify({ wav09 });
+      }
+      console.log(line);
+    }
+  };
+}
+
 for (const { id, hash, rate } of WAV_LESSONS) {
   test(`plays and seeks in a large WAV with authored rate ${rate}`, async ({ page, context }) => {
     await page.goto('/');
@@ -230,39 +338,47 @@ for (const { id, hash, rate } of WAV_LESSONS) {
     expect(outside.headers()['content-range']).toBe(`bytes */${WAV_BYTES}`);
     expect(await outside.body()).toHaveLength(0);
 
-    const prefix = page.waitForResponse(response => response.url().endsWith(src) &&
-      response.request().headers().range === 'bytes=0-65535', { timeout: 10_000 });
-    await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
-    const prefetched = await prefix;
-    expect(prefetched.status()).toBe(206);
-    expect(prefetched.headers()['content-range']).toBe(`bytes 0-65535/${WAV_BYTES}`);
+    const stop = rate === 0.9 && test.info().project.name === 'iphone-13' && context.browser()?.browserType().name() === 'webkit'
+      ? await observeWav(page, src, url + '/items/i1/reveal').catch(() => null) : null;
+    let complete = false;
+    try {
+      const prefix = page.waitForResponse(response => response.url().endsWith(src) &&
+        response.request().headers().range === 'bytes=0-65535', { timeout: 10_000 });
+      await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
+      const prefetched = await prefix;
+      expect(prefetched.status()).toBe(206);
+      expect(prefetched.headers()['content-range']).toBe(`bytes 0-65535/${WAV_BYTES}`);
 
-    const article = page.locator('article.lesson-item:visible');
-    const media = article.locator('audio');
-    await expect(media).toHaveAttribute('src', src);
-    const playing = article.getByText('Đang phát', { exact: true });
-    await article.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
-    await expect(playing).toBeVisible();
-    expect(await media.evaluate(node => [node.duration, node.playbackRate, node.preservesPitch])).toEqual([WAV_SECONDS, 1, true]);
-    // At 24 kHz mono PCM, 23 seconds is beyond the first MiB. Require native
-    // decoding and time advancement at the new position.
-    await media.evaluate(node => { node.currentTime = 23; });
-    await expect.poll(() => media.evaluate(node => !node.seeking && node.currentTime > 23.1)).toBe(true);
-    await article.getByRole('button', { name: 'Tạm dừng', exact: true }).tap();
-    await expect(playing).toHaveCount(0);
+      const article = page.locator('article.lesson-item:visible');
+      const media = article.locator('audio');
+      await expect(media).toHaveAttribute('src', src);
+      const playing = article.getByText('Đang phát', { exact: true });
+      await article.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
+      await expect(playing).toBeVisible();
+      expect(await media.evaluate(node => [node.duration, node.playbackRate, node.preservesPitch])).toEqual([WAV_SECONDS, 1, true]);
+      // At 24 kHz mono PCM, 23 seconds is beyond the first MiB. Require native
+      // decoding and time advancement at the new position.
+      await media.evaluate(node => { node.currentTime = 23; });
+      await expect.poll(() => media.evaluate(node => !node.seeking && node.currentTime > 23.1)).toBe(true);
+      await article.getByRole('button', { name: 'Tạm dừng', exact: true }).tap();
+      await expect(playing).toHaveCount(0);
 
-    const slow = article.getByRole('button', { name: 'Nghe chậm', exact: true });
-    await slow.tap();
-    await expect(slow).toHaveAttribute('aria-pressed', 'true');
-    // The disabled play button during the assistance save is not a request for another gesture.
-    const resume = article.getByRole('button', { name: /^(Phát âm thanh|Nghe tiếp)$/ })
-      .and(article.locator('button:enabled'));
-    await expect(playing.or(resume)).toBeVisible();
-    if (await resume.isVisible()) await resume.tap();
-    await expect(playing).toBeVisible();
-    expect(await media.evaluate(node => [node.playbackRate, node.preservesPitch, node.paused])).toEqual([0.8, true, false]);
-    await expect.poll(() => media.evaluate(node => node.currentTime)).toBeGreaterThan(0.1);
-    expect((await readLesson()).listen_log).toEqual({});
+      const slow = article.getByRole('button', { name: 'Nghe chậm', exact: true });
+      await slow.tap();
+      await expect(slow).toHaveAttribute('aria-pressed', 'true');
+      // The disabled play button during the assistance save is not a request for another gesture.
+      const resume = article.getByRole('button', { name: /^(Phát âm thanh|Nghe tiếp)$/ })
+        .and(article.locator('button:enabled'));
+      await expect(playing.or(resume)).toBeVisible();
+      if (await resume.isVisible()) await resume.tap();
+      await expect(playing).toBeVisible();
+      expect(await media.evaluate(node => [node.playbackRate, node.preservesPitch, node.paused])).toEqual([0.8, true, false]);
+      await expect.poll(() => media.evaluate(node => node.currentTime)).toBeGreaterThan(0.1);
+      expect((await readLesson()).listen_log).toEqual({});
+      complete = true;
+    } finally {
+      if (stop) await stop(!complete).catch(() => {});
+    }
   });
 }
 
