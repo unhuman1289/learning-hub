@@ -331,11 +331,109 @@ async function directWav(page, url, rate, bytes) {
   }
 }
 
+// Same lesson document, before Start. Both arms hash the same bytes and tap the same button.
+// Only the warm arm starts native playback. No second HTTP request or Web Audio decode.
+async function primeWav(page, warm, bytes, rate) {
+  await page.getByRole('button', { name: 'Bắt đầu bài', exact: true }).waitFor();
+  const gate = await page.evaluateHandle(async ({ warm, encoded, expected, seconds }) => {
+    const data = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+    if (Array.from(hash, x => x.toString(16).padStart(2, '0')).join('') !== expected ||
+        document.querySelector('audio,video') || window.__wavStarts.length) return null;
+    const url = URL.createObjectURL(new Blob([data], { type: 'audio/wav' }));
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'WAV probe';
+    button.style.cssText = 'position:fixed;top:0;left:0;width:160px;height:60px;z-index:2147483647';
+    document.body.appendChild(button);
+    const result = new Promise(resolve => {
+      let audio, tap, duration, playing, done = false;
+      const finish = ok => {
+        if (done) return;
+        done = true;
+        const end = Math.round(performance.now());
+        const starts = window.__wavStarts;
+        const row = [starts.length, end - tap, duration, playing, audio?.currentTime];
+        audio?.pause();
+        audio?.remove();
+        button.remove();
+        URL.revokeObjectURL(url);
+        const onlyProbe = starts.every(node => node === audio);
+        starts.length = 0;
+        resolve({ ok: ok && onlyProbe, end, row });
+      };
+      button.onclick = event => {
+        if (!event.isTrusted || window.__wavStarts.length || tap !== undefined) return finish(false);
+        tap = Math.round(performance.now());
+        if (!warm) return finish(true);
+        audio = document.createElement('audio');
+        document.body.appendChild(audio);
+        audio.onloadedmetadata = () => { duration = audio.duration; };
+        audio.onplaying = () => { playing ??= audio.currentTime; };
+        audio.ontimeupdate = () => {
+          if (audio.currentTime > playing + 0.1)
+            finish(duration === seconds && audio.duration === seconds && !audio.paused && !audio.ended && !audio.error);
+        };
+        audio.onerror = audio.onended = () => finish(false);
+        audio.preload = 'none';
+        audio.src = url;
+        void audio.play().catch(() => finish(false));
+      };
+      AbortSignal.timeout(3000).addEventListener('abort', () => finish(false), { once: true });
+    });
+    return { result };
+  }, { warm, encoded: bytes.toString('base64'), expected: fixtureSha[rate], seconds: WAV_SECONDS });
+  if (!await gate.evaluate(g => !!g)) return null;
+  await page.getByRole('button', { name: 'WAV probe', exact: true }).tap({ timeout: 2000 });
+  return gate.evaluate(g => g.result);
+}
+
+// Identical first outcome read AFTER the visible playing indicator, even in the names-only arm.
+async function contextRow(media, stop, prime, reads) {
+  const sample = await media.evaluate(async node => {
+    const read = () => {
+      const row = [node.duration, node.currentTime, +node.ended, +node.paused, Math.round(performance.now())];
+      return !node.error && !node.seeking && node.playbackRate === 1 && node.preservesPitch === true ? row : null;
+    };
+    const start = read();
+    if (!start) return null;
+    if (!start[2]) await new Promise(resolve => {
+      const signal = AbortSignal.timeout(3000);
+      signal.addEventListener('abort', resolve, { once: true });
+      node.addEventListener('timeupdate', () => {
+        if (node.currentTime > start[1] + 0.1 || node.ended || node.error) resolve();
+      }, { signal });
+    });
+    return [start, read()];
+  });
+  const { media: trace, http, receipt, setupMs, unreadable, dropped } = await stop(false);
+  if (!sample?.[1] || !trace?.present || !trace.firstConnected || unreadable || dropped || trace.unreadable || trace.dropped) return null;
+  for (const point of sample) point[4] -= trace.zero;
+  const events = trace.events;
+  if (events.some(e => e.generation !== 1 || !e.connected || e.error || ('durationUs' in e) !== reads ||
+      ['error', 'abort', 'emptied', 'seeking', 'slow-tap', 'resume-tap', 'pause-tap'].includes(e.event))) return null;
+  const at = name => events.findIndex(e => e.event === name);
+  const steps = ['loadstart', 'play-tap', 'play', 'loadedmetadata', 'playing', 'final'].map(at);
+  if (steps.some((index, i) => index < 0 || (i && index <= steps[i - 1])) ||
+      steps.slice(0, 4).some(i => events.filter(e => e.event === events[i].event).length !== 1)) return null;
+  const prefix = http.filter(r => r.status === 206);
+  const full = http.filter(r => r.audioDest && r.status === 200);
+  if (prefix.length !== 1 || full.length !== 1 || http.some(r => r.kind !== 'wav' || r.failedMs != null ||
+      r.finishedMs == null || r.fromServiceWorker !== false || (r !== prefix[0] && r !== full[0] && r.status !== 0)) ||
+      prefix[0].resource !== 'fetch' || !prefix[0].noStore || receipt.count !== 1 || receipt.fixed !== false ||
+      !receipt.riff || !receipt.matches || receipt.bodyBytes !== WAV_BYTES) return null;
+  return { prime: prime.row, sample, setupMs, sincePrime: trace.zero - prime.end,
+    events: steps.map(i => events[i].ms), metadata: events[steps[3]].durationUs ?? null,
+    net: http.map(r => [r.status, r.resource, r.ms, r.finishedMs]),
+    receipt: [receipt.bodyBytes, receipt.riff, receipt.matches, receipt.chunked, receipt.length] };
+}
+
 // Post-failure only. Each side uses a fresh Learn profile session so saved reader positions cannot skip Start.
-async function zeroWav(browser, src, reveal, rate, mode) {
+async function zeroWav(browser, src, reveal, rate, mode, cell) {
   const { baseURL, viewport, screen, userAgent, deviceScaleFactor, isMobile, hasTouch } = test.info().project.use;
   const lesson = WAV_LESSONS.find(row => row.rate === rate && source(row.hash, row.id) === src);
-  if (!lesson || !['forward', 'omit'].includes(mode) || !/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL) || browser.browserType().name() !== 'webkit') return null;
+  const valid = cell ? ['names', 'reads'].includes(mode) && cell.bytes.length === WAV_BYTES : ['forward', 'omit'].includes(mode);
+  if (!lesson || !valid || !/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL) || browser.browserType().name() !== 'webkit') return null;
   const context = await browser.newContext({ baseURL, viewport, screen, userAgent, deviceScaleFactor, isMobile, hasTouch });
   let closing;
   const close = () => closing ??= context.close().catch(() => {});
@@ -344,16 +442,38 @@ async function zeroWav(browser, src, reveal, rate, mode) {
   try {
     await context.route('**/api/ambient*', route => route.fulfill({ json: { weather: null, moon: null } }));
     const page = await context.newPage();
+    let early = 0, prime, observing = false;
+    if (cell) {
+      await page.addInitScript(() => {
+        window.__wavStarts = [];
+        window.__wavWatch = new AbortController();
+        for (const name of ['loadstart', 'play', 'playing']) document.addEventListener(name, e => {
+          if (e.target instanceof HTMLMediaElement && window.__wavStarts.length < 4) window.__wavStarts.push(e.target);
+        }, { capture: true, passive: true, signal: window.__wavWatch.signal });
+      });
+      page.on('request', req => { if (!observing && req.url().startsWith(baseURL + '/api/audio/')) early++; });
+    }
     await page.goto('/');
     await page.getByRole('button', { name: /Người học thử/ }).tap();
     await deskReady(page);
+    if (cell && !await page.evaluate(() => window.__wavStarts.length === 0)) return null;
     let writes = 0;
     page.on('request', req => {
       if (req.method() !== 'GET' && req.url().startsWith(baseURL + '/api/lessons/')) writes++;
     });
     await page.goto('/?bai2=' + lesson.id);
     if (page.url() !== baseURL + '/?bai2=' + lesson.id) return null;
+    if (cell) {
+      prime = await primeWav(page, cell.warm, cell.bytes, rate);
+      if (early || !prime?.ok || prime.row[0] !== (cell.warm ? 3 : 0)) return { invalidPrime: prime?.row ?? null };
+      if (!await page.evaluate(() => {
+        window.__wavWatch.abort();
+        return !window.__wavStarts.length && !document.querySelector('audio,video');
+      })) return null;
+    }
     const stop = await observeWav(page, src, reveal, rate, 'A', mode);
+    if (cell && early) return null;
+    observing = true;
     const [prefix] = await Promise.all([
       page.waitForResponse(r => r.url() === baseURL + src && r.request().headers().range === 'bytes=0-65535', { timeout: 10_000 }),
       page.getByRole('button', { name: 'Bắt đầu bài' }).tap(),
@@ -364,6 +484,11 @@ async function zeroWav(browser, src, reveal, rate, mode) {
     if (await media.getAttribute('src') !== src) return null;
     await article.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
     await article.getByText('Đang phát', { exact: true }).waitFor();
+    if (cell) {
+      const row = await contextRow(media, stop, prime, mode === 'reads');
+      const sameDocument = await page.evaluate(() => window.__wavWatch.signal.aborted);
+      return writes || limit.aborted || !sameDocument ? null : row;
+    }
     const first = await media.evaluate(async node => {
       const reading = [node.duration, node.playbackRate, node.preservesPitch, node.currentTime];
       if (!node.ended && !node.error) await new Promise(resolve => {
@@ -409,6 +534,10 @@ async function observeWav(page, src, reveal, authoredRate, arm, mode) {
       first ??= node;
       if (node !== last) { last = node; generation++; }
       const time = Math.round(performance.now() - zero);
+      if (mode === 'names') {
+        if (++seq <= 24) events.push({ seq, ms: time, event, generation, connected: !!node.isConnected });
+        return;
+      }
       const duration = node.duration;
       const micros = Number.isFinite(duration) && duration >= 0 ? Math.round(duration * 1_000_000) : null;
       const durationUs = Number.isSafeInteger(micros) ? micros : null;
@@ -446,6 +575,11 @@ async function observeWav(page, src, reveal, authoredRate, arm, mode) {
       if (label === 'Nghe chậm') { slow = true; sample(node, 'slow-tap'); }
       if (label === 'Tạm dừng') sample(node, 'pause-tap');
       if (label === 'Phát âm thanh' || label === 'Nghe tiếp') sample(node, slow ? 'resume-tap' : 'play-tap');
+      if (mode === 'names' || mode === 'reads') {
+        if (!e.isTrusted || label !== 'Phát âm thanh' || node.getAttribute('preload') !== 'none' ||
+            node.parentElement.querySelector('[role=status] .sr-only')?.textContent !== 'Còn 2 lượt nghe') unreadable++;
+        return;
+      }
       // Intercept one synchronous write on this element only. Restore before delegating or omitting it.
       if (!mode || slow || label !== 'Phát âm thanh' || !e.isTrusted || phases.play || node !== first ||
           node.preload !== 'none' || Object.hasOwn(node, 'currentTime') ||
@@ -475,7 +609,8 @@ async function observeWav(page, src, reveal, authoredRate, arm, mode) {
       const current = Array.from(document.querySelectorAll('article.lesson-item audio'))
         .find(node => matches(node) && !node.closest('[hidden], [inert]'));
       try { sample(current, 'final'); } catch { unreadable++; }
-      return { phases, events, dropped: seq - events.length, unreadable, firstConnected: first ? !!first.isConnected : null, present: !!current };
+      return { phases, events, dropped: seq - events.length, unreadable, firstConnected: first ? !!first.isConnected : null, present: !!current,
+        ...((mode === 'names' || mode === 'reads') && { zero: Math.round(zero) }) };
     };
   }, { path: src, mode }).catch(() => null);
   // Browser zero falls between 0 and setupMs on the request clock.
@@ -587,6 +722,20 @@ async function observeWav(page, src, reveal, authoredRate, arm, mode) {
           pair.push(await zeroWav(page.context().browser(), src, reveal, authoredRate, side).catch(() => null));
         const result = JSON.stringify({ wavZero: { authoredRate, order, pair } });
         if (Buffer.byteLength(line) + Buffer.byteLength(result) + 2 <= 8192) console.log(result);
+        // F = fresh, W = prior native Blob play. N = event names, R = observer reads. No setter hook.
+        const cells = ['FN', 'FR', 'WN', 'WR'];
+        if (authoredRate === 0.9) cells.reverse();
+        const rows = [];
+        const budget = 8192 - Buffer.byteLength(line) - Buffer.byteLength(result) - 3;
+        if (budget < 64) return comparison;
+        for (const id of cells) {
+          const cell = { warm: id[0] === 'W', bytes: verified };
+          const mode = id[1] === 'R' ? 'reads' : 'names';
+          const row = await zeroWav(page.context().browser(), src, reveal, authoredRate, mode, cell).catch(() => null);
+          rows.push([id, row]);
+        }
+        const matrix = JSON.stringify({ wavContext: { authoredRate, rows } });
+        console.log(Buffer.byteLength(matrix) <= budget ? matrix : JSON.stringify({ wavContext: { authoredRate, rows: null } }));
       }
       return comparison;
     }
