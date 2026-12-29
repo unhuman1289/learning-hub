@@ -249,6 +249,8 @@ export function LessonFlow({ initialItem, positions, onPosition, initialWork, on
         window.scrollTo({ top: restoreWork.current, behavior: "instant" });
         restoreWork.current = null;
       } else {
+        // A prepared question can receive focus before this transition commits.
+        if (activePage?.querySelector(`[data-lesson-item="${target}"]:focus-within`)) return;
         heading?.focus({ preventScroll: true });
         if (target !== first) heading?.scrollIntoView({ block: "start" });
         else if (section && section.getBoundingClientRect().top < 85) section.scrollIntoView({ block: "start" });
