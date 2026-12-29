@@ -287,6 +287,40 @@ export default {...app, async fetch(request, env, ctx) {
   workerConfig = join(buildDir,'offline-ambient-worker-'+port+'.json');
   writeFileSync(workerConfig,JSON.stringify(built));
 }
+if (process.env.E2E_WAV_FRAMING === '1') {
+  const built = JSON.parse(readFileSync(workerConfig, 'utf8'));
+  if (process.platform !== 'linux' || process.env.GITHUB_ACTIONS !== 'true' || process.env.E2E_LISTENING !== '1' ||
+      workerConfig !== 'dist/server/wrangler.json' || !state.startsWith('.wrangler/e2e-') ||
+      built.vars?.ENVIRONMENT !== 'local' || !/^[0-9]{1,5}$/.test(port))
+    throw new Error('WAV comparison requires isolated Linux Listening fixtures.');
+  const { FRAMED_WAV_LESSONS, WAV_BYTES } = await import('../tests/e2e/fixtures/listening.mjs');
+  const targets = FRAMED_WAV_LESSONS.map(({ hash, id }) => ['/api/audio/' + hash + '?lesson=' + id, '"' + hash + '"']);
+  const buildDir = dirname(workerConfig);
+  const upstream = JSON.stringify('./' + built.main);
+  const entry = 'wav-comparison-' + port + '.mjs';
+  writeFileSync(join(buildDir, entry), `import app from ${upstream};
+export * from ${upstream};
+const targets = new Map(${JSON.stringify(targets)});
+export default { ...app, async fetch(request, env, ctx) {
+  const response = await app.fetch(request, env, ctx);
+  const url = new URL(request.url);
+  const tag = targets.get(url.pathname + url.search);
+  if (!tag || env.ENVIRONMENT !== 'local' || url.origin !== 'http://127.0.0.1:${port}' ||
+      request.method !== 'GET' || request.headers.has('Range') || request.headers.has('If-Range') ||
+      response.status !== 200 || !response.body || response.headers.get('etag') !== tag ||
+      response.headers.get('content-type') !== 'audio/wav' || response.headers.has('content-range') ||
+      response.headers.has('content-encoding')) return response;
+  const fixed = new FixedLengthStream(${WAV_BYTES});
+  const result = new Response(fixed.readable, response);
+  result.headers.set('X-E2E-Wav-Fixed', '1');
+  ctx.waitUntil(response.body.pipeTo(fixed.writable));
+  return result;
+}};
+`);
+  built.main = entry;
+  workerConfig = join(buildDir, 'wav-comparison-' + port + '.json');
+  writeFileSync(workerConfig, JSON.stringify(built));
+}
 if (testEngine) {
   client.purposes.push('daily');
   client.triggers.push('scheduled');

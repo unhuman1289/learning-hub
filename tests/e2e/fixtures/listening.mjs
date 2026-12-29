@@ -7,6 +7,10 @@ export const WAV_LESSONS = [
   { id: 'les_00000000000000000011', rate: 0.8, hash: '4'.repeat(64) },
   { id: 'les_00000000000000000012', rate: 0.9, hash: '5'.repeat(64) },
 ];
+// Independent progress on the same synthetic PCM objects.
+export const FRAMED_WAV_LESSONS = WAV_LESSONS.map((lesson, i) => ({
+  ...lesson, id: ['les_00000000000000000921', 'les_00000000000000000922'][i],
+}));
 export const VOICE_HASHES = { f: '1'.repeat(64), m: '2'.repeat(64), next: '3'.repeat(64) };
 export const TRANSCRIPT = 'Guten Morgen.';
 export const AUDIO = {

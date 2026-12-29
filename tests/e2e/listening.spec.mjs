@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { deskReady, lessonWork, openBook } from './room.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
-import { ASSISTED_LESSONS, DICTATION_RETRY_LESSON, HELP_PANEL_LISTENING_LESSON, KEYBOARD_LISTENING_LESSONS, LISTENING_LESSON, TRANSCRIPT, TRANSCRIPT_LIFECYCLE_LESSON, VOICE_HASHES, WAV_BYTES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
+import { ASSISTED_LESSONS, FRAMED_WAV_LESSONS, DICTATION_RETRY_LESSON, HELP_PANEL_LISTENING_LESSON, KEYBOARD_LISTENING_LESSONS, LISTENING_LESSON, TRANSCRIPT, TRANSCRIPT_LIFECYCLE_LESSON, VOICE_HASHES, WAV_BYTES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
 import { expect, test } from '@playwright/test';
 import { routeMetrics } from './route-metrics.mjs';
 
@@ -193,8 +194,38 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   ]);
 });
 
-// Failure-only observations of initial playback and slow restart on WebKit.
-async function observeWav(page, src, reveal, authoredRate) {
+// Read the first audio-destination 200 through WebKit's existing response handle after the test.
+const fixtureSha = {
+  '0.8': '6e7854e47d5ded45985aa313bbf661a73aa4ffe60cd0bf6047b9952923256550',
+  '0.9': '4bcd706d0ca5c4304c00229988c518ff9d4a33f6413fa0dbb49b25df52ffe3d7',
+};
+async function wavReceipt(first, count, rate) {
+  const evidence = { count, fixed: null, chunked: null, length: null,
+    bodyBytes: null, riff: null, matches: null };
+  if (!first) return evidence;
+  const { row, res } = first;
+  const headers = res.headers();
+  evidence.fixed = headers['x-e2e-wav-fixed'] === '1';
+  evidence.length = row.contentLength;
+  if (headers['transfer-encoding'] !== undefined)
+    evidence.chunked = /\bchunked\b/i.test(headers['transfer-encoding']);
+  if (row.finishedMs == null || row.failedMs != null || row.fromServiceWorker !== false ||
+      (row.contentLength !== null && row.contentLength > WAV_BYTES)) return evidence;
+  // A missing inspector body is inconclusive. Bound only post-assertion evidence collection.
+  const budget = AbortSignal.timeout(1500);
+  const bytes = await Promise.race([
+    res.body().catch(() => null),
+    new Promise(resolve => budget.addEventListener('abort', () => resolve(null), { once: true })),
+  ]);
+  if (!bytes) return evidence;
+  evidence.bodyBytes = bytes.length;
+  evidence.riff = bytes.subarray(0, 44).equals(Buffer.from(
+    '52494646240b130057415645666d74201000000001000100c05d000080bb00000200100064617461000b1300', 'hex'));
+  evidence.matches = createHash('sha256').update(bytes).digest('hex') === fixtureSha[rate];
+  return evidence;
+}
+
+async function observeWav(page, src, reveal, authoredRate, arm) {
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
   const handle = await page.evaluateHandle(path => {
@@ -266,6 +297,10 @@ async function observeWav(page, src, reveal, authoredRate) {
   const wav = new URL(src, page.url()).href;
   const support = new URL(reveal, page.url()).href;
   const http = [], pending = new WeakMap();
+  let firstAudio, audioCount = 0;
+  const targets = arm === 'B' ? FRAMED_WAV_LESSONS : WAV_LESSONS;
+  const local = new URL(wav).hostname === '127.0.0.1' && new URL(wav).protocol === 'http:' &&
+    targets.some(item => item.rate === authoredRate && src === source(item.hash, item.id));
   let dropped = 0, unreadable = 0;
   function request(req) {
     const audio = req.url() === wav && req.method() === 'GET';
@@ -308,6 +343,11 @@ async function observeWav(page, src, reveal, authoredRate) {
     row.noStore = typeof policy === 'string' ? /(?:^|,)\s*no-store\s*(?:,|$)/i.test(policy) : null;
     const worker = res.fromServiceWorker?.();
     row.fromServiceWorker = typeof worker === 'boolean' ? worker : null;
+    if (arm && local && row.audioDest === true && row.status === 200 && row.bytes === null && row.noStore &&
+        headers['content-type'] === 'audio/wav' && !headers['content-range'] && !headers['content-encoding']) {
+      audioCount++;
+      firstAudio ??= { row, res };
+    }
   }
   function finishedRequest(req) {
     const row = pending.get(req);
@@ -328,10 +368,11 @@ async function observeWav(page, src, reveal, authoredRate) {
     for (const [event, fn] of listeners) {
       try { page.off(event, fn); } catch { /* Keep cleaning up if the page closed. */ }
     }
-    const media = await handle?.evaluate((stop, failure) => stop(failure), failed).catch(() => null);
+    const media = await handle?.evaluate((stop, failure) => stop(failure), failed || !!arm).catch(() => null);
     await handle?.dispose().catch(() => {});
-    if (failed) {
-      const diagnostic = { authoredRate, setupMs, media: media ?? null, http, dropped, unreadable };
+    if (failed || arm) {
+      const comparison = arm ? { arm, failed, ...await wavReceipt(firstAudio, audioCount, authoredRate) } : undefined;
+      const diagnostic = { authoredRate, setupMs, media: media ?? null, http, dropped, unreadable, comparison };
       // Reserve a byte for LF. Keep the final sample and the first transition of each phase.
       let line = JSON.stringify({ wav: diagnostic });
       while (Buffer.byteLength(line) > 8191) {
@@ -346,12 +387,17 @@ async function observeWav(page, src, reveal, authoredRate) {
         line = JSON.stringify({ wav: diagnostic });
       }
       console.log(line);
+      return comparison;
     }
   };
 }
 
-for (const { id, hash, rate } of WAV_LESSONS) {
+for (const { id: originalId, hash, rate } of WAV_LESSONS) {
   test(`plays and seeks in a large WAV with authored rate ${rate}`, async ({ page, context }) => {
+    const { name, metadata } = test.info().project;
+    const arm = name === 'iphone-13-wav-fixed' && metadata?.wavArm === 'B' ? 'B'
+      : name === 'iphone-13' && metadata?.wavArm === 'A' ? 'A' : undefined;
+    const id = arm === 'B' ? FRAMED_WAV_LESSONS.find(row => row.hash === hash).id : originalId;
     await page.goto('/');
     await page.getByRole('button', { name: /Người học thử/ }).tap();
     await deskReady(page);
@@ -387,8 +433,9 @@ for (const { id, hash, rate } of WAV_LESSONS) {
     expect(outside.headers()['content-range']).toBe(`bytes */${WAV_BYTES}`);
     expect(await outside.body()).toHaveLength(0);
 
-    const stop = (rate === 0.8 || rate === 0.9) && test.info().project.name === 'iphone-13' && context.browser()?.browserType().name() === 'webkit'
-      ? await observeWav(page, src, url + '/items/i1/reveal', rate).catch(() => null) : null;
+    const stop = (rate === 0.8 || rate === 0.9) && (name === 'iphone-13' || arm === 'B') && context.browser()?.browserType().name() === 'webkit'
+      ? await observeWav(page, src, url + '/items/i1/reveal', rate, arm).catch(() => null) : null;
+    let comparison;
     let complete = false;
     try {
       const prefix = page.waitForResponse(response => response.url().endsWith(src) &&
@@ -426,7 +473,12 @@ for (const { id, hash, rate } of WAV_LESSONS) {
       expect((await readLesson()).listen_log).toEqual({});
       complete = true;
     } finally {
-      if (stop) await stop(!complete).catch(() => {});
+      if (stop) comparison = await stop(!complete).catch(() => {});
+    }
+    // A playback failure keeps its original exception and location.
+    if (name === 'iphone-13-wav-fixed') {
+      expect(comparison).toMatchObject({ arm: 'B', failed: false, fixed: true, length: WAV_BYTES,
+        bodyBytes: WAV_BYTES, riff: true, matches: true });
     }
   });
 }

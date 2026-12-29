@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { accessSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import '../../scripts/wrangler-env.mjs';
-import { ASSISTED_LESSONS, AUDIO, DICTATION_RETRY_LESSON, HELP_PANEL_LISTENING_LESSON, KEYBOARD_LISTENING_LESSONS, LISTENING_LESSON, TRANSCRIPT_LIFECYCLE_LESSON, VOICE_HASHES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
+import { ASSISTED_LESSONS, AUDIO, FRAMED_WAV_LESSONS, DICTATION_RETRY_LESSON, HELP_PANEL_LISTENING_LESSON, KEYBOARD_LISTENING_LESSONS, LISTENING_LESSON, TRANSCRIPT_LIFECYCLE_LESSON, VOICE_HASHES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
 import { READER_CHROME_LESSON } from './fixtures/reader-dock.mjs';
 import { runLocalD1 } from '../../scripts/local-db.mjs';
 import { pcmWav } from '../../lib/audio/wav.ts';
@@ -438,7 +438,8 @@ if (process.env.E2E_LISTENING === '1') {
   const audio = { ...AUDIO, rate: 0.9, hashF: f, hashM: m, durationMs: voices.f.duration };
   const dictationLessons = [DICTATION_RETRY_LESSON, TRANSCRIPT_LIFECYCLE_LESSON];
   const listeningLessons = [...ASSISTED_LESSONS, ...KEYBOARD_LISTENING_LESSONS, HELP_PANEL_LISTENING_LESSON,
-    ...dictationLessons.map(id => ({ id, mode: 'whole-lesson' })), ...WAV_LESSONS];
+    ...dictationLessons.map(id => ({ id, mode: 'whole-lesson' })), ...WAV_LESSONS,
+    ...(process.env.E2E_WAV_FRAMING === '1' ? FRAMED_WAV_LESSONS : [])];
   const preparedLessons = listeningLessons.map(({ id, mode, level, rate, hash }) => {
     const dictation = dictationLessons.includes(id);
     const key = quote({ type: 'dictation', text: 'Guten Morgen.', ignore: ['case', 'punctuation'] });
