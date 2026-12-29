@@ -1,4 +1,4 @@
-import base from './playwright.speaking.config.mjs';
+import {speakingBase as base} from './playwright.speaking.config.mjs';
 
 // Real local profile setup and synthetic call traffic on both phone browser engines.
 const captionsConfig = {

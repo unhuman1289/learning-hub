@@ -1,6 +1,6 @@
 # Kiến trúc Learning Hub
 
-Learning Hub chạy trên Cloudflare Workers với D1 cho trạng thái học. Môi trường local dùng dữ liệu demo; staging dùng để nghiệm thu; production được phát hành từ checkout riêng có tag. Cấu hình binding và môi trường nằm trong `wrangler.jsonc`; xác nhận binding thực tế trước mỗi lần deploy.
+Learning Hub chạy trên Cloudflare Workers với một D1 production cho trạng thái học. Local dùng hồ sơ demo và dữ liệu tổng hợp. Staging đã ngừng hoạt động. Chỉ phát hành production từ checkout riêng có tag. Đối chiếu binding trong `wrangler.jsonc` với đích thật trước mỗi lần deploy.
 
 ## Quyền truy cập
 
@@ -16,16 +16,15 @@ Worker Queue và job API v2 xử lý công việc AI qua OpenAI API. Theo hợp 
 
 Lịch hằng ngày theo 00:00 Europe/Berlin, có DST. Server kiểm tra điều kiện trước khi giao bài; không thay bài chưa hoàn thành hay câu trả lời đã lưu. Sao lưu định kỳ và các bước khôi phục xem [BACKUP](ops/BACKUP.md). Không suy luận thành công từ việc job được xếp hàng: phải xác minh ID bài đã lưu và các track không đổi.
 
-Trước release, kiểm tra auth, quyền cập nhật, đích và D1 binding, migration và backup. Nghiệm thu staging trước production; sau release kiểm health, AI Queue và outcome của job đã lưu. Trình tự và trạng thái xem [HUB-NEXT](plan/HUB-NEXT.md) và [HUB-NEXT-STATUS](plan/HUB-NEXT-STATUS.md).
+Theo [quy trình phát hành Learn](ops/RELEASE.md), kiểm tra đúng SHA qua CI, app, máy thật và diễn tập phục hồi. Đối chiếu quyền, migration, backup và phương án quay lui trước khi chuyển bản. Sau đó kiểm health, AI Queue và kết quả job đã lưu. Xem [HUB-NEXT](plan/HUB-NEXT.md) và [trạng thái](plan/HUB-NEXT-STATUS.md).
 
 ## Môi trường và binding
 
 | Môi trường | Worker | D1 `DB` | Queue `AI_QUEUE` |
 | --- | --- | --- | --- |
 | Local | `learning-hub-local` | `learning-hub` (local) | Không cấu hình trong `wrangler.jsonc` |
-| Staging | `learning-hub-staging` | `learning-hub-staging` | `learning-hub-ai-staging` |
 | Production | `learning-hub-prod` | `learning-hub-prod` | `learning-hub-ai-production` |
 
-Staging và production có R2 `BUCKET` cho backup, `UPLOADS` cho tệp, `ASSETS` cho nội dung tĩnh và `HOUSEHOLD_LIMITER`. Cấu hình trong checkout là dự kiến triển khai; kiểm tra trạng thái thực tế và phiên bản đang chạy trước release. Hai môi trường dùng cron `0 1-5,22,23 * * *` và `*/5 * * * *`; Worker chọn giờ Berlin thích hợp cho từng việc.
+Production có R2 `BUCKET` cho backup, `UPLOADS` cho tệp, `ASSETS` cho nội dung tĩnh và `HOUSEHOLD_LIMITER`. Cấu hình trong checkout là dự kiến triển khai. Kiểm tra trạng thái thực tế và phiên bản đang chạy trước release. Worker production dùng cron `0 1-5,22,23 * * *` và `*/5 * * * *`. Worker chọn giờ Berlin thích hợp cho từng việc.
 
 `AUTOMATION_CLIENTS` và Cloudflare Access bảo vệ automation client; `OPENAI_API_KEY`, secret cổng gia đình và các credential khác được cấu hình riêng theo môi trường, không lưu trong Git. Xem [hướng dẫn credential](ops/AUTOMATION-CREDENTIALS.md) và [truy cập](ops/ACCESS.md); xác minh lại vì tài liệu lịch sử có thể mô tả client đã nghỉ.

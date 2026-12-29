@@ -8,7 +8,7 @@ import { admitSpeakingCall, findExpiredOpenCall, currentOwnerPermit, resolveSpea
 import { profileIdentity, profileStartScope } from '../../../../lib/speaking/profile-access';
 import { OWNER_STEP_UP_CODE } from '../../../../lib/speaking/owner';
 import { listSpeakingResults } from '../../../../lib/speaking/results';
-import { parseSpeakingRequest, speakRoom } from '../../../../lib/speaking/http';
+import { drainLocalSpeakingRequest, parseSpeakingRequest, speakRoom } from '../../../../lib/speaking/http';
 
 export const dynamic='force-dynamic';
 const signIn=()=>Response.json({error:'Cần đăng nhập.'},{status:401,headers:privateHeaders});
@@ -31,7 +31,10 @@ export async function POST(request:Request) {
     const db=storage();
     const user=await getHubUser(db,request.headers);
     if (!user) return signIn();
-    if (!user.profileMode || user.role!=='learner') throw new ApiError(403,'Hãy mở hồ sơ của bạn để gọi.');
+    if (!user.profileMode || user.role!=='learner') {
+      await drainLocalSpeakingRequest(request);
+      throw new ApiError(403,'Hãy mở hồ sơ của bạn để gọi.');
+    }
     const input=await parseSpeakingRequest(request,startSpeakingInput);
     const access=await speakingAccess(db,env,user.id);
     if (!env.SPEAKING_ROOM || !access) throw new ApiError(503,'Cuộc gọi đang tạm tắt.');

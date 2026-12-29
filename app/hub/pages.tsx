@@ -6,6 +6,7 @@ import { WindowPreview } from "./lubeck/preview";
 import { WoodFrame } from "../../components/notebook/house";
 import { RuledPage } from "../../components/notebook/paper";
 import PendingApprovals from "../../components/pending-approvals";
+import { BackupStatusDialog } from "./backup-status";
 import RunStatus from "../run-status";
 import { ImportPanel } from "./lesson-v2/import-panel";
 import { AiJobsPanel } from "./ai-jobs-panel";
@@ -23,6 +24,7 @@ type Section = keyof typeof sections;
 export function AdminView({ daily, profileMode = false }: {
   daily: DailyApi; profileMode?: boolean;
 }) {
+  const [showBackupStatus, setShowBackupStatus] = useState(false);
   const [selection, setSelection] = useState<Section>("attention");
   const [opened, setOpened] = useState(() => new Set<Section>([selection]));
   const heading = useRef<HTMLHeadingElement>(null);
@@ -85,7 +87,10 @@ export function AdminView({ daily, profileMode = false }: {
             <PerfTable active={selection === "system"} />
             <AdminDetails title="Lượt soạn và chấm"><AiJobsPanel active={selection === "system"} /></AdminDetails>
             <AdminDetails title="Chất lượng chấm"><AdminGradingQuality readNames={readNames} /></AdminDetails>
-            <AdminDetails title="Cập nhật bài và sao lưu">
+            <button type="button" aria-haspopup="dialog" className="notebook-button notebook-secondary min-h-11 justify-self-start"
+              onClick={() => setShowBackupStatus(true)}>Tình trạng sao lưu</button>
+            {showBackupStatus && <BackupStatusDialog onClose={() => setShowBackupStatus(false)} />}
+            <AdminDetails title="Tạo và tải bản sao">
               {daily.data ? <RunStatus backup={daily.data.backup} isAdmin onBackup={daily.setBackup} />
                 : <p role={daily.error ? "alert" : "status"} className="text-muted-paper">{daily.error || "Đang tải…"}</p>}
             </AdminDetails>

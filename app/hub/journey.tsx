@@ -35,7 +35,13 @@ export function JourneyPage({id,learner,go}: {id:string;learner:string|null;go:(
     return ()=>request.abort();
   },[url,retry]);
   const subjectId = journey?.subjectId;
-  useEffect(()=>{ if (subjectId) heading.current?.focus(); },[subjectId]);
+  useEffect(()=>{
+    if (!subjectId) return;
+    // Loading the scenario must not take focus back from a control outside the page.
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement && !active.closest("main")) return;
+    heading.current?.focus();
+  },[subjectId]);
 
   async function defer(step:Step) {
     setBusy(true);

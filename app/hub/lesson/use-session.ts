@@ -484,6 +484,10 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
     const remoteDraftChanged = remote.draftRevision !== revision.current || !sameAnswers(remote.draft, JSON.parse(saved.current));
     setLesson(current => current && {
       ...current, updated: remote.updated, completedAt: remote.completedAt, draft: remote.draft, draftRevision: remote.draftRevision,
+      // Preserve current hints, feedback and drafts. Replace only the server's media grant.
+      items: current.items.map(item => item.audio
+        ? { ...item, audio: remote.items.find(next => next.id === item.id)?.audio }
+        : item),
     });
     if (remoteDraftChanged) {
       const hasLocalWork = pendingSubmission.current || rejectedInput.current || !sameAnswers(latest.current, JSON.parse(saved.current));
@@ -964,7 +968,9 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
           if (!current()) return;
           // A save may have started while this read was in flight. Re-read after it settles.
           if (saveInFlight.current || revision.current !== draftRevision) continue;
-          if (remote.completedAt === lesson.completedAt) return;
+          const grant = (value: Lesson) => value.items.find(item => item.audio)?.audio;
+          if (remote.completedAt === lesson.completedAt && grant(remote)?.expiresAt === grant(lesson)?.expiresAt &&
+              grant(remote)?.unavailable === grant(lesson)?.unavailable) return;
           const previouslyUncertain = completionUncertain.current;
           completionUncertain.current = false;
           if (previouslyUncertain) setError("");
@@ -1040,8 +1046,14 @@ export function useLessonSession({ id, ownerId, learner, drafts, onLoaded, onClo
       if (typeof result.updated !== "string" || (result.completedAt !== null && typeof result.completedAt !== "string")) {
         throw Error("Chưa xác nhận được trạng thái bài.");
       }
-      acceptCompletion({ ...fresh, updated: result.updated, completedAt: result.completedAt }, lesson, !!result.completedAt === desired);
-      return !!result.completedAt;
+      // Completion starts review and reopening removes that grant. The pre-write
+      // reader snapshot must never supply a player for the new state.
+      const current = fresh.items.some(item => item.audio)
+        ? await readCompletion()
+        : { ...fresh, updated: result.updated, completedAt: result.completedAt };
+      if (generation.current !== version) return;
+      acceptCompletion(current, lesson, !!current.completedAt === desired);
+      return !!current.completedAt;
     } catch (e) {
       if (generation.current !== version) return;
       if (writing) {

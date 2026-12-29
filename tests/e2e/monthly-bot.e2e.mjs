@@ -1,11 +1,10 @@
-import { deskReady } from './room.mjs';
+import { enrollPractice } from './speaking-practice-fixture.mjs';
 import { createHash } from "node:crypto";
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 
 const callId = 'sp_11111111111111111111';
-const assignmentId = 'la_99999999999999999999';
 const manifest = JSON.parse(
   readFileSync('dist/client/.vite/manifest.json', 'utf8'),
 );
@@ -33,14 +32,14 @@ const originalPortraitHashes = [
   "85f717f61a6e1406cdc7a92b5426ebf672803c65ecdb8a7356c8bde22d54f837"
 ];
 
-for (const mode of [
+for (const [index,mode] of [
   'sprite',
   'context loss',
   'no WebGL',
   'load failure',
   'reduced motion',
   'all Berlin months',
-]) {
+].entries()) {
   test(`Monthly portrait in Nói · ${mode}`, async ({
     page,
     baseURL,
@@ -253,15 +252,13 @@ for (const mode of [
     const avatar = page.locator('.speaking-avatar');
     const portrait = page.locator('.speaking-portrait');
     const stats = () => page.evaluate(() => window.spriteStats);
-    await page.goto('/');
-    await page.getByRole('button', { name: 'Người học thử' }).tap();
-    await deskReady(page);
+    const {assignmentId}=await enrollPractice(page,index);
     expect(sceneLoads).toBe(0);
     async function startCall(month) {
       portraits.clear();
       await page.goto('/?noi=' + assignmentId);
       const start = page.getByRole('button', { name: 'Bắt đầu gọi' });
-      await page.getByRole('checkbox').check();
+      await expect(page.getByRole('checkbox')).toHaveCount(0);
       await expect(start).toBeEnabled();
       await expect(avatar).toHaveCount(0);
       expect(portraits.size).toBe(0);

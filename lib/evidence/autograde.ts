@@ -61,10 +61,35 @@ export function autoGrade(key: AnswerKey, answer: string, lang?: AudioSpec['lang
   };
 }
 
+// The issued V3 key covers the entire ID set. Empty slots are unanswered
+// positions, so they don't consume an ID or move later steps to the left.
+export function validResponseIds(key: StructuredAnswerKey, answer: string, value: unknown): boolean {
+  function subset(values: unknown[], ids: string[]) {
+    const used = new Set<string>();
+    for (const id of values) {
+      if (id === "" || id === null) continue;
+      if (typeof id !== "string" || !ids.includes(id) || used.has(id)) return false;
+      used.add(id);
+    }
+    return true;
+  }
+  if (key.type === "order")
+    return Array.isArray(value) && value.length <= key.sequence.length && subset(value, key.sequence);
+  if (key.type !== "match") return true;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const left = Object.keys(value);
+  // A flat map of V3 IDs cannot contain colons in its keys or values.
+  // Count members before JSON.parse collapsed any duplicate or escaped keys.
+  return answer.split(":").length === left.length + 1 &&
+    left.every(id => key.pairs.some(([expected]) => expected === id)) &&
+    subset(Object.values(value), key.pairs.map(([, id]) => id));
+}
+
 /** Structured responses use an array in prompt order, or a map from left to right IDs for matching. */
 export function autoGradeStructured(key: StructuredAnswerKey, answer: string): AutoGrade {
   let value: unknown;
   try { value = JSON.parse(answer); } catch { value = null; }
+  if (!validResponseIds(key, answer, value)) value = null;
   let total: number;
   let correct: number;
   if (key.type === "match") {

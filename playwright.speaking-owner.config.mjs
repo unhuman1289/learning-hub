@@ -1,5 +1,5 @@
 import {devices} from '@playwright/test';
-import base from './playwright.speaking.config.mjs';
+import {speakingBase as base} from './playwright.speaking.config.mjs';
 
 // Owner-only Speaking pilot on the real local Worker: synthetic Live provider, fake mic and peer, no network.
 // Phone (WebKit and Chromium, from the base config) plus a desktop Chrome window, each on its own fresh Worker.

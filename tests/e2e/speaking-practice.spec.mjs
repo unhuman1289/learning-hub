@@ -1,4 +1,5 @@
 import { deskReady } from './room.mjs';
+import { enrollPractice,practiceAccount } from './speaking-practice-fixture.mjs';
 import {expect,test} from '@playwright/test';
 import {practiceTopic} from '../../lib/speaking/contracts.ts';
 
@@ -84,14 +85,10 @@ test('withdrawing call readiness after opening an assigned brief stops before mi
     starts.push(route.request().method());
     return route.fulfill({status:503,json:{error:'Unexpected call admission'}});
   });
-  await page.goto('/');
-  await page.getByRole('button',{name:'Người học thử'}).tap();
-  await deskReady(page);
-  await page.goto('/?noi='+assigned);
-  await page.getByRole('checkbox').check();
+  const {assignmentId}=await enrollPractice(page,6);
   const start=page.getByRole('button',{name:'Bắt đầu gọi'});
   await expect(start).toBeEnabled();
-  await page.route(url=>url.pathname==='/api/speaking/'+assigned && url.searchParams.get('preflight')==='1',
+  await page.route(url=>url.pathname==='/api/speaking/'+assignmentId && url.searchParams.get('preflight')==='1',
     route=>route.fulfill({json:{callAvailable:false}}));
   await start.tap();
   await expect(page.getByText('Cuộc gọi đang tạm tắt.',{exact:true})).toBeVisible();
@@ -102,7 +99,8 @@ test('withdrawing call readiness after opening an assigned brief stops before mi
 for (const locale of ['de-DE','zh-CN']) {
   test(`speaking ${locale} uses consent, temporary captions and explicitly saved feedback`,async({page,browser,baseURL})=>{
     const mandarin=locale==='zh-CN';
-    const assignmentId=mandarin ? mandarinAssignment : assigned;
+    const index=mandarin ? 8 : 7;
+    const {assignmentId,subjectId}=practiceAccount(index);
     const briefing='/api/speaking/'+assignmentId;
     const requests=[];
     const spoken=mandarin ? '星期四上午十点半' : 'Donnerstag um halb elf';
@@ -120,7 +118,9 @@ for (const locale of ['de-DE','zh-CN']) {
       const now=Date.now();
       const core={id:callId,phase:'closed',generation:1,startedAt:now,deadlineAt:now+300_000,serverNow:now};
       if (pathname==='/api/speaking/calls') {
+        expect(command.subjectId).toBe(subjectId);
         expect(command.assignmentId).toBe(assignmentId);
+        expect(command.scope).toMatch(/^[a-zA-Z0-9_-]{43}$/);
         expect(command.requestId).toMatch(/^[a-f0-9-]{36}$/);
         expect(command.consentVersion).toBe(2);
         if (!mandarin && requests.filter(item=>item.offer).length===1) {
@@ -135,7 +135,7 @@ for (const locale of ['de-DE','zh-CN']) {
       }
       if (command?.action==='end') releaseTail();
       if (command?.action==='captions') return {accepted:true};
-      const result={id:callId,level:'assisted',feedback:'Bạn đã xác nhận lịch hẹn khi có hỗ trợ.',assignmentId,delivery:null};
+      const result={id:callId,subjectId,locale,level:'assisted',feedback:'Bạn đã xác nhận lịch hẹn khi có hỗ trợ.',assignmentId,delivery:null};
       if (command?.action==='result') {
         expect(command.answer).toBe('thu-5-1030');
         // Showing the result never completes the exercise; "Xong bài" is its own tap.
@@ -210,12 +210,11 @@ for (const locale of ['de-DE','zh-CN']) {
         close(){this.connectionState='closed';}
       };
     });
-    await page.goto('/');
-    await page.getByRole('button',{name:mandarin ? 'Ếch thử' : 'Người học thử'}).tap();
-    await deskReady(page);
+    await enrollPractice(page,index);
     const savedResponse=await page.request.get(briefing);
     expect(savedResponse.status()).toBe(200);
     const saved=await savedResponse.json();
+    expect(saved.subjectId).toBe(subjectId);
     expect(saved.scenario.locale).toBe(locale);
     const free=await page.request.get('/api/speaking/topic?subject='+saved.subjectId);
     expect(free.status()).toBe(200);
@@ -225,16 +224,15 @@ for (const locale of ['de-DE','zh-CN']) {
       expect(JSON.stringify(brief.aid)).not.toMatch(/PRIVATE_PLAN_FIXTURE|Donnerstag|星期四|10:30|thu-5/);
     }
     expect(saved.callAvailable).toBe(true);
+    expect(saved.owner.ready).toBe(true);
     const startBody={requestId:crypto.randomUUID(),subjectId:saved.subjectId,assignmentId,
       consentVersion:2,offer:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n'};
     const realCalls='/api/speaking/calls';
     expect((await page.request.post(realCalls,{data:startBody,headers:{Origin:'https://synthetic.invalid'}})).status()).toBe(403);
     expect((await page.request.post(realCalls,{data:{...startBody,consentVersion:0},headers:{Origin:baseURL}})).status()).toBe(400);
-    await page.goto('/?noi='+assignmentId);
     const start=page.getByRole('button',{name:'Bắt đầu gọi'});
-    await expect(start).toBeDisabled();
     expect(await page.evaluate(()=>window.__micOpened)).toBe(0);
-    await page.getByRole('checkbox').check();
+    await expect(page.getByRole('checkbox')).toHaveCount(0);
     if (!mandarin) {
       await expect(page.getByRole('alert')).toContainText('Chưa kiểm tra được phiên cũ.');
       await expect(start).toBeDisabled();
@@ -370,29 +368,49 @@ for (const locale of ['de-DE','zh-CN']) {
     expect(requests.filter(command=>command.action==='complete')).toHaveLength(1);
     expect(await page.evaluate(text=>JSON.stringify({...localStorage,...sessionStorage}).includes(text),transcript)).toBe(false);
     const loggedOut=await browser.newContext({baseURL});
-    try { expect((await loggedOut.request.get('/api/speaking/calls?subject='+topic)).status()).toBe(401); }
+    try { expect((await loggedOut.request.get('/api/speaking/calls?subject='+subjectId)).status()).toBe(401); }
     finally { await loggedOut.close(); }
   });
 }
 
-test('the real Worker scopes DE and ZH calls to their owners and saves one result per call',async ({request,baseURL})=>{
-  const origin={Origin:baseURL};
-  const calls='/api/speaking/calls';
-  const select=async id=>expect((await request.post('/api/profiles',{headers:origin,data:{action:'select',id}})).status()).toBe(200);
-  const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
-  for (const [owner,subjectId,assignmentId] of [['demo-adult','sub_88888888888888888888',assigned],['demo-ech',topic,mandarinAssignment]]) {
+const mandarinWorker=test.extend({
+  baseURL:async ({},provide,info)=>{
+    const origin=new URL(info.project.use.baseURL);
+    expect(origin.hostname).toBe('127.0.0.1');
+    origin.port=String(Number(origin.port)+info.config.projects.length);
+    await provide(origin.origin);
+  },
+});
+for (const [index,run] of [[9,test],[10,mandarinWorker]]) {
+  run('the real Worker scopes DE and ZH calls to their owners and saves one result per call · '+practiceAccount(index).locale,async ({request:other,page,baseURL})=>{
+    const request=page.request;
+    await page.route('/api/ambient',route=>route.fulfill({json:{}}));
+    const origin={Origin:baseURL};
+    const calls='/api/speaking/calls';
+    const select=async id=>expect((await other.post('/api/profiles',{headers:origin,data:{action:'select',id}})).status()).toBe(200);
+    const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+    await select('demo-ech');
+    expect((await (await other.get('/api/speaking/'+mandarinAssignment)).json()).callAvailable).toBe(false);
+    expect((await other.post(calls,{headers:origin,data:{subjectId:topic,requestId:crypto.randomUUID(),assignmentId:mandarinAssignment,offer,consentVersion:2}})).status()).toBe(503);
+    const {subjectId,assignmentId,locale}=await enrollPractice(page,index);
+    const brief=await request.get('/api/speaking/'+assignmentId);
+    expect(brief.status()).toBe(200);
+    const savedBrief=await brief.json();
+    expect(savedBrief.scenario.locale).toBe(locale);
+    expect(savedBrief.callAvailable).toBe(true);
     const requestId=crypto.randomUUID();
-    const payload={subjectId,requestId,assignmentId,offer,consentVersion:2};
+    const intent={subjectId,requestId,assignmentId,offer,consentVersion:2};
+    const payload={...intent,scope:savedBrief.owner.startScope};
     const attempt=(data,headers=origin)=>request.post(calls,{headers,data});
     await select('demo-admin');
-    expect((await request.get('/api/admin/family')).status()).toBe(403);
-    expect((await attempt(payload)).status()).toBe(404);
-    expect((await request.post('/api/profiles',{headers:origin,data:{action:'manage'}})).status()).toBe(200);
-    expect((await request.get('/api/admin/family')).status()).toBe(200);
-    expect((await attempt(payload)).status()).toBe(404);
-    await select(owner);
-    expect((await request.get('/api/speaking/'+assignmentId)).status()).toBe(200);
-    expect((await attempt({...payload,assignmentId:assignmentId===assigned ? mandarinAssignment : assigned})).status()).toBe(404);
+    expect((await other.get('/api/admin/family')).status()).toBe(403);
+    expect((await other.get('/api/speaking/'+assignmentId)).status()).toBe(404);
+    expect((await other.post(calls,{headers:origin,data:intent})).status()).toBe(503);
+    expect((await other.post('/api/profiles',{headers:origin,data:{action:'manage'}})).status()).toBe(200);
+    expect((await other.get('/api/admin/family')).status()).toBe(200);
+    expect((await other.post(calls,{headers:origin,data:intent})).status()).toBe(403);
+    expect((await attempt({...payload,scope:undefined})).status()).toBe(403);
+    expect((await attempt({...payload,assignmentId:practiceAccount(index===9 ? 10 : 9).assignmentId})).status()).toBe(404);
     expect((await attempt(payload,{Origin:'https://synthetic.invalid'})).status()).toBe(403);
     expect((await attempt({...payload,consentVersion:0})).status()).toBe(400);
     const started=await attempt(payload);
@@ -406,11 +424,13 @@ test('the real Worker scopes DE and ZH calls to their owners and saves one resul
     expect(replay).not.toHaveProperty('answer');
     const control=calls+'/'+call.id;
     const post=data=>request.post(control,{headers:origin,data});
-    await select('demo-admin');
-    expect((await request.post('/api/profiles',{headers:origin,data:{action:'manage'}})).status()).toBe(200);
-    expect((await request.get(control)).status()).toBe(404);
-    expect((await post({action:'end'})).status()).toBe(404);
-    await select(owner);
+    // A management profile is denied before lookup. A different learner must
+    // see no evidence of the call and must not be able to stop it.
+    expect((await other.get(control)).status()).toBe(403);
+    expect((await other.post(control,{headers:origin,data:{action:'end'}})).status()).toBe(403);
+    await select('demo-ech');
+    expect((await other.get(control)).status()).toBe(404);
+    expect((await other.post(control,{headers:origin,data:{action:'end'}})).status()).toBe(404);
     const stopped=await post({action:'end'});
     expect(stopped.status()).toBe(200);
     expect((await stopped.json()).phase).toBe('closed');
@@ -420,10 +440,14 @@ test('the real Worker scopes DE and ZH calls to their owners and saves one resul
     expect(first.result).toMatchObject({id:call.id,level:'insufficient',completedAssignment:0});
     expect(await (await post({action:'result',answer:null,completeAssignment:false})).json()).toEqual(first);
     const history=await (await request.get(calls+'?subject='+subjectId)).json();
-    expect(history.history).toEqual([first.result]);
+    // Private calls are intentionally absent from shared history. The signed
+    // profile sees the receipt on its assignment and the exact per-call result.
+    expect(history.history).toEqual([]);
+    const reopened=await (await request.get('/api/speaking/'+assignmentId)).json();
+    expect(reopened.latestCall).toMatchObject({id:call.id,saved:true});
     const readback=await (await request.get(control)).json();
     expect(readback.result).toEqual(first.result);
-    if (assignmentId) expect((await (await request.get('/api/speaking/'+assignmentId)).json()).completedAt).toBeNull();
+    expect(reopened.completedAt).toBeNull();
 
     const next={...payload,requestId:crypto.randomUUID()};
     const opened=await attempt(next);
@@ -440,10 +464,24 @@ test('the real Worker scopes DE and ZH calls to their owners and saves one resul
     const feedback=await submit({action:'result',answer:'thu-5-1030',completeAssignment:true});
     expect(feedback.status()).toBe(200);
     const {result}=await feedback.json();
-    expect(result).toMatchObject({level:'independent',completedAssignment:assignmentId ? 1 : 0});
+    expect(result).toMatchObject({level:'independent',completedAssignment:1});
     const restored=await (await request.get(calls+'/'+verified.id)).json();
     expect(restored.result).toEqual(result);
-    if (assignmentId) expect((await (await request.get('/api/speaking/'+assignmentId)).json()).completedAt).toBe(result.finishedAt);
-
-  }
-});
+    const finished=await (await request.get('/api/speaking/'+assignmentId)).json();
+    expect(finished.completedAt).toBe(result.finishedAt);
+    expect(finished.latestCall).toMatchObject({id:verified.id,saved:true});
+    expect((await (await request.get(control)).json()).result).toEqual(first.result);
+    const quota=async()=> (await (await request.get(calls+'/pending')).json()).today;
+    expect(await quota()).toMatchObject({used:2,limit:3});
+    const free=()=>attempt({...payload,assignmentId:null,requestId:crypto.randomUUID()});
+    const third=await free();
+    expect(third.status()).toBe(200);
+    const stop=await request.post(calls+'/'+(await third.json()).id,{headers:origin,data:{action:'end'}});
+    expect(stop.status()).toBe(200);
+    expect((await free()).status()).toBe(429);
+    expect(await quota()).toMatchObject({used:3,limit:3});
+    expect((await (await request.get(control)).json()).result).toEqual(first.result);
+    expect((await request.post('/api/profiles',{headers:origin,data:{action:'leave'}})).status()).toBe(200);
+    expect((await request.get(control)).status()).toBe(401);
+  });
+}

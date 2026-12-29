@@ -60,7 +60,38 @@ async function prefetchAudioPrefix(url: string, signal: AbortSignal) {
   }
 }
 
+// Unmount the media element at cutoff even if a review tab stayed open.
+// The route rechecks the server clock independently on every request.
+export function usePlaybackDeadline(expiresAt?: string) {
+  const [ended, setEnded] = useState<string>();
+  useEffect(() => {
+    if (!expiresAt) return;
+    const deadline = Date.parse(expiresAt);
+    let timer: ReturnType<typeof setTimeout>;
+    const update = () => {
+      clearTimeout(timer);
+      const remaining = deadline - Date.now();
+      if (remaining > 0) timer = setTimeout(update, Math.min(remaining, 2_147_483_647));
+      else setEnded(expiresAt);
+    };
+    timer = setTimeout(update, 0);
+    window.addEventListener("pageshow", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pageshow", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [expiresAt]);
+  return !!expiresAt && ended === expiresAt;
+}
+
 export function LessonAudio({ audio, active = true, ...controls }: { audio: ListeningAudio; active?: boolean } & ListeningControls) {
+  const expired = usePlaybackDeadline(audio.expiresAt);
+  if (audio.unavailable || expired) return <p role="status" className="text-sm text-muted-paper">
+    {audio.unavailable === "unverified" ? "Chưa xác nhận được thời hạn nghe lại." :
+      "Đã hết 7 ngày nghe lại. Bài làm và điểm vẫn được giữ."}
+  </p>;
   if (controls.asText) return <AudioTranscript audio={audio} item={controls.item} automatic active={active} />;
   const src = audio.src?.[controls.voice];
   return <>
@@ -94,7 +125,7 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
-      // Keep the displayed element at preload=none. These requests warm the media cache.
+      // Keep preload=none. Only request the small prefixes used for connection warm-up.
       for (const url of new Set([src, nextSrc])) {
         if (url) void prefetchAudioPrefix(url, controller.signal).catch(() => {});
       }

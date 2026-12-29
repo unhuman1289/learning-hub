@@ -79,7 +79,10 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   await readerLink.press('Enter');
   await expect(page).toHaveURL(new RegExp('bai2='+reader));
   await expect(page.locator('.lesson-flow')).toBeVisible();
-  await page.getByRole('link',{name:'Đóng sổ'}).click();
+  const backToBook=page.getByRole('link',{name:'Về sổ',exact:true});
+  await expect(backToBook).toHaveAttribute('href','/?sach='+subject);
+  await backToBook.click();
+  await expect(page).toHaveURL(url=>url.searchParams.get('sach')===subject);
   await expect(readerLink).toBeFocused();
   await page.setViewportSize(browserName === 'webkit' ? {width:768,height:1024} : {width:1280,height:800});
   await expect(speakingLink).toBeVisible();
@@ -107,7 +110,9 @@ test('one notebook opens saved Read and suspended Speak with no mic, and restore
   const originScroll=await page.evaluate(()=>scrollY);
   await archived.press('Enter');
   await expect(page).toHaveURL(/bai2=les_88888888888888888889/);
-  await expect(page.getByRole('heading',{name:'Tổng kết bài'})).toBeVisible();
+  const archiveSummary=page.getByRole('region',{name:'Tổng kết bài',exact:true});
+  await expect(archiveSummary.getByRole('heading',{name:'Kết quả bài làm',exact:true})).toBeVisible();
+  await expect(archiveSummary.getByRole('button',{name:/^Câu 1 .* ĐÚNG · Nhận xét lưu trữ thử$/})).toBeVisible();
   await page.goBack();
   await expect(archived).toBeFocused();
   await expect.poll(()=>page.evaluate(()=>scrollY)).toBe(originScroll);
@@ -211,9 +216,16 @@ test('slow pending plans recheck on return or online and refresh the book once w
   const learningDay='2027-03-28',nextCutoff='2027-03-28T22:00:00Z';
   let books=0,polls=0;
   let plan={id:'fixture-slow',status:'queued',learningDay,skills:[],blocked:[],unavailableIds:[]};
-  await page.route(bookUrl,route=>{
+  let authorize;
+  const gate=new Promise(resolve=>{authorize=resolve;});
+  await page.route(bookUrl,async route=>{
     books++;
-    return route.fulfill({headers:{'X-LH-Profile':'demo-adult'},json:{...live,languagePlan:plan,learningDay,nextCutoff}});
+    expect(route.request().headers()['x-lh-profile']).toBe('demo-adult');
+    if (books===2) await gate;
+    // On return the app must reauthorize the notebook before polling.
+    // The second return gets a still-pending book, then a completed status.
+    const bookPlan=books===3 ? {...plan,status:'queued',skills:[]} : plan;
+    return route.fulfill({headers:{'X-LH-Profile':'demo-adult'},json:{...live,languagePlan:bookPlan,learningDay,nextCutoff}});
   });
   await page.route('/api/subjects/'+subject+'/skill-plan',route=>{
     polls++;
@@ -234,16 +246,34 @@ test('slow pending plans recheck on return or online and refresh the book once w
     dispatchEvent(new Event('focus'));
     dispatchEvent(new Event('online'));
   });
+  // A slow receipt must not keep the previous notebook visible or let a poll
+  // race the check of the signed-in profile.
+  await expect.poll(()=>books).toBe(2);
+  await expect(page.getByRole('heading',{name:'Sổ Đức thử',exact:true})).toHaveCount(0);
+  await page.clock.fastForward(10_000);
+  expect(polls).toBe(0);
+  authorize();
   await expect(page.getByText('Đang soạn lâu hơn thường lệ.',{exact:true})).toBeVisible();
-  await expect.poll(()=>polls).toBe(1);
+  await expect.poll(()=>[books,polls]).toEqual([2,1]);
   await page.clock.fastForward(30_000);
-  expect([books,polls]).toEqual([1,1]);
+  expect([books,polls]).toEqual([2,1]);
   plan={...plan,status:'succeeded',skills:['read']};
   await page.evaluate(()=>dispatchEvent(new Event('online')));
   await expect(page.getByText('Hôm nay đã có bài.',{exact:true})).toBeVisible();
-  await expect.poll(()=>[books,polls]).toEqual([2,2]);
+  await expect.poll(()=>[books,polls]).toEqual([4,2]);
   await page.clock.fastForward(30_000);
-  expect([books,polls]).toEqual([2,2]);
+  expect([books,polls]).toEqual([4,2]);
+  // A new plan must not inherit the waiting time from the previous receipt.
+  plan={...plan,id:'fixture-replacement',status:'queued',skills:[]};
+  await page.evaluate(()=>dispatchEvent(new Event('online')));
+  await expect(page.getByText('Đang soạn bài…',{exact:true})).toBeVisible();
+  expect([books,polls]).toEqual([5,2]);
+  await page.route(bookUrl,route=>route.fulfill({status:403,json:{}}));
+  await page.evaluate(()=>dispatchEvent(new Event('online')));
+  await expect(page.getByRole('heading',{name:'Sổ Đức thử',exact:true})).toHaveCount(0);
+  await expect(page.getByText('Đang soạn bài…',{exact:true})).toHaveCount(0);
+  await page.clock.fastForward(30_000);
+  expect(polls).toBe(2);
 });
 
 test('the folio fits six viewport sizes with a keyboard-accessible progress page',async ({page,browserName},info)=>{
@@ -295,6 +325,7 @@ test('the folio fits six viewport sizes with a keyboard-accessible progress page
   const lessons=page.getByRole('link',{name:'Bài học',exact:true});
   await lessons.press('Enter');
   await expect(roadmap).toHaveCount(0);
-  await expect(lessons).toBeFocused();
+  await expect(lessons).toHaveAttribute('aria-current','page');
+  await expect(page.getByRole('heading',{level:1,name:'Sổ Đức thử',exact:true})).toBeFocused();
   await info.attach('folio-server-timing',{body:book.headers()['server-timing']??'',contentType:'text/plain'});
 });

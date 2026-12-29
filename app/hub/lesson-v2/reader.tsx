@@ -8,6 +8,7 @@ import { waitingForFeedback, useLessonSession, type Lesson } from "../lesson/use
 import { LessonFlow } from "../lesson/flow";
 import { lessonPositions, readLessonPosition, readLessonWorkPosition, saveLessonPosition } from "../lesson/position";
 import { LessonItem } from "../lesson/item";
+import { usePlaybackDeadline } from "../lesson/audio";
 import { LessonHelp } from "../lesson/help";
 import { ListeningBrowserNotice, useListeningSettings } from "../lesson/listening";
 import { recordPlay, type ListeningAudio } from "../lesson/listen-api";
@@ -81,7 +82,9 @@ export function LessonReader({
   const [repairing, setRepairing] = useState<string | null>(null);
   const itemCount = lesson?.items.length ?? 0;
   const questionPages = useMemo(() => Array.from({ length: itemCount }, (_, index) => [index + 1]), [itemCount]);
-  const hasListening = lesson?.items.some(item => !!item.audio) ?? false;
+  const listening = lesson?.items.find(item => item.audio)?.audio;
+  const hasListening = !!listening;
+  const reviewEnded = usePlaybackDeadline(listening?.expiresAt);
   const settings = useListeningSettings(ownerId, hasListening && !readonly && !session.verification);
   const [listeningPlays, setListeningPlays] = useState<Record<string, number>>({});
   const [savingPlays, setSavingPlays] = useState<string[]>([]);
@@ -162,7 +165,8 @@ export function LessonReader({
     }
     return { number: lesson.template !== "reading" && !lesson.assignment && !fromJourney && session.hadPrefetch && lesson.items.length ? 1 : 0 };
   };
-  const canFinish = !readonly && (lesson.completedAt || (history.length > 0 && !hasUnsubmittedWork && !session.waitingForGrade));
+  const reviewClosed = !!lesson.completedAt && (reviewEnded || !!listening?.unavailable);
+  const canFinish = !readonly && !reviewClosed && (lesson.completedAt || (history.length > 0 && !hasUnsubmittedWork && !session.waitingForGrade));
   const reflection = !learner && lesson.completedAt
     ? history.find(entry => entry.attempts.length > 0 && entry.attempts.every(attempt => attempt.result))
     : undefined;

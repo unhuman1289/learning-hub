@@ -94,6 +94,7 @@ export function LessonSummary({ lessonId, subjectId, ownerId, drafts, learner, w
   const latestSubmission = history[0];
   const latestAttempts = latestSubmission?.attempts ?? [];
   const submittedResult = summaryState(latestAttempts, waiting);
+  const partialCount = latestAttempts.filter(attempt => attempt.result === "partial").length;
   const ungradable = latestAttempts.filter(attempt => attempt.result === "ungradable").length;
   const needsWork = data && (data.needsCorrection > 0 || data.unanswered > 0 || data.incomplete > 0 || ungradable > 0);
   const submittedGraded = latestAttempts.filter(attempt => !!attempt.result && attempt.result !== "ungradable").length;
@@ -116,7 +117,7 @@ export function LessonSummary({ lessonId, subjectId, ownerId, drafts, learner, w
       {!!history.length && !pending && !!unsubmittedIds.length && <p>{unsubmittedIds.length} câu có thay đổi chưa nộp.</p>}
       {waiting && <p className="font-hand text-lg text-muted-paper">{gradedCount} câu đã có kết quả.</p>}
       {submittedResult.graded && <p className="font-hand text-lg text-muted-paper">{unsubmittedIds.length ? "Kết quả lượt đã nộp." : "Đã có kết quả bài làm."}</p>}
-      {submittedResult.graded && <p className="font-hand text-3xl text-brick">{summaryScore(submittedResult.correct, submittedGraded, latestAttempts.length, 0, ungradable)}</p>}
+      {submittedResult.graded && <p className="font-hand text-3xl text-brick">{summaryScore(submittedResult.correct, submittedGraded, latestAttempts.length, 0, ungradable, partialCount)}</p>}
       {completed && data && <Stamp label={needsWork ? "Cố lên!" : data.pending || data.solutionsSeen ? "Đã học" : "Giỏi lắm!"}
         className={needsWork ? "border-warn! text-warn!" : undefined} pressed={justCompleted} />}
       <ul aria-label="Từng câu" className="divide-y divide-rule">

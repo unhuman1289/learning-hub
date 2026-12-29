@@ -1,7 +1,7 @@
 "use client";
 
 import {useEffect,useState} from "react";
-import {OPEN_SPEAKING_SETTINGS,SPEAKING_SETUP_CHANGED} from "../../lib/speaking/contracts";
+import {OPEN_SPEAKING_SETTINGS,SPEAKING_SETUP_CHANGED} from "../../lib/speaking/events";
 import {buttonClass} from "./ui";
 import {apiJson} from "./api";
 

@@ -144,6 +144,8 @@ export async function runFake({ baseUrl, credentials, fixture, openingFixture, m
     if (!response.ok) throw Error('Runner API ' + response.status + ' (' + (value?.errors?.map((e) => e.code).join(',') ?? 'request rejected') + ')');
     return value;
   };
+  // The HTTP lease accepts 'tts'. The per-lesson writer capability is
+  // internal and cannot be advertised by this synthetic HTTP client.
   const tts = fixture?.items.some(item => item.audio);
   const ttsVoices = Object.fromEntries(Object.entries(sampleAudio).map(([lang, { f, m }]) => [lang, { f, m }]));
   const reports = [];
@@ -152,7 +154,7 @@ export async function runFake({ baseUrl, credentials, fixture, openingFixture, m
         kinds: ['assess', 'plan'],
         max: 1,
         ...(url.hostname === 'localhost' || tts || openingFixture
-          ? { capabilities: ['lesson-v3', 'adaptive-plan', 'local-grading', ...(openingFixture ? ['roadmap-v2', notebookIntentCapability] : []), ...(tts ? ['tts','lesson-audio-key-v1'] : [])] } : {}),
+          ? { capabilities: ['lesson-v3', 'adaptive-plan', 'local-grading', ...(openingFixture ? ['roadmap-v2', notebookIntentCapability] : []), ...(tts ? ['tts'] : [])] } : {}),
         ...(tts ? { ttsVoices } : {}),
         runner: { name: 'h5-fake-runner', version: '1', model: 'none' },
       }),

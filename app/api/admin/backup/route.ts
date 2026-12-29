@@ -1,28 +1,23 @@
 import { env } from 'cloudflare:workers';
 import { getHubUser } from '../../../../lib/auth/session';
-import { backupForUiDownload,backupUiProjection,createStoredBackup,getLatestStoredBackup,nightlyCustodyStatus,type LearningBackup } from '../../../../lib/backup-store';
+import { headers, nightlyResponse, requireAdmin } from './shared';
+import { backupForUiDownload,backupUiProjection,createStoredBackup,getLatestStoredBackup,type LearningBackup } from '../../../../lib/backup-store';
 import { apiFailure } from '../../../../lib/api-error';
 import { storage } from '../../../../db/storage';
 
 export const dynamic = 'force-dynamic';
-const headers = { 'Cache-Control': 'private, no-store' };
-
-async function requireAdmin() {
-  const user = await getHubUser();
-  if (!user) return { response: Response.json({ error: 'Sign in required' }, { status: 401, headers }) };
-  if (user.role !== 'admin') return { response: Response.json({ error: 'Admin access required' }, { status: 403, headers }) };
-  const bucket = (env as unknown as Cloudflare.Env).BUCKET;
-  if (!bucket) return { response: Response.json({ error: 'Backup storage is unavailable.' }, { status: 503, headers }) };
-  return { user, bucket };
-}
 
 export async function GET(request?: Request) {
-  const access = await requireAdmin();
+  const access = requireAdmin(await getHubUser());
   if ('response' in access) return access.response;
   try {
+    // Keep old status links read-only. Only a bare GET may download a file.
+    if (request?.url.includes('?')) {
+      const query = new URL(request.url).searchParams;
+      if (query.size === 1 && query.get('status') === 'nightly') return nightlyResponse(access.bucket);
+      return Response.json({ error: 'Yêu cầu không hợp lệ.' }, { status: 400, headers });
+    }
     const environment = (env as unknown as Cloudflare.Env).ENVIRONMENT ?? 'unknown';
-    if (request && new URL(request.url).searchParams.get('status') === 'nightly')
-      return Response.json(await nightlyCustodyStatus(storage(), access.bucket, environment), { headers });
     const latest = await getLatestStoredBackup(access.bucket, environment);
     if (!latest) return Response.json({ error: 'Chưa có bản sao trong R2.' }, { status: 404, headers });
     // This route only looks under backups/, never the protected recovery
@@ -49,7 +44,7 @@ export async function GET(request?: Request) {
 }
 
 export async function POST(request: Request) {
-  const access = await requireAdmin();
+  const access = requireAdmin(await getHubUser());
   if ('response' in access) return access.response;
   if (request.headers.get('origin') !== new URL(request.url).origin) {
     return Response.json({ error: 'Origin rejected' }, { status: 403, headers });

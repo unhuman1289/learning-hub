@@ -175,7 +175,7 @@ test('plan drops audio items without both objects, then enforces the original it
   const id = saved.outcome.subjects[0].lessonIds[0];
   const view = await readLessonV2(db, learnerId, id);
   assert.equal(view.items.length, lesson.items.length);
-  const urls = { f: '/api/audio/' + f.hash, m: '/api/audio/' + m.hash };
+  const urls = { f: '/api/audio/' + f.hash + '?lesson=' + id, m: '/api/audio/' + m.hash + '?lesson=' + id };
   assert.deepEqual(view.items.find(item => item.id === draft.items[0].id).audio, {
     lang, rate: 0.8, maxPlays: 3, transcript: 'never', durationMs: Math.max(f.durationMs, m.durationMs), src: urls,
   });
@@ -183,12 +183,12 @@ test('plan drops audio items without both objects, then enforces the original it
   const allowed = await playAudio(db, bucket, { id: learnerId }, request({ Range: 'bytes=0-15' }), f.hash);
   assert.equal(allowed.status, 206);
   assert.equal(allowed.headers.get('Content-Range'), 'bytes 0-15/' + fixture('f').length);
-  assert.equal(allowed.headers.get('Cache-Control'), 'private, max-age=31536000, immutable');
+  assert.equal(allowed.headers.get('Cache-Control'), 'private, no-store');
   assert.deepEqual(Buffer.from(await allowed.arrayBuffer()), fixture('f').subarray(0, 16));
   const cached = request({ 'If-None-Match': allowed.headers.get('ETag') });
-  assert.equal((await playAudio(db, bucket, { id: learnerId }, cached, f.hash)).status, 304);
+  assert.equal((await playAudio(db, bucket, { id: learnerId }, cached, f.hash)).status, 200);
   await assert.rejects(playAudio(db, bucket, { id: 'other' }, cached, f.hash), { status: 404 });
-  assert.equal((await playAudio(db, bucket, { id: 'other' }, request({}, '?learner=' + learnerId), f.hash)).status, 404);
+  assert.equal((await playAudio(db, bucket, { id: 'other' }, request({}, '&learner=' + learnerId), f.hash)).status, 404);
   assert.equal((await playAudio(db, bucket, { id: 'other', role: 'admin' }, request({}), f.hash)).status, 200);
   // Previously saved OpenAI WAV assets keep their original key and MIME type.
   const wav = pcmWav([new Uint8Array(4800)]);

@@ -8,10 +8,10 @@ import { routeMetrics } from './route-metrics.mjs';
 import { hubLongFrame } from './turn-frame.mjs';
 
 const flow = page => page.locator('.lesson-flow');
-const firstQuestion = page => flow(page).locator('[data-question-number]').first();
+const activeQuestion = page => flow(page).locator('[data-active] [data-question-number]').first();
 // The right page edge turns forward; its name says where it goes.
 const nextEdge = page => flow(page).getByRole('button', { name: /^(Bắt đầu bài|Câu tiếp|Xem tổng kết)$/ });
-const previousEdge = page => flow(page).getByRole('button', { name: 'Trang trước', exact: true });
+const previousEdge = page => flow(page).locator('[data-turn-edge="left"]');
 
 function checkTime(info, metric, ms, localLimit) {
   const limit = process.env.CI ? 5000 : localLimit;
@@ -34,6 +34,7 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
   const select = page.getByRole('button', { name: /Ếch thử/ });
   await expect(select).toBeVisible();
   await shapeNetwork(page, browserName);
+  await page.route('**/api/ambient*', route => route.fulfill({ json: { weather: null, moon: null } }));
   page.setDefaultTimeout(10_000);
   const coldStart = performance.now();
   await select.tap();
@@ -85,23 +86,33 @@ test('mở bàn, làm bài khi mất mạng, tổng kết và mở bài tiếp t
     headers: { origin }, data: { revision: lesson.draftRevision, answers: { [item.id]: { answer: 'Haus' } } },
   });
   expect(draft.ok()).toBe(true);
+  // A direct fixture PUT changed the primary action outside this tab.
+  // Refresh it before measuring the open. It must still be the same lesson.
+  await page.reload();
+  await expect(link).toHaveAttribute('href', href);
+  await expect(link).toContainText('Học tiếp');
+  const draftHeading = flow(page).locator('[data-active] [data-question-number="2"]');
 
   // Open the same lesson once before timing the transition from the notebook.
   await link.tap();
-  await expect(firstQuestion(page)).toBeVisible({ timeout: 30_000 });
+  await expect(draftHeading).toBeVisible({ timeout: 30_000 });
   await page.goto('/');
   await deskReady(page);
   await openBook(page, 'Deutsch');
   await expect(link).toBeVisible();
   await page.waitForLoadState('networkidle');
   const lessonSnapshot = routeMetrics(page);
-  const firstMs = await timeFromTap(link, firstQuestion(page));
+  const firstMs = await timeFromTap(link, draftHeading);
   checkTime(info, 'first-question', firstMs, 2000);
   const lessonStats = await lessonSnapshot();
   expect(lessonStats.api).toContain(lessonURL);
   expect(lessonStats.api.filter(path => path === lessonURL)).toHaveLength(1);
   expect(lessonStats.api.filter(path => path === lessonURL + "/tutor").length).toBeLessThanOrEqual(1);
-  expect(lessonStats.api.every(path => path === lessonURL || path === lessonURL + "/tutor"), JSON.stringify(lessonStats.api)).toBe(true);
+  // Opening from a notebook revalidates the primary action before entering the reader.
+  const bookURL = '/api/subjects/' + lesson.subjectId;
+  expect(lessonStats.api.filter(path => path === bookURL)).toHaveLength(1);
+  expect(lessonStats.api.filter(path => sprite.test(path)).length).toBeLessThanOrEqual(1);
+  expect(lessonStats.api.every(path => sprite.test(path) || path === bookURL || path === lessonURL || path === lessonURL + "/tutor"), JSON.stringify(lessonStats.api)).toBe(true);
   await noOverflow(page);
 
   const field = flow(page).getByRole('textbox', { name: 'Bài làm của bạn' }).first();
@@ -270,10 +281,12 @@ const questionHeading = page => flow(page).locator('[data-question-number]:visib
 /** A one-finger horizontal drag on the page, as touch events (React listens on the lesson root). */
 async function swipe(page, dx, { release = true, at = 0.75 } = {}) {
   await page.locator('.lesson-flow-page:visible').evaluate((sheet, { dx, release, at }) => {
-    const { left, width, top, height } = sheet.getBoundingClientRect();
-    const y = top + Math.min(height, innerHeight - top) * at;
+    // The dock reader reserves text, tables and controls for scrolling and selection.
+    const side = dx < 0 ? 'right' : 'left';
+    const target = sheet.querySelector(at < 0.5 ? `[data-turn-corner="${side}"]` : `[data-turn-edge="${side}"]`);
+    const { left, width, top, height } = target.getBoundingClientRect();
+    const y = top + height / 2;
     const x = left + width / 2;
-    const target = sheet.querySelector('p') ?? sheet;
     // WebKit has no Touch constructor; React only reads the touch lists and coordinates.
     const fire = (type, clientX) => {
       const touch = { identifier: 1, target, clientX, clientY: y };
@@ -344,7 +357,7 @@ test('lật trang bằng mép giấy, vuốt và bàn phím', async ({ page, con
   await expect(hint).toBeVisible();
   await expect(previousEdge(page)).toHaveCount(0);
   const start = flow(page).getByRole('button', { name: 'Bắt đầu bài', exact: true });
-  const sheet = await flow(page).locator('.lesson-flow-page').boundingBox();
+  const sheet = await flow(page).locator('[data-active] .lesson-flow-page').boundingBox();
   const edge = await flow(page).locator('[data-turn-edge="right"]').boundingBox();
   expect(edge.width).toBeGreaterThanOrEqual(44);
   expect(Math.abs(edge.y - (sheet.y + sheet.height / 2))).toBeLessThanOrEqual(1);
@@ -359,7 +372,8 @@ test('lật trang bằng mép giấy, vuốt và bàn phím', async ({ page, con
 
   // Tap the right edge: the page turns and the hint is remembered.
   const saved = page.waitForResponse(response => response.url().endsWith('/api/learners/me/hints') && response.status() === 204);
-  await start.tap();
+  await expect(start).toBeEnabled();
+  await flow(page).locator('[data-turn-edge="right"]').tap();
   await saved;
   await expect(questionHeading(page)).toBeVisible();
   await turnSettled(page);
@@ -623,11 +637,18 @@ test.describe('F3 tải trước màn bài', () => {
     const item = lesson.items.find(i => i.input === 'short');
     const updated = await context.request.put(url + '/draft', { headers: { origin }, data: { revision: lesson.draftRevision, answers: { [item.id]: { answer: 'Neu' } } } });
     expect(updated.ok()).toBeTruthy();
+    // The out-of-tab save changes the action. Require the UI to reject the stale
+    // selection, then time a confirmed open for the same lesson.
+    await openLesson(page).tap();
+    await expect(page.getByRole('alert')).toHaveText('Danh sách bài đã thay đổi. Hãy chọn lại.');
+    await expect(flow(page)).toHaveCount(0);
+    await expect(openLesson(page)).toHaveAttribute('href', href);
+    await expect(openLesson(page)).toContainText('Học tiếp');
     let release;
     const held = new Promise(resolve => { release = resolve; });
     await page.route(u => u.pathname === url && u.searchParams.get('view') === 'reader', async route => { await held; await route.continue(); });
     try {
-      const first = timeFromTap(openLesson(page), firstQuestion(page));
+      const first = timeFromTap(openLesson(page), activeQuestion(page));
       await expect(page.getByText('Đang mở bài…')).toBeVisible();
       await expect(flow(page)).toHaveCount(0);
       release();
@@ -674,7 +695,8 @@ test.describe('F3 xác nhận và hồ sơ', () => {
     await expect(page.getByRole('alert')).toContainText('Mất kết nối.');
     await expect(flow(page)).toHaveCount(0);
     await page.getByRole('button', { name: 'Thử kết nối lại' }).tap();
-    await expect(firstQuestion(page)).toBeVisible();
+    await expect(activeQuestion(page)).toBeVisible();
+    await expect(page).toHaveURL(url => url.searchParams.has('bai2'));
   });
 
   test('đổi hồ sơ bỏ dữ liệu tải trước của hồ sơ cũ', async ({ page }) => {
@@ -713,6 +735,11 @@ test('F3 cập nhật kết quả đã chấm sau tải trước', async ({ page
   expect(result.ok()).toBe(true);
   const submitted = (await result.json()).submission;
   expect(submitted.attempts[0].result).toBeTruthy();
+  await openLesson(page).tap();
+  await expect(page.getByRole('alert')).toHaveText('Danh sách bài đã thay đổi. Hãy chọn lại.');
+  await expect(flow(page)).toHaveCount(0);
+  await expect(openLesson(page)).toContainText('Sửa bài');
+  expect(new URL(await openLesson(page).getAttribute('href'), page.url()).searchParams.get('bai2')).toBe(id);
   await openLesson(page).tap();
   await expect(flow(page)).toBeVisible();
   await expect.poll(async () => (await (await context.request.get(path + '/feedback')).json()).submissions.some(s => s.id === submitted.id)).toBe(true);

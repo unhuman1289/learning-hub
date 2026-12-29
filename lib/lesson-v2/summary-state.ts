@@ -6,7 +6,18 @@ export function summaryState(attempts: SummaryAttempt[], waiting: boolean) {
   return { graded, corrections, correct };
 }
 
-export function summaryScore(correct: number, graded: number, total: number, blank: number, ungradable = 0) {
+export function summaryScore(correct: number, graded: number, total: number, blank: number, ungradable = 0, partial = 0) {
+  if (partial) {
+    // Describe outcomes from the latest receipt. These counts are not a new score.
+    const incorrect = graded - correct - partial;
+    return [
+      correct ? `${correct} câu đúng hoàn toàn` : '',
+      `${partial} câu đúng một phần`,
+      incorrect > 0 ? `${incorrect} câu chưa đúng` : '',
+      ungradable ? `${ungradable} câu chưa đủ điều kiện chấm` : '',
+      blank ? `${blank} câu chưa làm` : '',
+    ].filter(Boolean).join(' · ');
+  }
   if (ungradable) {
     const parts = [graded ? `${correct}/${graded} câu chấm được trả lời đúng` : '', `${ungradable} câu chưa đủ điều kiện chấm`,
       blank ? `${blank} câu chưa làm` : ''];

@@ -9,6 +9,7 @@ Phòng học gia đình: mỗi người có tủ sách và các sổ học riên
 - [Quyết định Hub 2](docs/hub2/README.md), [mô hình dữ liệu](docs/hub2/DATA-MODEL.md) và [AI API](docs/hub2/AI-API.md).
 - [Kế hoạch HUB-NEXT](docs/plan/HUB-NEXT.md) và [trạng thái](docs/plan/HUB-NEXT-STATUS.md).
 - [Phát triển local](docs/DEVELOPMENT.md), [vận hành](docs/ops/) và [quy tắc cho agent](AGENTS.md).
+- [Phát hành Learn](docs/ops/RELEASE.md) và [kiểm tra trên điện thoại](docs/ops/PHONE-CHECK.md).
 
 ## Chạy trên máy
 

@@ -16,6 +16,58 @@ async function signIn(page,name='Người học thử') {
   await deskReady(page);
 }
 
+for (const action of ['none', 'tap', 'Enter']) {
+  test(`scenario Back with prior profile focus and ${action} after Back`, async ({page}) => {
+    await page.setViewportSize({width:390, height:420});
+    await signIn(page);
+    await openBook(page, 'Tiếng Đức mỗi ngày');
+    await journeyLink(page, 'Mở tình huống').tap();
+    const heading = page.getByRole('heading', {name:scenario.title, exact:true});
+    const link = page.getByRole('link', {name:'Học tiếp', exact:true});
+    const profile = page.getByRole('button', {name:'Đổi người', exact:true});
+    const choice = page.getByRole('button', {name:'Chọn người học', exact:true});
+    await expect(heading).toBeFocused();
+    const savedY = await link.evaluate(async el => {
+      await document.fonts.ready;
+      el.scrollIntoView({block:'center', behavior:'instant'});
+      return Math.round(scrollY);
+    });
+    expect(savedY).toBeGreaterThan(0);
+    await link.tap();
+    await expect(page).toHaveURL(url => url.searchParams.get('bai2') === readId);
+    await expect(page.locator('.reader-return').first()).toBeVisible();
+    await profile.tap();
+    await expect(choice).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(choice).toHaveCount(0);
+    await expect(profile).toBeFocused();
+
+    // Hold only the return read so the same focused button can be used again.
+    const release = Promise.withResolvers();
+    await page.route(api, async route => { await release.promise; await route.continue(); });
+    try {
+      await page.goBack();
+      await expect(page.getByText('Đang mở tình huống…')).toBeVisible();
+      await expect(profile).toBeFocused();
+      if (action === 'tap') await profile.tap();
+      if (action === 'Enter') await page.keyboard.press('Enter');
+      if (action !== 'none') await expect(choice).toBeVisible();
+    } finally { release.resolve(); }
+    await expect(link).toBeVisible();
+    if (action === 'none') {
+      await expect(heading).toBeFocused();
+      expect(await page.evaluate(() => Math.round(scrollY))).toBe(savedY);
+    } else {
+      await expect(choice).toBeVisible();
+      await expect(profile).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(choice).toHaveCount(0);
+      await expect(profile).toBeFocused();
+      expect(await page.evaluate(() => Math.round(scrollY))).toBe(0);
+    }
+  });
+}
+
 test('opens a single scenario from the desk, saves work and resumes the next step',async ({page,context,browser,browserName},info)=>{
   page.setDefaultTimeout(9_000);
   await page.setViewportSize(browserName==='webkit' ? {width:390,height:844} : {width:360,height:640});

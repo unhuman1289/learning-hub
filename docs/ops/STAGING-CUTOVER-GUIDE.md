@@ -1,6 +1,8 @@
 # Learning Hub staging: kiểm tra tài khoản và tiến độ
 
-## Trạng thái hiện tại
+> Tài liệu lịch sử. Staging đã ngừng hoạt động. Không chạy lại các bước bên dưới. Xem [quy trình phát hành Learn](RELEASE.md).
+
+## Trạng thái khi chuyển hệ thống
 
 - Mở staging tại [https://learning-hub-staging.tranvu-812.workers.dev](https://learning-hub-staging.tranvu-812.workers.dev). Production `learn.unhuman.cc` vẫn chạy Sites v5; DNS và production chưa đổi.
 - Staging có D1 migration `0000`–`0003`. Snapshot Sites riêng tư đã import và đối chiếu từng ô: 5 bài, 5 slot, 1 workspace, 2 lượt cập nhật.

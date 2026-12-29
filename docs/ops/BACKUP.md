@@ -2,7 +2,7 @@
 
 ## Phạm vi
 
-- Staging dùng bucket riêng `learning-hub-backups-staging`; bucket không public và chỉ Worker có binding `BUCKET` truy cập.
+- Production dùng bucket riêng `learning-hub-backups-production` qua binding `BUCKET`. Giữ bucket ở chế độ riêng tư.
 - Mỗi bản sao chứa bài học, câu trả lời, ghi chú, tiến độ và nhật ký trong D1. Không xuất bảng tài khoản, password hash, session hay token xác minh.
 - Worker chạy cron UTC `0 1-5,22,23 * * *`; chỉ lượt ứng với `03:00 Europe/Berlin` mới tạo bản sao, giữ lịch qua DST.
 - Bảng journal `daily_cron_runs` từ migration 0043 được đưa vào backup; bản cũ không có bảng này vẫn khôi phục được. Khi khôi phục bản có journal, dùng công cụ restore và schema từ bản hỗ trợ 0043.
@@ -10,12 +10,18 @@
 - Hồ sơ học cần người học cấp lại quyền sau khi phục hồi. Bản xuất để trống các bảng `notebook_learn_*` và bỏ biên nhận cấp quyền dùng đề xuất của từng yêu cầu. Công cụ phục hồi bỏ qua những quyền này nếu bản xuất cũ chứa chúng. Bài cũ, bài làm, điểm và phạm vi nguồn của sổ vẫn được phục hồi.
 - R2 giữ 30 object mới nhất trong prefix của đúng môi trường. Việc dọn bản cũ không chạm object ngoài prefix đó.
 
+## Kiểm kê trước khi phát hành
+
+Người quản lý dữ liệu dùng phiên admin hợp lệ để xem `GET /api/admin/backup?status=nightly`. Kiểm lượt 03:00 Berlin gần nhất, `lastRecordedDay`, `lastIncompleteDay` và `unresolved`. Lỗi đọc, thiếu lượt hoặc cảnh báo chưa giải quyết đều chặn phát hành. Đối chiếu snapshot, bookmark, sự kiện D1, phiên bản và hash nội dung R2, custody và diễn tập theo [quy trình phát hành](RELEASE.md). Bản dành cho giao diện có thể đã ẩn dữ liệu. Kiểm bản đầy đủ trong vùng bảo vệ, gồm nguồn khôi phục riêng cho dữ liệu hệ thống ngoài bản xuất.
+
 ## Tạo và tải bản sao
+
+Cần quyền riêng trước mọi thao tác tạo bản sao. Việc này có thể ghi D1, R2 và kích hoạt retention. Không thực hiện khi chỉ được phép kiểm kê.
 
 Admin đăng nhập Learning Hub, vào mục **Hôm nay**, rồi dùng:
 
 1. **Tạo bản sao trên Cloudflare** để ghi snapshot nhất quán từ D1 vào R2.
-2. **Tải bản R2 mới nhất** để tải lại đúng object đã lưu trên R2.
+2. **Tải bản R2 mới nhất** để lấy bản dành cho giao diện. Kiểm loại bản xuất trước khi dùng.
 3. **Tải file riêng từ D1** để tạo thêm một file độc lập mà trình duyệt lưu cục bộ.
 
 UI chỉ báo thành công sau phản hồi thành công từ Worker. Endpoint R2 yêu cầu session admin; learner không thể tạo hoặc tải backup.
@@ -30,11 +36,11 @@ npm run db:restore:drill -- --file /path/to/private-r2-backup.json
 
 Lệnh tạo database SQLite mới trong bộ nhớ, áp migrations local, restore bằng SQL chung với D1 và so từng ô. Nó không kết nối hoặc ghi vào D1 staging/production hiện hữu. Kết quả chỉ in tên bảng và số dòng, không in câu trả lời.
 
-Snapshot Sites dùng `scripts/d1-import.mjs` riêng. Import chỉ chạy vào D1 staging rỗng hoặc tiếp tục đúng một import đã được đánh dấu; mọi câu SQL là `INSERT OR IGNORE`, không update/replace. Sau import, script đọc lại từ D1 remote và so từng ô. Không dùng importer để ghi vào production.
+Importer cho snapshot Sites thuộc quy trình staging cũ đã ngừng. Không chạy lại hoặc dùng để ghi vào production.
 
 ## Khôi phục dữ liệu thật
 
-Chưa chạy lệnh restore lên database đã có người dùng. Khi có sự cố, tạo database đích mới, restore và verify ở đó trước; chỉ đổi binding sau khi đối chiếu xong. Không dùng SQL `REPLACE`, `DELETE` hoặc import vào D1 đang hoạt động để sửa lệch dữ liệu.
+Quy trình này giữ một D1 production. Khi có sự cố, dừng và trình chủ dự án phương án phục hồi riêng. Không tự tạo đích, đổi binding, đảo migration, dùng SQL `REPLACE`, `DELETE` hoặc import vào D1 đang hoạt động. Các bước với đích dự phòng bên dưới chỉ mô tả điều kiện kỹ thuật khi có phương án riêng được duyệt.
 
 ### Sao lưu bài Nghe có lời thoại dài
 
@@ -42,7 +48,7 @@ Bản bảo trì giữ migration 0108, bản đọc bài và kiểm tra phục h
 
 Bản sao trên Cloudflare kiểm tra hai giọng theo biên nhận lúc tạo, rồi lưu WAV và biên nhận bản sao dưới `listening-custody/v1/` trong chính `UPLOADS`. Bản D1 đầy đủ nằm ở prefix `protected-profile-recovery/` trong kho backup hiện hành. Metadata của bản D1 ghi khóa và phiên bản của biên nhận. Tệp tải trong giao diện được đánh dấu đã lược bỏ và chỉ dùng để xem. Các bản WAV dưới prefix sao lưu cùng phụ thuộc vào `UPLOADS`.
 
-Để diễn tập với D1 dự phòng dùng cùng `UPLOADS`, lấy bản D1 đầy đủ và danh tính dự kiến từ biên bản đọc lại của lần sao lưu đã chọn. Đối chiếu khóa và phiên bản của biên nhận với metadata bản D1. Tải riêng các WAV của bản sao và WAV ở khóa phát, giữ nguyên đường dẫn theo khóa. Các tệp phiên bản là mảng JSON gồm `{key,version}` lấy cùng lần đọc từng object. Truyền các tham số sau cho `db:restore:drill` hoặc `db:restore:local`.
+Khi diễn tập, người quản lý dữ liệu dùng SQLite mới trong bộ nhớ và bản sao cách ly. Lấy bản D1 đầy đủ và danh tính dự kiến từ biên bản đọc lại của lần sao lưu đã chọn. Chỉ xét đích D1 dự phòng dùng chung `UPLOADS` trong phương án sự cố đã được duyệt riêng. Đối chiếu khóa và phiên bản của biên nhận với metadata bản D1. Tải riêng các WAV của bản sao và WAV ở khóa phát, giữ nguyên đường dẫn theo khóa. Các tệp phiên bản là mảng JSON gồm `{key,version}` lấy cùng lần đọc từng object. Truyền các tham số sau cho `db:restore:drill` hoặc `db:restore:local`.
 
 ```text
 --file <snapshot>
@@ -72,7 +78,7 @@ Sau khi phục hồi D1, kiểm tra quyền phát, hai giọng, lịch sử và 
    ```
 
    Ghi bằng câu lệnh có tham số trên đúng binding. Xác minh đầu mới là mã vừa ghi và `app_commit` là `NULL`. Kiểm tra cấu hình cũ không đọc hoặc ghi được Hồ sơ học, job đang xử lý có biên nhận cũ không thể gửi đề xuất hoặc lưu bài dùng đề xuất, và Học mới thông thường vẫn lưu được bài. Lưu bằng chứng này trước khi đổi phiên bản. Giữ schema và sổ kích hoạt khi rollback code.
-4. Khi phục hồi, tạo D1 mới bằng công cụ restore có rào chắn này. Kiểm tra các bảng `notebook_learn_*` rỗng, `learner_requests.learn_profile_receipt` là `NULL` cho các yêu cầu được phục hồi, và đối chiếu phạm vi nguồn, bài học, bài làm, điểm cùng `PRAGMA foreign_key_check`. Sau đó mới đổi binding khi các công tắc vẫn tắt. D1 Time Travel hoặc bản SQL thô có thể mang cả quyền cũ lẫn sổ kích hoạt cũ. Chỉ mở bản thô ở nơi cách ly để xuất dữ liệu sang quy trình restore này. Ghi trạng thái tắt đầu tiên trên D1 mới, dùng mã mới chưa từng triển khai.
+4. Chỉ khi phương án sự cố đã được duyệt riêng cho phép tạo D1 mới, người có quyền mới dùng công cụ restore có rào chắn này trên đích cách ly. Không thực hiện bước đó khi chuẩn bị phát hành. Kiểm tra các bảng `notebook_learn_*` rỗng, `learner_requests.learn_profile_receipt` là `NULL` cho các yêu cầu được phục hồi, và đối chiếu phạm vi nguồn, bài học, bài làm, điểm cùng `PRAGMA foreign_key_check`. Sau đó mới đổi binding khi các công tắc vẫn tắt. D1 Time Travel hoặc bản SQL thô có thể mang cả quyền cũ lẫn sổ kích hoạt cũ. Chỉ mở bản thô ở nơi cách ly để xuất dữ liệu sang quy trình restore này. Ghi trạng thái tắt đầu tiên trên D1 mới, dùng mã mới chưa từng triển khai.
 5. Chỉ kích hoạt sau khi đã duyệt đúng parent và SHA, chủ hệ thống cho phép mở lại và mọi kiểm tra tắt đã đạt. Sau khi xác minh health và đúng binding, dùng một mã mới chưa từng triển khai để ghi kích hoạt. Bắt buộc `previous_id` trỏ đến đầu đang tắt. Một lần quay lại SHA cũ vẫn cần mã mới. Nếu dùng lại epoch, epoch đó phải còn là epoch hiện hành của sổ. Một epoch cũ hơn đã bị thay thế vẫn bị từ chối.
 
    ```sql
