@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { changeOfflineProfile } from "../app/hub/offline-client";
 import { SketchIcon } from "../app/hub/sketch-icons";
+import { BackupStatusDialog } from "../app/hub/backup-status";
 import { PaperDialog } from "../app/hub/paper-dialog";
 import { LazyProfileSettings, LazySpeakingSettings } from "../app/hub/profile-settings-loader";
 import { LocalFractionConsent } from "../app/hub/local-fraction-consent";
@@ -105,6 +106,7 @@ export function ProfilePicker() {
     [manage, setManage] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
+    [asking, setAsking] = useState(false),
     [adding, setAdding] = useState(false),
     [name, setName] = useState(""),
     [avatar, setAvatar] = useState(""),
@@ -182,10 +184,17 @@ export function ProfilePicker() {
       {profiles && !profiles.length && <p>Chưa có hồ sơ nào. Bật chế độ quản lý để thêm hồ sơ đầu tiên.</p>}
       <section className="grid gap-3 border-t border-line pt-4">
         {!manage ? (
-          <ManageButton busy={busy} onManage={(pin) => run({ action: "manage", pin }, () => setVersion((v) => v + 1))} />
+          <>
+            <button type="button" disabled={busy} aria-haspopup="dialog" className="inline-flex min-h-11 items-center gap-2 justify-self-start text-sm underline"
+              onClick={() => { setError(""); setAsking(true); }}>
+              <SketchIcon name="key" size={18} /> Chế độ quản lý
+            </button>
+            {asking && <ManageDialog onClose={() => setAsking(false)}
+              onEnabled={() => { setAsking(false); setVersion(v => v + 1); }} />}
+          </>
         ) : (
           <>
-            <p className="text-sm text-muted">Đang ở chế độ quản lý.</p>
+            <p className="text-sm text-muted">Đang quản lý danh sách hồ sơ. Chọn hồ sơ sẽ thoát quản lý. Bạn có thể bật lại từ ảnh đại diện.</p>
             {editing && (
               <EmojiForm
                 key={editing.id}
@@ -246,38 +255,51 @@ export function ProfilePicker() {
   );
 }
 
-function ManageButton({ busy, onManage }: { busy: boolean; onManage: (pin: string | undefined) => void }) {
-  const [asking, setAsking] = useState(false),
-    [pin, setPin] = useState("");
-  if (!asking)
-    return (
-      <button type="button" className="inline-flex min-h-11 items-center gap-2 justify-self-start text-sm underline" onClick={() => setAsking(true)}>
-        <SketchIcon name="key" size={18} /> Chế độ quản lý
-      </button>
-    );
+function ManageDialog({ activeProfile = false, onEnabled, onClose }: {
+  activeProfile?: boolean; onEnabled: () => void; onClose: () => void;
+}) {
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const labelId = useId();
+  const field = useRef<HTMLInputElement>(null);
+
+  async function enable() {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await post<{ manage: boolean }>({ action: "manage", pin: pin || undefined });
+      if (result?.manage !== true) throw new Error("Chưa xác nhận được chế độ quản lý.");
+      onEnabled();
+    } catch (e) {
+      setError((e as Error).message);
+      setPin("");
+      setBusy(false);
+      field.current?.focus();
+    }
+  }
+
   return (
-    <PaperDialog title="Chế độ quản lý" labelId="profile-manage" onClose={() => setAsking(false)}><form
-      className="flex flex-wrap items-end gap-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        onManage(pin || undefined);
-      }}
-    >
-      <label className="grid gap-1 text-sm">
-        Mã quản lý (bỏ trống nếu chưa đặt)
-        <input
-          inputMode="numeric"
-          pattern="\d{0,8}"
-          maxLength={8}
-          value={pin}
-          onChange={(e) => setPin(e.target.value)}
-          className="w-32 rounded border border-line bg-paper p-2 text-ink-paper"
-        />
-      </label>
-      <button disabled={busy} className="rounded-md border border-line bg-paper px-3 py-2 text-ink-paper disabled:opacity-50">
-        Bật
-      </button>
-    </form></PaperDialog>
+    <PaperDialog title="Chế độ quản lý" labelId={labelId} onClose={onClose} closeDisabled={busy}>
+      <form className="grid gap-3.5 leading-7 text-ink-paper" onSubmit={event => {
+        event.preventDefault();
+        if (!busy) void enable();
+      }}>
+        <p>{activeProfile
+          ? "Khi trang tải lại, mở ảnh đại diện để xem tình trạng sao lưu. Chọn lại hoặc đổi hồ sơ sẽ thoát quản lý."
+          : "Tại đây bạn có thể quản lý danh sách hồ sơ. Để xem sao lưu, hãy chọn hồ sơ rồi bật quản lý từ ảnh đại diện."}</p>
+        <label className="grid gap-1 text-sm">
+          Mã quản lý (bỏ trống nếu chưa đặt)
+          <input ref={field} type="password" autoComplete="off" inputMode="numeric" pattern="\d{0,8}" maxLength={8}
+            readOnly={busy} value={pin} onChange={event => setPin(event.target.value)}
+            className="min-h-11 w-full rounded border border-rule bg-paper px-3 text-base text-ink-paper" />
+        </label>
+        {error && <p role="alert" className="text-accent-paper">{error}</p>}
+        <button disabled={busy} className="notebook-button notebook-primary min-h-11 justify-self-start">
+          {busy ? "Đang kiểm tra…" : "Bật quản lý"}
+        </button>
+      </form>
+    </PaperDialog>
   );
 }
 
@@ -286,6 +308,7 @@ export function ProfileControls({ name, manage, initialAvatar, settingsLearner, 
   const [busy, setBusy] = useState(false), [editing, setEditing] = useState(false), [avatar, setAvatar] = useState(initialAvatar);
   const editorId = useId();
   const [menu, setMenu] = useState(false), [error, setError] = useState("");
+  const [management, setManagement] = useState<"enable" | "status" | null>(null);
   const [settings, setSettings] = useState(false);
   const [targetOpen, setTargetOpen] = useState(false);
   // Opened from a Speak exercise whose setup is missing: the dialog shows its Bài Nói section first.
@@ -355,6 +378,16 @@ export function ProfileControls({ name, manage, initialAvatar, settingsLearner, 
       </button>
       {menu && (
         <div id={editorId} className="lh-profile-menu">
+          <div className="border-b border-rule px-2 py-2 text-sm leading-6">
+            <div className="flex items-center justify-between gap-2">
+              <strong className="min-w-0 truncate">{name}</strong>
+              <span className="inline-flex shrink-0 items-center gap-1 text-accent-paper">
+                {manage && <SketchIcon name="key" size={16} />}
+                {manage ? "Đang quản lý" : "Đang học"}
+              </span>
+            </div>
+            {manage && <p className="text-muted-paper">Đổi người sẽ thoát quản lý.</p>}
+          </div>
           <button type="button" disabled={busy} onClick={() => void act({ action: "leave" })}>Chọn người học</button>
           {settingsLearner && <button type="button" onClick={() => { closeMenu(); setSettings(true); }}>Hồ sơ</button>}
           {studyClock && <button type="button" onClick={() => { closeMenu(); setTargetOpen(true); }}>Mục tiêu học</button>}
@@ -362,10 +395,24 @@ export function ProfileControls({ name, manage, initialAvatar, settingsLearner, 
             onClick={() => setEditing(value => !value)}>Đổi biểu tượng hồ sơ</button>
           {editing && <EmojiForm avatar={avatar} name={name}
             onSaved={icon => { setAvatar(icon); closeEditor(); }} onClose={closeEditor} />}
-          {manage && <button type="button" disabled={busy} onClick={() => void act({ action: "unmanage" })}>Thoát quản lý</button>}
+          {manage ? (
+            <>
+              <button type="button" disabled={busy} aria-haspopup="dialog" onClick={() => { closeMenu(); setManagement("status"); }}>
+                <span className="font-semibold text-accent-paper">Tình trạng sao lưu</span>
+              </button>
+              <button type="button" disabled={busy} onClick={() => void act({ action: "unmanage" })}>Thoát quản lý</button>
+            </>
+          ) : (
+            <button type="button" disabled={busy} aria-haspopup="dialog" onClick={() => { closeMenu(); setManagement("enable"); }}>
+              <span className="inline-flex items-center gap-2 text-accent-paper"><SketchIcon name="key" size={16} /> Chế độ quản lý</span>
+            </button>
+          )}
           {error && <p role="alert">{error}</p>}
         </div>
       )}
+      {!manage && management === "enable" && <ManageDialog activeProfile onClose={() => setManagement(null)}
+        onEnabled={() => window.location.reload()} />}
+      {manage && management === "status" && <BackupStatusDialog onClose={() => setManagement(null)} />}
       {targetOpen && studyClock && <StudyTargetDialog clock={studyClock} onClose={() => setTargetOpen(false)} />}
       {settings && settingsLearner && <PaperDialog title="Hồ sơ" labelId={editorId + "-settings"} onClose={closeSettings}>
         <div className="text-ink"><LazyProfileSettings learner={settingsLearner} title="Cài đặt cá nhân" /></div>

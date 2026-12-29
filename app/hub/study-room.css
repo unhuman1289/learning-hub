@@ -708,6 +708,9 @@ html:has(.lh-study-room .lh-glass-dock) { scroll-padding-bottom: calc(4.5rem + e
   inset: calc(100% + .35rem) 0 auto auto;
   z-index: 1;
   width: min(18rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 5.5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: .5rem;
   border: 1px solid var(--lh-edge);
   border-radius: 12px;
