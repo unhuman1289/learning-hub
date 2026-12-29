@@ -331,10 +331,68 @@ async function directWav(page, url, rate, bytes) {
   }
 }
 
-async function observeWav(page, src, reveal, authoredRate, arm) {
+// Post-failure only. Each side uses a fresh Learn profile session so saved reader positions cannot skip Start.
+async function zeroWav(browser, src, reveal, rate, mode) {
+  const { baseURL, viewport, screen, userAgent, deviceScaleFactor, isMobile, hasTouch } = test.info().project.use;
+  const lesson = WAV_LESSONS.find(row => row.rate === rate && source(row.hash, row.id) === src);
+  if (!lesson || !['forward', 'omit'].includes(mode) || !/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL) || browser.browserType().name() !== 'webkit') return null;
+  const context = await browser.newContext({ baseURL, viewport, screen, userAgent, deviceScaleFactor, isMobile, hasTouch });
+  let closing;
+  const close = () => closing ??= context.close().catch(() => {});
+  const limit = AbortSignal.timeout(20_000);
+  limit.addEventListener('abort', close, { once: true });
+  try {
+    await context.route('**/api/ambient*', route => route.fulfill({ json: { weather: null, moon: null } }));
+    const page = await context.newPage();
+    await page.goto('/');
+    await page.getByRole('button', { name: /Người học thử/ }).tap();
+    await deskReady(page);
+    let writes = 0;
+    page.on('request', req => {
+      if (req.method() !== 'GET' && req.url().startsWith(baseURL + '/api/lessons/')) writes++;
+    });
+    await page.goto('/?bai2=' + lesson.id);
+    if (page.url() !== baseURL + '/?bai2=' + lesson.id) return null;
+    const stop = await observeWav(page, src, reveal, rate, 'A', mode);
+    const [prefix] = await Promise.all([
+      page.waitForResponse(r => r.url() === baseURL + src && r.request().headers().range === 'bytes=0-65535', { timeout: 10_000 }),
+      page.getByRole('button', { name: 'Bắt đầu bài' }).tap(),
+    ]);
+    if (prefix.status() !== 206 || prefix.headers()['content-range'] !== `bytes 0-65535/${WAV_BYTES}`) return null;
+    const article = page.locator('article.lesson-item:visible');
+    const media = article.locator('audio');
+    if (await media.getAttribute('src') !== src) return null;
+    await article.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
+    await article.getByText('Đang phát', { exact: true }).waitFor();
+    const first = await media.evaluate(async node => {
+      const reading = [node.duration, node.playbackRate, node.preservesPitch, node.currentTime];
+      if (!node.ended && !node.error) await new Promise(resolve => {
+        const signal = AbortSignal.timeout(3000);
+        signal.addEventListener('abort', resolve, { once: true });
+        node.addEventListener('timeupdate', () => {
+          if (node.currentTime > reading[3] + 0.1 || node.ended || node.error) resolve();
+        }, { signal });
+      });
+      return [...reading, node.currentTime];
+    });
+    const { media: trace, http, receipt, setupMs, unreadable, dropped } = await stop(false);
+    if (!trace?.present || !trace.firstConnected || writes || unreadable || dropped || trace.unreadable || trace.dropped) return null;
+    const events = trace.events.filter(e => e.event !== 'timeupdate').map(e => [
+      e.event, e.seq, e.ms, e.durationUs, e.positionMs, e.ready, e.paused, e.ended, e.rate, e.seeking,
+    ]);
+    if (trace.events.some(e => e.generation !== 1 || !e.connected || e.error)) return null;
+    const net = http.map(r => [r.kind, r.resource, r.audioDest, r.status, r.ms, r.finishedMs, r.failedMs, r.noStore, r.fromServiceWorker]);
+    return { mode, first, setupMs, events, net, receipt };
+  } finally {
+    limit.removeEventListener('abort', close);
+    await close();
+  }
+}
+
+async function observeWav(page, src, reveal, authoredRate, arm, mode) {
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
-  const handle = await page.evaluateHandle(path => {
+  const handle = await page.evaluateHandle(({ path, mode }) => {
     const zero = performance.now();
     const events = [], phases = {};
     const controller = new AbortController();
@@ -388,6 +446,28 @@ async function observeWav(page, src, reveal, authoredRate, arm) {
       if (label === 'Nghe chậm') { slow = true; sample(node, 'slow-tap'); }
       if (label === 'Tạm dừng') sample(node, 'pause-tap');
       if (label === 'Phát âm thanh' || label === 'Nghe tiếp') sample(node, slow ? 'resume-tap' : 'play-tap');
+      // Intercept one synchronous write on this element only. Restore before delegating or omitting it.
+      if (!mode || slow || label !== 'Phát âm thanh' || !e.isTrusted || phases.play || node !== first ||
+          node.preload !== 'none' || Object.hasOwn(node, 'currentTime') ||
+          node.parentElement.querySelector('[role=status] .sr-only')?.textContent !== 'Còn 2 lượt nghe') return;
+      const native = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+      if (!native?.get || !native.set) return;
+      const restore = () => Object.getOwnPropertyDescriptor(node, 'currentTime')?.set === intercept &&
+        Reflect.deleteProperty(node, 'currentTime');
+      function intercept(value) {
+        if (restore() && this === node && value === 0 && e.eventPhase !== Event.NONE &&
+            matches(node) && node.isConnected && node.paused &&
+            node.readyState === 0 && node.currentTime === 0 && !node.seeking && !node.ended &&
+            Number.isNaN(node.duration) && phases['play-tap']?.[1] === seq) {
+          try {
+            sample(node, mode === 'omit' ? 'zero-omit' : 'zero-forward');
+            if (mode === 'omit') return;
+          } catch { unreadable++; }
+        }
+        return native.set.call(this, value);
+      }
+      Object.defineProperty(node, 'currentTime', { configurable: true, get: native.get, set: intercept });
+      controller.signal.addEventListener('abort', restore, { once: true });
     });
     return failed => {
       controller.abort();
@@ -397,7 +477,7 @@ async function observeWav(page, src, reveal, authoredRate, arm) {
       try { sample(current, 'final'); } catch { unreadable++; }
       return { phases, events, dropped: seq - events.length, unreadable, firstConnected: first ? !!first.isConnected : null, present: !!current };
     };
-  }, src).catch(() => null);
+  }, { path: src, mode }).catch(() => null);
   // Browser zero falls between 0 and setupMs on the request clock.
   const setupMs = elapsed();
   const wav = new URL(src, page.url()).href;
@@ -476,6 +556,7 @@ async function observeWav(page, src, reveal, authoredRate, arm) {
     }
     const media = await handle?.evaluate((stop, failure) => stop(failure), failed || !!arm).catch(() => null);
     await handle?.dispose().catch(() => {});
+    if (mode) return { media, http, setupMs, unreadable, dropped, receipt: await wavReceipt(firstAudio, audioCount, authoredRate) };
     if (failed || arm) {
       let verified;
       const capture = arm === 'A' && local ? bytes => { verified = bytes; } : undefined;
@@ -497,6 +578,16 @@ async function observeWav(page, src, reveal, authoredRate, arm) {
         line = JSON.stringify({ wav: diagnostic });
       }
       console.log(line);
+      // Only a verified A failure already ended at first metadata. No changes to the failing test or its result.
+      if (failed && verified && media?.events.find(e => e.event === 'loadedmetadata')?.ended &&
+          media.events.find(e => e.event === 'playing')?.ended && !media.phases.seeking && !media.phases['slow-tap']) {
+        const order = authoredRate === 0.8 ? ['forward', 'omit'] : ['omit', 'forward'];
+        const pair = [];
+        for (const side of order)
+          pair.push(await zeroWav(page.context().browser(), src, reveal, authoredRate, side).catch(() => null));
+        const result = JSON.stringify({ wavZero: { authoredRate, order, pair } });
+        if (Buffer.byteLength(line) + Buffer.byteLength(result) + 2 <= 8192) console.log(result);
+      }
       return comparison;
     }
   };
