@@ -199,7 +199,7 @@ const fixtureSha = {
   '0.8': '6e7854e47d5ded45985aa313bbf661a73aa4ffe60cd0bf6047b9952923256550',
   '0.9': '4bcd706d0ca5c4304c00229988c518ff9d4a33f6413fa0dbb49b25df52ffe3d7',
 };
-async function wavReceipt(first, count, rate) {
+async function wavReceipt(first, count, rate, capture) {
   const evidence = { count, fixed: null, chunked: null, length: null,
     bodyBytes: null, riff: null, matches: null };
   if (!first) return evidence;
@@ -222,7 +222,113 @@ async function wavReceipt(first, count, rate) {
   evidence.riff = bytes.subarray(0, 44).equals(Buffer.from(
     '52494646240b130057415645666d74201000000001000100c05d000080bb00000200100064617461000b1300', 'hex'));
   evidence.matches = createHash('sha256').update(bytes).digest('hex') === fixtureSha[rate];
+  if (count === 1 && bytes.length === WAV_BYTES && evidence.riff && evidence.matches) capture?.(bytes);
   return evidence;
+}
+
+// Post-assertion controls on the original synthetic iPhone arm only. No lesson handlers in this frame.
+async function directWav(page, url, rate, bytes) {
+  if (new URL(page.url()).origin !== new URL(url).origin) return null;
+  const host = await page.evaluateHandle(() => {
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;top:0;left:0;width:180px;height:80px;z-index:2147483647';
+    return document.body.appendChild(frame);
+  });
+  const responses = [];
+  let frame, probe;
+  function collect(res) {
+    if (res.url() !== url) return;
+    try {
+      const req = res.request();
+      if (req.method() === 'GET' && req.headers()['sec-fetch-dest'] === 'audio' && req.frame() === frame)
+        responses.push(res);
+    } catch { responses.push(null); }
+  }
+  try {
+    frame = await host.contentFrame();
+    if (!frame || frame.parentFrame() !== page.mainFrame() || frame.url() !== 'about:blank') return null;
+    probe = await frame.evaluateHandle(async ({ encoded, expected }) => {
+      const data = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+      if (Array.from(digest, x => x.toString(16).padStart(2, '0')).join('') !== expected) return null;
+      const blob = URL.createObjectURL(new Blob([data], { type: 'audio/wav' }));
+      return {
+        prepare(src) {
+          const audio = document.createElement('audio');
+          const button = document.createElement('button');
+          button.textContent = 'Play';
+          document.body.replaceChildren(button, audio);
+          const sample = () => ({
+            duration: Number.isFinite(audio.duration) ? audio.duration : null,
+            time: audio.currentTime, ended: audio.ended, paused: audio.paused, error: audio.error?.code ?? 0,
+          });
+          this.result = new Promise(resolve => {
+            const row = { trusted: false, metadata: null, playing: null };
+            let done = false;
+            const finish = reason => {
+              if (done) return;
+              done = true;
+              resolve({ ...row, reason, final: sample() });
+              audio.pause();
+            };
+            audio.onloadedmetadata = () => { row.metadata ??= sample(); };
+            audio.onplaying = () => { row.playing ??= sample(); };
+            audio.ontimeupdate = () => {
+              if (row.playing && !audio.paused && !audio.ended && audio.currentTime > 0.1) finish('advanced');
+            };
+            audio.onerror = () => finish('error');
+            audio.onended = () => finish('ended');
+            button.onclick = event => {
+              row.trusted = event.isTrusted;
+              if (!row.trusted || done) return finish('invalid');
+              void audio.play().catch(() => finish('rejected'));
+            };
+            AbortSignal.timeout(3000).addEventListener('abort', () => finish('limit'), { once: true });
+            audio.preload = 'none';
+            audio.src = src ?? blob;
+          });
+        },
+        async decode() {
+          const ctx = new OfflineAudioContext(1, 1, 24000);
+          const buffer = await ctx.decodeAudioData(data.buffer.slice(0));
+          const pcm = new DataView(data.buffer, 44);
+          const samples = buffer.getChannelData(0);
+          const match = samples.length * 2 === pcm.byteLength &&
+            samples.every((sample, i) => sample === pcm.getInt16(i * 2, true) / 32768);
+          return { channels: buffer.numberOfChannels, hz: buffer.sampleRate, frames: buffer.length, match };
+        },
+        release() { URL.revokeObjectURL(blob); },
+      };
+    }, { encoded: bytes.toString('base64'), expected: fixtureSha[rate] });
+    if (!await probe.evaluate(p => !!p)) return null;
+    const out = { blobFirst: rate === 0.8 };
+    page.on('response', collect);
+    for (const kind of out.blobFirst ? ['blob', 'http'] : ['http', 'blob']) {
+      try {
+        await probe.evaluate((p, src) => p.prepare(src), kind === 'http' ? url : null);
+        await frame.getByRole('button', { name: 'Play', exact: true }).tap({ timeout: 2000 });
+        out[kind] = await probe.evaluate(p => p.result);
+      } catch { out[kind] = null; }
+    }
+    const bounded = task => Promise.race([task.catch(() => null), new Promise(resolve =>
+      AbortSignal.timeout(1500).addEventListener('abort', () => resolve(null), { once: true }))]);
+    const res = responses.length === 1 ? responses[0] : null;
+    out.count = responses.length;
+    out.status = res?.status() ?? null;
+    out.sameBytes = null;
+    if (res?.status() === 200 && !res.fromServiceWorker() && res.headers()['content-type'] === 'audio/wav' &&
+        /\bno-store\b/i.test(res.headers()['cache-control'] ?? '') && !res.headers()['content-range'] &&
+        !res.headers()['content-encoding'] && !res.request().headers().range)
+      out.sameBytes = await bounded(res.body().then(body => body.equals(bytes)));
+    out.decode = await bounded(probe.evaluate(p => p.decode()));
+    return out;
+  } finally {
+    page.off('response', collect);
+    await probe?.evaluate(p => p?.release()).catch(() => {});
+    await probe?.dispose().catch(() => {});
+    await host.evaluate(node => node.remove()).catch(() => {});
+    await host.dispose().catch(() => {});
+  }
 }
 
 async function observeWav(page, src, reveal, authoredRate, arm) {
@@ -371,8 +477,12 @@ async function observeWav(page, src, reveal, authoredRate, arm) {
     const media = await handle?.evaluate((stop, failure) => stop(failure), failed || !!arm).catch(() => null);
     await handle?.dispose().catch(() => {});
     if (failed || arm) {
-      const comparison = arm ? { arm, failed, ...await wavReceipt(firstAudio, audioCount, authoredRate) } : undefined;
+      let verified;
+      const capture = arm === 'A' && local ? bytes => { verified = bytes; } : undefined;
+      const comparison = arm ? { arm, failed, ...await wavReceipt(firstAudio, audioCount, authoredRate, capture) } : undefined;
       const diagnostic = { authoredRate, setupMs, media: media ?? null, http, dropped, unreadable, comparison };
+      if (capture) diagnostic.direct = verified
+        ? await directWav(page, wav, authoredRate, verified).catch(() => null) : null;
       // Reserve a byte for LF. Keep the final sample and the first transition of each phase.
       let line = JSON.stringify({ wav: diagnostic });
       while (Buffer.byteLength(line) > 8191) {
