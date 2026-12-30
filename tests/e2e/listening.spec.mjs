@@ -224,7 +224,7 @@ async function wavReceipt(first, count, rate, capture) {
 }
 
 // Post-assertion controls on the verified synthetic iPhone arms only. No lesson handlers in this frame.
-async function directWav(page, url, rate, bytes, seek) {
+async function directWav(page, url, rate, bytes, seek, byteBody = false) {
   if (new URL(page.url()).origin !== new URL(url).origin) return null;
   const host = await page.evaluateHandle(() => {
     const frame = document.createElement('iframe');
@@ -357,7 +357,7 @@ async function directWav(page, url, rate, bytes, seek) {
     const out = { blobFirst: rate === 0.8 };
     if (seek) page.on('request', track);
     page.on('response', collect);
-    for (const kind of out.blobFirst ? ['blob', 'http'] : ['http', 'blob']) {
+    for (const kind of byteBody ? ['http'] : out.blobFirst ? ['blob', 'http'] : ['http', 'blob']) {
       try {
         await probe.evaluate((p, src) => p.prepare(src), [kind === 'http' ? url : null, seek]);
         await frame.getByRole('button', { name: 'Play', exact: true }).tap({ timeout: 2000 });
@@ -373,6 +373,11 @@ async function directWav(page, url, rate, bytes, seek) {
     if (seek) {
       const headers = res?.headers() ?? {};
       out.fixed = headers['x-e2e-wav-fixed'] === '1';
+      if (byteBody || out.fixed) {
+        out.byteBody = headers['x-e2e-wav-bytes'] === '1';
+        out.ranges = headers['accept-ranges'] === 'bytes';
+        out.etag = headers.etag === '"' + new URL(url).pathname.split('/').pop() + '"';
+      }
       out.length = Number(headers['content-length']) || null;
       out.chunked = /\bchunked\b/i.test(headers['transfer-encoding'] ?? '');
       const parts = responses.filter(r => r !== res);
@@ -394,7 +399,8 @@ async function directWav(page, url, rate, bytes, seek) {
         /\bno-store\b/i.test(res.headers()['cache-control'] ?? '') && !res.headers()['content-range'] &&
         !res.headers()['content-encoding'] && !res.request().headers().range)
       out.sameBytes = await bounded(res.body().then(body => body.equals(bytes)));
-    out.decode = await bounded(probe.evaluate(p => p.decode()));
+    if (byteBody) delete out.blobFirst;
+    else out.decode = await bounded(probe.evaluate(p => p.decode()));
     if (seek) out.stable = responses.length === out.count && requests.size === out.count &&
       responses.every(r => r && requests.has(r.request()));
     return out;
@@ -803,6 +809,19 @@ async function observeWav(page, src, reveal, authoredRate, arm, mode) {
         line = JSON.stringify({ wav: diagnostic });
       }
       console.log(line);
+      // Preserve the original failure and B evidence. C changes only how the full HTTP body is built.
+      if (arm === 'B' && failed && seek && local && verified && comparison.fixed &&
+          comparison.length === WAV_BYTES && diagnostic.direct?.sameBytes && diagnostic.direct.stable &&
+          diagnostic.direct.fixed && test.info().timeout - (performance.now() - wavStart) > 30_000) {
+        const c = await Promise.race([
+          directWav(page, wav + '&wavControl=bytes', authoredRate, verified, true, true).catch(() => null),
+          new Promise(resolve => AbortSignal.timeout(24_000).addEventListener('abort', () => resolve(null), { once: true })),
+        ]);
+        const budget = 8192 - Buffer.byteLength(line) - 2;
+        const result = JSON.stringify({ wavC: { authoredRate, c } });
+        const missing = JSON.stringify({ wavC: { authoredRate, c: null } });
+        if (Buffer.byteLength(missing) <= budget) console.log(Buffer.byteLength(result) <= budget ? result : missing);
+      }
       // A short ended snapshot after failure cannot establish when the duration changed.
       const last = media?.events.at(-1);
       if (failed && verified && last?.event === 'final' && last.ended && last.durationUs > 0 && last.durationUs < 100_000 &&

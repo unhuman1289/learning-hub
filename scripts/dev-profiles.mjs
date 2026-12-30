@@ -302,14 +302,42 @@ if (process.env.E2E_WAV_FRAMING === '1') {
 export * from ${upstream};
 const targets = new Map(${JSON.stringify(targets)});
 export default { ...app, async fetch(request, env, ctx) {
-  const response = await app.fetch(request, env, ctx);
   const url = new URL(request.url);
+  const flag = '&wavControl=bytes';
+  const path = url.pathname + url.search;
+  const bytesOnly = env.ENVIRONMENT === 'local' && url.origin === 'http://127.0.0.1:${port}' &&
+    request.method === 'GET' && path.endsWith(flag) && targets.has(path.slice(0, -flag.length));
+  // Preserve all request headers, including Range and If-Range, through the real access check.
+  if (bytesOnly) {
+    url.searchParams.delete('wavControl');
+    request = new Request(url.href, request);
+  }
+  const response = await app.fetch(request, env, ctx);
   const tag = targets.get(url.pathname + url.search);
   if (!tag || env.ENVIRONMENT !== 'local' || url.origin !== 'http://127.0.0.1:${port}' ||
       request.method !== 'GET' || request.headers.has('Range') || request.headers.has('If-Range') ||
       response.status !== 200 || !response.body || response.headers.get('etag') !== tag ||
       response.headers.get('content-type') !== 'audio/wav' || response.headers.has('content-range') ||
       response.headers.has('content-encoding')) return response;
+  if (bytesOnly) {
+    const data = new Uint8Array(${WAV_BYTES});
+    const reader = response.body.getReader();
+    let offset = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > data.length - offset) {
+        await reader.cancel();
+        throw new Error('Oversized synthetic WAV');
+      }
+      data.set(value, offset);
+      offset += value.byteLength;
+    }
+    if (offset !== data.length) throw new Error('Short synthetic WAV');
+    const result = new Response(data, response);
+    result.headers.set('X-E2E-Wav-Bytes', '1');
+    return result;
+  }
   const fixed = new FixedLengthStream(${WAV_BYTES});
   const result = new Response(fixed.readable, response);
   result.headers.set('X-E2E-Wav-Fixed', '1');
