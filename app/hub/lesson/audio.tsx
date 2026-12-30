@@ -115,6 +115,12 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
   const [mediaDuration, setMediaDuration] = useState(0);
   const [slow, setSlow] = useState(false);
   const [recordError, setRecordError] = useState(false);
+  const run = useRef<{
+    resumeSeek?: () => void;
+    requested: boolean;
+    blocked: boolean;
+    sample?: number;
+  } | null>(null);
   const remaining = Math.max(0, audio.maxPlays - plays);
 
   useEffect(() => {
@@ -135,19 +141,34 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
     return () => {
       observer.disconnect();
       controller.abort();
-      clearTimeout(timeout.current);
-      player.pause();
     };
   }, [src, nextSrc, active]);
 
-  function failed() {
+  function clearWatchdog() {
     clearTimeout(timeout.current);
+    timeout.current = undefined;
+  }
+
+  const deactivate = useEffectEvent((player: HTMLAudioElement | null) => {
+    if (run.current && player && media.current === player) setState("paused");
+    run.current = null;
+    clearWatchdog();
+    player?.pause();
+  });
+  useEffect(() => {
+    const player = media.current;
+    return () => deactivate(player);
+  }, [src, active]);
+
+  function failed() {
+    run.current = null;
+    clearWatchdog();
     setState("retry");
     media.current?.pause();
   }
 
   function waitForPlayback() {
-    clearTimeout(timeout.current);
+    clearWatchdog();
     timeout.current = setTimeout(failed, 12_000);
   }
 
@@ -162,6 +183,9 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
     }
     const current = attempt.current;
     if (!current) return;
+    const cycle: NonNullable<typeof run.current> = { requested: false, blocked: false };
+    run.current = cycle;
+    const valid = () => run.current === cycle && media.current === player;
     setSlow(current.slow);
     const support = current.slow ? "slow" : remaining === 0 ? "extra" : null;
     const authorizing = support && !supportSaved.current && !item.readOnly;
@@ -174,41 +198,65 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
       try {
         await recordPlaybackSupport(item, support);
       } catch {
-        if (media.current === player) {
+        if (valid()) {
+          run.current = null;
           setRecordError(true);
           setState("ready");
         }
         return;
       }
-      if (media.current !== player) return;
+      if (!valid()) return;
       supportSaved.current = true;
     }
-    if (restartFromBeginning || authorizing) {
-      player.currentTime = 0;
-      setElapsed(0);
-    }
-    // A reply to an explicit request can arrive while the worksheet is covered.
-    if (authorizing && !playbackIsExposed(player)) {
-      setState("ready");
-      return;
-    }
-    const normalRate = audio.bakedRate?.[voice] ? 1 : audio.rate;
-    player.playbackRate = current.slow ? 0.8 : normalRate;
-    player.preservesPitch = true;
+    const rewind = player.seeking || ((restartFromBeginning || authorizing) && player.currentTime !== 0);
+    const play = () => {
+      if (!valid()) return;
+      if (!playbackIsExposed(player)) {
+        run.current = null;
+        clearWatchdog();
+        setState("ready");
+        return;
+      }
+      const normalRate = audio.bakedRate?.[voice] ? 1 : audio.rate;
+      player.playbackRate = current.slow ? 0.8 : normalRate;
+      player.preservesPitch = true;
+      cycle.requested = true;
+      void player.play().catch(error => {
+        if (!valid()) return;
+        if (error.name === "NotAllowedError" && (authorizing || rewind)) {
+          clearWatchdog();
+          run.current = null;
+          setState("ready");
+        } else if (error.name !== "AbortError") failed();
+      });
+    };
+
     setState("starting");
     waitForPlayback();
-    void player.play().catch(error => {
-      if (authorizing && error.name === "NotAllowedError") {
-        clearTimeout(timeout.current);
-        // Some browsers require a fresh gesture after the network request.
-        setState("ready");
-      } else if (error.name !== "AbortError") failed();
-    });
+    if (rewind) {
+      // Do not race a backwards seek with a rate change and play(). Keep the
+      // existing watchdog running across both phases, including a lost seeked.
+      player.pause();
+      try {
+        player.currentTime = 0;
+      } catch {
+        failed();
+        return;
+      }
+      setElapsed(0);
+      if (player.seeking) {
+        cycle.resumeSeek = play;
+        return;
+      }
+      if (player.currentTime !== 0) return failed();
+    }
+    play();
   }
 
   function toggle() {
     if (state === "playing" || state === "starting") {
-      clearTimeout(timeout.current);
+      clearWatchdog();
+      run.current = null;
       setState("paused");
       media.current?.pause();
     } else void start();
@@ -220,7 +268,8 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
       return;
     }
     // Restarting in normal mode is a separate listen. Only a completed listen counts.
-    clearTimeout(timeout.current);
+    clearWatchdog();
+    run.current = null;
     attempt.current = null;
     media.current?.pause();
     setElapsed(0);
@@ -248,8 +297,11 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
     return () => window.removeEventListener("keydown", keydown);
   }, [active]);
 
-  function finished() {
-    clearTimeout(timeout.current);
+  function finished(player: HTMLAudioElement) {
+    if (!active || media.current !== player || !player.isConnected || !run.current?.requested ||
+        !player.ended || player.seeking || player.error) return;
+    run.current = null;
+    clearWatchdog();
     const current = attempt.current;
     attempt.current = null;
     setSlow(false);
@@ -257,6 +309,39 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
     if (!current || current.retry) return;
     setRecordError(false);
     void onPlayed(current.slow).catch(() => setRecordError(true));
+  }
+
+  // Events may have queued before the current attempt. Check the live node at delivery.
+  function canAdvance(player: HTMLAudioElement) {
+    return active && media.current === player && player.isConnected && !player.paused &&
+      !player.seeking && !player.ended && !player.error && player.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
+  }
+
+  function markPlaying(player: HTMLAudioElement) {
+    if (!run.current?.requested || !canAdvance(player)) return;
+    run.current.blocked = false;
+    clearWatchdog();
+    setState("playing");
+  }
+
+  function blockProgress() {
+    if (!run.current) return;
+    run.current.sample = undefined;
+    run.current.blocked = true;
+  }
+
+  function updateTime(player: HTMLAudioElement) {
+    const position = player.currentTime;
+    setElapsed(position);
+    const cycle = run.current;
+    if (!cycle?.requested || state !== "starting") return;
+    if (cycle.blocked || !canAdvance(player) || !Number.isFinite(position)) {
+      cycle.sample = undefined;
+      return;
+    }
+    // A seek itself emits timeupdate. Require two post-seek samples with forward motion.
+    if (cycle.sample !== undefined && position > cycle.sample) markPlaying(player);
+    cycle.sample = position;
   }
 
   const playing = state === "playing" || state === "starting";
@@ -270,16 +355,30 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
   return <div ref={panel} className="grid gap-1">
     <audio
       ref={media} src={src} preload="none"
-      onPlaying={() => { clearTimeout(timeout.current); setState("playing"); }}
-      onWaiting={event => { if (attempt.current && !event.currentTarget.paused) waitForPlayback(); }}
-      onPause={event => { if (attempt.current && state === "playing" && !event.currentTarget.ended) failed(); }}
+      onPlaying={event => markPlaying(event.currentTarget)}
+      onSeeking={() => { if (run.current) run.current.sample = undefined; }}
+      onSeeked={event => {
+        const cycle = run.current;
+        const player = event.currentTarget;
+        if (!cycle?.resumeSeek || player.seeking || player.currentTime !== 0) return;
+        const resume = cycle.resumeSeek;
+        cycle.resumeSeek = undefined;
+        resume();
+      }}
+      onStalled={blockProgress}
+      onCanPlay={() => { if (run.current) run.current.blocked = false; }}
+      onWaiting={event => {
+        blockProgress();
+        if (run.current?.requested && timeout.current === undefined && !event.currentTarget.paused) waitForPlayback();
+      }}
+      onPause={event => { if (run.current?.requested && state === "playing" && event.currentTarget.paused && !event.currentTarget.ended) failed(); }}
       onLoadedMetadata={event => {
         const seconds = event.currentTarget.duration;
         if (Number.isFinite(seconds)) setMediaDuration(seconds);
       }}
-      onTimeUpdate={event => setElapsed(event.currentTarget.currentTime)}
-      onEnded={finished}
-      onError={() => { if (attempt.current) failed(); }}
+      onTimeUpdate={event => updateTime(event.currentTarget)}
+      onEnded={event => finished(event.currentTarget)}
+      onError={() => { if (run.current) failed(); }}
     />
     <div className="flex items-center gap-3">
       <button type="button" className="notebook-button audio-disc" aria-label={playLabel}

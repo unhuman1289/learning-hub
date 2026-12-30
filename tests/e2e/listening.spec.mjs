@@ -1,3 +1,4 @@
+import { simulatePlayer } from './fixtures/simulated-player.mjs';
 import { createHash } from 'node:crypto';
 import { deskReady, lessonWork, openBook } from './room.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
@@ -77,9 +78,7 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   const simulated = browserName === 'webkit' && process.platform === 'linux';
   if (simulated) {
     console.log('Linux WebKit: UI/media events and Range responses only.');
-    await media.evaluate(node => {
-      node.play = async () => { node.dispatchEvent(new Event('playing')); };
-    });
+    await media.evaluate(simulatePlayer);
   }
   await play.tap();
   await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
@@ -107,9 +106,7 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   await expect(retry).toBeVisible();
   expect(await savedPlays()).toBe(1);
   await media.evaluate(node => { delete node.play; });
-  if (simulated) await media.evaluate(node => {
-    node.play = async () => { node.dispatchEvent(new Event('playing')); };
-  });
+  if (simulated) await media.evaluate(simulatePlayer);
   await retry.focus();
   await page.keyboard.press('r');
   await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
@@ -845,7 +842,7 @@ test('dictation gives a hint in the summary and shows the fix only after a retry
   await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
   const article = page.locator('article.lesson-item:visible');
   const media = article.locator('audio');
-  await media.evaluate(node => { node.play = async () => node.dispatchEvent(new Event('playing')); });
+  await media.evaluate(simulatePlayer);
   await article.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
   await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
   await media.dispatchEvent('ended');
@@ -911,9 +908,7 @@ for (const { id, mode, level } of ASSISTED_LESSONS) {
     const article = page.locator('article.lesson-item:visible');
     const media = article.locator('audio');
     // Hold playback open so the submission provably precedes the assisted replay's end.
-    await media.evaluate(node => {
-      node.play = async () => { node.dispatchEvent(new Event('playing')); };
-    });
+    await media.evaluate(simulatePlayer);
     await article.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
     await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
     await media.dispatchEvent('ended');
@@ -980,13 +975,7 @@ test('Bột keeps listening controls reachable and blocks reader shortcuts behin
   // The widescreen help panel leaves the visible listening controls usable.
   await page.setViewportSize({ width: 900, height: 600 });
   const audio = question.locator('audio');
-  await audio.evaluate(node => {
-    window.sidePanelPlayCalls = 0;
-    node.play = async () => {
-      window.sidePanelPlayCalls++;
-      node.dispatchEvent(new Event('playing'));
-    };
-  });
+  await audio.evaluate(simulatePlayer, 'sidePanelPlayCalls');
   await bot.click();
   const panel = page.getByRole('dialog', { name: /^Bột/ });
   await expect(panel).toBeVisible();
@@ -1018,13 +1007,7 @@ test.describe('listening shortcuts only affect visible work', () => {
       const heading = items.getByRole('heading', { level: 2 }).first();
       const answer = items.getByRole('textbox', { name: 'Bài làm của bạn' });
       const remaining = exhausted ? 'Đã hết lượt nghe' : 'Còn 2 lượt nghe';
-      await audio.evaluate(node => {
-        window.shortcutPlayCalls = 0;
-        node.play = async () => {
-          window.shortcutPlayCalls++;
-          node.dispatchEvent(new Event('playing'));
-        };
-      });
+      await audio.evaluate(simulatePlayer, 'shortcutPlayCalls');
       if (exhausted) {
         await items.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
         await expect(items.getByText('Đang phát', { exact: true })).toBeVisible();
