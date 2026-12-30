@@ -117,6 +117,7 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
   const [recordError, setRecordError] = useState(false);
   const run = useRef<{
     resumeSeek?: () => void;
+    receiptOnly?: boolean;
     requested: boolean;
     blocked: boolean;
     sample?: number;
@@ -150,12 +151,19 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
   }
 
   const deactivate = useEffectEvent((player: HTMLAudioElement | null) => {
-    if (run.current && player && media.current === player) setState("paused");
-    run.current = null;
+    // A hidden, still-mounted item can acknowledge its pending support save,
+    // but even reopening before the reply must not start playback automatically.
+    if (!active && state === "authorizing" && run.current && player && media.current === player) {
+      run.current.receiptOnly = true;
+    } else {
+      if (run.current && player && media.current === player) setState("paused");
+      run.current = null;
+    }
     clearWatchdog();
     player?.pause();
   });
   useEffect(() => {
+    if (!active) return;
     const player = media.current;
     return () => deactivate(player);
   }, [src, active]);
@@ -207,8 +215,13 @@ function Player({ audio, src, item, voice, voiceSaving, voiceError, onVoice, pla
       }
       if (!valid()) return;
       supportSaved.current = true;
+      if (cycle.receiptOnly) {
+        run.current = null;
+        setState("ready");
+        return;
+      }
     }
-    const rewind = player.seeking || ((restartFromBeginning || authorizing) && player.currentTime !== 0);
+    const rewind = player.seeking || ((restartFromBeginning || authorizing || state === "ready") && player.currentTime !== 0);
     const play = () => {
       if (!valid()) return;
       if (!playbackIsExposed(player)) {
