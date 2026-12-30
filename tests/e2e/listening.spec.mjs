@@ -538,23 +538,26 @@ async function observeWav(page, src, reveal, authoredRate, arm, mode) {
         if (++seq <= 24) events.push({ seq, ms: time, event, generation, connected: !!node.isConnected });
         return;
       }
-      const duration = node.duration;
+      // In the actual test record only events until cleanup, after assertions.
+      // Keep explicit comparison modes unchanged.
+      const snapshot = mode || event === 'final';
+      const duration = snapshot ? node.duration : null;
       const micros = Number.isFinite(duration) && duration >= 0 ? Math.round(duration * 1_000_000) : null;
       const durationUs = Number.isSafeInteger(micros) ? micros : null;
-      const positionMs = ms(node.currentTime);
+      const positionMs = snapshot ? ms(node.currentTime) : null;
       seq++;
       // Preserve first transitions and break ties within each millisecond.
       if (event !== 'timeupdate' && event !== 'final') {
         const phase = slow && !event.endsWith('-tap') ? 'slow-' + event : event;
         phases[phase] ??= [time, seq, durationUs, positionMs];
       }
-      events.push({
+      events.push(snapshot ? {
         seq, ms: time, event, generation, durationUs, positionMs,
         rate: numeric(node.playbackRate), connected: !!node.isConnected,
         ready: numeric(node.readyState), network: numeric(node.networkState), error: numeric(node.error?.code ?? 0),
         seeking: !!node.seeking, paused: !!node.paused, ended: !!node.ended,
         buffered: ranges(node.buffered), seekable: ranges(node.seekable),
-      });
+      } : { seq, ms: time, event, generation, connected: !!node.isConnected });
       if (events.length > 24) {
         const index = events.findIndex(entry => entry.event === 'timeupdate');
         events.splice(index < 0 ? 0 : index, 1);
@@ -713,9 +716,10 @@ async function observeWav(page, src, reveal, authoredRate, arm, mode) {
         line = JSON.stringify({ wav: diagnostic });
       }
       console.log(line);
-      // Only a verified A failure already ended at first metadata. No changes to the failing test or its result.
-      if (failed && verified && media?.events.find(e => e.event === 'loadedmetadata')?.ended &&
-          media.events.find(e => e.event === 'playing')?.ended && !media.phases.seeking && !media.phases['slow-tap']) {
+      // A short ended snapshot after failure cannot establish when the duration changed.
+      const last = media?.events.at(-1);
+      if (failed && verified && last?.event === 'final' && last.ended && last.durationUs > 0 && last.durationUs < 100_000 &&
+          media.phases.loadedmetadata && media.phases.playing && !media.phases.seeking && !media.phases['slow-tap']) {
         const order = authoredRate === 0.8 ? ['forward', 'omit'] : ['omit', 'forward'];
         const pair = [];
         for (const side of order)
