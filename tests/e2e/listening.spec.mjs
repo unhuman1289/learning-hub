@@ -206,6 +206,58 @@ async function observeWav(page, src, reveal, authoredRate) {
       (_, i) => [ms(r.start(i)), ms(r.end(i))])];
     let first, last, generation = 0, seq = 0, slow = false, unreadable = 0;
 
+    // Only the synthetic slow-tap element. Forward existing calls/reads, never poll media.
+    const restart = [];
+    let restore;
+    function traceRestart(node) {
+      if (restore || Object.hasOwn(node, 'play') || Object.hasOwn(node, 'currentTime')) { unreadable++; return; }
+      const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+      const play = node.play;
+      if (!time?.get || !time.set || typeof play !== 'function') { unreadable++; return; }
+      const stamp = () => [Math.round(performance.now() - zero), seq];
+      let rewind;
+      function record(kind) {
+        if (restart.length >= 6) { unreadable++; return; }
+        const row = [kind, ...stamp()];
+        restart.push(row);
+        return row;
+      }
+      restore = () => { delete node.currentTime; delete node.play; };
+      Object.defineProperties(node, {
+        currentTime: {
+          configurable: true,
+          get() {
+            const value = time.get.call(this);
+            if (rewind) rewind[3] = [value === 0, ...stamp()];
+            return value;
+          },
+          set(value) {
+            rewind = value === 0 ? record('zero') : undefined;
+            time.set.call(this, value);
+          },
+        },
+        play: { configurable: true, writable: true, value: function (...args) {
+          rewind = undefined;
+          const row = record('play');
+          const result = play.apply(this, args);
+          if (row) {
+            row[3] = ['pending'];
+            try {
+              result.then(() => { row[3] = ['resolved', ...stamp()]; }, error => {
+                let name = 'other';
+                try {
+                  const value = error?.name;
+                  if (['NotAllowedError', 'AbortError', 'NotSupportedError'].includes(value)) name = value;
+                } catch { unreadable++; }
+                row[3] = [name, ...stamp()];
+              });
+            } catch { row[3] = ['unknown']; unreadable++; }
+          }
+          return result;
+        } },
+      });
+    }
+
     function sample(node, event) {
       if (!matches(node)) return;
       first ??= node;
@@ -247,17 +299,18 @@ async function observeWav(page, src, reveal, authoredRate) {
       const node = button?.closest('article.lesson-item')?.querySelector('audio');
       if (!matches(node)) return;
       const label = button.getAttribute('aria-label');
-      if (label === 'Nghe chậm') { slow = true; sample(node, 'slow-tap'); }
+      if (label === 'Nghe chậm') { slow = true; sample(node, 'slow-tap'); traceRestart(node); }
       if (label === 'Tạm dừng') sample(node, 'pause-tap');
       if (label === 'Phát âm thanh' || label === 'Nghe tiếp') sample(node, slow ? 'resume-tap' : 'play-tap');
     });
     return failed => {
       controller.abort();
+      try { restore?.(); } catch { unreadable++; }
       if (!failed) return;
       const current = Array.from(document.querySelectorAll('article.lesson-item audio'))
         .find(node => matches(node) && !node.closest('[hidden], [inert]'));
       try { sample(current, 'final'); } catch { unreadable++; }
-      return { phases, events, dropped: seq - events.length, unreadable, firstConnected: first ? !!first.isConnected : null, present: !!current };
+      return { phases, restart, events, dropped: seq - events.length, unreadable, firstConnected: first ? !!first.isConnected : null, present: !!current };
     };
   }, src).catch(() => null);
   // Browser zero falls between 0 and setupMs on the request clock.
