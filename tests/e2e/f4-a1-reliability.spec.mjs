@@ -301,6 +301,7 @@ for (const status of [400, 413, 422]) {
     const posts = server.requests.filter(r => r.method === 'POST' && r.endpoint === '/submissions');
     expect(posts[1].data.clientSubmissionId).not.toBe(posts[0].data.clientSubmissionId);
     expect(server.history[0].entry.attempts).toHaveLength(1);
+    await expect(summary.getByText('Đã có kết quả bài làm.', { exact: true })).toBeVisible();
     expect(await page.evaluate(key => localStorage.getItem(key + ':submission'), server.storage)).toBeNull();
   });
 }
