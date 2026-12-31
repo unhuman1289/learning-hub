@@ -644,18 +644,43 @@ test.describe('F3 tải trước màn bài', () => {
     await expect(flow(page)).toHaveCount(0);
     await expect(openLesson(page)).toHaveAttribute('href', href);
     await expect(openLesson(page)).toContainText('Học tiếp');
-    let release;
+    let release, intercepted, continued;
     const held = new Promise(resolve => { release = resolve; });
-    await page.route(u => u.pathname === url && u.searchParams.get('view') === 'reader', async route => { await held; await route.continue(); });
+    await page.route(u => u.pathname === url && u.searchParams.get('view') === 'reader', async route => {
+      intercepted ??= performance.now();
+      await held;
+      continued ??= performance.now();
+      await route.continue();
+    });
     try {
+      const beforeTap = performance.now();
       const first = timeFromTap(openLesson(page), activeQuestion(page));
       await expect(page.getByText('Đang mở bài…')).toBeVisible();
       await expect(flow(page)).toHaveCount(0);
+      const released = performance.now();
       release();
       const firstMs = await first;
       console.log(JSON.stringify({ project: info.project.name, metric: 'prefetched-first-question', ms: firstMs }));
+      // The measured interval is closed. Keep runner offsets separate from browser marks.
+      const timings = await page.evaluate(path => {
+        const start = performance.getEntriesByName('phone-check-start').at(-1).startTime;
+        const end = performance.getEntriesByName('phone-check-visible').at(-1).startTime;
+        const reader = performance.getEntriesByType('resource').filter(entry => {
+          const u = new URL(entry.name);
+          return entry.startTime >= start && u.pathname === path && u.searchParams.get('view') === 'reader';
+        });
+        return {
+          marks: performance.getEntriesByType('mark').filter(e => e.startTime >= start && e.name.startsWith('f3:'))
+            .slice(0, 32).map(e => ({ name: e.name, time: e.startTime - start })),
+          visible: end - start,
+          reader: reader.slice(0, 2).map(e => [e.startTime - start, e.responseEnd - start]),
+          loaf: window.__f3Loaf.filter(e => e.startTime < end && e.startTime + e.duration >= start)
+            .slice(0, 8).map(e => [e.startTime - start, e.duration, e.blockingDuration]),
+        };
+      }, url);
+      console.log(JSON.stringify({ project: info.project.name, ...timings,
+        runner: { releaseMs: released - beforeTap, heldMs: continued == null ? null : continued - intercepted } }));
       expect(firstMs).toBeLessThan(info.project.name === "iphone-13" ? 300 : 500);
-      console.log(JSON.stringify({ project: info.project.name, marks: await page.evaluate(() => performance.getEntriesByType('mark').filter(e => e.name.startsWith('f3:')).map(e => ({name:e.name, time:e.startTime}))), loaf: await page.evaluate(() => window.__f3Loaf) }));
       await expect(page.getByText('Đang mở bài…')).toHaveCount(0);
       const unlockMs = await page.evaluate(() => performance.now() - performance.getEntriesByName('phone-check-start').at(-1).startTime);
       console.log(JSON.stringify({ project: info.project.name, metric: 'prefetched-unlock', ms: unlockMs }));
