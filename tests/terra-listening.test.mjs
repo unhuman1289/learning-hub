@@ -984,10 +984,10 @@ for(const managed of [false,true])test('future scoped long archive is one-use an
   assert.equal(db.sqlite.prepare('SELECT count(*) n FROM lesson_engine_seals WHERE lesson_id=?').get(lessonId).n,Number(managed));
   const payload=JSON.parse(db.sqlite.prepare('SELECT payload FROM learning_lessons WHERE id=?').get(lessonId).payload);
   const at=new Date();
+  db.setSqlClock(at);
   const answers=Object.fromEntries(payload.items.map(item=>[item.id,{answer:item.solution}]));
   await saveDraft(db,learner,lessonId,{revision:0,answers},at);
   const submission=await submitLesson(db,learner,lessonId,{clientSubmissionId:crypto.randomUUID(),draftRevision:1,stage:null},at);
-  db.setSqlClock(at);
   await recoverAssessmentHandoff(db,{...env,AI_QUEUE:{send:async()=>{}}},at);
   const assessmentId=db.sqlite.prepare('SELECT ai_job_id FROM submissions WHERE id=?').get(submission.id).ai_job_id;
   assert(assessmentId);await e.assess(assessmentId);

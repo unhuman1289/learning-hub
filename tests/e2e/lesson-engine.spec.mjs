@@ -1,3 +1,4 @@
+import { simulatePlayer } from './fixtures/simulated-player.mjs';
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { deskReady, nextReader, openBook } from './room.mjs';
@@ -402,9 +403,6 @@ test('sealed listening resumes a draft and grades only the recorded text respons
   const {book,lesson,hashF,hashM,transcript,answer} = listeningEngineFixture;
   // Simulate playback events on both engines. No media bytes or provider calls are needed.
   await page.route('**/api/audio/**',route=>route.fulfill({status:404}));
-  await page.addInitScript(()=>{
-    HTMLMediaElement.prototype.play = async function () { this.dispatchEvent(new Event('playing')); };
-  });
   const choice = flow.active.getByRole('radio',{name:'Um neun Uhr',exact:true});
   await flow.open(lesson,choice);
   await flow.active.locator('label').getByText('Um neun Uhr',{exact:true}).tap();
@@ -415,6 +413,7 @@ test('sealed listening resumes a draft and grades only the recorded text respons
   await expect(page.getByText(transcript,{exact:true})).toHaveCount(0);
   await flow.active.getByRole('button',{name:'Giọng nam',exact:true}).tap();
   await expect(audio).toHaveAttribute('src','/api/audio/'+hashM);
+  await audio.evaluate(simulatePlayer);
   await flow.active.getByRole('button',{name:'Phát âm thanh',exact:true}).tap();
   await expect(flow.active.getByText('Đang phát',{exact:true})).toBeVisible();
   expect((await flow.lesson(lesson)).listen_log).toEqual({});

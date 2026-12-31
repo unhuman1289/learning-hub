@@ -171,11 +171,19 @@ test('mất mạng trước POST: tự gửi một lần khi có mạng', async 
   await summary.getByRole('button', { name: /^Nộp bài(?: · còn \d+ câu trống)?$/ }).tap();
   await expect(summary.getByText(/Mất mạng nên chưa xác nhận được lượt nộp/)).toBeVisible();
   expect(posts).toHaveLength(0);
+  // The route records an outgoing request before the server has committed it.
+  const posted = page.waitForResponse(r => r.url().endsWith(api + '/submissions') && r.request().method() === 'POST');
   await context.setOffline(false);
   await expect.poll(() => posts.length).toBe(1);
+  const response = await posted;
+  expect(response.ok()).toBe(true);
+  const { submission } = await response.json();
+  expect(submission.id).toBeTruthy();
   await expect(page.getByText(/Chưa xác nhận được lượt nộp\. Hãy kiểm tra lượt này/)).toHaveCount(0);
   const found = await (await page.request.get(api + '/submissions?clientSubmissionId=' + posts[0])).json();
+  expect(found.submission?.id).toBe(submission.id);
   expect(found.submission.attempts.filter(a => a.item_id === item.id)).toHaveLength(1);
+  expect(posts).toHaveLength(1);
 });
 
 test('nháp đổi trên máy khác: giữ bài và không ghi đè khi nối mạng', async ({ page, context }) => {

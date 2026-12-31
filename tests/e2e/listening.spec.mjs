@@ -1,3 +1,4 @@
+import { simulatePlayer } from './fixtures/simulated-player.mjs';
 import { deskReady, lessonWork, openBook } from './room.mjs';
 import { openLessonSummary } from './lesson-summary.mjs';
 import { ASSISTED_LESSONS, DICTATION_RETRY_LESSON, HELP_PANEL_LISTENING_LESSON, KEYBOARD_LISTENING_LESSONS, LISTENING_LESSON, TRANSCRIPT, TRANSCRIPT_LIFECYCLE_LESSON, VOICE_HASHES, WAV_BYTES, WAV_LESSONS, WAV_SECONDS } from './fixtures/listening.mjs';
@@ -76,9 +77,7 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   const simulated = browserName === 'webkit' && process.platform === 'linux';
   if (simulated) {
     console.log('Linux WebKit: UI/media events and Range responses only.');
-    await media.evaluate(node => {
-      node.play = async () => { node.dispatchEvent(new Event('playing')); };
-    });
+    await media.evaluate(simulatePlayer);
   }
   await play.tap();
   await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
@@ -106,9 +105,7 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   await expect(retry).toBeVisible();
   expect(await savedPlays()).toBe(1);
   await media.evaluate(node => { delete node.play; });
-  if (simulated) await media.evaluate(node => {
-    node.play = async () => { node.dispatchEvent(new Event('playing')); };
-  });
+  if (simulated) await media.evaluate(simulatePlayer);
   await retry.focus();
   await page.keyboard.press('r');
   await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
@@ -193,8 +190,8 @@ test('nghe, đổi giọng, nghe chậm và mở lời thoại', async ({ page, 
   ]);
 });
 
-// Failure-only diagnostics for the WebKit slow restart. Neither clock uses wall time.
-async function observeWav(page, src, reveal) {
+// Failure-only observations of initial playback and slow restart on WebKit.
+async function observeWav(page, src, reveal, authoredRate) {
   const started = performance.now();
   const elapsed = () => Math.round(performance.now() - started);
   const handle = await page.evaluateHandle(path => {
@@ -207,45 +204,113 @@ async function observeWav(page, src, reveal) {
     const ms = seconds => Number.isFinite(seconds) ? Math.round(seconds * 1000) : null;
     const ranges = r => [numeric(r.length), ...Array.from({ length: Math.min(r.length, 2) },
       (_, i) => [ms(r.start(i)), ms(r.end(i))])];
-    let first, last, generation = 0, seq = 0, slow = false;
+    let first, last, generation = 0, seq = 0, slow = false, unreadable = 0;
+
+    // Only the synthetic slow-tap element. Forward existing calls/reads, never poll media.
+    const restart = [];
+    let restore;
+    function traceRestart(node) {
+      if (restore || Object.hasOwn(node, 'play') || Object.hasOwn(node, 'currentTime')) { unreadable++; return; }
+      const time = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+      const play = node.play;
+      if (!time?.get || !time.set || typeof play !== 'function') { unreadable++; return; }
+      const stamp = () => [Math.round(performance.now() - zero), seq];
+      let rewind;
+      function record(kind) {
+        if (restart.length >= 6) { unreadable++; return; }
+        const row = [kind, ...stamp()];
+        restart.push(row);
+        return row;
+      }
+      restore = () => { delete node.currentTime; delete node.play; };
+      Object.defineProperties(node, {
+        currentTime: {
+          configurable: true,
+          get() {
+            const value = time.get.call(this);
+            if (rewind) rewind[3] = [value === 0, ...stamp()];
+            return value;
+          },
+          set(value) {
+            rewind = value === 0 ? record('zero') : undefined;
+            time.set.call(this, value);
+          },
+        },
+        play: { configurable: true, writable: true, value: function (...args) {
+          rewind = undefined;
+          const row = record('play');
+          const result = play.apply(this, args);
+          if (row) {
+            row[3] = ['pending'];
+            try {
+              result.then(() => { row[3] = ['resolved', ...stamp()]; }, error => {
+                let name = 'other';
+                try {
+                  const value = error?.name;
+                  if (['NotAllowedError', 'AbortError', 'NotSupportedError'].includes(value)) name = value;
+                } catch { unreadable++; }
+                row[3] = [name, ...stamp()];
+              });
+            } catch { row[3] = ['unknown']; unreadable++; }
+          }
+          return result;
+        } },
+      });
+    }
 
     function sample(node, event) {
       if (!matches(node)) return;
       first ??= node;
       if (node !== last) { last = node; generation++; }
       const time = Math.round(performance.now() - zero);
-      // Preserve the first transition of each phase even if timeupdates fill the buffer.
-      if (event.endsWith('-tap')) phases[event] ??= time;
-      if (['seeking', 'seeked', 'playing', 'pause'].includes(event)) phases[(slow ? 'slow-' : '') + event] ??= time;
-      if (events.length === 24) events.shift();
-      events.push({
-        seq: ++seq, ms: time, event, generation,
-        positionMs: ms(node.currentTime), rate: numeric(node.playbackRate), connected: !!node.isConnected,
+      // Read media properties only during cleanup after the original assertions.
+      const snapshot = event === 'final';
+      const duration = snapshot ? node.duration : null;
+      const micros = Number.isFinite(duration) && duration >= 0 ? Math.round(duration * 1_000_000) : null;
+      const durationUs = Number.isSafeInteger(micros) ? micros : null;
+      const positionMs = snapshot ? ms(node.currentTime) : null;
+      seq++;
+      // Preserve first transitions and break ties within each millisecond.
+      if (event !== 'timeupdate' && event !== 'final') {
+        const phase = slow && !event.endsWith('-tap') ? 'slow-' + event : event;
+        phases[phase] ??= [time, seq, durationUs, positionMs];
+      }
+      events.push(snapshot ? {
+        seq, ms: time, event, generation, durationUs, positionMs,
+        rate: numeric(node.playbackRate), connected: !!node.isConnected,
         ready: numeric(node.readyState), network: numeric(node.networkState), error: numeric(node.error?.code ?? 0),
         seeking: !!node.seeking, paused: !!node.paused, ended: !!node.ended,
         buffered: ranges(node.buffered), seekable: ranges(node.seekable),
-      });
+      } : { seq, ms: time, event, generation, connected: !!node.isConnected });
+      if (events.length > 24) {
+        const index = events.findIndex(entry => entry.event === 'timeupdate');
+        events.splice(index < 0 ? 0 : index, 1);
+      }
     }
-    for (const name of ['loadstart', 'loadedmetadata', 'play', 'playing', 'pause', 'ratechange', 'seeking',
+    const listen = (name, fn) => document.addEventListener(name, event => {
+      try { fn(event); } catch { unreadable++; }
+    }, options);
+    for (const name of ['loadstart', 'loadedmetadata', 'durationchange', 'play', 'playing', 'pause', 'ratechange', 'seeking',
       'seeked', 'timeupdate', 'waiting', 'stalled', 'emptied', 'abort', 'error', 'ended']) {
-      document.addEventListener(name, e => sample(e.target, name), options);
+      listen(name, e => sample(e.target, name));
     }
-    document.addEventListener('click', e => {
+    listen('click', e => {
       const button = e.target.closest?.('button');
       const node = button?.closest('article.lesson-item')?.querySelector('audio');
       if (!matches(node)) return;
       const label = button.getAttribute('aria-label');
-      if (label === 'Nghe chậm') { slow = true; sample(node, 'slow-tap'); }
+      if (label === 'Nghe chậm') { slow = true; sample(node, 'slow-tap'); traceRestart(node); }
       if (label === 'Tạm dừng') sample(node, 'pause-tap');
       if (label === 'Phát âm thanh' || label === 'Nghe tiếp') sample(node, slow ? 'resume-tap' : 'play-tap');
-    }, options);
+    });
     return failed => {
       controller.abort();
+      try { restore?.(); } catch { unreadable++; }
       if (!failed) return;
       const current = Array.from(document.querySelectorAll('article.lesson-item audio'))
         .find(node => matches(node) && !node.closest('[hidden], [inert]'));
-      sample(current, 'final');
-      return { phases, events, dropped: seq - events.length, firstConnected: first ? !!first.isConnected : null, present: !!current };
+      try { sample(current, 'final'); } catch { unreadable++; }
+      return { phases, restart, events, dropped: seq - events.length, unreadable, firstConnected: first ? !!first.isConnected : null, present: !!current };
     };
   }, src).catch(() => null);
   // Browser zero falls between 0 and setupMs on the request clock.
@@ -253,15 +318,26 @@ async function observeWav(page, src, reveal) {
   const wav = new URL(src, page.url()).href;
   const support = new URL(reveal, page.url()).href;
   const http = [], pending = new WeakMap();
-  let dropped = 0, mediaSeen = false;
+  let dropped = 0, unreadable = 0;
   function request(req) {
     const audio = req.url() === wav && req.method() === 'GET';
     if (!audio && !(req.url() === support && req.method() === 'POST')) return;
-    const kind = !audio ? 'support' : req.resourceType() === 'media' ? 'media' : 'audio';
-    if (kind === 'media') mediaSeen = true;
-    if (http.length === 16) { dropped++; return; }
-    const match = audio && /^bytes=(\d{1,10})-(\d{0,10})$/.exec(req.headers().range ?? '');
-    const row = { ms: elapsed(), kind, bytes: match ? [Number(match[1]), match[2] ? Number(match[2]) : null] : null };
+    // Keep Playwright's label. WebKit can report an audio element's request as "other".
+    const type = req.resourceType();
+    const resource = ['fetch', 'other', 'media'].includes(type) ? type : 'unknown';
+    const headers = audio ? req.headers() : {};
+    const dest = headers['sec-fetch-dest'];
+    const audioDest = ['audio', 'video', 'empty'].includes(dest) ? dest === 'audio' : null;
+    const range = headers.range;
+    const match = typeof range === 'string' && /^bytes=(\d{0,10})-(\d{0,10})$/i.exec(range);
+    const row = { ms: elapsed(), kind: audio ? 'wav' : 'support', resource, audioDest,
+      bytes: match && (match[1] || match[2]) ? match.slice(1).map(part => part ? Number(part) : null) : null };
+    // Retain the first requests, the support save and later requests during rewind.
+    if (http.length === 16) {
+      const index = http.findIndex((entry, i) => i >= 3 && entry.kind === 'wav');
+      http.splice(index < 0 ? 3 : index, 1);
+      dropped++;
+    }
     http.push(row);
     pending.set(req, row);
   }
@@ -269,8 +345,21 @@ async function observeWav(page, src, reveal) {
     const row = pending.get(res.request());
     if (!row) return;
     const status = res.status();
-    row.status = Number.isInteger(status) ? status : null;
+    row.status = Number.isInteger(status) && status >= 0 && status <= 599 ? status : null;
     row.responseMs = elapsed();
+    if (row.kind !== 'wav') return;
+    // Synchronous header snapshot only. Length describes the declaration, delivery remains unknown.
+    const headers = res.headers();
+    const value = headers['content-range'];
+    const range = typeof value === 'string' && /^bytes (?:(\d{1,10})-(\d{1,10})|\*)\/(\d{1,10}|\*)$/i.exec(value);
+    row.contentRange = range && (range[1] || range[3] !== '*')
+      ? range.slice(1).map(part => !part || part === '*' ? null : Number(part)) : null;
+    const length = headers['content-length'];
+    row.contentLength = typeof length === 'string' && /^\d{1,10}$/.test(length) ? Number(length) : null;
+    const policy = headers['cache-control'];
+    row.noStore = typeof policy === 'string' ? /(?:^|,)\s*no-store\s*(?:,|$)/i.test(policy) : null;
+    const worker = res.fromServiceWorker?.();
+    row.fromServiceWorker = typeof worker === 'boolean' ? worker : null;
   }
   function finishedRequest(req) {
     const row = pending.get(req);
@@ -280,8 +369,13 @@ async function observeWav(page, src, reveal) {
     const row = pending.get(req);
     if (row) row.failedMs = elapsed();
   }
-  const listeners = Object.entries({ request, response, requestfinished: finishedRequest, requestfailed: failedRequest });
-  for (const [event, fn] of listeners) page.on(event, fn);
+  const listeners = Object.entries({ request, response, requestfinished: finishedRequest, requestfailed: failedRequest })
+    .map(([event, fn]) => [event, value => {
+      try { fn(value); } catch { unreadable++; }
+    }]);
+  for (const [event, fn] of listeners) {
+    try { page.on(event, fn); } catch { unreadable++; }
+  }
   return async failed => {
     for (const [event, fn] of listeners) {
       try { page.off(event, fn); } catch { /* Keep cleaning up if the page closed. */ }
@@ -289,12 +383,19 @@ async function observeWav(page, src, reveal) {
     const media = await handle?.evaluate((stop, failure) => stop(failure), failed).catch(() => null);
     await handle?.dispose().catch(() => {});
     if (failed) {
-      const wav09 = { setupMs, media: media ?? null, http, dropped, nativeRequests: mediaSeen ? 'observed' : 'unknown' };
-      let line = JSON.stringify({ wav09 });
-      while (line.length > 8192 && media?.events.length) {
-        media.events.shift();
-        media.dropped++;
-        line = JSON.stringify({ wav09 });
+      const diagnostic = { authoredRate, setupMs, media: media ?? null, http, dropped, unreadable };
+      // Reserve a byte for LF. Keep the final sample and the first transition of each phase.
+      let line = JSON.stringify({ wav: diagnostic });
+      while (Buffer.byteLength(line) > 8191) {
+        if (media?.events.length > 1) {
+          const index = media.events.findIndex(entry => entry.event === 'timeupdate');
+          media.events.splice(index < 0 ? 0 : index, 1);
+          media.dropped++;
+        } else if (http.length) {
+          http.shift();
+          diagnostic.dropped++;
+        } else return;
+        line = JSON.stringify({ wav: diagnostic });
       }
       console.log(line);
     }
@@ -338,8 +439,8 @@ for (const { id, hash, rate } of WAV_LESSONS) {
     expect(outside.headers()['content-range']).toBe(`bytes */${WAV_BYTES}`);
     expect(await outside.body()).toHaveLength(0);
 
-    const stop = rate === 0.9 && test.info().project.name === 'iphone-13' && context.browser()?.browserType().name() === 'webkit'
-      ? await observeWav(page, src, url + '/items/i1/reveal').catch(() => null) : null;
+    const stop = (rate === 0.8 || rate === 0.9) && test.info().project.name === 'iphone-13' && context.browser()?.browserType().name() === 'webkit'
+      ? await observeWav(page, src, url + '/items/i1/reveal', rate).catch(() => null) : null;
     let complete = false;
     try {
       const prefix = page.waitForResponse(response => response.url().endsWith(src) &&
@@ -390,7 +491,7 @@ test('dictation gives a hint in the summary and shows the fix only after a retry
   await page.getByRole('button', { name: 'Bắt đầu bài' }).tap();
   const article = page.locator('article.lesson-item:visible');
   const media = article.locator('audio');
-  await media.evaluate(node => { node.play = async () => node.dispatchEvent(new Event('playing')); });
+  await media.evaluate(simulatePlayer);
   await article.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
   await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
   await media.dispatchEvent('ended');
@@ -456,9 +557,7 @@ for (const { id, mode, level } of ASSISTED_LESSONS) {
     const article = page.locator('article.lesson-item:visible');
     const media = article.locator('audio');
     // Hold playback open so the submission provably precedes the assisted replay's end.
-    await media.evaluate(node => {
-      node.play = async () => { node.dispatchEvent(new Event('playing')); };
-    });
+    await media.evaluate(simulatePlayer);
     await article.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
     await expect(article.getByText('Đang phát', { exact: true })).toBeVisible();
     await media.dispatchEvent('ended');
@@ -525,13 +624,7 @@ test('Bột keeps listening controls reachable and blocks reader shortcuts behin
   // The widescreen help panel leaves the visible listening controls usable.
   await page.setViewportSize({ width: 900, height: 600 });
   const audio = question.locator('audio');
-  await audio.evaluate(node => {
-    window.sidePanelPlayCalls = 0;
-    node.play = async () => {
-      window.sidePanelPlayCalls++;
-      node.dispatchEvent(new Event('playing'));
-    };
-  });
+  await audio.evaluate(simulatePlayer, 'sidePanelPlayCalls');
   await bot.click();
   const panel = page.getByRole('dialog', { name: /^Bột/ });
   await expect(panel).toBeVisible();
@@ -563,13 +656,7 @@ test.describe('listening shortcuts only affect visible work', () => {
       const heading = items.getByRole('heading', { level: 2 }).first();
       const answer = items.getByRole('textbox', { name: 'Bài làm của bạn' });
       const remaining = exhausted ? 'Đã hết lượt nghe' : 'Còn 2 lượt nghe';
-      await audio.evaluate(node => {
-        window.shortcutPlayCalls = 0;
-        node.play = async () => {
-          window.shortcutPlayCalls++;
-          node.dispatchEvent(new Event('playing'));
-        };
-      });
+      await audio.evaluate(simulatePlayer, 'shortcutPlayCalls');
       if (exhausted) {
         await items.getByRole('button', { name: 'Phát âm thanh', exact: true }).tap();
         await expect(items.getByText('Đang phát', { exact: true })).toBeVisible();
